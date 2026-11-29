@@ -1,7 +1,7 @@
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {ReactNode} from 'react';
-import {describe, expect, it, vi} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../models/element-data';
 import type {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
@@ -13,19 +13,98 @@ import {
     ViewDispatcherMode,
 } from '../components/view-dispatcher/view-dispatcher.context';
 import {IdentityConfigView} from './identity-config-view';
+import {IdentityProviderType} from '../modules/identity/enums/identity-provider-type';
+import type {IdentityProviderListDTO} from '../modules/identity/models/identity-provider-list-dto';
 
 // The variable picker's copy action uses the app dispatch; these view tests render without a Redux store.
 vi.mock('../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
 
+const mocks = vi.hoisted(() => ({
+    providers: [] as IdentityProviderListDTO[],
+}));
+
 vi.mock('../modules/identity/identity-providers-api-service', () => ({
     IdentityProvidersApiService: class {
         listAll() {
-            return Promise.resolve({content: []});
+            return Promise.resolve({content: mocks.providers});
         }
     },
 }));
 
 describe('IdentityConfigView', () => {
+    beforeEach(() => {
+        mocks.providers = [];
+    });
+
+    it('offers only enabled identity providers and keeps a selected disabled one removable', async () => {
+        const user = userEvent.setup();
+        const createProvider = (key: string, name: string, isEnabled: boolean) => ({
+            key,
+            metadataIdentifier: key,
+            type: IdentityProviderType.Custom,
+            name,
+            description: '',
+            iconAssetKey: null,
+            attributes: [],
+            isEnabled,
+            isTestProvider: false,
+        });
+        mocks.providers = [
+            createProvider('enabled', 'Servicekonto', true),
+            createProvider('disabled', 'Altes Servicekonto', false),
+            createProvider('disabled-selected', 'Unternehmenskonto', false),
+        ];
+        const setValue = vi.fn();
+        const element = {
+            type: ElementType.IdentityConfigElement,
+            id: 'identity-config',
+            label: 'Benötigte Identitäten',
+            required: false,
+            disabled: false,
+        } as IdentityConfigElement;
+
+        render(
+            <TestViewDispatcherProvider>
+                <ConfirmProvider>
+                    <IdentityConfigView
+                        element={element}
+                        value={[{
+                            id: 'applicant',
+                            title: 'Antragstellende Person',
+                            description: null,
+                            allowsMail: false,
+                            isOptional: false,
+                            options: [{identityProviderKey: 'disabled-selected', additionalScopes: []}],
+                        }]}
+                        setValue={setValue}
+                        onBlur={vi.fn()}
+                        errors={null}
+                        isBusy={false}
+                        isDeriving={false}
+                        authoredElementValues={{}}
+                        onAuthoredElementValuesChange={vi.fn()}
+                        derivedData={createDerivedRuntimeElementData()}
+                        onDerive={async () => createDerivedRuntimeElementData()}
+                        onEvent={async () => undefined}
+                        onResetErrors={vi.fn()}
+                        suppressErrors={false}
+                        derivationTriggerIdQueue={[]}
+                    />
+                </ConfirmProvider>
+            </TestViewDispatcherProvider>,
+        );
+
+        const editButton = screen.getByText('Antragstellende Person').closest('button')!;
+        await waitFor(() => expect(editButton).toBeEnabled());
+        await user.click(editButton);
+
+        expect(await screen.findByRole('switch', {name: 'Servicekonto'})).not.toBeChecked();
+        expect(screen.queryByRole('switch', {name: 'Altes Servicekonto'})).not.toBeInTheDocument();
+        const disabledSelected = screen.getByRole('switch', {name: 'Unternehmenskonto'});
+        expect(disabledSelected).toBeChecked();
+        expect(disabledSelected).toHaveAccessibleDescription('Dieser Identitätsanbieter ist deaktiviert und wird Beteiligten nicht angeboten.');
+    });
+
     it('lists identity and provider errors directly at the field', async () => {
         const user = userEvent.setup();
         const setValue = vi.fn();

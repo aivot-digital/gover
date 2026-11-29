@@ -409,9 +409,11 @@ function IdentityConfigSlot(props: {
                 >
                     {
                         providers
-                            .map((providerOption, index) => (
+                            // A disabled provider stays visible while selected, so it can still be removed from the identity.
+                            .filter((providerOption) => providerOption.isEnabled || item.options?.some((option) => option.identityProviderKey === providerOption.key))
+                            .map((providerOption) => (
                                 <Grid
-                                    key={index}
+                                    key={providerOption.key}
                                     size={{
                                         xs: 12,
                                         md: 6,
@@ -534,8 +536,12 @@ function ProviderOption(props: {
         >
             <CheckboxFieldComponent
                 label={provider.name}
-                labelAction={provider.isTestProvider ? <Chip label="Testsystem" size="small" color="info" variant="outlined"/> : undefined}
-                hint={provider.isTestProvider ? 'Dieser Identitätsanbieter ist für Tests vorgesehen.' : undefined}
+                labelAction={!provider.isEnabled
+                    ? <Chip label="Deaktiviert" size="small" color="warning" variant="outlined"/>
+                    : provider.isTestProvider ? <Chip label="Testsystem" size="small" color="info" variant="outlined"/> : undefined}
+                hint={!provider.isEnabled
+                    ? 'Dieser Identitätsanbieter ist deaktiviert und wird Beteiligten nicht angeboten.'
+                    : provider.isTestProvider ? 'Dieser Identitätsanbieter ist für Tests vorgesehen.' : undefined}
                 value={selected}
                 onChange={handleToggle}
                 variant="switch"
