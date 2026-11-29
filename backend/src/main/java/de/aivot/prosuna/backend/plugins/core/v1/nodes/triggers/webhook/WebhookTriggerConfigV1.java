@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.enums.ElementType;
 import jakarta.annotation.Nullable;
 
+import java.util.List;
 
 @LayoutElementPOJOBinding(id = WebhookTriggerNodeV1.NODE_KEY, type = ElementType.ConfigLayout)
 public class WebhookTriggerConfigV1 {
@@ -27,12 +28,12 @@ public class WebhookTriggerConfigV1 {
     public static final String AUTH_METHOD_CONFIG_KEY = "auth_method";
     // Options for authentication method
     public static final String AUTH_METHOD_OPTION_BASIC = "basic";
-    // public static final String AUTH_METHOD_OPTION_BEARER = "bearer"; // Bearer is removed because it clashes with the spring boot jwt bearer token handling.
+    public static final String AUTH_METHOD_OPTION_BEARER = "bearer";
     public static final String AUTH_METHOD_OPTION_QUERY_PARAM = "query_param";
     // Basic auth credentials
     public static final String AUTH_USERNAME_CONFIG_KEY = "auth_username";
     public static final String AUTH_PASSWORD_CONFIG_KEY = "auth_password";
-    // Token passed as query parameter
+    // Token passed as query parameter or bearer token
     public static final String AUTH_TOKEN_CONFIG_KEY = "auth_token";
 
     // Additional request body configuration group
@@ -43,6 +44,17 @@ public class WebhookTriggerConfigV1 {
     public static final String REQUEST_BODY_TYPE_OPTION_JSON = "json";
     public static final String REQUEST_BODY_TYPE_OPTION_FORM = "form";
     public static final String REQUEST_BODY_TYPE_OPTION_XML = "xml";
+
+    // Optional validation of the received data
+    public static final String JSON_SCHEMA_CONFIG_KEY = "json_schema";
+    public static final String XML_SCHEMA_CONFIG_KEY = "xml_schema";
+    // Multipart fields whose files are offered as attachment sets
+    public static final String FILE_FIELDS_CONFIG_KEY = "file_fields";
+    // How the received data is taken over
+    public static final String DATA_TRANSFER_CONFIG_KEY = "data_transfer";
+    public static final String DATA_TRANSFER_OPTION_AUTOMATIC = "automatic";
+    public static final String DATA_TRANSFER_OPTION_LOW_CODE = "low_code";
+    public static final String TRANSFORM_CODE_CONFIG_KEY = "transform_code";
 
     // Flag to copy data to process data
     public static final String COPY_TO_PROCESS_DATA_CONFIG_KEY = "copy_to_process_data";
@@ -107,7 +119,7 @@ public class WebhookTriggerConfigV1 {
         @Nullable
         @InputElementPOJOBinding(id = AUTH_TOKEN_CONFIG_KEY, type = ElementType.Text, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Token"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Das aufrufende System muss diesen Wert im URL-Parameter „token“ mitsenden."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Das aufrufende System muss diesen Wert je nach Methode im URL-Parameter „token“ oder im Header „Authorization: Bearer …“ mitsenden."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
         })
         public String authToken;
@@ -124,11 +136,54 @@ public class WebhookTriggerConfigV1 {
         public String requestBodyType;
 
         @Nullable
+        @InputElementPOJOBinding(id = JSON_SCHEMA_CONFIG_KEY, type = ElementType.CodeInput, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "JSON-Schema zur Prüfung"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Felder in nachfolgenden Prozesselementen an."),
+                @ElementPOJOBindingProperty(key = "language", strValue = "json"),
+        })
+        public String jsonSchema;
+
+        @Nullable
+        @InputElementPOJOBinding(id = XML_SCHEMA_CONFIG_KEY, type = ElementType.CodeInput, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "XSD-Schema zur Prüfung"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Das Schema muss vollständig sein, eingebundene oder importierte Dateien werden nicht geladen. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Elemente und Attribute in nachfolgenden Prozesselementen an."),
+                @ElementPOJOBindingProperty(key = "language", strValue = "xml"),
+        })
+        public String xmlSchema;
+
+        @Nullable
+        @InputElementPOJOBinding(id = FILE_FIELDS_CONFIG_KEY, type = ElementType.ChipInput, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Erwartete Dateifelder"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Dateien werden je Multipart-Feld in einem eigenen Anlagensatz gespeichert. Der Feldname ist der Datenschlüssel des Anlagensatzes, Punkte werden dabei durch Unterstriche ersetzt. Die hier genannten Felder bietet Prosuna in nachfolgenden Prozesselementen als Anlagensätze an. Dateien aus anderen Feldern werden ebenfalls gespeichert."),
+        })
+        public List<String> fileFields;
+
+        @Nullable
+        @InputElementPOJOBinding(id = DATA_TRANSFER_CONFIG_KEY, type = ElementType.Select, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Datenübernahme"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "„Unverändert übernehmen“ stellt die empfangenen Werte so bereit, wie sie im Anfrageinhalt stehen. „Mit Low-Code umwandeln“ gibt sie vor dem Anlegen des Vorgangs an eine JavaScript-Funktion; deren Ergebnis wird übernommen. Schlägt die Umwandlung fehl, wird der Aufruf mit HTTP 422 abgelehnt und kein Vorgang angelegt."),
+        })
+        public String dataTransfer = DATA_TRANSFER_OPTION_AUTOMATIC;
+
+        @Nullable
+        @InputElementPOJOBinding(id = TRANSFORM_CODE_CONFIG_KEY, type = ElementType.CodeInput, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "JavaScript-Code zur Umwandlung"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Die empfangenen Werte stehen als „payload“ bereit, die Anfragedetails als „request“ mit „method“, „headers“ und „queryParameters“. Der Code muss ein Objekt ergeben, zum Beispiel ({ name: payload.vorname + ' ' + payload.nachname }). Das Ergebnis steht in den Elementdaten unter „Umgewandelte Daten“ bereit."),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
+        })
+        public String transformCode;
+
+        @Nullable
         @InputElementPOJOBinding(id = COPY_TO_PROCESS_DATA_CONFIG_KEY, type = ElementType.Checkbox, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Daten in Vorgangsdaten übernehmen"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Übernimmt die Werte aus dem Anfrageinhalt zusätzlich in die Vorgangsdaten. Ohne diese Option bleiben die Vorgangsdaten leer; die Werte stehen weiterhin in den Elementdaten bereit."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Übernimmt die Werte aus dem Anfrageinhalt zusätzlich in die Vorgangsdaten, bei der Umwandlung mit Low-Code das Ergebnis der Funktion. Ohne diese Option bleiben die Vorgangsdaten leer; die Werte stehen weiterhin in den Elementdaten bereit."),
                 @ElementPOJOBindingProperty(key = "variant", strValue = "switch"),
         })
         public Boolean copyToProcessData;
+
+        // Nodes created before the option existed have no value and keep taking the data over unchanged.
+        boolean usesLowCode() {
+            return DATA_TRANSFER_OPTION_LOW_CODE.equals(dataTransfer);
+        }
     }
 }

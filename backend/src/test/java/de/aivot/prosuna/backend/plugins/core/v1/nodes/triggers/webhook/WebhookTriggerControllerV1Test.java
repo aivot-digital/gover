@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerControllerV1;
@@ -14,13 +15,16 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEnt
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessTestClaimRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -39,6 +43,7 @@ import org.springframework.web.multipart.support.StandardMultipartHttpServletReq
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -153,7 +158,7 @@ class WebhookTriggerControllerV1Test {
                         request,
                         PROCESS_SLUG,
                         "example-slug",
-                        Map.<String, Object>of("key", "value"),
+                        "<root><key>value</key></root>",
                         null,
                         null,
                         null
@@ -541,6 +546,337 @@ class WebhookTriggerControllerV1Test {
         verify(fixture.processInstanceService()).create(any(ProcessInstanceEntity.class));
     }
 
+    // OP#1549
+    @Test
+    void handleFormDataShouldKeepAllValuesOfARepeatedTextField() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of(
+                "choice", new String[]{"A", "B"},
+                "single", new String[]{"value"}
+        ));
+
+        fixture.controller().handleFormData(request, PROCESS_SLUG, "example-slug", null, null, null);
+
+        var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+        assertEquals(List.of("A", "B"), payload.get("choice"));
+        assertEquals("value", payload.get("single"));
+    }
+
+    // OP#1550
+    @Test
+    void handleWithoutBodyShouldRejectMalformedBasicCredentialsAsUnauthorized() throws ResponseException {
+        var invalidHeaders = new ArrayList<String>();
+        invalidHeaders.add(null);
+        invalidHeaders.add("Basic %%%");
+        invalidHeaders.add("Basic YWJj");
+        invalidHeaders.add("Basic");
+        invalidHeaders.add("Basicdmlld2VyOnNlY3JldA==");
+        invalidHeaders.add("Bearer " + basicCredentials("viewer", "sec:ret"));
+        invalidHeaders.add("Basic " + basicCredentials("viewer", "wrong"));
+        invalidHeaders.add("Basic " + basicCredentials("other", "sec:ret"));
+
+        for (var header : invalidHeaders) {
+            var fixture = createBasicAuthenticationFixture();
+
+            var exception = assertThrows(
+                    ResponseException.class,
+                    () -> fixture.controller().handleWithoutBody(getRequest(), PROCESS_SLUG, "example-slug", null, null, header),
+                    String.valueOf(header)
+            );
+
+            assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus(), String.valueOf(header));
+            verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        }
+    }
+
+    // OP#1550
+    @Test
+    void handleWithoutBodyShouldAcceptValidBasicCredentialsWithAnySchemeCase() throws ResponseException {
+        for (var scheme : List.of("Basic ", "basic ")) {
+            var fixture = createBasicAuthenticationFixture();
+
+            fixture.controller().handleWithoutBody(getRequest(), PROCESS_SLUG, "example-slug", null, null, scheme + basicCredentials("viewer", "sec:ret"));
+
+            verify(fixture.processInstanceService()).create(any(ProcessInstanceEntity.class));
+        }
+    }
+
+    // OP#1553
+    @Test
+    void handleWithoutBodyShouldCheckTheBearerToken() throws ResponseException {
+        for (var header : Arrays.asList(null, "Bearer", "Bearer wrong", "Basic secret", "secret")) {
+            var fixture = createBearerAuthenticationFixture();
+
+            var exception = assertThrows(
+                    ResponseException.class,
+                    () -> fixture.controller().handleWithoutBody(getRequest(), PROCESS_SLUG, "example-slug", null, null, header),
+                    String.valueOf(header)
+            );
+
+            assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus(), String.valueOf(header));
+            verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        }
+
+        var fixture = createBearerAuthenticationFixture();
+        // The token in the URL parameter is not accepted for bearer authentication.
+        assertThrows(
+                ResponseException.class,
+                () -> fixture.controller().handleWithoutBody(getRequest(), PROCESS_SLUG, "example-slug", null, "secret", null)
+        );
+
+        fixture.controller().handleWithoutBody(getRequest(), PROCESS_SLUG, "example-slug", null, null, "bearer secret");
+
+        verify(fixture.processInstanceService()).create(any(ProcessInstanceEntity.class));
+    }
+
+    // OP#1551
+    @Test
+    void handleJsonShouldRecordWhyTheInstanceFailedWhenThePayloadCannotBeStored() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
+        when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
+
+        assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
+                jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("key", "value\u0000"), null, null, null
+        ));
+
+        var details = verifyStorageFailureEvent(fixture);
+        assertEquals(DataIntegrityViolationException.class.getName(), details.get("exceptionType"));
+        assertEquals("unsupported Unicode escape sequence", details.get("message"));
+    }
+
+    // OP#1551
+    @Test
+    void handleFormDataShouldRecordWhyTheInstanceFailedWhenAFileCannotBeStored() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var storageFailure = ResponseException.internalServerError("Der Speicheranbieter ist nicht erreichbar.");
+        when(fixture.processInstanceAttachmentService().create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(storageFailure);
+        var request = formDataRequest(Map.of());
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", new MockMultipartFile("documents", "first.pdf", "application/pdf", "1".getBytes(StandardCharsets.UTF_8)));
+        when(request.getMultiFileMap()).thenReturn(files);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        assertSame(storageFailure, exception);
+        var details = verifyStorageFailureEvent(fixture);
+        assertEquals("Der Speicheranbieter ist nicht erreichbar.", details.get("message"));
+        var failedInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
+        verify(fixture.processInstanceService()).update(eq(1L), failedInstanceCaptor.capture());
+        assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
+    }
+
+    // OP#1548
+    @Test
+    void handleJsonShouldRejectDataThatDoesNotMatchTheJsonSchema() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        fixture.config().requestBodyConfig.jsonSchema = """
+                {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}}
+                """;
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleJson(
+                jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("age", "zwölf"), null, null, null
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("Die empfangenen Daten entsprechen nicht dem JSON-Schema dieses Webhooks.", exception.getTitle());
+        var details = String.valueOf(exception.getDetails());
+        assertTrue(details.contains("name"), details);
+        assertTrue(details.contains("age"), details);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+
+        fixture.controller().handleJson(jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("name", "Ada", "age", 36), null, null, null);
+
+        verify(fixture.processInstanceService()).create(any(ProcessInstanceEntity.class));
+    }
+
+    // OP#1548
+    @Test
+    void handleJsonShouldNotLoadSchemasFromTheClasspath() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        fixture.config().requestBodyConfig.jsonSchema = """
+                {"$ref": "classpath:application.yml"}
+                """;
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleJson(
+                jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("name", "Ada"), null, null, null
+        ));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+    }
+
+    // OP#1548
+    @Test
+    void handleXmlShouldRejectDocumentsThatDoNotMatchTheXsd() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+        );
+        fixture.config().requestBodyConfig.xmlSchema = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                    <xs:element name="antrag">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="name" type="xs:string"/>
+                                <xs:element name="alter" type="xs:integer"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:schema>
+                """;
+
+        var invalid = assertThrows(ResponseException.class, () -> fixture.controller().handleXml(
+                xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>zwölf</alter></antrag>", null, null, null
+        ));
+        assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatus());
+        assertEquals("Die empfangenen Daten entsprechen nicht dem XSD-Schema dieses Webhooks.", invalid.getTitle());
+
+        // A DTD is refused before it can declare entities, even though the document itself would match.
+        var withDoctype = assertThrows(ResponseException.class, () -> fixture.controller().handleXml(
+                xmlRequest(), PROCESS_SLUG, "example-slug", "<!DOCTYPE antrag [<!ENTITY x \"Ada\">]><antrag><name>&x;</name><alter>36</alter></antrag>", null, null, null
+        ));
+        assertEquals(HttpStatus.BAD_REQUEST, withDoctype.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+
+        fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>36</alter></antrag>", null, null, null);
+
+        var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+        assertEquals("Ada", payload.get("name"));
+        assertEquals("36", payload.get("alter"));
+    }
+
+    // The process data keys derived from an XSD rely on this mapping of attributes, repeated elements and text.
+    @Test
+    void handleXmlShouldMapTheDocumentLikeTheXmlMessageConverter() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+        );
+
+        fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug",
+                "<antrag version=\"1\"><kind><alter>3</alter></kind><kind><alter>5</alter></kind><betrag waehrung=\"EUR\">12.50</betrag></antrag>",
+                null, null, null);
+
+        var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+        assertEquals("1", payload.get("version"));
+        assertEquals(List.of(Map.of("alter", "3"), Map.of("alter", "5")), payload.get("kind"));
+        assertEquals(Map.of("waehrung", "EUR", "$text", "12.50"), payload.get("betrag"));
+    }
+
+    // OP#1548
+    @Test
+    void handleJsonShouldStoreTheResultOfTheLowCodeTransformation() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        fixture.config().requestBodyConfig.dataTransfer = WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE;
+        fixture.config().requestBodyConfig.transformCode = "({ name: payload.vorname + ' ' + payload.nachname, method: request.method })";
+
+        fixture.controller().handleJson(jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("vorname", "Ada", "nachname", "Lovelace"), null, null, null);
+
+        var initialPayload = storedInitialPayload(fixture);
+        assertEquals(Map.of("name", "Ada Lovelace", "method", "POST"), initialPayload.get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_TRANSFORMED));
+        assertEquals(Map.of("vorname", "Ada", "nachname", "Lovelace"), initialPayload.get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD));
+    }
+
+    // OP#1548
+    @Test
+    void handleJsonShouldRejectAFailedLowCodeTransformationWithoutCreatingAnInstance() throws ResponseException {
+        for (var code : List.of("[1, 2]", "42", "payload.missing.value")) {
+            var fixture = createControllerFixture(
+                    WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                    WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+            );
+            fixture.config().requestBodyConfig.dataTransfer = WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE;
+            fixture.config().requestBodyConfig.transformCode = code;
+
+            var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleJson(
+                    jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("key", "value"), null, null, null
+            ), code);
+
+            assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, exception.getStatus(), code);
+            verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> verifyStorageFailureEvent(TestControllerFixture fixture) {
+        var detailsCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(fixture.executionLogger()).saveEvent(
+                eq(ProcessNodeExecutionLogLevel.Error),
+                eq(false),
+                eq(true),
+                eq(false),
+                eq("Webhook-Daten nicht gespeichert"),
+                any(String.class),
+                detailsCaptor.capture(),
+                any(Instant.class),
+                isNull(),
+                isNull(),
+                isNull()
+        );
+        return detailsCaptor.getValue();
+    }
+
+    private static TestControllerFixture createBasicAuthenticationFixture() throws ResponseException {
+        var fixture = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        fixture.config().authRequired = true;
+        fixture.config().authConfig = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC);
+        fixture.config().authConfig.authUsername = "viewer";
+        // The colon checks that only the first colon separates username and password.
+        fixture.config().authConfig.authPassword = "sec:ret";
+        return fixture;
+    }
+
+    private static TestControllerFixture createBearerAuthenticationFixture() throws ResponseException {
+        var fixture = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        fixture.config().authRequired = true;
+        fixture.config().authConfig = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER);
+        fixture.config().authConfig.authToken = "secret";
+        return fixture;
+    }
+
+    private static String basicCredentials(String username, String password) {
+        return Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static HttpServletRequest jsonRequest() {
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        return request;
+    }
+
+    private static HttpServletRequest xmlRequest() {
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_XML_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        return request;
+    }
+
     private static HttpServletRequest getRequest() {
         var request = mock(HttpServletRequest.class);
         when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET);
@@ -634,6 +970,10 @@ class WebhookTriggerControllerV1Test {
             return attachmentSet;
         });
 
+        var executionLogger = mock(ProcessNodeExecutionLogger.class);
+        var processNodeExecutionLoggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(processNodeExecutionLoggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
+
         var controller = new WebhookTriggerControllerV1(
                 processInstanceService,
                 mock(ProcessTestClaimRepository.class),
@@ -642,15 +982,19 @@ class WebhookTriggerControllerV1Test {
                 processNodeService,
                 processService,
                 processNodeRepository,
-                processNodeDefinitionService
+                processNodeDefinitionService,
+                new JavascriptEngineFactoryService(List.of()),
+                processNodeExecutionLoggerFactory
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, createdAttachments, createdAttachmentSets);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, executionLogger, createdAttachments, createdAttachmentSets);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
                                          WebhookTriggerConfigV1 config,
                                          ProcessInstanceService processInstanceService,
+                                         ProcessInstanceAttachmentService processInstanceAttachmentService,
+                                         ProcessNodeExecutionLogger executionLogger,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
                                          List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets) {
     }
