@@ -25,6 +25,7 @@ import {
     ProcessNodeProviderDetailsContent,
 } from '../components/process-node-provider-details';
 import {ProcessNodeProviderBadges} from '../components/process-node-provider-badges';
+import {useNormalizedReactId} from '../../../hooks/use-normalized-react-id';
 
 const PROCESS_NODE_TYPE_ORDER = [
     ProcessNodeType.Trigger,
@@ -77,43 +78,46 @@ function getFilteredNodeProviders(
     return filter == null ? nodeProviders : nodeProviders.filter(filter);
 }
 
-export function getSearchedNodeProviders(
+export function createNodeProviderSearch(
     nodeProviders: ProcessNodeProvider[],
-    search: string,
-): ProcessNodeProvider[] {
-    const trimmedSearch = search.trim();
-    if (trimmedSearch.length === 0) {
-        const providersByKey = new Map<string, ProcessNodeProvider[]>();
+): (search: string) => ProcessNodeProvider[] {
+    const providersByKey = new Map<string, ProcessNodeProvider[]>();
 
-        for (const provider of nodeProviders) {
-            const versions = providersByKey.get(provider.key) ?? [];
-            versions.push(provider);
-            providersByKey.set(provider.key, versions);
-        }
-
-        // Keep variants together even when an element is renamed in a newer version.
-        return [...providersByKey.values()]
-            .map((versions) => versions.sort((left, right) => right.majorVersion - left.majorVersion))
-            .sort((left, right) => (
-                left[0].name.localeCompare(right[0].name, 'de') || left[0].key.localeCompare(right[0].key)
-            ))
-            .flat();
+    for (const provider of nodeProviders) {
+        const versions = providersByKey.get(provider.key) ?? [];
+        versions.push(provider);
+        providersByKey.set(provider.key, versions);
     }
 
-    const fuse = new Fuse(nodeProviders, {
-        threshold: 0.32,
-        ignoreLocation: true,
-        keys: [
-            {name: 'name', weight: 0.4},
-            {name: 'abstractDescription', weight: 0.25},
-            {name: 'description', weight: 0.15},
-            {name: 'key', weight: 0.075},
-            {name: 'componentKey', weight: 0.075},
-            {name: 'parentPluginKey', weight: 0.05},
-        ],
-    });
+    // Keep variants together even when an element is renamed in a newer version.
+    const sortedProviders = [...providersByKey.values()]
+        .map((versions) => versions.sort((left, right) => right.majorVersion - left.majorVersion))
+        .sort((left, right) => (
+            left[0].name.localeCompare(right[0].name, 'de') || left[0].key.localeCompare(right[0].key)
+        ))
+        .flat();
 
-    return fuse.search(trimmedSearch).map((entry) => entry.item);
+    let searchIndex: Fuse<ProcessNodeProvider> | undefined;
+    return (search) => {
+        const trimmedSearch = search.trim();
+        if (trimmedSearch.length === 0) {
+            return sortedProviders;
+        }
+
+        searchIndex ??= new Fuse(nodeProviders, {
+            threshold: 0.32,
+            ignoreLocation: true,
+            keys: [
+                {name: 'name', weight: 0.4},
+                {name: 'abstractDescription', weight: 0.25},
+                {name: 'description', weight: 0.15},
+                {name: 'key', weight: 0.075},
+                {name: 'componentKey', weight: 0.075},
+                {name: 'parentPluginKey', weight: 0.05},
+            ],
+        });
+        return searchIndex.search(trimmedSearch).map((entry) => entry.item);
+    };
 }
 
 function getProviderKeysWithMultipleVersions(nodeProviders: ProcessNodeProvider[]): Set<string> {
@@ -148,6 +152,8 @@ export function SelectNodeProviderDialog(props: SelectNodeProviderDialogProps): 
     } = props;
 
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const detailsTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const detailsId = `${useNormalizedReactId()}-details`;
     const [currentTab, setCurrentTab] = useState(0);
     const [search, setSearch] = useState('');
     const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
@@ -170,9 +176,11 @@ export function SelectNodeProviderDialog(props: SelectNodeProviderDialogProps): 
         getProviderKeysWithMultipleVersions(filteredNodeProviders)
     ), [filteredNodeProviders]);
 
-    const searchedNodeProviders = useMemo(() => (
-        getSearchedNodeProviders(filteredNodeProviders, search)
-    ), [filteredNodeProviders, search]);
+    const searchNodeProviders = useMemo(
+        () => createNodeProviderSearch(filteredNodeProviders),
+        [filteredNodeProviders],
+    );
+    const searchedNodeProviders = useMemo(() => searchNodeProviders(search), [searchNodeProviders, search]);
 
     const groupedNodeProviders = useMemo(() => {
         const groupedProviders = new Map<ProcessNodeType, ProcessNodeProvider[]>();
@@ -226,20 +234,30 @@ export function SelectNodeProviderDialog(props: SelectNodeProviderDialogProps): 
                 setSearch('');
                 setSelectedProviderId(null);
                 setExpandedGroups(DEFAULT_EXPANDED_GROUPS);
+                detailsTriggerRef.current = null;
             }}
             detailsPanel={selectedProvider != null ? (
-                <SelectNodeProviderDetails
-                    provider={selectedProvider}
-                    showMajorVersion={providerKeysWithMultipleVersions.has(selectedProvider.key)}
-                    primaryActionLabel={renderPrimaryActionLabel}
-                    primaryActionIcon={renderPrimaryActionIcon}
-                    onAdd={() => {
-                        handleAddProvider(selectedProvider);
-                    }}
-                    onClose={() => {
-                        setSelectedProviderId(null);
-                    }}
-                />
+                <Box
+                    id={detailsId}
+                    role="region"
+                    aria-label={`Details: ${selectedProvider.name}`}
+                    sx={{display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%'}}
+                >
+                    <SelectNodeProviderDetails
+                        provider={selectedProvider}
+                        showMajorVersion={providerKeysWithMultipleVersions.has(selectedProvider.key)}
+                        primaryActionLabel={renderPrimaryActionLabel}
+                        primaryActionIcon={renderPrimaryActionIcon}
+                        onAdd={() => {
+                            handleAddProvider(selectedProvider);
+                        }}
+                        onClose={() => {
+                            setSelectedProviderId(null);
+                            if (detailsTriggerRef.current?.isConnected) detailsTriggerRef.current.focus({preventScroll: true});
+                            if (document.activeElement !== detailsTriggerRef.current) searchInputRef.current?.focus({preventScroll: true});
+                        }}
+                    />
+                </Box>
             ) : undefined}
         >
             <Box
@@ -390,9 +408,11 @@ export function SelectNodeProviderDialog(props: SelectNodeProviderDialogProps): 
                                                     provider={provider}
                                                     showMajorVersion={providerKeysWithMultipleVersions.has(provider.key)}
                                                     isSelected={selectedProviderId === getProviderId(provider)}
+                                                    detailsId={detailsId}
                                                     primaryActionLabel={renderPrimaryActionLabel}
                                                     primaryActionIcon={renderPrimaryActionIcon}
-                                                    onShowDetails={() => {
+                                                    onShowDetails={(event) => {
+                                                        detailsTriggerRef.current = event.currentTarget;
                                                         setSelectedProviderId(getProviderId(provider));
                                                     }}
                                                     onAdd={() => {
@@ -420,9 +440,10 @@ interface SelectNodeProviderDialogRowProps {
     provider: ProcessNodeProvider;
     showMajorVersion: boolean;
     isSelected: boolean;
+    detailsId: string;
     primaryActionLabel: string;
     primaryActionIcon: ReactNode;
-    onShowDetails: () => void;
+    onShowDetails: (event: React.MouseEvent<HTMLButtonElement>) => void;
     onAdd: () => void;
 }
 
@@ -431,6 +452,7 @@ function SelectNodeProviderDialogRow(props: SelectNodeProviderDialogRowProps): R
         provider,
         showMajorVersion,
         isSelected,
+        detailsId,
         primaryActionLabel,
         primaryActionIcon,
         onShowDetails,
@@ -449,7 +471,11 @@ function SelectNodeProviderDialogRow(props: SelectNodeProviderDialogRowProps): R
             description={provider.abstractDescription}
             selected={isSelected}
             primaryActionLabel={primaryActionLabel}
+            primaryActionAriaLabel={`${provider.name}: ${primaryActionLabel}`}
             primaryActionIcon={primaryActionIcon}
+            detailsAriaLabel={`${provider.name}: Details anzeigen`}
+            detailsExpanded={isSelected}
+            detailsControls={isSelected ? detailsId : undefined}
             onShowDetails={onShowDetails}
             onPrimaryAction={onAdd}
         />
@@ -485,6 +511,7 @@ function SelectNodeProviderDetails(props: SelectNodeProviderDetailsProps): React
 
     return (
         <SelectionDetailsPanel
+            contentKey={getProviderId(provider)}
             icon={<ProviderIcon sx={{fontSize: 20}}/>}
             iconBackgroundColor={typeBgColor}
             iconColor={typeTextColor}
@@ -499,7 +526,7 @@ function SelectNodeProviderDetails(props: SelectNodeProviderDetailsProps): React
             onPrimaryAction={onAdd}
             onClose={onClose}
         >
-            <ProcessNodeProviderDetailsContent provider={provider} showDescription/>
+            <ProcessNodeProviderDetailsContent provider={provider} showDescription headingBaseLevel={4}/>
         </SelectionDetailsPanel>
     );
 }
