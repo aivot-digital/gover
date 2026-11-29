@@ -1,7 +1,7 @@
 import {LinearProgress} from '@mui/material';
 import {useAppSelector} from '../../../hooks/use-app-selector';
 import {selectLoadingMessage, ShellLoadingMessage} from '../../../slices/shell-slice';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {LoadingOverlay} from '../../../components/loading-overlay/loading-overlay';
 
 interface ShellProgressBuffer {
@@ -17,52 +17,39 @@ export function ShellProgress() {
     const loadingMessage = useAppSelector(selectLoadingMessage);
 
     const [buffer, setBuffer] = useState<ShellProgressBuffer | null>(null);
-    const hideTimeoutRef = useRef<NodeJS.Timeout>(null);
     useEffect(() => {
         if (loadingMessage != null) {
-            // If a new loading message appears, reset the buffer
             setBuffer({
                 message: loadingMessage,
-                started: new Date().getTime(),
+                started: Date.now(),
             });
-
-            // Check if a hide timeout is in progress and clear it
-            if (hideTimeoutRef.current != null) {
-                clearTimeout(hideTimeoutRef.current);
-            }
-        } else {
-            if (buffer != null) {
-                hideTimeoutRef.current = setTimeout(() => {
-                    setBuffer(null);
-                }, 300);
-            }
         }
     }, [loadingMessage]);
 
-    const [progress, setProgress] = useState(0);
-    const checkProgressIntervalRef = useRef<NodeJS.Timeout>(null);
     useEffect(() => {
-        if (checkProgressIntervalRef.current != null) {
-            clearInterval(checkProgressIntervalRef.current);
+        if (loadingMessage != null || buffer == null) {
+            return;
         }
 
-        if (buffer != null) {
-            checkProgressIntervalRef.current = setInterval(() => {
-                const now = new Date().getTime();
-                const passed = now - buffer.started;
+        const hideTimeout = setTimeout(() => setBuffer(null), 300);
+        return () => clearTimeout(hideTimeout);
+    }, [loadingMessage, buffer]);
 
-                const estimatedTime = buffer.message.estimatedTime ?? MAX_RUNTIME;
-                let newProgress = Math.min(MAX_PROGRESS, passed / estimatedTime);
-                if (newProgress < progress) {
-                    newProgress = progress;
-                }
-                setProgress(newProgress);
-            }, PROGRESS_UPDATE_INTERVAL);
-        } else {
+    const [progress, setProgress] = useState(0);
+    useEffect(() => {
+        if (buffer == null) {
             setProgress(0);
+            return;
         }
-    }, [buffer]);
 
+        const progressInterval = setInterval(() => {
+            const passed = Date.now() - buffer.started;
+            const estimatedTime = buffer.message.estimatedTime ?? MAX_RUNTIME;
+            const nextProgress = Math.min(MAX_PROGRESS, passed / estimatedTime);
+            setProgress(previousProgress => Math.max(previousProgress, nextProgress));
+        }, PROGRESS_UPDATE_INTERVAL);
+        return () => clearInterval(progressInterval);
+    }, [buffer]);
 
     if (loadingMessage == null) {
         return null;

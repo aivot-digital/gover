@@ -220,7 +220,7 @@ export function SystemInformation(): React.ReactElement {
                     color: "text.secondary"
                 }}
             >
-                {freeSpace}frei von {totalSpace}
+                {freeSpace} frei von {totalSpace}
             </Typography>
         );
     };
