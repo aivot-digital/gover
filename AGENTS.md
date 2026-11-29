@@ -28,6 +28,8 @@
 - Write commit messages (including bodies and footers), PR titles and descriptions, and review comments in English. Retain specific German Prosuna terms or quoted UI text where needed to identify the wording being discussed.
 - Write English commit headers as `type(scope): Subject`, with optional scope, a capitalized imperative subject, and no final period. Types: `build`, `ci`, `docs`, `feat`, `fix`, `ref`, `test`, `meta`; use `revert` for reversals. Example: `fix(permissions): Restrict team updates to authorized resources`.
 - If needed, separate the body with a blank line, explain what and why in imperative form, and wrap it at 80 characters. Put breaking-change details and applicable issue references in the footer; never invent issue or task IDs. Consult the contribution guidelines for PR requirements and revert formatting.
+- In public PR titles, descriptions, comments, and commit messages visible in those PRs, include only details needed to understand, review, or verify the change that are already public or approved for publication. Keep internal URLs, system names, environment details, logs, and identifiers in internal channels. Plain OpenProject references such as `OP#1234` are allowed for bot linking. Keep OpenProject URLs and internal work package details private.
+- Before publishing or updating a public PR, check its text, Markdown link destinations, and visible commit messages for internal information.
 
 ## Development Runtime
 
