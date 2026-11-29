@@ -299,6 +299,74 @@ class MailServiceTest {
         assertFalse(html.contains("th:block"));
     }
 
+    @ParameterizedTest
+    @MethodSource("utf8SenderCases")
+    void sendMailEncodesUtf8SenderNamesInTheFromHeader(String fromMail, MailSendOptions options) throws Exception {
+        var prosunaConfig = mock(ProsunaConfig.class);
+        when(prosunaConfig.getFromMail()).thenReturn(fromMail);
+        var mailSender = mock(JavaMailSender.class);
+        var message = new MimeMessage(Session.getInstance(new Properties()));
+        when(mailSender.createMimeMessage()).thenReturn(message);
+        var systemConfigService = mock(SystemConfigService.class);
+        when(systemConfigService.retrieve(ProviderNameSystemConfigDefinition.KEY)).thenReturn(
+                new SystemConfigEntity()
+                        .setKey(ProviderNameSystemConfigDefinition.KEY)
+                        .setValue("Musterstadt")
+                        .setPublicConfig(true)
+        );
+        var mailLogoService = mock(MailLogoService.class);
+        when(mailLogoService.createSenderLogo(null)).thenReturn(Optional.empty());
+        var service = new MailService(
+                prosunaConfig,
+                mailSender,
+                systemConfigService,
+                mock(DepartmentService.class),
+                mock(VDepartmentShadowedService.class),
+                mock(DepartmentMembershipService.class),
+                mailLogoService,
+                mock(UserService.class),
+                mock(UserConfigService.class),
+                new SimpleMeterRegistry()
+        );
+        ReflectionTestUtils.setField(service, "mailHost", "smtp.example.org");
+        var context = new HashMap<String, Object>();
+        context.put("title", "Status update");
+        context.put("messageText", "Hello customer");
+        context.put("messageHtml", "<p>Hello customer</p>");
+
+        service.sendMail(
+                new ThemeEntity(),
+                "recipient@example.org",
+                Optional.empty(),
+                Optional.empty(),
+                "Status update",
+                MailTemplate.GenericEmailMessage,
+                context,
+                Optional.empty(),
+                Optional.empty(),
+                options
+        );
+
+        verify(mailSender).send(message);
+        // Raw UTF-8 bytes in the header arrive as U+FFFD (OP#1446), so the name must be an RFC 2047 encoded word.
+        var header = message.getHeader("From")[0];
+        assertTrue(header.chars().allMatch(c -> c < 128), header);
+        assertTrue(header.toLowerCase().contains("=?utf-8?"), header);
+        var sender = (InternetAddress) message.getFrom()[0];
+        assertEquals("VG Eutin-Süsel", sender.getPersonal());
+        assertEquals("noreply@example.org", sender.getAddress());
+    }
+
+    static Stream<Arguments> utf8SenderCases() {
+        return Stream.of(
+                Arguments.of("VG Eutin-Süsel <noreply@example.org>", MailSendOptions.defaults()),
+                Arguments.of("\"VG Eutin-Süsel\" <noreply@example.org>", MailSendOptions.defaults()),
+                // The pre-encoded workaround used for Gover 4 must keep working.
+                Arguments.of("=?UTF-8?Q?VG_Eutin-S=C3=BCsel?= <noreply@example.org>", MailSendOptions.defaults()),
+                Arguments.of("fallback@example.org", new MailSendOptions(true, "VG Eutin-Süsel", "noreply@example.org", null))
+        );
+    }
+
     @Test
     void sendMailRendersTheProcessEmailTemplateWithTextSignatureAndNeutralHint() throws Exception {
         var prosunaConfig = mock(ProsunaConfig.class);
