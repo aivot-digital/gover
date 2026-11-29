@@ -288,7 +288,7 @@ export function HelpDialog(props: HelpDialogProps) {
                         </li>
                         <li>
                             <b>Tabellen:</b>
-                            xls, xlsx, ods, fods
+                            xls, xlsx, csv, ods, fods
                         </li>
                         <li>
                             <b>Präsentationen:</b>
