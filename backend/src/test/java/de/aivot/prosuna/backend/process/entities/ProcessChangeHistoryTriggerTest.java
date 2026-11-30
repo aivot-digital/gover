@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProcessChangeHistoryTriggerTest {
     private static PostgresTestDatabase database;
     private static Connection connection;
+    private static ProcessModelSql sql;
 
     private int departmentId;
 
@@ -32,6 +33,7 @@ class ProcessChangeHistoryTriggerTest {
         database.migrate(null);
         connection = database.connect();
         connection.setAutoCommit(false);
+        sql = new ProcessModelSql(connection);
     }
 
     @AfterAll
@@ -46,8 +48,7 @@ class ProcessChangeHistoryTriggerTest {
 
     @BeforeEach
     void setUp() throws SQLException {
-        departmentId = inTransaction(null, () ->
-                queryInt("insert into departments (name, created, updated) values ('Bauamt Musterstadt', now(), now()) returning id"));
+        departmentId = inTransaction(null, sql::createDepartment);
     }
 
     @Test
@@ -55,9 +56,9 @@ class ProcessChangeHistoryTriggerTest {
         var context = userContext();
 
         var processId = inTransaction(context, () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            createNode(id, 1, "start");
+            var id = sql.createProcess(departmentId);
+            sql.createDraft(id, 1);
+            sql.createNode(id, 1, "start");
             return id;
         });
 
@@ -69,27 +70,23 @@ class ProcessChangeHistoryTriggerTest {
             assertEquals("user-1", change.actorId());
             assertEquals("POST /api/processes/", change.requestRoute());
         }
-        assertEquals("Antrag Musterstadt", queryString(
+        assertEquals("Antrag Musterstadt", sql.queryString(
                 "select row_data ->> 'internal_title' from process_changes where process_id = " + processId +
                         " and entity_type = 'PROCESS'"));
     }
 
     @Test
     void recordsOnlyChangesToTheModel() throws SQLException {
-        var processId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            return id;
-        });
-        var nodeId = inTransaction(userContext(), () -> createNode(processId, 1, "start"));
+        var processId = inTransaction(userContext(), this::createProcessWithDraft);
+        var nodeId = inTransaction(userContext(), () -> sql.createNode(processId, 1, "start"));
         var before = changesOf(processId).size();
 
         // The timestamp trigger also updates the version; neither is a change to the model.
-        inTransaction(userContext(), () -> execute("update process_nodes set updated = now() + interval '1 minute' where id = " + nodeId));
+        inTransaction(userContext(), () -> sql.execute("update process_nodes set updated = now() + interval '1 minute' where id = " + nodeId));
         assertEquals(before, changesOf(processId).size());
 
         var context = userContext();
-        inTransaction(context, () -> execute("update process_nodes set configuration = '{\"subject\": \"Antrag\"}' where id = " + nodeId));
+        inTransaction(context, () -> sql.execute("update process_nodes set configuration = '{\"subject\": \"Antrag\"}' where id = " + nodeId));
 
         var changes = changesOf(processId);
         assertEquals(before + 1, changes.size());
@@ -97,48 +94,33 @@ class ProcessChangeHistoryTriggerTest {
         assertEquals("NODE UPDATE", update.summary());
         assertEquals("[\"configuration\"]", update.changedColumns());
         assertEquals(context.changeSetId().toString(), update.changeSetId());
-        assertEquals("Antrag", queryString(
+        assertEquals("Antrag", sql.queryString(
                 "select row_data -> 'configuration' ->> 'subject' from process_changes where id = " + update.id()));
     }
 
     @Test
     void recordsConnectionsDeletedWithTheirProcessElement() throws SQLException {
-        var processId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            return id;
-        });
+        var processId = inTransaction(userContext(), this::createProcessWithDraft);
         var nodeId = inTransaction(userContext(), () -> {
-            var from = createNode(processId, 1, "start");
-            var to = createNode(processId, 1, "end");
-            execute("insert into process_edges (process_id, process_version, from_node_id, to_node_id, via_port) values (" +
-                    processId + ", 1, " + from + ", " + to + ", 'default')");
+            var from = sql.createNode(processId, 1, "start");
+            sql.createEdge(processId, 1, from, sql.createNode(processId, 1, "end"));
             return from;
         });
 
         var context = userContext();
-        inTransaction(context, () -> execute("delete from process_nodes where id = " + nodeId));
+        inTransaction(context, () -> sql.execute("delete from process_nodes where id = " + nodeId));
 
-        var deletions = changesOf(processId).stream()
-                .filter(change -> change.changeSetId().equals(context.changeSetId().toString()))
-                .map(ProcessChange::summary)
-                .sorted()
-                .toList();
-        assertEquals(List.of("EDGE DELETE", "NODE DELETE"), deletions);
+        assertEquals(List.of("EDGE DELETE", "NODE DELETE"), summariesOf(processId, context));
     }
 
     @Test
     void recordsVersionsRevokedByPublishing() throws SQLException {
-        var processId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            return id;
-        });
-        inTransaction(userContext(), () -> execute(publish(processId, 1)));
-        inTransaction(userContext(), () -> createDraft(processId, 2));
+        var processId = inTransaction(userContext(), this::createProcessWithDraft);
+        inTransaction(userContext(), () -> sql.publish(processId, 1));
+        inTransaction(userContext(), () -> sql.createDraft(processId, 2));
 
         var context = userContext();
-        inTransaction(context, () -> execute(publish(processId, 2)));
+        inTransaction(context, () -> sql.publish(processId, 2));
 
         var published = changesOf(processId).stream()
                 .filter(change -> change.changeSetId().equals(context.changeSetId().toString()))
@@ -153,37 +135,24 @@ class ProcessChangeHistoryTriggerTest {
     @Test
     void recordsTheContentOfADeletedDraft() throws SQLException {
         var processId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            var from = createNode(id, 1, "start");
-            var to = createNode(id, 1, "end");
-            execute("insert into process_edges (process_id, process_version, from_node_id, to_node_id, via_port) values (" +
-                    id + ", 1, " + from + ", " + to + ", 'default')");
-            execute("insert into process_test_configs (name, process_id, process_version, configs) values ('Standard-Test', " +
-                    id + ", 1, '{}')");
+            var id = createProcessWithDraft();
+            sql.createEdge(id, 1, sql.createNode(id, 1, "start"), sql.createNode(id, 1, "end"));
+            sql.createTestConfig(id, 1);
             return id;
         });
 
         var context = userContext();
-        inTransaction(context, () -> execute("delete from process_versions where process_id = " + processId));
+        inTransaction(context, () -> sql.execute("delete from process_versions where process_id = " + processId));
 
-        var deletions = changesOf(processId).stream()
-                .filter(change -> change.changeSetId().equals(context.changeSetId().toString()))
-                .map(ProcessChange::summary)
-                .sorted()
-                .toList();
-        assertEquals(List.of("EDGE DELETE", "NODE DELETE", "NODE DELETE", "TEST_CONFIG DELETE", "VERSION DELETE"), deletions);
-        assertEquals(1, queryInt("select count(*) from processes where id = " + processId));
+        assertEquals(List.of("EDGE DELETE", "NODE DELETE", "NODE DELETE", "TEST_CONFIG DELETE", "VERSION DELETE"),
+                summariesOf(processId, context));
+        assertEquals(1, inTransaction(null, () -> sql.queryInt("select count(*) from processes where id = " + processId)));
     }
 
     @Test
     void groupsUnattributedWritesPerTransaction() throws SQLException {
-        var processId = inTransaction(null, () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            return id;
-        });
-        inTransaction(null, () -> createNode(processId, 1, "start"));
+        var processId = inTransaction(null, this::createProcessWithDraft);
+        inTransaction(null, () -> sql.createNode(processId, 1, "start"));
 
         var changes = changesOf(processId);
         assertEquals(3, changes.size());
@@ -194,29 +163,25 @@ class ProcessChangeHistoryTriggerTest {
 
     @Test
     void rejectsChangesToTheHistory() throws SQLException {
-        var processId = inTransaction(userContext(), this::createProcess);
+        var processId = inTransaction(userContext(), () -> sql.createProcess(departmentId));
 
         assertRejected("update process_changes set actor_id = 'someone-else' where process_id = " + processId);
         assertRejected("delete from process_changes where process_id = " + processId);
-        assertRejected("truncate process_changes");
+        // CASCADE passes the foreign key of the seal queue, so the protection trigger must reject it.
+        assertRejected("truncate process_changes cascade");
         assertEquals(1, changesOf(processId).size());
     }
 
     @Test
     void deletingAProcessDeletesOnlyItsHistory() throws SQLException {
         var deletedProcessId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            createNode(id, 1, "start");
+            var id = createProcessWithDraft();
+            sql.createNode(id, 1, "start");
             return id;
         });
-        var keptProcessId = inTransaction(userContext(), () -> {
-            var id = createProcess();
-            createDraft(id, 1);
-            return id;
-        });
+        var keptProcessId = inTransaction(userContext(), this::createProcessWithDraft);
 
-        inTransaction(userContext(), () -> execute("delete from processes where id = " + deletedProcessId));
+        inTransaction(userContext(), () -> sql.execute("delete from processes where id = " + deletedProcessId));
 
         assertEquals(0, changesOf(deletedProcessId).size());
         assertEquals(2, changesOf(keptProcessId).size());
@@ -266,30 +231,16 @@ class ProcessChangeHistoryTriggerTest {
         });
     }
 
-    private int createProcess() throws SQLException {
-        return queryInt("insert into processes (internal_title, department_id, access_key, slug) values ('Antrag Musterstadt', " +
-                departmentId + ", gen_random_uuid(), 'antrag-" + UUID.randomUUID() + "') returning id");
+    private int createProcessWithDraft() throws SQLException {
+        var processId = sql.createProcess(departmentId);
+        sql.createDraft(processId, 1);
+        return processId;
     }
 
-    private static void createDraft(int processId, int version) throws SQLException {
-        execute("insert into process_versions (process_id, process_version, status, public_title) values (" +
-                processId + ", " + version + ", 0, 'Antrag')");
-    }
-
-    private static int createNode(int processId, int version, String dataKey) throws SQLException {
-        return queryInt("insert into process_nodes (process_id, process_version, data_key, process_node_definition_key, " +
-                "process_node_definition_version) values (" + processId + ", " + version + ", '" + dataKey +
-                "', 'core.test', 1) returning id");
-    }
-
-    private static String publish(int processId, int version) {
-        return "update process_versions set status = 1 where process_id = " + processId + " and process_version = " + version;
-    }
-
-    private static void assertRejected(String sql) throws SQLException {
-        var exception = assertThrows(SQLException.class, () -> execute(sql));
-        assertTrue(exception.getMessage().contains("cannot be modified"), exception.getMessage());
+    private static void assertRejected(String statement) throws SQLException {
+        var exception = assertThrows(SQLException.class, () -> sql.execute(statement));
         connection.rollback();
+        assertTrue(exception.getMessage().contains("cannot be modified"), exception.getMessage());
     }
 
     private static List<ProcessChange> changesOf(int processId) throws SQLException {
@@ -318,24 +269,12 @@ class ProcessChangeHistoryTriggerTest {
         return changes.stream().map(ProcessChange::summary).toList();
     }
 
-    private static void execute(String sql) throws SQLException {
-        try (var statement = connection.createStatement()) {
-            statement.execute(sql);
-        }
-    }
-
-    private static int queryInt(String sql) throws SQLException {
-        try (var statement = connection.createStatement(); var result = statement.executeQuery(sql)) {
-            result.next();
-            return result.getInt(1);
-        }
-    }
-
-    private static String queryString(String sql) throws SQLException {
-        try (var statement = connection.createStatement(); var result = statement.executeQuery(sql)) {
-            result.next();
-            return result.getString(1);
-        }
+    private static List<String> summariesOf(int processId, ProcessChangeContext context) throws SQLException {
+        return changesOf(processId).stream()
+                .filter(change -> change.changeSetId().equals(context.changeSetId().toString()))
+                .map(ProcessChange::summary)
+                .sorted()
+                .toList();
     }
 
     // endregion

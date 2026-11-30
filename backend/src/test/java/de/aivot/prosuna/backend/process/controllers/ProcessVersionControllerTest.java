@@ -127,7 +127,7 @@ class ProcessVersionControllerTest {
         var processVersionService = mock(ProcessVersionService.class);
         when(processVersionService.retrieve(ProcessVersionEntityId.of(12, 5))).thenReturn(Optional.of(version));
         when(processVersionService.validate(version)).thenReturn(new ProcessVersionProblems(List.of(), List.of()));
-        when(processVersionService.updateStatus(version, ProcessVersionStatus.Published)).thenReturn(version);
+        when(processVersionService.publish(version, user)).thenReturn(version);
         var permissionService = mock(PermissionService.class);
         var controller = controller(userService, processVersionService, mock(ProcessService.class), permissionService);
 
@@ -138,7 +138,7 @@ class ProcessVersionControllerTest {
                 12,
                 ProcessPermissionProvider.PROCESS_DEFINITION_PUBLISH_LOCAL
         );
-        verify(processVersionService).updateStatus(version, ProcessVersionStatus.Published);
+        verify(processVersionService).publish(version, user);
         verify(processVersionService, never()).update(any(ProcessVersionEntityId.class), any(ProcessVersionEntity.class));
     }
 
@@ -155,7 +155,7 @@ class ProcessVersionControllerTest {
                 .setStatus(ProcessVersionStatus.Published);
         var processVersionService = mock(ProcessVersionService.class);
         when(processVersionService.retrieve(ProcessVersionEntityId.of(12, 5))).thenReturn(Optional.of(version));
-        when(processVersionService.updateStatus(version, ProcessVersionStatus.Revoked)).thenReturn(version);
+        when(processVersionService.revoke(version, user)).thenReturn(version);
         var permissionService = mock(PermissionService.class);
         var controller = controller(userService, processVersionService, mock(ProcessService.class), permissionService);
 
@@ -166,7 +166,7 @@ class ProcessVersionControllerTest {
                 12,
                 ProcessPermissionProvider.PROCESS_DEFINITION_PUBLISH_LOCAL
         );
-        verify(processVersionService).updateStatus(version, ProcessVersionStatus.Revoked);
+        verify(processVersionService).revoke(version, user);
         verify(processVersionService, never()).update(any(ProcessVersionEntityId.class), any(ProcessVersionEntity.class));
     }
 

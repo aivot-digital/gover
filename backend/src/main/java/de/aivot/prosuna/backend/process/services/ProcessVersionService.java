@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.enums.AuditAction;
+import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
@@ -14,6 +17,8 @@ import de.aivot.prosuna.backend.process.models.ProcessRetentionTime;
 import de.aivot.prosuna.backend.process.models.ProcessVersionProblems;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +31,7 @@ import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -37,6 +43,7 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
     private final ProcessNodeDefinitionService processNodeDefinitionService;
     private final CaseNumberGeneratorService caseNumberGeneratorService;
     private final LegacyNoCodePublicationPolicy legacyNoCodePublicationPolicy;
+    private final ScopedAuditService auditService;
 
     @Autowired
     public ProcessVersionService(ProcessVersionRepository processDefinitionVersionRepository,
@@ -44,13 +51,15 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
                                  ProcessNodeService processNodeService,
                                  ProcessNodeDefinitionService processNodeDefinitionService,
                                  CaseNumberGeneratorService caseNumberGeneratorService,
-                                 LegacyNoCodePublicationPolicy legacyNoCodePublicationPolicy) {
+                                 LegacyNoCodePublicationPolicy legacyNoCodePublicationPolicy,
+                                 AuditService auditService) {
         this.processDefinitionVersionRepository = processDefinitionVersionRepository;
         this.processDefinitionRepository = processDefinitionRepository;
         this.processNodeService = processNodeService;
         this.processNodeDefinitionService = processNodeDefinitionService;
         this.caseNumberGeneratorService = caseNumberGeneratorService;
         this.legacyNoCodePublicationPolicy = legacyNoCodePublicationPolicy;
+        this.auditService = auditService.createScopedAuditService(ProcessVersionService.class, "Prozesse");
     }
 
     @Nonnull
@@ -146,6 +155,54 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
         version.setStatus(status);
         validateRetentionConfiguration(version);
         return processDefinitionVersionRepository.save(version);
+    }
+
+    /**
+     * Publishes a version on behalf of a staff member and records it in the audit log. A database trigger revokes the
+     * previously published version; the change history records that as well.
+     */
+    @Nonnull
+    public ProcessVersionEntity publish(@Nonnull ProcessVersionEntity version,
+                                        @Nonnull UserEntity execUser) throws ResponseException {
+        return changeStatus(version, ProcessVersionStatus.Published, execUser, "veröffentlicht");
+    }
+
+    /**
+     * Revokes a version on behalf of a staff member and records it in the audit log.
+     */
+    @Nonnull
+    public ProcessVersionEntity revoke(@Nonnull ProcessVersionEntity version,
+                                       @Nonnull UserEntity execUser) throws ResponseException {
+        return changeStatus(version, ProcessVersionStatus.Revoked, execUser, "zurückgezogen");
+    }
+
+    @Nonnull
+    private ProcessVersionEntity changeStatus(@Nonnull ProcessVersionEntity version,
+                                              @Nonnull ProcessVersionStatus status,
+                                              @Nonnull UserEntity execUser,
+                                              @Nonnull String participle) throws ResponseException {
+        var previousStatus = version.getStatus();
+        var result = updateStatus(version, status);
+
+        auditService.create()
+                .withUser(execUser)
+                .withAuditAction(AuditAction.Update, ProcessVersionEntity.class,
+                        result.getProcessVersion(),
+                        "processVersion",
+                        Map.of(
+                                "processId", result.getProcessId(),
+                                "processVersion", result.getProcessVersion()
+                        ))
+                .withDiff(Map.of("status", previousStatus.name()), Map.of("status", result.getStatus().name()))
+                .withMessage(
+                        "Die Prozessversion %s für den Prozess %s wurde von der Mitarbeiter:in %s %s.",
+                        StringUtils.quote(String.valueOf(result.getProcessVersion())),
+                        StringUtils.quote(String.valueOf(result.getProcessId())),
+                        StringUtils.quote(execUser.getFullName()),
+                        participle
+                ).log();
+
+        return result;
     }
 
     @Override
