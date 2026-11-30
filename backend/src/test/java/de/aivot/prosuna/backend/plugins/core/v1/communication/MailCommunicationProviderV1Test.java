@@ -103,6 +103,7 @@ class MailCommunicationProviderV1Test {
         assertTrue(customSenderAddress.getRequired());
         assertEquals("email", customSenderAddress.getAutocomplete());
         assertEquals(254, customSenderAddress.getMaxCharacters());
+        assertEquals("Antwortadresse (Reply-To)", replyToAddress.getLabel());
         assertFalse(replyToAddress.getRequired());
         assertEquals("email", replyToAddress.getAutocomplete());
         assertEquals(254, replyToAddress.getMaxCharacters());

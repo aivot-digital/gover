@@ -101,7 +101,7 @@ function configureMailProvider(configuration: Record<string, any>) {
         textField('senderMode', 'Absender'),
         textField('customSenderName', 'From Name'),
         textField('customSenderAddress', 'From Adresse'),
-        textField('replyToAddress', 'Reply-To-Adresse', {
+        textField('replyToAddress', 'Antwortadresse (Reply-To)', {
             required: false,
         }),
     );
