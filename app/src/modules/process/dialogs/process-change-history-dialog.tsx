@@ -17,6 +17,13 @@ import {
 import {DialogTitleWithClose} from '../../../components/dialog-title-with-close/dialog-title-with-close';
 import {Loader} from '../../../components/loader/loader';
 import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
+import {useAppDispatch} from '../../../hooks/use-app-dispatch';
+import {useConfirm} from '../../../providers/confirm-provider';
+import {showApiErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
+import {Permission} from '../../../data/permissions/permission';
+import {useHasProcessPermission} from '../../permissions/hooks/use-permissions';
+import {ProcessStatus} from '../enums/process-status';
+import {type ProcessVersionEntity} from '../entities/process-version-entity';
 import {
     type ProcessChange,
     type ProcessChangeDetail,
@@ -39,9 +46,12 @@ interface ProcessChangeHistoryDialogProps {
     open: boolean;
     processId: number;
     processVersion: number;
+    versionStatus: ProcessStatus;
     /** Process element types, to name process elements without a name of their own. */
     providerCache: Record<string, ProcessNodeProvider>;
     onClose: () => void;
+    /** Receives the version that holds the restored state: the draft itself, or a new draft. */
+    onRestored: (version: ProcessVersionEntity) => void;
 }
 
 /**
@@ -52,9 +62,17 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
         open,
         processId,
         processVersion,
+        versionStatus,
         providerCache,
         onClose,
+        onRestored,
     } = props;
+
+    const dispatch = useAppDispatch();
+    const showConfirm = useConfirm();
+    const canRestore = useHasProcessPermission(processId, Permission.PROCESS_DEFINITION_UPDATE);
+    const isDraft = versionStatus === ProcessStatus.Drafted;
+    const [restoringChangeSetId, setRestoringChangeSetId] = useState<string | null>(null);
 
     const [changeSets, setChangeSets] = useState<ProcessChangeSet[]>([]);
     const [loadedPages, setLoadedPages] = useState(0);
@@ -94,6 +112,61 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
         loadPage(0, controller.signal);
         return () => controller.abort();
     }, [open, loadPage]);
+
+    const handleRestore = async (changeSet: ProcessChangeSet, time: string): Promise<void> => {
+        const confirmed = await showConfirm(isDraft ? {
+            title: 'Auf diesen Stand zurücksetzen?',
+            confirmButtonText: 'Zurücksetzen',
+            children: (
+                <Stack spacing={2}>
+                    <Typography>
+                        Der Entwurf wird auf den Stand nach den Änderungen vom {time} zurückgesetzt.
+                    </Typography>
+                    <Alert severity="warning">
+                        Alle späteren Änderungen an Prozesselementen, Verbindungen, Testprofilen und Einstellungen
+                        dieser Prozessversion werden verworfen. Die interne Bezeichnung, der URL-Namespace und die
+                        verwaltende Organisationseinheit des Prozesses bleiben unverändert.
+                    </Alert>
+                    <Typography>
+                        Das Zurücksetzen erscheint als eigene Änderung im Änderungsverlauf. Sie können es auf demselben
+                        Weg rückgängig machen.
+                    </Typography>
+                </Stack>
+            ),
+        } : {
+            title: 'Entwurf aus diesem Stand anlegen?',
+            confirmButtonText: 'Entwurf anlegen',
+            children: (
+                <Stack spacing={2}>
+                    <Typography>
+                        Aus dem Stand dieser Prozessversion nach den Änderungen vom {time} wird ein neuer Entwurf
+                        angelegt. Die Prozessversion selbst bleibt unverändert.
+                    </Typography>
+                    <Typography>
+                        Wie beim Anlegen eines Entwurfs werden die Standardrechte für neue Vorgänge übernommen,
+                        Testprofile jedoch nicht.
+                    </Typography>
+                </Stack>
+            ),
+        });
+        if (!confirmed) {
+            return;
+        }
+
+        setRestoringChangeSetId(changeSet.changeSetId);
+        try {
+            const version = await new ProcessChangeApiService()
+                .restoreChangeSet(processId, processVersion, changeSet.changeSetId);
+            dispatch(showSuccessSnackbar(isDraft ?
+                'Der Entwurf wurde auf den früheren Stand zurückgesetzt.' :
+                'Der Entwurf mit dem früheren Stand wurde angelegt.'));
+            onRestored(version);
+        } catch (error) {
+            dispatch(showApiErrorSnackbar(error, 'Der frühere Stand konnte nicht wiederhergestellt werden.'));
+        } finally {
+            setRestoringChangeSetId(null);
+        }
+    };
 
     const nodeTypeName = (change: ProcessChange): string | null => {
         if (change.nodeDefinitionKey == null || change.nodeDefinitionVersion == null) {
@@ -180,6 +253,13 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
                                     processVersion={processVersion}
                                     changeSet={changeSet}
                                     nodeTypeName={nodeTypeName}
+                                    restoreLabel={canRestore ?
+                                        (isDraft ? 'Auf diesen Stand zurücksetzen' : 'Entwurf aus diesem Stand anlegen') :
+                                        null}
+                                    isRestoring={restoringChangeSetId != null}
+                                    onRestore={(time) => {
+                                        void handleRestore(changeSet, time);
+                                    }}
                                 />
                             ))
                         }
@@ -215,6 +295,10 @@ interface ProcessChangeSetEntryProps {
     processVersion: number;
     changeSet: ProcessChangeSet;
     nodeTypeName: (change: ProcessChange) => string | null;
+    /** Label of the restore action, or null without the permission to restore. */
+    restoreLabel: string | null;
+    isRestoring: boolean;
+    onRestore: (time: string) => void;
 }
 
 function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
@@ -223,6 +307,9 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
         processVersion,
         changeSet,
         nodeTypeName,
+        restoreLabel,
+        isRestoring,
+        onRestore,
     } = props;
 
     const detailsId = useId();
@@ -275,16 +362,32 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
                         {formatProcessChangeActor(changeSet.actor)}
                     </Typography>
                 </Box>
-                <Button
-                    size="small"
-                    onClick={toggleDetails}
-                    aria-expanded={showDetails}
-                    aria-controls={detailsId}
-                    aria-label={`${showDetails ? 'Details ausblenden' : 'Details anzeigen'}: Änderungen vom ${time}`}
+                <Stack
+                    direction="row"
+                    spacing={1}
                     sx={{flexShrink: 0}}
                 >
-                    {showDetails ? 'Details ausblenden' : 'Details anzeigen'}
-                </Button>
+                    {
+                        restoreLabel != null &&
+                        <Button
+                            size="small"
+                            onClick={() => onRestore(time)}
+                            disabled={isRestoring}
+                            aria-label={`${restoreLabel}: Stand nach den Änderungen vom ${time}`}
+                        >
+                            {restoreLabel}
+                        </Button>
+                    }
+                    <Button
+                        size="small"
+                        onClick={toggleDetails}
+                        aria-expanded={showDetails}
+                        aria-controls={detailsId}
+                        aria-label={`${showDetails ? 'Details ausblenden' : 'Details anzeigen'}: Änderungen vom ${time}`}
+                    >
+                        {showDetails ? 'Details ausblenden' : 'Details anzeigen'}
+                    </Button>
+                </Stack>
             </Box>
 
             {

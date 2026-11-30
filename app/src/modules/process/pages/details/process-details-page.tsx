@@ -541,6 +541,8 @@ export function ProcessDetailsPage(): ReactNode {
     const [lastExpandedEditorPaneWidth, setLastExpandedEditorPaneWidth] = useState(MIN_EDITOR_DRAWER_WIDTH_PX);
     const [showVersionsDialog, setShowVersionsDialog] = useState(false);
     const [showChangeHistoryDialog, setShowChangeHistoryDialog] = useState(false);
+    // Reloads the open version after it changed outside the editor, e.g. by a restore from the change history.
+    const [processFlowReloadKey, setProcessFlowReloadKey] = useState(0);
     const [showPublishDialog, setShowPublishDialog] = useState(false);
 
     const [showAddTriggerDialog, setShowAddTriggerDialog] = useState(false);
@@ -1045,7 +1047,7 @@ export function ProcessDetailsPage(): ReactNode {
         return () => {
             cancelled = true;
         };
-    }, [dispatch, processId, processVersion, processVersionParam, user]);
+    }, [dispatch, processId, processVersion, processVersionParam, processFlowReloadKey, user]);
 
     useEffect(() => {
         if (requiredFlowNodeProviders.length === 0) {
@@ -2991,9 +2993,18 @@ export function ProcessDetailsPage(): ReactNode {
                 open={showChangeHistoryDialog}
                 processId={processFlow.definition.id}
                 processVersion={processFlow.version.processVersion}
+                versionStatus={processFlow.version.status}
                 providerCache={flowNodeProviderCache}
                 onClose={() => {
                     setShowChangeHistoryDialog(false);
+                }}
+                onRestored={(version) => {
+                    setShowChangeHistoryDialog(false);
+                    if (version.processVersion === processFlow.version.processVersion) {
+                        setProcessFlowReloadKey((key) => key + 1);
+                    } else {
+                        navigate(`/processes/${version.processId}/versions/${version.processVersion}`);
+                    }
                 }}
             />
 

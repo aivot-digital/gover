@@ -4,8 +4,10 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.process.dtos.ProcessChangeHistoryDTO;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.services.ProcessChangeHistoryService;
+import de.aivot.prosuna.backend.process.services.ProcessVersionRestoreService;
 import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -25,8 +27,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Read access to the change history (Änderungsverlauf) of processes. There are no write endpoints: only database
- * triggers record entries, and nobody can change or delete them.
+ * The change history (Änderungsverlauf) of processes and restoring earlier states from it. No endpoint writes the
+ * history itself: only database triggers record entries, and nobody can change or delete them.
  */
 @RestController
 @RequestMapping("/api/processes/")
@@ -38,11 +40,14 @@ import java.util.UUID;
 public class ProcessChangeController {
     private final UserService userService;
     private final ProcessChangeHistoryService processChangeHistoryService;
+    private final ProcessVersionRestoreService processVersionRestoreService;
 
     public ProcessChangeController(UserService userService,
-                                   ProcessChangeHistoryService processChangeHistoryService) {
+                                   ProcessChangeHistoryService processChangeHistoryService,
+                                   ProcessVersionRestoreService processVersionRestoreService) {
         this.userService = userService;
         this.processChangeHistoryService = processChangeHistoryService;
+        this.processVersionRestoreService = processVersionRestoreService;
     }
 
     @GetMapping("{processId}/changes/")
@@ -92,6 +97,24 @@ public class ProcessChangeController {
     ) throws ResponseException {
         var user = userService.fromJWTOrThrow(jwt);
         return processChangeHistoryService.getChangeSet(user.getId(), processId, processVersion, changeSetId);
+    }
+
+    @PostMapping("{processId}/changes/{changeSetId}/restore/")
+    @Operation(
+            summary = "Restore Process Version",
+            description = "Restore a process version to its state after a change set. A draft is restored in place; " +
+                    "for a published or revoked version, a new draft receives the earlier state. Returns the version " +
+                    "that holds the restored state. Requires the permission `" +
+                    ProcessPermissionProvider.PROCESS_DEFINITION_UPDATE + "` for the process or at system level."
+    )
+    public ProcessVersionEntity restore(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @PathVariable Integer processId,
+            @Nonnull @PathVariable UUID changeSetId,
+            @Nonnull @RequestParam Integer processVersion
+    ) throws ResponseException {
+        var user = userService.fromJWTOrThrow(jwt);
+        return processVersionRestoreService.restore(user, processId, processVersion, changeSetId);
     }
 
     @GetMapping("changes/latest/")

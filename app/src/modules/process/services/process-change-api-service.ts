@@ -6,6 +6,7 @@ import {
     type ProcessChangeSet,
     type ProcessVersionActors,
 } from '../dtos/process-change-history';
+import {type ProcessVersionEntity} from '../entities/process-version-entity';
 
 export class ProcessChangeApiService extends BaseApiService {
     public listChangeSets(processId: number,
@@ -23,6 +24,18 @@ export class ProcessChangeApiService extends BaseApiService {
                              processVersion: number,
                              changeSetId: string): Promise<ProcessChangeDetail[]> {
         return this.get(`/api/processes/${processId}/changes/${changeSetId}/`, {
+            query: {processVersion},
+        });
+    }
+
+    /**
+     * Restores a process version to its state after the change set. Returns the version that holds the restored
+     * state: the draft itself, or a new draft for a published or revoked version.
+     */
+    public restoreChangeSet(processId: number,
+                            processVersion: number,
+                            changeSetId: string): Promise<ProcessVersionEntity> {
+        return this.post(`/api/processes/${processId}/changes/${changeSetId}/restore/`, {}, {
             query: {processVersion},
         });
     }

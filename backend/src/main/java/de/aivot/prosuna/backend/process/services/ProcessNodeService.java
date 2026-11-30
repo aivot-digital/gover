@@ -632,6 +632,30 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     }
 
     /**
+     * Updates the error flag of every process element of a version after its configurations changed in the database,
+     * e.g. by a restore from the change history. References may have disappeared since, so elements that no longer
+     * validate, including ones whose type is unavailable, are flagged.
+     */
+    public void refreshSavedWithErrors(@Nonnull ProcessEntity process,
+                                       @Nonnull ProcessVersionEntity processVersion) {
+        for (var node : findAllByProcessIdAndProcessVersion(process.getId(), processVersion.getProcessVersion())) {
+            boolean hasErrors;
+            try {
+                var provider = processNodeProviderService.getProcessNodeDefinition(node);
+                hasErrors = provider.isEmpty() || validate(node, provider.get(), false, process, processVersion).isPresent();
+            } catch (ResponseException | RuntimeException e) {
+                // A configuration from an earlier state may no longer fit its element type.
+                hasErrors = true;
+            }
+
+            if (hasErrors != Boolean.TRUE.equals(node.getSavedWithErrors())) {
+                node.setSavedWithErrors(hasErrors);
+                processNodeRepository.save(node);
+            }
+        }
+    }
+
+    /**
      * Validates nodes before a whole process version is copied into an empty target version. This preflight keeps imports and draft creation from leaving behind a process shell
      * when the module or limit policy rejects a later node in the batch.
      */

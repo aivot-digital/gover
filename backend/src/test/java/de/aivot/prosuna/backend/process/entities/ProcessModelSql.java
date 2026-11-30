@@ -21,6 +21,10 @@ public final class ProcessModelSql {
         return queryInt("insert into departments (name, created, updated) values ('Bauamt Musterstadt', now(), now()) returning id");
     }
 
+    public int createTheme() throws SQLException {
+        return queryInt("insert into themes (name, primary_color, secondary_color) values ('Musterstadt', '#004b87', '#e30613') returning id");
+    }
+
     public int createProcess(int departmentId) throws SQLException {
         return queryInt("insert into processes (internal_title, department_id, access_key, slug) values ('Antrag Musterstadt', " +
                 departmentId + ", gen_random_uuid(), 'antrag-" + UUID.randomUUID() + "') returning id");

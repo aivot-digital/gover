@@ -9,7 +9,25 @@ import {
 } from '../dtos/process-change-history';
 import {ProcessChangeApiService} from '../services/process-change-api-service';
 import {type ProcessNodeProvider} from '../services/process-node-provider-api-service';
+import {ProcessStatus} from '../enums/process-status';
+import {type ProcessVersionEntity} from '../entities/process-version-entity';
 import {ProcessChangeHistoryDialog} from './process-change-history-dialog';
+
+const mocks = vi.hoisted(() => ({
+    canUpdate: true,
+    confirm: vi.fn(),
+    dispatch: vi.fn(),
+}));
+
+vi.mock('../../permissions/hooks/use-permissions', () => ({
+    useHasProcessPermission: () => mocks.canUpdate,
+}));
+vi.mock('../../../hooks/use-app-dispatch', () => ({
+    useAppDispatch: () => mocks.dispatch,
+}));
+vi.mock('../../../providers/confirm-provider', () => ({
+    useConfirm: () => mocks.confirm,
+}));
 
 function changeSet(id: string, overrides: Partial<ProcessChangeSet> = {}): ProcessChangeSet {
     return {
@@ -40,14 +58,16 @@ const providerCache = {
     'de.aivot.core.review:1': {name: 'Prüfung'} as ProcessNodeProvider,
 };
 
-function renderDialog() {
+function renderDialog(versionStatus = ProcessStatus.Drafted, onRestored = vi.fn()) {
     return render(
         <ProcessChangeHistoryDialog
             open={true}
             processId={12}
             processVersion={2}
+            versionStatus={versionStatus}
             providerCache={providerCache}
             onClose={vi.fn()}
+            onRestored={onRestored}
         />,
     );
 }
@@ -55,6 +75,46 @@ function renderDialog() {
 describe('ProcessChangeHistoryDialog', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+        mocks.canUpdate = true;
+        mocks.confirm.mockReset();
+        mocks.dispatch.mockReset();
+    });
+
+    it('restores a draft after confirmation', async () => {
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([changeSet('a')]));
+        const restored = {processId: 12, processVersion: 2} as ProcessVersionEntity;
+        const restore = vi.spyOn(ProcessChangeApiService.prototype, 'restoreChangeSet').mockResolvedValue(restored);
+        mocks.confirm.mockResolvedValue(true);
+        const onRestored = vi.fn();
+
+        renderDialog(ProcessStatus.Drafted, onRestored);
+        await userEvent.click(await screen.findByRole('button', {name: /^Auf diesen Stand zurücksetzen/}));
+
+        expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({title: 'Auf diesen Stand zurücksetzen?'}));
+        expect(restore).toHaveBeenCalledWith(12, 2, 'a');
+        expect(onRestored).toHaveBeenCalledWith(restored);
+    });
+
+    it('offers a new draft for a published version and keeps it unchanged without confirmation', async () => {
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([changeSet('a')]));
+        const restore = vi.spyOn(ProcessChangeApiService.prototype, 'restoreChangeSet');
+        mocks.confirm.mockResolvedValue(false);
+
+        renderDialog(ProcessStatus.Published);
+        await userEvent.click(await screen.findByRole('button', {name: /^Entwurf aus diesem Stand anlegen/}));
+
+        expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({title: 'Entwurf aus diesem Stand anlegen?'}));
+        expect(restore).not.toHaveBeenCalled();
+    });
+
+    it('offers no restore without the permission to edit the process', async () => {
+        mocks.canUpdate = false;
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([changeSet('a')]));
+
+        renderDialog();
+
+        expect(await screen.findByText('Erika Muster')).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: /zurücksetzen/})).not.toBeInTheDocument();
     });
 
     it('lists who changed which process elements', async () => {
