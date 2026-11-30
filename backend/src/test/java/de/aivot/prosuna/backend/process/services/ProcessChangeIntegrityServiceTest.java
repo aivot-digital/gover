@@ -27,6 +27,7 @@ class ProcessChangeIntegrityServiceTest {
     private final Query sealQuery = mock(Query.class);
     private final Query problemQuery = mock(Query.class);
     private final Query headQuery = mock(Query.class);
+    private final Query redactionQuery = mock(Query.class);
     private final ExceptionMailService exceptionMailService = mock(ExceptionMailService.class);
     private ProcessChangeIntegrityService service;
 
@@ -35,11 +36,13 @@ class ProcessChangeIntegrityServiceTest {
         when(entityManager.createNativeQuery(contains("fun_seal_process_changes"))).thenReturn(sealQuery);
         when(entityManager.createNativeQuery(contains("fun_find_process_change_problems"))).thenReturn(problemQuery);
         when(entityManager.createNativeQuery(contains("from process_change_seals"))).thenReturn(headQuery);
-        for (var query : List.of(sealQuery, problemQuery, headQuery)) {
+        when(entityManager.createNativeQuery(contains("reason"))).thenReturn(redactionQuery);
+        for (var query : List.of(sealQuery, problemQuery, headQuery, redactionQuery)) {
             when(query.setParameter(anyString(), any())).thenReturn(query);
         }
         when(problemQuery.getResultList()).thenReturn(List.of());
         when(headQuery.getResultList()).thenReturn(List.of());
+        when(redactionQuery.getResultList()).thenReturn(List.of());
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getSentryServer()).thenReturn("");
         service = new ProcessChangeIntegrityService(entityManager, mock(PlatformTransactionManager.class), prosunaConfig,
@@ -84,8 +87,34 @@ class ProcessChangeIntegrityServiceTest {
     }
 
     @Test
+    void reportsTheRemovalsOfTheLastDay() {
+        when(redactionQuery.getResultList()).thenReturn(List.<Object[]>of(
+                new Object[]{12, 345L, "prosuna", "2026-12-02T02:15:00Z", "API-Schlüssel versehentlich eingefügt, E. Muster"}));
+
+        service.checkNightly();
+
+        var exception = ArgumentCaptor.forClass(Exception.class);
+        verify(exceptionMailService).send(exception.capture());
+        assertTrue(exception.getValue().getMessage().contains("1 recorded removal(s)"), exception.getValue().getMessage());
+        assertTrue(exception.getValue().getMessage().contains(
+                "Entry 345 of process 12 by prosuna at 2026-12-02T02:15:00Z: API-Schlüssel versehentlich eingefügt, E. Muster"),
+                exception.getValue().getMessage());
+    }
+
+    @Test
+    void reportsAFailedRemovalReport() {
+        when(redactionQuery.getResultList()).thenThrow(new IllegalStateException("connection lost"));
+
+        service.checkNightly();
+
+        var exception = ArgumentCaptor.forClass(Exception.class);
+        verify(exceptionMailService).send(exception.capture());
+        assertTrue(exception.getValue().getMessage().contains("removals"), exception.getValue().getMessage());
+    }
+
+    @Test
     void logsTheLatestSealOfEachChain() {
-        when(headQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 34L, "ab12"}));
+        when(headQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 34L, "ab12", 2L}));
         var logger = (Logger) LoggerFactory.getLogger(ProcessChangeIntegrityService.class);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
@@ -99,7 +128,9 @@ class ProcessChangeIntegrityServiceTest {
 
         var heads = appender.list.stream().filter(event -> event.getFormattedMessage().contains("chain head")).toList();
         assertEquals(1, heads.size());
-        assertEquals("Process change history chain head: process 12 has seal 34 with hash ab12.", heads.getFirst().getFormattedMessage());
+        assertEquals("Process change history chain head: process 12 has seal 34 with hash ab12 and 2 recorded removal(s).",
+                heads.getFirst().getFormattedMessage());
         assertTrue(heads.getFirst().getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("hash") && pair.value.equals("ab12")));
+        assertTrue(heads.getFirst().getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("redactions") && pair.value.equals(2L)));
     }
 }

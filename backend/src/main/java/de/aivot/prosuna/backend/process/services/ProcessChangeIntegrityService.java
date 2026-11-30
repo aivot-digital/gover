@@ -32,6 +32,9 @@ public class ProcessChangeIntegrityService {
     private static final int REPORTED_PROBLEM_LIMIT = 20;
     // Entries are sealed within seconds. Older unsealed entries mean that sealing stopped or its queue was tampered with.
     private static final Duration UNSEALED_GRACE = Duration.ofHours(1);
+    // Reaches past the previous nightly run, so a run that starts late misses no removal; ones in the overlap are
+    // reported twice.
+    private static final Duration REDACTION_REPORT_WINDOW = Duration.ofHours(25);
 
     private final EntityManager entityManager;
     private final TransactionTemplate sealTransaction;
@@ -81,35 +84,74 @@ public class ProcessChangeIntegrityService {
             report(new IllegalStateException("The integrity check of the process change history failed.", e));
         }
 
+        reportRecentRedactions();
         logChainHeads();
     }
 
     /**
-     * Writes the latest seal of each process chain to the application log. Operators who keep the log outside the
-     * database can detect a history whose chain was recomputed as a whole: the seal with a logged sequence number must
-     * still carry the logged hash.
+     * Reports the removals from the change history (fun_redact_process_change_text) of the last day, so people can
+     * verify that each was intended. The check accepts entries that differ from their seals through recorded removals,
+     * so whoever can write to the database could otherwise hide a change as a removal without any notice.
+     */
+    void reportRecentRedactions() {
+        // shortcut: a removal backdated in redacted_at, or made before a nightly run that did not happen, is not
+        // reported here; the chain head log counts every removal per process. Track reported removals outside the
+        // database if operators do not keep that log.
+        try {
+            @SuppressWarnings("unchecked")
+            List<Object[]> redactions = checkTransaction.execute(status -> entityManager
+                    .createNativeQuery("""
+                            select process_id, change_id, redacted_by, redacted_at, reason
+                            from process_change_redactions
+                            where redacted_at > now() - make_interval(secs => :windowSeconds)
+                            order by id
+                            """)
+                    .setParameter("windowSeconds", REDACTION_REPORT_WINDOW.toSeconds())
+                    .getResultList());
+
+            if (!redactions.isEmpty()) {
+                report(new IllegalStateException("The change history of processes had " + redactions.size() +
+                        " recorded removal(s) in the last " + REDACTION_REPORT_WINDOW.toHours() +
+                        " hours. Verify that each was intended:\n" +
+                        redactions.stream()
+                                .limit(REPORTED_PROBLEM_LIMIT)
+                                .map(row -> "Entry %s of process %s by %s at %s: %s".formatted(row[1], row[0], row[2], row[3], row[4]))
+                                .collect(Collectors.joining("\n"))));
+            }
+        } catch (RuntimeException e) {
+            report(new IllegalStateException("Reporting the removals from the process change history failed.", e));
+        }
+    }
+
+    /**
+     * Writes the latest seal of each process chain and its number of recorded removals to the application log.
+     * Operators who keep the log outside the database can detect a history whose chain was recomputed as a whole (the
+     * seal with a logged sequence number must still carry the logged hash) and removals that were never reported.
      */
     void logChainHeads() {
         try {
             @SuppressWarnings("unchecked")
             List<Object[]> heads = checkTransaction.execute(status -> entityManager
                     .createNativeQuery("""
-                            select distinct on (process_id) process_id, chain_seq, encode(hash, 'hex')
-                            from process_change_seals
-                            order by process_id, chain_seq desc
+                            select distinct on (seal.process_id) seal.process_id, seal.chain_seq, encode(seal.hash, 'hex'),
+                                   (select count(*) from process_change_redactions redaction where redaction.process_id = seal.process_id)
+                            from process_change_seals seal
+                            order by seal.process_id, seal.chain_seq desc
                             """)
                     .getResultList());
 
             for (var head : heads) {
                 // The values are also part of the message, because the plain log format drops key-value pairs.
                 logger.atInfo()
-                        .setMessage("Process change history chain head: process {} has seal {} with hash {}.")
+                        .setMessage("Process change history chain head: process {} has seal {} with hash {} and {} recorded removal(s).")
                         .addArgument(head[0])
                         .addArgument(head[1])
                         .addArgument(head[2])
+                        .addArgument(head[3])
                         .addKeyValue("processId", head[0])
                         .addKeyValue("chainSeq", head[1])
                         .addKeyValue("hash", head[2])
+                        .addKeyValue("redactions", head[3])
                         .log();
             }
         } catch (RuntimeException e) {
