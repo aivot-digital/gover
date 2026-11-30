@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.services;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import jakarta.persistence.EntityManager;
@@ -7,10 +10,12 @@ import jakarta.persistence.Query;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -19,14 +24,22 @@ import static org.mockito.Mockito.*;
 
 class ProcessChangeIntegrityServiceTest {
     private final EntityManager entityManager = mock(EntityManager.class);
-    private final Query query = mock(Query.class);
+    private final Query sealQuery = mock(Query.class);
+    private final Query problemQuery = mock(Query.class);
+    private final Query headQuery = mock(Query.class);
     private final ExceptionMailService exceptionMailService = mock(ExceptionMailService.class);
     private ProcessChangeIntegrityService service;
 
     @BeforeEach
     void setUp() {
-        when(entityManager.createNativeQuery(anyString())).thenReturn(query);
-        when(query.setParameter(anyString(), any())).thenReturn(query);
+        when(entityManager.createNativeQuery(contains("fun_seal_process_changes"))).thenReturn(sealQuery);
+        when(entityManager.createNativeQuery(contains("fun_find_process_change_problems"))).thenReturn(problemQuery);
+        when(entityManager.createNativeQuery(contains("from process_change_seals"))).thenReturn(headQuery);
+        for (var query : List.of(sealQuery, problemQuery, headQuery)) {
+            when(query.setParameter(anyString(), any())).thenReturn(query);
+        }
+        when(problemQuery.getResultList()).thenReturn(List.of());
+        when(headQuery.getResultList()).thenReturn(List.of());
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getSentryServer()).thenReturn("");
         service = new ProcessChangeIntegrityService(entityManager, mock(PlatformTransactionManager.class), prosunaConfig,
@@ -35,7 +48,7 @@ class ProcessChangeIntegrityServiceTest {
 
     @Test
     void sealsUntilTheQueueIsEmpty() {
-        when(query.getSingleResult()).thenReturn(500, 500, 12);
+        when(sealQuery.getSingleResult()).thenReturn(500, 500, 12);
 
         service.sealPendingChanges();
 
@@ -44,7 +57,7 @@ class ProcessChangeIntegrityServiceTest {
 
     @Test
     void reportsProblemsWithoutSentryByMail() {
-        when(query.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 345L, "NODE", "7", "ENTRY_CHANGED"}));
+        when(problemQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 345L, "NODE", "7", "ENTRY_CHANGED"}));
 
         service.checkNightly();
 
@@ -56,8 +69,6 @@ class ProcessChangeIntegrityServiceTest {
 
     @Test
     void reportsNothingForAnIntactHistory() {
-        when(query.getResultList()).thenReturn(List.of());
-
         service.checkNightly();
 
         verifyNoInteractions(exceptionMailService);
@@ -65,10 +76,30 @@ class ProcessChangeIntegrityServiceTest {
 
     @Test
     void reportsAFailedCheck() {
-        when(query.getResultList()).thenThrow(new IllegalStateException("connection lost"));
+        when(problemQuery.getResultList()).thenThrow(new IllegalStateException("connection lost"));
 
         service.checkNightly();
 
         verify(exceptionMailService).send(any(Exception.class));
+    }
+
+    @Test
+    void logsTheLatestSealOfEachChain() {
+        when(headQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 34L, "ab12"}));
+        var logger = (Logger) LoggerFactory.getLogger(ProcessChangeIntegrityService.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            service.checkNightly();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        var heads = appender.list.stream().filter(event -> event.getFormattedMessage().contains("chain head")).toList();
+        assertEquals(1, heads.size());
+        assertEquals("Process change history chain head: process 12 has seal 34 with hash ab12.", heads.getFirst().getFormattedMessage());
+        assertTrue(heads.getFirst().getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("hash") && pair.value.equals("ab12")));
     }
 }

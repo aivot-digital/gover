@@ -80,6 +80,41 @@ public class ProcessChangeIntegrityService {
         } catch (RuntimeException e) {
             report(new IllegalStateException("The integrity check of the process change history failed.", e));
         }
+
+        logChainHeads();
+    }
+
+    /**
+     * Writes the latest seal of each process chain to the application log. Operators who keep the log outside the
+     * database can detect a history whose chain was recomputed as a whole: the seal with a logged sequence number must
+     * still carry the logged hash.
+     */
+    void logChainHeads() {
+        try {
+            @SuppressWarnings("unchecked")
+            List<Object[]> heads = checkTransaction.execute(status -> entityManager
+                    .createNativeQuery("""
+                            select distinct on (process_id) process_id, chain_seq, encode(hash, 'hex')
+                            from process_change_seals
+                            order by process_id, chain_seq desc
+                            """)
+                    .getResultList());
+
+            for (var head : heads) {
+                // The values are also part of the message, because the plain log format drops key-value pairs.
+                logger.atInfo()
+                        .setMessage("Process change history chain head: process {} has seal {} with hash {}.")
+                        .addArgument(head[0])
+                        .addArgument(head[1])
+                        .addArgument(head[2])
+                        .addKeyValue("processId", head[0])
+                        .addKeyValue("chainSeq", head[1])
+                        .addKeyValue("hash", head[2])
+                        .log();
+            }
+        } catch (RuntimeException e) {
+            report(new IllegalStateException("Logging the chain heads of the process change history failed.", e));
+        }
     }
 
     /**
