@@ -21,11 +21,13 @@ import {getElementIconForType} from '../../../data/element-type/element-icons';
 import {
     elementTypeGroupLabels,
     ElementTypeGroups,
+    experimentalElementTypes,
     getElementDescriptionForType,
     getElementGroupForType,
 } from '../element-dialog-metadata';
 import {SelectionListRow} from '../../../components/selection-dialog/selection-list-row';
 import {getSingleUseSectionAddDisabledReason} from '../../../data/element-type/single-use-section-types';
+import {showExperimentalFeatures} from '../../../hooks/use-show-experimental-features';
 
 const defaultExpandedGroups: Record<ElementTypeGroups, boolean> = {
     [ElementTypeGroups.Display]: true,
@@ -95,6 +97,7 @@ export function ElementTab({
 }) {
     const [search, setSearch] = useState('');
     const [expandedGroups, setExpandedGroups] = useState<Record<ElementTypeGroups, boolean>>(defaultExpandedGroups);
+    const includeExperimentalElements = showExperimentalFeatures();
 
     const options = useMemo<ElementOption[]>(() => {
         let childOptionSet: Set<ElementType> | null = null;
@@ -117,6 +120,7 @@ export function ElementTab({
         const childOptions = childOptionSet != null ? Array.from(childOptionSet) : [];
 
         return childOptions
+            .filter((type) => includeExperimentalElements || !experimentalElementTypes.has(type))
             .filter((type) => limitElementTypes == null || limitElementTypes.includes(type))
             .flatMap((type) => {
                 const group = getElementGroupForType(type);
@@ -131,7 +135,7 @@ export function ElementTab({
                     description: getElementDescriptionForType(type),
                 }];
             });
-    }, [allParents, displayContext, limitElementTypes, parentType]);
+    }, [allParents, displayContext, includeExperimentalElements, limitElementTypes, parentType]);
 
     const searchIndex = useMemo(() => (
         new Fuse(options, {

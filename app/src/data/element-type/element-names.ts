@@ -1,6 +1,8 @@
 import {ElementType} from './element-type';
 import {type AnyElement} from '../../models/elements/any-element';
 
+export const experimentalFeatureLabel = 'Experimentelle Funktion';
+
 const ElementNames: Record<ElementType, string> = {
     [ElementType.Alert]: 'Hinweis',
     [ElementType.Checkbox]: 'Bestätigungsfeld',
@@ -41,7 +43,7 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.DateRange]: 'Datumsspanne',
     [ElementType.TimeRange]: 'Zeitspanne',
     [ElementType.DateTimeRange]: 'Datums- und Zeitspanne',
-    [ElementType.MapPoint]: 'Kartenpunkt (Technische Preview)',
+    [ElementType.MapPoint]: `Kartenpunkt (${experimentalFeatureLabel})`,
     [ElementType.DomainAndUserSelect]: 'Auswahl von Organisationseinheiten, Teams und Mitarbeiter:innen',
     [ElementType.AssignmentContext]: 'Verantwortlicher Personenkreis',
     [ElementType.DataModelSelect]: 'Datenmodell-Auswahl',

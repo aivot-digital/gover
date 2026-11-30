@@ -234,7 +234,7 @@ export const inputElementDescriptions: Partial<Record<ElementType, ReactNode>> =
             key={ElementType.MapPoint}
             usage="Lassen Sie einen Standort auf einer Karte auswählen oder über eine Adresse suchen."
             settings="**„Start-Breitengrad“** und **„Start-Längengrad“** legen das Kartenzentrum fest, solange kein Punkt gewählt wurde. **„Start-Zoomstufe“** bestimmt den anfänglichen Kartenausschnitt."
-            notes="Das Element befindet sich in einer technischen Preview; ein produktiver Einsatz wird derzeit nicht empfohlen. Die Karte und die Adresssuche benötigen Zugriff auf die verwendeten OpenStreetMap- und Nominatim-Dienste."
+            notes="Nutzen Sie den Kartenpunkt vorerst nur zum Testen. Die Karte und die Adresssuche benötigen Zugriff auf die öffentlichen Dienste von OpenStreetMap und Nominatim."
             technicalDetails={[
                 '- Datentyp: Objekt (`Object`) mit `latitude` (Breitengrad), `longitude` (Längengrad) und `address` (Adressbeschreibung).',
                 '- Beispiel: `{"latitude":52.52,"longitude":13.405,"address":"Berlin, Deutschland"}`. Die Koordinaten sind Zahlenwerte; die Adressbeschreibung ist ein Textwert.',

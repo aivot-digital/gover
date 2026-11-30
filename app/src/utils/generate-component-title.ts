@@ -1,5 +1,5 @@
 import {ElementType} from '../data/element-type/element-type';
-import {getElementNameForType} from '../data/element-type/element-names';
+import {experimentalFeatureLabel, getElementNameForType} from '../data/element-type/element-names';
 import {type AnyElement} from '../models/elements/any-element';
 import {isStringNotNullOrEmpty, stringOrDefault} from './string-utils';
 
@@ -17,7 +17,6 @@ export function generateComponentTitle(component: AnyElement | null | undefined,
     }
 
     const defaultElementDescriptor = getElementNameForType(component.type);
-    const mapPointPreviewSuffix = ' (Technische Preview)';
 
     switch (component.type) {
         case ElementType.FormLayout:
@@ -73,7 +72,8 @@ export function generateComponentTitle(component: AnyElement | null | undefined,
             return stringOrDefault(component.label, defaultElementDescriptor);
         case ElementType.MapPoint: {
             const title = stringOrDefault(component.label, defaultElementDescriptor);
-            return title.toLowerCase().includes('technische preview') ? title : `${title}${mapPointPreviewSuffix}`;
+            return title.toLowerCase().includes(experimentalFeatureLabel.toLowerCase()) ?
+                title : `${title} (${experimentalFeatureLabel})`;
         }
         case ElementType.ProcessAttachmentDisplay:
         case ElementType.LinkButton:
