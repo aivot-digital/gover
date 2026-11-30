@@ -36,6 +36,8 @@ import org.springframework.data.web.config.EnableSpringDataWebSupport;
 @EnableSpringDataWebSupport(pageSerializationMode = EnableSpringDataWebSupport.PageSerializationMode.VIA_DTO)
 public class ProsunaBackendApplication {
     public static void main(String[] args) {
-        SpringApplication.run(ProsunaBackendApplication.class, args);
+        var application = new SpringApplication(ProsunaBackendApplication.class);
+        application.addListeners(new StartupFailureReporter());
+        application.run(args);
     }
 }
