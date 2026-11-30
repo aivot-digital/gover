@@ -429,6 +429,21 @@ class ProcessNodeServiceTest {
     }
 
     @Test
+    void mismatchedConfigurationValueTypesFailPortResolutionAndValidationInsteadOfThrowing() throws Exception {
+        var provider = new HintingTestNodeDefinition();
+        service = createService(new ProcessNodeDefinitionService(List.of(provider)), prosunaConfig);
+        var derived = new DerivedRuntimeElementData();
+        // An imported configuration can hold any JSON, e.g. an object where the node expects text.
+        derived.getEffectiveValues().put("branch", Map.of("unexpected", "object"));
+        when(elementDerivationService.derive(any(), org.mockito.ArgumentMatchers.eq(InputModeEvaluationContext.Authoring))).thenReturn(derived);
+        var node = createNode(1, "a");
+
+        assertEquals(ProcessNodePortResolver.failed(), service.resolvePorts(node));
+        assertTrue(service.validate(node, provider, true).orElseThrow().problems()
+                .contains("Die Konfiguration des Prozesselements konnte nicht verarbeitet werden."));
+    }
+
+    @Test
     void updatePersistsStrictnessAndRetainsTheSoftDueDate() throws Exception {
         var existing = createNode(1, "a").setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, false)));
         var submitted = createNode(1, "a").setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
