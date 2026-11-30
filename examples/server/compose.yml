@@ -126,6 +126,9 @@ services:
   keycloak:
     image: ghcr.io/aivot-digital/keycloak-egov-plugins:26.8.2.1
     restart: unless-stopped
+    # Keycloak sizes its heap at 70% of the available memory. Without a limit that is the
+    # whole server's RAM, so cap it; 3 GiB leaves Keycloak a heap of about 2 GiB.
+    mem_limit: 3g
     depends_on:
       - keycloak_database
     command: start
