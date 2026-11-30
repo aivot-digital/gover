@@ -42,6 +42,7 @@ import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -57,6 +58,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
@@ -67,6 +69,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.services.PdfService;
 import org.junit.jupiter.api.Assertions;
@@ -307,6 +310,31 @@ class FormTriggerNodeV1Test {
                 ),
                 List.copyOf(slugExpression.getOperands())
         );
+    }
+
+    @Test
+    void getTestingLayout_OpensAndDisplaysTheSameTestAddress() throws Exception {
+        var node = createNode(new PublicUrlService(prosunaConfig()));
+        var configuration = new FormTriggerConfigV1();
+        configuration.formSlug = "formular";
+        var context = new ProcessNodeDefinitionTestingLayoutContext<>(
+                new UserEntity(),
+                new ProcessEntity().setSlug("testprozess"),
+                new ProcessVersionEntity(),
+                new ProcessNodeEntity(),
+                new ProcessTestClaimEntity().setAccessKey("test-session"),
+                configuration
+        );
+
+        var layout = node.getTestingLayout(context);
+        var introduction = assertInstanceOf(RichTextContentElement.class, layout.getChildren().getFirst());
+        var button = assertInstanceOf(LinkButtonContentElement.class, layout.getChildren().get(1));
+        var address = assertInstanceOf(RichTextContentElement.class, layout.getChildren().get(2));
+        assertTrue(introduction.getContent().startsWith("Erproben Sie mit dem Testformular"));
+        assertEquals("Testformular öffnen", button.getLabel());
+        assertEquals("https://example.test/form/testprozess/formular/?test-claim=test-session", button.getHref());
+        assertEquals(true, button.getOpenInNewTab());
+        assertTrue(address.getContent().contains("```text\n" + button.getHref() + "\n```"));
     }
 
     @Test

@@ -2724,6 +2724,7 @@ export function ProcessDetailsPage(): ReactNode {
                                     nodeRefreshSignal: nodeRefreshSignal,
                                     // The node testing tab loads data that requires the update permission.
                                     testClaim: canUpdateProcess ? currentTestClaim?.claim ?? null : null,
+                                    onShowTestInstances: () => setShowProcessTestClaimInstancesDialog(true),
                                     nodeProblems: processNodeProblems,
                                     showNodeProblemsForNodes: showProcessNodeProblemsForNodes,
                                 }}
