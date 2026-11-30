@@ -17,7 +17,10 @@ services:
     command: serve
     # Without a limit the JVM sizes its heap from the whole server's RAM. With 3 GiB the
     # API gets a heap of about 2 GiB.
-    mem_limit: 3g
+    deploy:
+      resources:
+        limits:
+          memory: 3G
     depends_on:
       - prosuna_database
       - keycloak
@@ -131,7 +134,10 @@ services:
     restart: unless-stopped
     # Keycloak sizes its heap at 70% of the available memory. Without a limit that is the
     # whole server's RAM, so cap it; 3 GiB leaves Keycloak a heap of about 2 GiB.
-    mem_limit: 3g
+    deploy:
+      resources:
+        limits:
+          memory: 3G
     depends_on:
       - keycloak_database
     command: start
