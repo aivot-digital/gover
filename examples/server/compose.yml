@@ -15,6 +15,9 @@ services:
     image: ghcr.io/aivot-digital/gover-next:5.0.0-beta-321
     restart: unless-stopped
     command: serve
+    # Without a limit the JVM sizes its heap from the whole server's RAM. With 3 GiB the
+    # API gets a heap of about 2 GiB.
+    mem_limit: 3g
     depends_on:
       - prosuna_database
       - keycloak
@@ -22,6 +25,10 @@ services:
       - redis
       - rabbitmq
     environment:
+      # shortcut: 5.0.0-beta-321 starts the JVM without heap options, so the heap would be
+      # 25% of the limit; remove once the example uses an image with the entrypoint options.
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+
       # Internal database connection. PROSUNA_DB_PASSWORD must be strong and unique.
       PROSUNA_SERVER_PORT: 9595
       PROSUNA_DB_HOST: prosuna_database
