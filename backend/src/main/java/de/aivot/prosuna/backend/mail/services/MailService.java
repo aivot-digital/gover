@@ -559,7 +559,7 @@ public class MailService {
     }
 
     @Nonnull
-    static InternetAddress[] parseRecipientAddresses(@Nonnull String value) throws MessagingException {
+    public static InternetAddress[] parseRecipientAddresses(@Nonnull String value) throws MessagingException {
         var addresses = InternetAddress.parse(value, true);
         for (var address : addresses) {
             if (address.isGroup()) {

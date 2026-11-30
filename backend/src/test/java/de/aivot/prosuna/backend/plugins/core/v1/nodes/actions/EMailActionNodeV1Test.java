@@ -3,10 +3,12 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.EmailInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessInstanceAttachmentSetSelectElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
@@ -14,6 +16,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInpu
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.exceptions.ValidationException;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.enums.MailTemplate;
@@ -27,6 +30,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -35,6 +39,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
@@ -53,6 +58,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpStatus;
@@ -66,6 +73,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -218,12 +226,26 @@ class EMailActionNodeV1Test {
         );
         var recipients = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.RECIPIENT_FIELD_ID, TextInputElement.class)
                 .orElseThrow();
-        assertEquals("E-Mail-Adressen", recipients.getLabel());
+        assertEquals("An (To)", recipients.getLabel());
+        assertThrows(ValidationException.class, () -> recipients.validate("  "));
         assertTrue(recipients.getHint().contains("Trennen Sie mehrere Adressen durch Kommas"));
+        var cc = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.CC_RECIPIENT_FIELD_ID, TextInputElement.class)
+                .orElseThrow();
+        assertEquals("Kopie (CC)", cc.getLabel());
+        assertFalse(cc.getRequired());
+        assertEquals(recipients.getInputModePolicy(), cc.getInputModePolicy());
         var bcc = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.BCC_RECIPIENT_FIELD_ID, TextInputElement.class)
                 .orElseThrow();
         assertEquals("Blindkopie (BCC)", bcc.getLabel());
         assertTrue(bcc.getHint().contains("nicht sichtbar"));
+        var replyTo = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.REPLY_TO_ADDRESS_FIELD_ID, EmailInputElement.class)
+                .orElseThrow();
+        assertEquals("Antwortadresse (Reply-To)", replyTo.getLabel());
+        assertFalse(replyTo.getRequired());
+        assertNull(replyTo.getInputModePolicy());
+        replyTo.validate("");
+        replyTo.validate("reply@example.test");
+        assertThrows(ValidationException.class, () -> replyTo.validate("first@example.test, second@example.test"));
         var attachments = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.ATTACHMENT_SET_DATA_KEYS_FIELD_ID,
                 ProcessInstanceAttachmentSetSelectElement.class).orElseThrow();
         assertEquals("Anlagensätze für Anhänge", attachments.getLabel());
@@ -233,6 +255,7 @@ class EMailActionNodeV1Test {
         // Recipients and subjects become mail headers and the content is rendered as Markdown.
         for (var subjectFieldId : List.of(
                 EMailActionNodeV1.EMailActionNodeConfig.RECIPIENT_FIELD_ID,
+                EMailActionNodeV1.EMailActionNodeConfig.CC_RECIPIENT_FIELD_ID,
                 EMailActionNodeV1.EMailActionNodeConfig.BCC_RECIPIENT_FIELD_ID,
                 SemiAutomaticMessageConfig.AutomaticContent.SUBJECT_FIELD_ID,
                 SemiAutomaticMessageConfig.ManualContent.SUBJECT_FIELD_ID
@@ -252,9 +275,9 @@ class EMailActionNodeV1Test {
     @Test
     void describesStoredMailOutputsAndTheServerHandoff() {
         var outputs = node.getOutputs();
-        assertEquals(List.of("to", "bcc", "subject", "content", "attachmentSetDataKeys"),
+        assertEquals(List.of("to", "cc", "bcc", "replyTo", "subject", "content", "attachmentSetDataKeys"),
                 outputs.stream().map(output -> output.key()).toList());
-        assertEquals(List.of("E-Mail-Adressen", "Blindkopie (BCC)", "Betreff der E-Mail", "Nachricht", "Anlagensätze für Anhänge"),
+        assertEquals(List.of("An (To)", "Kopie (CC)", "Blindkopie (BCC)", "Antwortadresse (Reply-To)", "Betreff der E-Mail", "Nachricht", "Anlagensätze für Anhänge"),
                 outputs.stream().map(output -> output.label()).toList());
         var content = outputs.stream().filter(output -> output.key().equals("content")).findFirst().orElseThrow();
         assertTrue(content.markdown());
@@ -265,14 +288,22 @@ class EMailActionNodeV1Test {
         assertTrue(port.description().contains("an den Mailserver übergeben"));
     }
 
-    @Test
-    void automaticModeRendersAndSendsSharedMessageContent() throws Exception {
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = "  ")
+    void automaticModeRendersAndSendsSharedMessageContent(String unsetAddress) throws Exception {
         var configuration = configuration("automatic");
         var processData = new ProcessExecutionData().addProcessData(Map.of("name", "Ada"));
         configuration.messageConfig.automaticContent.subject = "  Nachricht für Ada  ";
         configuration.messageConfig.automaticContent.content = "  Hallo **Ada**  ";
         configuration.messageConfig.automaticContent.signatureDepartmentId = SIGNATURE_DEPARTMENT_ID;
         configuration.to = "customer@example.test";
+        configuration.cc = unsetAddress;
+        configuration.bcc = unsetAddress;
+        configuration.replyToAddress = unsetAddress;
+        assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring
+        )));
         var signatureDepartment = new VDepartmentShadowedEntity()
                 .setId(SIGNATURE_DEPARTMENT_ID)
                 .setName("Bürgerbüro")
@@ -306,6 +337,8 @@ class EMailActionNodeV1Test {
         );
         assertEquals("Nachricht für Ada", result.getNodeData().get("subject"));
         assertEquals("Hallo **Ada**", result.getNodeData().get("content"));
+        assertNull(result.getNodeData().get("cc"));
+        assertNull(result.getNodeData().get("replyTo"));
         assertArrayEquals(
                 new String[]{"customer@example.test"},
                 (String[]) result.getNodeData().get("to")
@@ -396,6 +429,8 @@ class EMailActionNodeV1Test {
         configuration.messageConfig.manualContent.subject = "Entwurf für Ada";
         configuration.messageConfig.manualContent.content = "Hallo Ada";
         configuration.to = "customer@example.test";
+        configuration.cc = "team@example.test";
+        configuration.replyToAddress = "reply@example.test";
 
         var view = node.getStaffTaskView(context);
         var layout = (GroupLayoutElement) view.layout();
@@ -424,7 +459,7 @@ class EMailActionNodeV1Test {
         verify(mailService).sendMail(
                 same(departmentTheme),
                 eq("customer@example.test"),
-                eq(Optional.empty()),
+                eq(Optional.of("team@example.test")),
                 eq(Optional.empty()),
                 eq("Finaler Betreff"),
                 eq(MailTemplate.ProcessEmail),
@@ -434,20 +469,23 @@ class EMailActionNodeV1Test {
                 ),
                 eq(Optional.empty()),
                 eq(Optional.empty()),
-                eq(new MailSendOptions(false))
+                eq(new MailSendOptions(false, null, null, "reply@example.test"))
         );
         assertEquals("Finaler Betreff", result.getNodeData().get("subject"));
+        assertArrayEquals(new String[]{"team@example.test"}, (String[]) result.getNodeData().get("cc"));
+        assertEquals("reply@example.test", result.getNodeData().get("replyTo"));
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void sendsBccAndProcessAttachmentsThroughTheCentralMailService() throws Exception {
+    void sendsCcBccReplyToAndProcessAttachmentsThroughTheCentralMailService() throws Exception {
         var configuration = configuration("automatic");
-        configuration.bcc = "{{ $.bcc }}";
         configuration.attachmentSetDataKeys = List.of("documents");
         var processData = new ProcessExecutionData();
         stubAutomaticMessage(configuration, processData);
+        configuration.cc = "  \"Team, Bau\" <team@example.test>, support@example.test  ";
         configuration.bcc = "audit@example.test";
+        configuration.replyToAddress = "  rueckfragen@büro.example  ";
 
         var attachmentSet = new ProcessInstanceAttachmentSetEntity().setId(11);
         var attachment = new ProcessInstanceAttachmentEntity()
@@ -472,14 +510,14 @@ class EMailActionNodeV1Test {
         verify(mailService).sendMail(
                 same(departmentTheme),
                 eq("customer@example.test"),
-                eq(Optional.empty()),
+                eq(Optional.of("\"Team, Bau\" <team@example.test>, support@example.test")),
                 eq(Optional.of("audit@example.test")),
                 eq("Nachricht für Ada"),
                 eq(MailTemplate.ProcessEmail),
                 any(),
                 eq(Optional.empty()),
                 attachmentsCaptor.capture(),
-                eq(new MailSendOptions(false))
+                eq(new MailSendOptions(false, null, null, "rueckfragen@xn--bro-hoa.example"))
         );
         var attachments = (Optional<Collection<MailAttachmentBytes>>) attachmentsCaptor.getValue();
         var mailAttachment = attachments.orElseThrow().iterator().next();
@@ -487,9 +525,83 @@ class EMailActionNodeV1Test {
         assertEquals(MediaType.APPLICATION_PDF, mailAttachment.contentType());
         assertArrayEquals(bytes, mailAttachment.bytes());
         assertArrayEquals(
+                new String[]{"\"Team, Bau\" <team@example.test>", "support@example.test"},
+                (String[]) result.getNodeData().get("cc")
+        );
+        assertArrayEquals(
                 new String[]{"audit@example.test"},
                 (String[]) result.getNodeData().get("bcc")
         );
+        assertEquals("rueckfragen@xn--bro-hoa.example", result.getNodeData().get("replyTo"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid", ","})
+    void reportsAllInvalidRecipientListsOnTheirFields(String value) {
+        var configuration = configuration("automatic");
+        configuration.to = value;
+        configuration.cc = value;
+        configuration.bcc = value;
+
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+
+        var message = List.of("Geben Sie gültige E-Mail-Adressen ein. Trennen Sie mehrere Adressen durch Kommas.");
+        assertEquals(Map.of("to", message, "cc", message, "bcc", message), errors);
+    }
+
+    @Test
+    void validatesConcreteFieldsDuringAuthoringAndDeferredFieldsAfterResolution() {
+        var configuration = configuration("automatic");
+        configuration.to = null;
+        configuration.bcc = "invalid";
+        var derivedData = new DerivedRuntimeElementData();
+        derivedData.getElementStates().put("to", new ComputedElementState().setInputValueDeferred(true));
+        derivedData.getElementStates().put("cc", new ComputedElementState().setInputValueDeferred(true));
+
+        var authoringErrors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, derivedData, ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+        assertEquals(Set.of("bcc"), authoringErrors.keySet());
+
+        configuration.to = "customer@example.test";
+        configuration.cc = "invalid";
+        configuration.bcc = "audit@example.test";
+        var runtimeErrors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Runtime
+        ));
+        assertEquals(Set.of("cc"), runtimeErrors.keySet());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid", ","})
+    void rejectsInvalidCcBeforeSending(String cc) {
+        var configuration = configuration("automatic");
+        var processData = new ProcessExecutionData();
+        stubAutomaticMessage(configuration, processData);
+        configuration.cc = cc;
+
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(initContext(configuration, processData, processInstance(), task())));
+
+        assertTrue(error.getMessage().contains("Kopie (CC)"));
+        verifyNoInteractions(mailService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid", "first@example.test, second@example.test"})
+    void rejectsInvalidReplyToBeforeSending(String replyToAddress) {
+        var configuration = configuration("automatic");
+        var processData = new ProcessExecutionData();
+        stubAutomaticMessage(configuration, processData);
+        configuration.replyToAddress = replyToAddress;
+
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(initContext(configuration, processData, processInstance(), task())));
+
+        assertEquals("Geben Sie unter „Antwortadresse (Reply-To)“ eine gültige E-Mail-Adresse ein.", error.getMessage());
+        verifyNoInteractions(mailService);
     }
 
     @Test

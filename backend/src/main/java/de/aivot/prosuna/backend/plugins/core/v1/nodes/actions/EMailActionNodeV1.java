@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
@@ -36,6 +37,7 @@ import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
@@ -51,6 +53,8 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.mail.MessagingException;
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
 import org.springframework.http.MediaType;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.mail.MailException;
@@ -71,10 +75,19 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     private static final String PORT_NAME = "output";
 
     private static final String OUTPUT_NAME_TO = "to";
+    private static final String OUTPUT_NAME_CC = "cc";
     private static final String OUTPUT_NAME_BCC = "bcc";
+    private static final String OUTPUT_NAME_REPLY_TO = "replyTo";
     private static final String OUTPUT_NAME_SUBJECT = "subject";
     private static final String OUTPUT_NAME_CONTENT = "content";
     private static final String OUTPUT_NAME_ATTACHMENT_SET_DATA_KEYS = "attachmentSetDataKeys";
+
+    private static final String TO_LABEL = "An (To)";
+    private static final String CC_LABEL = "Kopie (CC)";
+    private static final String BCC_LABEL = "Blindkopie (BCC)";
+    private static final String REPLY_TO_LABEL = "Antwortadresse (Reply-To)";
+    private static final String INVALID_RECIPIENTS_MESSAGE =
+            "Geben Sie gültige E-Mail-Adressen ein. Trennen Sie mehrere Adressen durch Kommas.";
 
     private final MailService mailService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
@@ -110,21 +123,25 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     @Override
     public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<EMailActionNodeV1.EMailActionNodeConfig> context) {
         var summary = new ExecutionSummaryMarkdown(context);
-        var recipients = summaryRecipients(summary.data(OUTPUT_NAME_TO));
-        var bcc = summaryRecipients(summary.data(OUTPUT_NAME_BCC));
+        var recipients = summaryRecipients(summary.data(OUTPUT_NAME_TO), ",");
+        var cc = summaryRecipients(summary.data(OUTPUT_NAME_CC), ", ");
+        var bcc = summaryRecipients(summary.data(OUTPUT_NAME_BCC), ",");
+        var replyToAddress = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_REPLY_TO));
         var subject = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_SUBJECT));
         var content = summary.data(OUTPUT_NAME_CONTENT);
         var description = StringUtils.toNullableTrimmedString(context.thisNode().getDescription());
         return "Die E-Mail wurde" + summary.completedAt() + " versendet."
-                + (recipients == null ? "" : detail("E-Mail-Adressen", recipients))
-                + (bcc == null ? "" : detail("Blindkopie (BCC)", bcc))
+                + (recipients == null ? "" : detail(TO_LABEL, recipients))
+                + (cc == null ? "" : detail(CC_LABEL, cc))
+                + (bcc == null ? "" : detail(BCC_LABEL, bcc))
+                + (replyToAddress == null ? "" : detail(REPLY_TO_LABEL, replyToAddress))
                 + (subject == null ? "" : detail("Betreff der E-Mail", subject))
                 + (content == null || content.toString().isBlank() ? "" : section("Nachricht", content))
                 + (description == null ? "" : detail("Kurzbeschreibung", description));
     }
 
     @Nullable
-    private static String summaryRecipients(@Nullable Object value) {
+    private static String summaryRecipients(@Nullable Object value, @Nonnull String separator) {
         final List<?> entries;
         if (value instanceof String[] array) {
             entries = Arrays.asList(array);
@@ -136,8 +153,8 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         if (entries.stream().noneMatch(entry -> StringUtils.toNullableTrimmedString(entry) != null)) {
             return null;
         }
-        // Rejoin stored fragments: legacy results also split commas inside quoted display names.
-        return StringUtils.toNullableTrimmedString(String.join(",", entries.stream()
+        // To and BCC use a bare comma to rejoin legacy fragments split inside quoted display names.
+        return StringUtils.toNullableTrimmedString(String.join(separator, entries.stream()
                 .map(entry -> entry == null ? "" : entry.toString())
                 .toList()));
     }
@@ -199,7 +216,9 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
 
                 ### Was richten Sie ein?
 
-                Geben Sie die E-Mail-Adressen an. Trennen Sie mehrere Adressen durch Kommas. Unter „Blindkopie (BCC)“ können Sie zusätzliche Adressen hinterlegen, die für die anderen empfangenden Personen und Organisationen nicht sichtbar sind. Angaben aus dem Vorgang können über Variablen eingefügt werden.
+                Geben Sie unter „An (To)“ die E-Mail-Adressen an. Unter „Kopie (CC)“ können Sie zusätzliche Adressen angeben, die für alle sichtbar sind, die die E-Mail erhalten. Unter „Blindkopie (BCC)“ können Sie zusätzliche Adressen angeben, die für die anderen empfangenden Personen und Organisationen nicht sichtbar sind. Trennen Sie mehrere Adressen in einem Feld durch Kommas. Angaben aus dem Vorgang können über Variablen eingefügt werden.
+
+                Unter „Antwortadresse (Reply-To)“ können Sie eine feste E-Mail-Adresse für Antworten hinterlegen. Bleibt das Feld leer, gehen Antworten standardmäßig an die Absenderadresse.
 
                 Wählen Sie unter „Nachrichtenversand“ zwischen „Automatisch versenden“ und „Vor Versand prüfen und bearbeiten“. Hinterlegen Sie für den automatischen Versand einen Betreff und eine Nachricht. Für die manuelle Prüfung sind ein vorbelegter Betreff, eine vorbelegte Nachricht und der verantwortliche Personenkreis erforderlich. Die zuständige Person kann Betreff und Nachricht vor dem Versand ändern.
 
@@ -211,7 +230,7 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
 
                 Beim automatischen Versand stellt Prosuna die Nachricht aus den konfigurierten Angaben zusammen und übergibt sie mit den ausgewählten Anlagen an den Mailserver.
 
-                Bei „Vor Versand prüfen und bearbeiten“ erhält eine berechtigte Person aus dem festgelegten Personenkreis eine Mitarbeitendenaufgabe. Sie prüft und bearbeitet Betreff und Nachricht und wählt anschließend „E-Mail versenden“. Empfangsadressen, Blindkopien und Anhänge werden aus der Konfiguration übernommen und können in dieser Aufgabe nicht geändert werden. Unvollständige Entwürfe können automatisch gespeichert werden; beim Versand sind Betreff und Nachricht erforderlich.
+                Bei „Vor Versand prüfen und bearbeiten“ erhält eine berechtigte Person aus dem festgelegten Personenkreis eine Mitarbeitendenaufgabe. Sie prüft und bearbeitet Betreff und Nachricht und wählt anschließend „E-Mail versenden“. Die Adressen und Anhänge übernimmt Prosuna aus der Konfiguration des Prozesselements. Unvollständige Entwürfe können automatisch gespeichert werden. Für den Versand sind Betreff und Nachricht erforderlich.
 
                 Nach erfolgreicher Übergabe an den Mailserver wird der Vorgang über „E-Mail versendet“ fortgesetzt. Bei einem Fehler bleibt eine bereits zugewiesene Mitarbeitendenaufgabe offen. Bei automatischer Ausführung schlägt die Aufgabe fehl.
 
@@ -219,13 +238,13 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
 
                 ### Welches Ergebnis steht danach bereit?
 
-                Nach dem Versand stehen in den Elementdaten die Empfangsangaben, Blindkopien, der Betreff, die geschriebene Nachricht als Markdown und die Datenschlüssel der verwendeten Anlagensätze bereit. Die beim Versand ergänzte Signatur und Gestaltung gehören nicht zum gespeicherten Nachrichtentext. Das Element selbst verändert keine Vorgangsdaten.
+                Nach dem Versand stehen in den Elementdaten die Adressen für den Empfang, für Kopien und Blindkopien, die Antwortadresse, der Betreff, die geschriebene Nachricht als Markdown und die Datenschlüssel der verwendeten Anlagensätze bereit. Die beim Versand ergänzte Signatur und Gestaltung gehören nicht zum gespeicherten Nachrichtentext. Das Element selbst verändert keine Vorgangsdaten.
 
-                Im Vorgangsverlauf sehen Sie den abgeschlossenen Versand mit den gespeicherten Empfangsangaben, dem Betreff und der Nachricht. Ein automatisches Ende wegen Fristüberschreitung wird gesondert ausgewiesen.
+                Im Vorgangsverlauf sehen Sie den abgeschlossenen Versand mit den gespeicherten Adressen, dem Betreff und der Nachricht. Ein automatisches Ende wegen Fristüberschreitung wird gesondert ausgewiesen.
 
                 ### Wie sieht ein Beispiel aus?
 
-                Eine Eingangsbestätigung soll an die unter `$.kontakt.email` gespeicherte Adresse gehen. Sie wählen diese Variable für „E-Mail-Adressen“, hinterlegen den Betreff „Ihre Angaben sind eingegangen“ und formulieren die Nachricht mit Angaben aus dem Vorgang. Zusätzlich wählen Sie den Anlagensatz „Erstellte Dokumente“ aus. Prosuna versendet die Nachricht mit allen Anlagen dieses Satzes. Bei manueller Prüfung kann die zuständige Person vorher den Betreff und die Nachricht anpassen.
+                Eine Eingangsbestätigung soll an die unter `$.kontakt.email` gespeicherte Adresse gehen. Sie wählen diese Variable für „An (To)“, hinterlegen den Betreff „Ihre Angaben sind eingegangen“ und formulieren die Nachricht mit Angaben aus dem Vorgang. Zusätzlich wählen Sie den Anlagensatz „Erstellte Dokumente“ aus. Prosuna versendet die Nachricht mit allen Anlagen dieses Satzes. Bei manueller Prüfung kann die zuständige Person vorher den Betreff und die Nachricht anpassen.
 
                 ### Was ist zu beachten?
 
@@ -262,6 +281,35 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return layout;
     }
 
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(
+            @Nonnull ProcessNodeConfigurationValidationContext<EMailActionNodeConfig> context
+    ) {
+        var config = context.configuration();
+        var errors = new LinkedHashMap<String, List<String>>();
+        validateRecipientField(context, errors, EMailActionNodeConfig.RECIPIENT_FIELD_ID, config.to);
+        validateRecipientField(context, errors, EMailActionNodeConfig.CC_RECIPIENT_FIELD_ID, config.cc);
+        validateRecipientField(context, errors, EMailActionNodeConfig.BCC_RECIPIENT_FIELD_ID, config.bcc);
+        return errors.isEmpty() ? null : errors;
+    }
+
+    private static void validateRecipientField(
+            @Nonnull ProcessNodeConfigurationValidationContext<EMailActionNodeConfig> context,
+            @Nonnull Map<String, List<String>> errors,
+            @Nonnull String fieldId,
+            @Nullable String value
+    ) {
+        if (context.isDeferred(fieldId)) {
+            return;
+        }
+        try {
+            parseRecipients(StringUtils.toNullableTrimmedString(value));
+        } catch (MessagingException exception) {
+            errors.put(fieldId, List.of(INVALID_RECIPIENTS_MESSAGE));
+        }
+    }
+
     @Nonnull
     @Override
     public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull EMailActionNodeConfig configuration) {
@@ -287,15 +335,27 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return List.of(
                 new ProcessNodeOutput(
                         OUTPUT_NAME_TO,
-                        "E-Mail-Adressen",
-                        "Die beim Versand verwendeten Empfangsangaben.",
+                        TO_LABEL,
+                        "Die beim Versand unter „An (To)“ verwendeten E-Mail-Adressen.",
                         "Array<string>"
                 ),
                 new ProcessNodeOutput(
-                        OUTPUT_NAME_BCC,
-                        "Blindkopie (BCC)",
-                        "Die beim Versand verwendeten Empfangsangaben für Blindkopien. Ohne Blindkopie bleibt dieser Wert leer.",
+                        OUTPUT_NAME_CC,
+                        CC_LABEL,
+                        "Die beim Versand für Kopien verwendeten E-Mail-Adressen. Ohne Angabe bleibt dieser Wert leer.",
                         "Array<string> | null"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_NAME_BCC,
+                        BCC_LABEL,
+                        "Die beim Versand für Blindkopien verwendeten E-Mail-Adressen. Ohne Angabe bleibt dieser Wert leer.",
+                        "Array<string> | null"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_NAME_REPLY_TO,
+                        REPLY_TO_LABEL,
+                        "Die in der E-Mail angegebene Antwortadresse. Ohne Angabe bleibt dieser Wert leer.",
+                        "string | null"
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_SUBJECT,
@@ -522,8 +582,22 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         }
         var recipients = recipientsStr.split(",");
 
+        var recipientsCcStr = StringUtils.toNullableTrimmedString(config.cc);
+        final InternetAddress[] ccAddresses;
+        try {
+            ccAddresses = parseRecipients(recipientsCcStr);
+        } catch (MessagingException exception) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    exception,
+                    "Geben Sie unter „Kopie (CC)“ gültige E-Mail-Adressen ein. Trennen Sie mehrere Adressen durch Kommas."
+            );
+        }
+        var recipientsCc = ccAddresses == null
+                ? null
+                : Arrays.stream(ccAddresses).map(InternetAddress::toUnicodeString).toArray(String[]::new);
         var recipientsBccStr = StringUtils.toNullableTrimmedString(config.bcc);
         var recipientsBCC = recipientsBccStr == null ? null : recipientsBccStr.split(",");
+        var replyToAddress = normalizeReplyToAddress(config.replyToAddress);
 
         var attachmentSetDataKeys = config.attachmentSetDataKeys;
         if (attachmentSetDataKeys == null) {
@@ -576,14 +650,14 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
             mailService.sendMail(
                     theme,
                     recipientsStr,
-                    Optional.empty(),
+                    Optional.ofNullable(recipientsCcStr),
                     Optional.ofNullable(recipientsBccStr),
                     subject,
                     MailTemplate.ProcessEmail,
                     mailContext,
                     Optional.empty(),
                     mailAttachments.isEmpty() ? Optional.empty() : Optional.of(mailAttachments),
-                    new MailSendOptions(signatureDepartment != null)
+                    new MailSendOptions(signatureDepartment != null, null, null, replyToAddress)
             );
         } catch (MailException exception) {
             throw new ProcessNodeExecutionExceptionUnknown(
@@ -599,7 +673,9 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
 
         var metadata = new HashMap<String, Object>();
         metadata.put(OUTPUT_NAME_TO, recipients);
+        metadata.put(OUTPUT_NAME_CC, recipientsCc);
         metadata.put(OUTPUT_NAME_BCC, recipientsBCC);
+        metadata.put(OUTPUT_NAME_REPLY_TO, replyToAddress);
         metadata.put(OUTPUT_NAME_SUBJECT, subject);
         // Later steps insert the content into templates or pass it on, so it is the Markdown that was written, as for
         // Postfach messages. The HTML is only the mail's rendering of it.
@@ -609,6 +685,33 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
                 .setNodeData(metadata);
+    }
+
+    @Nullable
+    private static InternetAddress[] parseRecipients(@Nullable String value) throws MessagingException {
+        if (value == null) {
+            return null;
+        }
+        var addresses = MailService.parseRecipientAddresses(value);
+        if (addresses.length == 0) {
+            throw new AddressException("No recipient addresses");
+        }
+        return addresses;
+    }
+
+    @Nullable
+    private static String normalizeReplyToAddress(@Nullable String value) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return EmailAddressUtils.normalizeSingleAddress(value, EmailAddressUtils.DomainPolicy.INTERNET);
+        } catch (IllegalArgumentException exception) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    exception,
+                    "Geben Sie unter „Antwortadresse (Reply-To)“ eine gültige E-Mail-Adresse ein."
+            );
+        }
     }
 
     @Nonnull
@@ -715,26 +818,46 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
     public static class EMailActionNodeConfig {
         public static final String RECIPIENT_FIELD_ID = "to";
+        public static final String CC_RECIPIENT_FIELD_ID = "cc";
         public static final String BCC_RECIPIENT_FIELD_ID = "bcc";
+        public static final String REPLY_TO_ADDRESS_FIELD_ID = "replyToAddress";
         public static final String ATTACHMENT_SET_DATA_KEYS_FIELD_ID = "attachment_file_names";
 
         @InputElementPOJOBinding(id = RECIPIENT_FIELD_ID, type = ElementType.Text,
                 dynamicText = true,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "E-Mail-Adressen"),
+                @ElementPOJOBindingProperty(key = "label", strValue = TO_LABEL),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie die E-Mail-Adressen an, an die die Nachricht versendet werden soll. Trennen Sie mehrere Adressen durch Kommas. Angaben aus dem Vorgang können über Variablen eingefügt werden."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true)
         })
         public String to;
 
+        @InputElementPOJOBinding(id = CC_RECIPIENT_FIELD_ID, type = ElementType.Text,
+                dynamicText = true,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = CC_LABEL),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie zusätzliche E-Mail-Adressen für eine Kopie an. Trennen Sie mehrere Adressen durch Kommas. Diese Adressen sind für alle sichtbar, die die E-Mail erhalten."),
+                @ElementPOJOBindingProperty(key = "required", boolValue = false)
+        })
+        @Nullable
+        public String cc;
+
         @InputElementPOJOBinding(id = BCC_RECIPIENT_FIELD_ID, type = ElementType.Text,
                 dynamicText = true,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Blindkopie (BCC)"),
+                @ElementPOJOBindingProperty(key = "label", strValue = BCC_LABEL),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie zusätzliche E-Mail-Adressen für eine Blindkopie an. Trennen Sie mehrere Adressen durch Kommas. Diese Adressen sind für die anderen empfangenden Personen und Organisationen nicht sichtbar."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = false)
         })
         public String bcc;
+
+        @InputElementPOJOBinding(id = REPLY_TO_ADDRESS_FIELD_ID, type = ElementType.Email, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = REPLY_TO_LABEL),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie eine abweichende E-Mail-Adresse für Antworten an. Bleibt das Feld leer, gehen Antworten standardmäßig an die Absenderadresse."),
+                @ElementPOJOBindingProperty(key = "required", boolValue = false)
+        })
+        @Nullable
+        public String replyToAddress;
 
         @InputElementPOJOBinding(id = ATTACHMENT_SET_DATA_KEYS_FIELD_ID, type = ElementType.ProcessInstanceAttachmentSetSelect, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Anlagensätze für Anhänge"),
