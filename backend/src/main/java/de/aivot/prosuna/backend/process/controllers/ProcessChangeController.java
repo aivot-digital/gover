@@ -3,20 +3,16 @@ package de.aivot.prosuna.backend.process.controllers;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
-import de.aivot.prosuna.backend.permissions.services.PermissionService;
-import de.aivot.prosuna.backend.process.entities.ProcessChangeEntity;
-import de.aivot.prosuna.backend.process.filters.ProcessDefinitionChangeFilter;
+import de.aivot.prosuna.backend.process.dtos.ProcessChangeHistoryDTO;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
-import de.aivot.prosuna.backend.process.services.ProcessDefinitionChangeService;
+import de.aivot.prosuna.backend.process.services.ProcessChangeHistoryService;
 import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
-import jakarta.validation.Valid;
 import org.springdoc.core.annotations.ParameterObject;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
@@ -24,12 +20,16 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
 /**
- * Read access to the change history of process models. There are no write endpoints: only database triggers record
- * entries, and nobody can change or delete them.
+ * Read access to the change history (Änderungsverlauf) of processes. There are no write endpoints: only database
+ * triggers record entries, and nobody can change or delete them.
  */
 @RestController
-@RequestMapping("/api/process-changes/")
+@RequestMapping("/api/processes/")
 @Tag(
         name = OpenApiConstants.Tags.ProcessesDefinitionsName,
         description = "Operations for reading the change history of process definitions."
@@ -37,85 +37,74 @@ import org.springframework.web.bind.annotation.*;
 @SecurityRequirement(name = OpenApiConfiguration.Security)
 public class ProcessChangeController {
     private final UserService userService;
-    private final ProcessDefinitionChangeService processDefinitionChangeService;
-    private final PermissionService permissionService;
+    private final ProcessChangeHistoryService processChangeHistoryService;
 
-    @Autowired
     public ProcessChangeController(UserService userService,
-                                   ProcessDefinitionChangeService processDefinitionChangeService,
-                                   PermissionService permissionService) {
+                                   ProcessChangeHistoryService processChangeHistoryService) {
         this.userService = userService;
-        this.processDefinitionChangeService = processDefinitionChangeService;
-        this.permissionService = permissionService;
+        this.processChangeHistoryService = processChangeHistoryService;
     }
 
-    @GetMapping("")
+    @GetMapping("{processId}/changes/")
     @Operation(
-            summary = "List Process Definition Changes",
-            description = "List all process definition changes with optional filtering and pagination."
+            summary = "List Process Change Sets",
+            description = "List the change sets of a process version and of the process itself, newest first. " +
+                    "Requires the permission `" + ProcessPermissionProvider.PROCESS_DEFINITION_READ +
+                    "` for the process or at system level."
     )
-    public Page<ProcessChangeEntity> list(
+    public Page<ProcessChangeHistoryDTO.ChangeSet> listChangeSets(
             @Nullable @AuthenticationPrincipal Jwt jwt,
-            @Nonnull @ParameterObject @PageableDefault Pageable pageable,
-            @Nonnull @ParameterObject @Valid ProcessDefinitionChangeFilter filter
+            @Nonnull @PathVariable Integer processId,
+            @Nonnull @RequestParam Integer processVersion,
+            @Nonnull @ParameterObject @PageableDefault(size = 20) Pageable pageable
     ) throws ResponseException {
-        var user = userService
-                .fromJWT(jwt)
-                .orElseThrow(ResponseException::unauthorized);
-
-        if (!permissionService.hasSystemPermission(user.getId(), ProcessPermissionProvider.PROCESS_DEFINITION_AUDIT)) {
-            if (filter.getProcessDefinitionId() != null) {
-                permissionService.requireProcessPermission(
-                        user.getId(),
-                        filter.getProcessDefinitionId(),
-                        ProcessPermissionProvider.PROCESS_DEFINITION_AUDIT
-                );
-            } else {
-                var accessibleProcessIds = permissionService
-                        .getProcessesWithPermission(user.getId(), ProcessPermissionProvider.PROCESS_DEFINITION_AUDIT);
-
-                if (filter.getProcessDefinitionIds() != null) {
-                    accessibleProcessIds = filter.getProcessDefinitionIds()
-                            .stream()
-                            .filter(accessibleProcessIds::contains)
-                            .toList();
-                }
-
-                if (accessibleProcessIds.isEmpty()) {
-                    return Page.empty(pageable);
-                }
-
-                filter.setProcessDefinitionIds(accessibleProcessIds);
-            }
-        }
-
-        return processDefinitionChangeService
-                .list(pageable, filter);
+        var user = userService.fromJWTOrThrow(jwt);
+        return processChangeHistoryService.listChangeSets(user.getId(), processId, processVersion, pageable);
     }
 
-    @GetMapping("{id}/")
+    @GetMapping("{processId}/changes/versions/")
     @Operation(
-            summary = "Retrieve Process Definition Change",
-            description = "Retrieve a process definition change by its ID."
+            summary = "List Process Version Actors",
+            description = "List for each version of a process who changed it last, and who published and revoked it. " +
+                    "Requires the permission `" + ProcessPermissionProvider.PROCESS_DEFINITION_READ +
+                    "` for the process or at system level."
     )
-    public ProcessChangeEntity retrieve(
+    public List<ProcessChangeHistoryDTO.VersionActors> listVersionActors(
             @Nullable @AuthenticationPrincipal Jwt jwt,
-            @Nonnull @PathVariable Long id
+            @Nonnull @PathVariable Integer processId
     ) throws ResponseException {
-        var user = userService
-                .fromJWT(jwt)
-                .orElseThrow(ResponseException::unauthorized);
+        var user = userService.fromJWTOrThrow(jwt);
+        return processChangeHistoryService.listVersionActors(user.getId(), processId);
+    }
 
-        var change = processDefinitionChangeService
-                .retrieve(id)
-                .orElseThrow(ResponseException::notFound);
+    @GetMapping("{processId}/changes/{changeSetId}/")
+    @Operation(
+            summary = "Retrieve Process Change Set",
+            description = "Retrieve the changes of a change set to a process version, each with its changed fields. " +
+                    "Requires the permission `" + ProcessPermissionProvider.PROCESS_DEFINITION_READ +
+                    "` for the process or at system level."
+    )
+    public List<ProcessChangeHistoryDTO.ChangeDetail> retrieveChangeSet(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @PathVariable Integer processId,
+            @Nonnull @PathVariable UUID changeSetId,
+            @Nonnull @RequestParam Integer processVersion
+    ) throws ResponseException {
+        var user = userService.fromJWTOrThrow(jwt);
+        return processChangeHistoryService.getChangeSet(user.getId(), processId, processVersion, changeSetId);
+    }
 
-        permissionService.requireProcessPermission(
-                user.getId(),
-                change.getProcessId(),
-                ProcessPermissionProvider.PROCESS_DEFINITION_AUDIT
-        );
-
-        return change;
+    @GetMapping("changes/latest/")
+    @Operation(
+            summary = "Find Latest Process Changes",
+            description = "Find who last changed each of the given processes. Processes without the permission `" +
+                    ProcessPermissionProvider.PROCESS_DEFINITION_READ + "` are left out."
+    )
+    public Map<Integer, ProcessChangeHistoryDTO.Actor> findLatestChanges(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @RequestParam List<Integer> processIds
+    ) throws ResponseException {
+        var user = userService.fromJWTOrThrow(jwt);
+        return processChangeHistoryService.findLatestChanges(user.getId(), processIds);
     }
 }

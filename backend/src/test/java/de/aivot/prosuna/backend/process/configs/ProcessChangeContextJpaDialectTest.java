@@ -15,8 +15,6 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.orm.jpa.EntityManagerFactoryUtils;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
-import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypes;
-import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -27,7 +25,6 @@ import org.springframework.web.servlet.HandlerMapping;
 
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,15 +45,7 @@ class ProcessChangeContextJpaDialectTest {
         database = PostgresTestDatabase.create();
         database.migrate(null);
 
-        factoryBean = new LocalContainerEntityManagerFactoryBean();
-        factoryBean.setDataSource(database.dataSource());
-        factoryBean.setJpaVendorAdapter(new HibernateJpaVendorAdapter());
-        factoryBean.setManagedTypes(PersistenceManagedTypes.of(ProcessChangeEntity.class.getName()));
-        factoryBean.setJpaPropertyMap(Map.of(
-                // Same schema check and naming as the application, so the entity mapping is verified as well.
-                "hibernate.hbm2ddl.auto", "validate",
-                "hibernate.physical_naming_strategy", "org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy"
-        ));
+        factoryBean = database.entityManagerFactoryBean(ProcessChangeEntity.class);
         ProcessChangeHistoryConfiguration
                 .processChangeContextJpaDialectPostProcessor()
                 .postProcessBeforeInitialization(factoryBean, "entityManagerFactory");

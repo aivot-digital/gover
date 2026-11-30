@@ -5,11 +5,17 @@ import jakarta.annotation.Nullable;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Assumptions;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
+import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypes;
+import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -90,6 +96,24 @@ public final class PostgresTestDatabase implements AutoCloseable {
     @Nonnull
     public DataSource dataSource() {
         return new DriverManagerDataSource(url, username, password);
+    }
+
+    /**
+     * Entity manager factory on this database with the application's schema check and naming, so the mappings of the
+     * given entities are verified as well. The caller initializes it with {@code afterPropertiesSet()}.
+     */
+    @Nonnull
+    public LocalContainerEntityManagerFactoryBean entityManagerFactoryBean(@Nonnull Class<?>... managedTypes) {
+        var factoryBean = new LocalContainerEntityManagerFactoryBean();
+        factoryBean.setDataSource(dataSource());
+        factoryBean.setJpaVendorAdapter(new HibernateJpaVendorAdapter());
+        factoryBean.setManagedTypes(PersistenceManagedTypes.of(
+                Arrays.stream(managedTypes).map(Class::getName).toList(), List.of()));
+        factoryBean.setJpaPropertyMap(Map.of(
+                "hibernate.hbm2ddl.auto", "validate",
+                "hibernate.physical_naming_strategy", "org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy"
+        ));
+        return factoryBean;
     }
 
     @Override
