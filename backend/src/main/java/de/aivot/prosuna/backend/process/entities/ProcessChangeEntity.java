@@ -1,142 +1,83 @@
 package de.aivot.prosuna.backend.process.entities;
 
-import de.aivot.prosuna.backend.models.lib.DiffItem;
-import de.aivot.prosuna.backend.process.converters.DiffItemsConverter;
-import de.aivot.prosuna.backend.process.enums.ProcessChangeType;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeActorType;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeEntityType;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeOperation;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.*;
-import jakarta.validation.constraints.NotNull;
-import org.hibernate.validator.constraints.Length;
+import org.hibernate.annotations.Immutable;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
+import java.util.UUID;
 
+/**
+ * Entry of the change history of a process model. Only the database trigger {@code fun_record_process_change} writes
+ * entries; the application reads them and never changes or deletes them.
+ */
 @Entity
+@Immutable
 @Table(name = "process_changes")
 public class ProcessChangeEntity {
-    private static final String ID_SEQUENCE_NAME = "process_changes_id_seq";
-
     @Id
-    @Nonnull
-    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = ID_SEQUENCE_NAME)
-    @SequenceGenerator(name = ID_SEQUENCE_NAME, allocationSize = 1)
     private Long id;
 
-    @Nonnull
-    @NotNull(message = "Der Zeitstempel muss angegeben werden.")
-    private Instant timestamp;
+    private UUID changeSetId;
 
-    @Nonnull
-    @NotNull(message = "Die Konto-ID muss angegeben werden.")
-    @Length(min = 36, max = 36, message = "Die Konto-ID muss genau 36 Zeichen lang sein.")
-    private String userId;
+    private Instant recordedAt;
 
-    @Nonnull
-    @NotNull(message = "Die Prozess-ID muss angegeben werden.")
     private Integer processId;
 
-    @Nullable
     private Integer processVersion;
 
-    @Nullable
-    private Integer processNodeId;
+    @Enumerated(EnumType.STRING)
+    private ProcessChangeEntityType entityType;
 
-    @Nullable
-    private Integer processEdgeId;
+    private String entityKey;
 
-    @Nonnull
-    @NotNull(message = "Der Änderungstyp muss angegeben werden.")
-    private ProcessChangeType changeType;
+    @Enumerated(EnumType.STRING)
+    private ProcessChangeOperation operation;
 
-    @Nonnull
-    @NotNull(message = "Die Änderungen müssen angegeben werden.")
-    @Column(columnDefinition = "jsonb")
-    @Convert(converter = DiffItemsConverter.class)
-    private List<DiffItem> diff;
+    @JdbcTypeCode(SqlTypes.JSON)
+    private List<String> changedColumns;
 
-    @Nullable
-    @Length(max = 512, message = "Der Kommentar darf maximal 512 Zeichen lang sein.")
+    @JdbcTypeCode(SqlTypes.JSON)
+    private Map<String, Object> rowData;
+
+    @Enumerated(EnumType.STRING)
+    private ProcessChangeActorType actorType;
+
+    private String actorId;
+
+    private String requestRoute;
+
+    private UUID restoredFromChangeSetId;
+
     private String comment;
 
-    // region Constructors
-
     // Empty constructor for JPA
-    public ProcessChangeEntity() {
+    protected ProcessChangeEntity() {
     }
 
-    // Full constructor
-    public ProcessChangeEntity(@Nonnull Long id,
-                               @Nonnull Instant timestamp,
-                               @Nonnull String userId,
-                               @Nonnull Integer processId,
-                               @Nullable Integer processVersion,
-                               @Nullable Integer processNodeId,
-                               @Nullable Integer processEdgeId,
-                               @Nonnull ProcessChangeType changeType,
-                               @Nonnull List<DiffItem> diff,
-                               @Nullable String comment) {
-        this.id = id;
-        this.timestamp = timestamp;
-        this.userId = userId;
-        this.processId = processId;
-        this.processVersion = processVersion;
-        this.processNodeId = processNodeId;
-        this.processEdgeId = processEdgeId;
-        this.changeType = changeType;
-        this.diff = diff;
-        this.comment = comment;
-    }
-
-    // endregion
-
-    // region Equals and HasCode
-
-    @Override
-    public boolean equals(Object o) {
-        if (o == null || getClass() != o.getClass()) return false;
-        ProcessChangeEntity that = (ProcessChangeEntity) o;
-        return Objects.equals(id, that.id) && Objects.equals(timestamp, that.timestamp) && Objects.equals(userId, that.userId) && Objects.equals(processId, that.processId) && Objects.equals(processVersion, that.processVersion) && Objects.equals(processNodeId, that.processNodeId) && Objects.equals(processEdgeId, that.processEdgeId) && changeType == that.changeType && Objects.equals(diff, that.diff) && Objects.equals(comment, that.comment);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(id, timestamp, userId, processId, processVersion, processNodeId, processEdgeId, changeType, diff, comment);
-    }
-
-    // endregion
-
-    // region Getters and Setters
+    // region Getters
 
     @Nonnull
     public Long getId() {
         return id;
     }
 
-    public ProcessChangeEntity setId(@Nonnull Long id) {
-        this.id = id;
-        return this;
+    @Nonnull
+    public UUID getChangeSetId() {
+        return changeSetId;
     }
 
     @Nonnull
-    public Instant getTimestamp() {
-        return timestamp;
-    }
-
-    public ProcessChangeEntity setTimestamp(@Nonnull Instant timestamp) {
-        this.timestamp = timestamp;
-        return this;
-    }
-
-    @Nonnull
-    public String getUserId() {
-        return userId;
-    }
-
-    public ProcessChangeEntity setUserId(@Nonnull String userId) {
-        this.userId = userId;
-        return this;
+    public Instant getRecordedAt() {
+        return recordedAt;
     }
 
     @Nonnull
@@ -144,69 +85,59 @@ public class ProcessChangeEntity {
         return processId;
     }
 
-    public ProcessChangeEntity setProcessId(@Nonnull Integer processDefinitionId) {
-        this.processId = processDefinitionId;
-        return this;
-    }
-
     @Nullable
     public Integer getProcessVersion() {
         return processVersion;
     }
 
-    public ProcessChangeEntity setProcessVersion(@Nullable Integer processDefinitionVersion) {
-        this.processVersion = processDefinitionVersion;
-        return this;
-    }
-
-    @Nullable
-    public Integer getProcessNodeId() {
-        return processNodeId;
-    }
-
-    public ProcessChangeEntity setProcessNodeId(@Nullable Integer processDefinitionNodeId) {
-        this.processNodeId = processDefinitionNodeId;
-        return this;
-    }
-
-    @Nullable
-    public Integer getProcessEdgeId() {
-        return processEdgeId;
-    }
-
-    public ProcessChangeEntity setProcessEdgeId(@Nullable Integer processDefinitionEdgeId) {
-        this.processEdgeId = processDefinitionEdgeId;
-        return this;
+    @Nonnull
+    public ProcessChangeEntityType getEntityType() {
+        return entityType;
     }
 
     @Nonnull
-    public ProcessChangeType getChangeType() {
-        return changeType;
-    }
-
-    public ProcessChangeEntity setChangeType(@Nonnull ProcessChangeType changeType) {
-        this.changeType = changeType;
-        return this;
+    public String getEntityKey() {
+        return entityKey;
     }
 
     @Nonnull
-    public List<DiffItem> getDiff() {
-        return diff;
+    public ProcessChangeOperation getOperation() {
+        return operation;
     }
 
-    public ProcessChangeEntity setDiff(@Nonnull List<DiffItem> diff) {
-        this.diff = diff;
-        return this;
+    @Nonnull
+    public List<String> getChangedColumns() {
+        return changedColumns;
+    }
+
+    @Nonnull
+    public Map<String, Object> getRowData() {
+        return rowData;
+    }
+
+    @Nonnull
+    public ProcessChangeActorType getActorType() {
+        return actorType;
+    }
+
+    @Nullable
+    public String getActorId() {
+        return actorId;
+    }
+
+    @Nullable
+    public String getRequestRoute() {
+        return requestRoute;
+    }
+
+    @Nullable
+    public UUID getRestoredFromChangeSetId() {
+        return restoredFromChangeSetId;
     }
 
     @Nullable
     public String getComment() {
         return comment;
-    }
-
-    public ProcessChangeEntity setComment(@Nullable String comment) {
-        this.comment = comment;
-        return this;
     }
 
     // endregion

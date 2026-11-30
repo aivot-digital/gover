@@ -1,25 +1,28 @@
 package de.aivot.prosuna.backend.process.filters;
 
-import de.aivot.prosuna.backend.process.entities.ProcessChangeEntity;
 import de.aivot.prosuna.backend.lib.models.Filter;
+import de.aivot.prosuna.backend.process.entities.ProcessChangeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeActorType;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeEntityType;
+import de.aivot.prosuna.backend.process.enums.ProcessChangeOperation;
 import de.aivot.prosuna.backend.utils.specification.SpecificationBuilder;
+import jakarta.annotation.Nonnull;
 import org.springframework.data.jpa.domain.Specification;
 
-import jakarta.annotation.Nonnull;
-import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 public class ProcessDefinitionChangeFilter implements Filter<ProcessChangeEntity> {
     private Long id;
-    private Instant timestamp;
-    private String userId;
+    private UUID changeSetId;
     private Integer processDefinitionId;
     private List<Integer> processDefinitionIds;
     private Integer processDefinitionVersion;
-    private Integer processDefinitionNodeId;
-    private Integer processDefinitionEdgeId;
-    private Short changeType;
-    private String comment;
+    private ProcessChangeEntityType entityType;
+    private String entityKey;
+    private ProcessChangeOperation operation;
+    private ProcessChangeActorType actorType;
+    private String actorId;
 
     public static ProcessDefinitionChangeFilter create() {
         return new ProcessDefinitionChangeFilter();
@@ -31,15 +34,15 @@ public class ProcessDefinitionChangeFilter implements Filter<ProcessChangeEntity
         var builder = SpecificationBuilder
                 .create(ProcessChangeEntity.class)
                 .withEquals("id", id)
-                .withEquals("timestamp", timestamp)
-                .withContains("userId", userId)
+                .withEquals("changeSetId", changeSetId)
                 .withEquals("processId", processDefinitionId)
                 .withInList("processId", processDefinitionIds)
                 .withEquals("processVersion", processDefinitionVersion)
-                .withEquals("processNodeId", processDefinitionNodeId)
-                .withEquals("processEdgeId", processDefinitionEdgeId)
-                .withEquals("changeType", changeType)
-                .withContains("comment", comment);
+                .withEquals("entityType", entityType)
+                .withEquals("entityKey", entityKey)
+                .withEquals("operation", operation)
+                .withEquals("actorType", actorType)
+                .withEquals("actorId", actorId);
 
         return builder.build();
     }
@@ -53,21 +56,12 @@ public class ProcessDefinitionChangeFilter implements Filter<ProcessChangeEntity
         return this;
     }
 
-    public Instant getTimestamp() {
-        return timestamp;
+    public UUID getChangeSetId() {
+        return changeSetId;
     }
 
-    public ProcessDefinitionChangeFilter setTimestamp(Instant timestamp) {
-        this.timestamp = timestamp;
-        return this;
-    }
-
-    public String getUserId() {
-        return userId;
-    }
-
-    public ProcessDefinitionChangeFilter setUserId(String userId) {
-        this.userId = userId;
+    public ProcessDefinitionChangeFilter setChangeSetId(UUID changeSetId) {
+        this.changeSetId = changeSetId;
         return this;
     }
 
@@ -98,39 +92,48 @@ public class ProcessDefinitionChangeFilter implements Filter<ProcessChangeEntity
         return this;
     }
 
-    public Integer getProcessDefinitionNodeId() {
-        return processDefinitionNodeId;
+    public ProcessChangeEntityType getEntityType() {
+        return entityType;
     }
 
-    public ProcessDefinitionChangeFilter setProcessDefinitionNodeId(Integer processDefinitionNodeId) {
-        this.processDefinitionNodeId = processDefinitionNodeId;
+    public ProcessDefinitionChangeFilter setEntityType(ProcessChangeEntityType entityType) {
+        this.entityType = entityType;
         return this;
     }
 
-    public Integer getProcessDefinitionEdgeId() {
-        return processDefinitionEdgeId;
+    public String getEntityKey() {
+        return entityKey;
     }
 
-    public ProcessDefinitionChangeFilter setProcessDefinitionEdgeId(Integer processDefinitionEdgeId) {
-        this.processDefinitionEdgeId = processDefinitionEdgeId;
+    public ProcessDefinitionChangeFilter setEntityKey(String entityKey) {
+        this.entityKey = entityKey;
         return this;
     }
 
-    public Short getChangeType() {
-        return changeType;
+    public ProcessChangeOperation getOperation() {
+        return operation;
     }
 
-    public ProcessDefinitionChangeFilter setChangeType(Short changeType) {
-        this.changeType = changeType;
+    public ProcessDefinitionChangeFilter setOperation(ProcessChangeOperation operation) {
+        this.operation = operation;
         return this;
     }
 
-    public String getComment() {
-        return comment;
+    public ProcessChangeActorType getActorType() {
+        return actorType;
     }
 
-    public ProcessDefinitionChangeFilter setComment(String comment) {
-        this.comment = comment;
+    public ProcessDefinitionChangeFilter setActorType(ProcessChangeActorType actorType) {
+        this.actorType = actorType;
+        return this;
+    }
+
+    public String getActorId() {
+        return actorId;
+    }
+
+    public ProcessDefinitionChangeFilter setActorId(String actorId) {
+        this.actorId = actorId;
         return this;
     }
 }
