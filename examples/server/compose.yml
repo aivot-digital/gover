@@ -16,10 +16,12 @@ services:
     restart: unless-stopped
     command: serve
     # Without a limit the JVM sizes its heap from the whole server's RAM. With 3 GiB the
-    # API gets a heap of about 2 GiB.
+    # API gets a heap of about 2 GiB. The API needs more than one core only while starting;
+    # keep at least 2, below that the JVM switches from G1 to the serial garbage collector.
     deploy:
       resources:
         limits:
+          cpus: "2"
           memory: 3G
     depends_on:
       - prosuna_database
@@ -133,10 +135,12 @@ services:
     image: ghcr.io/aivot-digital/keycloak-egov-plugins:26.8.2.1
     restart: unless-stopped
     # Keycloak sizes its heap at 70% of the available memory. Without a limit that is the
-    # whole server's RAM, so cap it; 3 GiB leaves Keycloak a heap of about 2 GiB.
+    # whole server's RAM, so cap it; 3 GiB leaves Keycloak a heap of about 2 GiB. Keycloak
+    # needs more than one core only while starting, so 2 CPUs keep it from crowding others.
     deploy:
       resources:
         limits:
+          cpus: "2"
           memory: 3G
     depends_on:
       - keycloak_database
