@@ -359,6 +359,8 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <!-- GraalJS/Truffle loads native code; JDK 24+ warns about this and a future release will block it without the grant. -->
+                    <argLine>--enable-native-access=ALL-UNNAMED</argLine>
                     <!-- Keep Batik/ImageIO rendering tests independent of a display server in local and CI runs. -->
                     <systemPropertyVariables>
                         <java.awt.headless>true</java.awt.headless>
@@ -371,6 +373,8 @@
                 <configuration>
                     <layout>ZIP</layout>
                     <classifier>exec</classifier>
+                    <!-- Same native access grant as in container/entrypoint.sh, for local `spring-boot:run`. -->
+                    <jvmArguments>--enable-native-access=ALL-UNNAMED</jvmArguments>
                 </configuration>
             </plugin>
         </plugins>
