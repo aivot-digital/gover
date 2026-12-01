@@ -586,23 +586,11 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
                     "Geben Sie mindestens eine E-Mail-Adresse an."
             );
         }
-        var recipients = recipientsStr.split(",");
-
         var recipientsCcStr = StringUtils.toNullableTrimmedString(config.cc);
-        final InternetAddress[] ccAddresses;
-        try {
-            ccAddresses = parseRecipients(recipientsCcStr);
-        } catch (MessagingException exception) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    exception,
-                    "Geben Sie unter „Kopie (CC)“ gültige E-Mail-Adressen ein. Trennen Sie mehrere Adressen durch Kommas."
-            );
-        }
-        var recipientsCc = ccAddresses == null
-                ? null
-                : Arrays.stream(ccAddresses).map(InternetAddress::toUnicodeString).toArray(String[]::new);
         var recipientsBccStr = StringUtils.toNullableTrimmedString(config.bcc);
-        var recipientsBCC = recipientsBccStr == null ? null : recipientsBccStr.split(",");
+        var recipients = serializeRecipients(recipientsStr, TO_LABEL);
+        var recipientsCc = serializeRecipients(recipientsCcStr, CC_LABEL);
+        var recipientsBcc = serializeRecipients(recipientsBccStr, BCC_LABEL);
         var replyToAddress = normalizeReplyToAddress(config.replyToAddress);
 
         var attachmentSetDataKeys = config.attachmentSetDataKeys;
@@ -680,7 +668,7 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         var metadata = new HashMap<String, Object>();
         metadata.put(OUTPUT_NAME_TO, recipients);
         metadata.put(OUTPUT_NAME_CC, recipientsCc);
-        metadata.put(OUTPUT_NAME_BCC, recipientsBCC);
+        metadata.put(OUTPUT_NAME_BCC, recipientsBcc);
         metadata.put(OUTPUT_NAME_REPLY_TO, replyToAddress);
         metadata.put(OUTPUT_NAME_SUBJECT, subject);
         // Later steps insert the content into templates or pass it on, so it is the Markdown that was written, as for
@@ -691,6 +679,23 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
                 .setNodeData(metadata);
+    }
+
+    @Nullable
+    private static String[] serializeRecipients(@Nullable String value, @Nonnull String label)
+            throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        try {
+            var addresses = parseRecipients(value);
+            return addresses == null
+                    ? null
+                    : Arrays.stream(addresses).map(InternetAddress::toUnicodeString).toArray(String[]::new);
+        } catch (MessagingException exception) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    exception,
+                    "Geben Sie unter „%s“ gültige E-Mail-Adressen ein. Trennen Sie mehrere Adressen durch Kommas.",
+                    label
+            );
+        }
     }
 
     @Nullable

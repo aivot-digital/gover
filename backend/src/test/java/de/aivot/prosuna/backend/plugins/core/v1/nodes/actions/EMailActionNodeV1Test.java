@@ -495,8 +495,9 @@ class EMailActionNodeV1Test {
         configuration.attachmentSetDataKeys = List.of("documents");
         var processData = new ProcessExecutionData();
         stubAutomaticMessage(configuration, processData);
+        configuration.to = "  \"Müller, Anna\" <anna@example.test>, team@example.test  ";
         configuration.cc = "  \"Team, Bau\" <team@example.test>, support@example.test  ";
-        configuration.bcc = "audit@example.test";
+        configuration.bcc = "  \"Archiv, intern\" <audit@example.test>, backup@example.test  ";
         configuration.replyToAddress = "  rueckfragen@büro.example  ";
 
         var attachmentSet = new ProcessInstanceAttachmentSetEntity().setId(11);
@@ -521,9 +522,9 @@ class EMailActionNodeV1Test {
         var attachmentsCaptor = ArgumentCaptor.forClass(Optional.class);
         verify(mailService).sendMail(
                 same(departmentTheme),
-                eq("customer@example.test"),
+                eq("\"Müller, Anna\" <anna@example.test>, team@example.test"),
                 eq(Optional.of("\"Team, Bau\" <team@example.test>, support@example.test")),
-                eq(Optional.of("audit@example.test")),
+                eq(Optional.of("\"Archiv, intern\" <audit@example.test>, backup@example.test")),
                 eq("Nachricht für Ada"),
                 eq(MailTemplate.ProcessEmail),
                 any(),
@@ -537,11 +538,15 @@ class EMailActionNodeV1Test {
         assertEquals(MediaType.APPLICATION_PDF, mailAttachment.contentType());
         assertArrayEquals(bytes, mailAttachment.bytes());
         assertArrayEquals(
+                new String[]{"\"Müller, Anna\" <anna@example.test>", "team@example.test"},
+                (String[]) result.getNodeData().get("to")
+        );
+        assertArrayEquals(
                 new String[]{"\"Team, Bau\" <team@example.test>", "support@example.test"},
                 (String[]) result.getNodeData().get("cc")
         );
         assertArrayEquals(
-                new String[]{"audit@example.test"},
+                new String[]{"\"Archiv, intern\" <audit@example.test>", "backup@example.test"},
                 (String[]) result.getNodeData().get("bcc")
         );
         assertEquals("rueckfragen@xn--bro-hoa.example", result.getNodeData().get("replyTo"));
