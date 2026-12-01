@@ -33,7 +33,8 @@ import java.util.List;
 public class StorageProvidersSeed implements SeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(StorageProvidersSeed.class);
 
-    private static final long MAX_FILE_SIZE_IN_BYTES = 100 * 1024 * 1024;
+    // The staff UI enters provider limits in decimal megabytes, so this shows as 100 MB there.
+    private static final long MAX_FILE_SIZE_IN_BYTES = 100L * 1000 * 1000;
 
     private final StorageProviderRepository storageProviderRepository;
     private final SystemConfigRepository systemConfigRepository;

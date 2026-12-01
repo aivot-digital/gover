@@ -87,7 +87,7 @@ class StorageProvidersSeedTest {
             assertEquals("de.aivot.core.local_disk_storage", provider.getStorageProviderDefinitionKey());
             assertEquals(1, provider.getStorageProviderDefinitionVersion());
             assertEquals(StorageProviderStatus.SyncPending, provider.getStatus());
-            assertEquals(10L * 1024 * 1024, provider.getMaxFileSizeInBytes());
+            assertEquals(100L * 1000 * 1000, provider.getMaxFileSizeInBytes());
         }
 
         var configs = ArgumentCaptor.forClass(SystemConfigEntity.class);
