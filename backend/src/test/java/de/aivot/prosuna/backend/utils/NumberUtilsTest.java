@@ -17,20 +17,25 @@ class NumberUtilsTest {
     }
 
     @Test
-    void roundHalfUpRejectsEnormousNumbersAndRoundsTinyNumbersToZeroWithoutExpandingThem() {
+    void roundHalfUpSaturatesEnormousNumbersAndRoundsTinyNumbersToZeroWithoutExpandingThem() {
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-            assertNull(NumberUtils.roundHalfUp(new BigDecimal("1e101"), 2));
-            assertNull(NumberUtils.roundHalfUp(new BigDecimal("-1e300000000"), 8));
-            assertNull(NumberUtils.roundHalfUp(new BigDecimal("1e2147483647"), 0));
+            assertEquals(new BigDecimal("1e100").setScale(2), NumberUtils.roundHalfUp(new BigDecimal("1e101"), 2));
+            assertEquals(new BigDecimal("-1e100").setScale(8), NumberUtils.roundHalfUp(new BigDecimal("-1e300000000"), 8));
+            assertEquals(new BigDecimal("1e100").setScale(0), NumberUtils.roundHalfUp(new BigDecimal("1e2147483647"), 0));
+            assertEquals(new BigDecimal("0.00"), NumberUtils.roundHalfUp(new BigDecimal("0e300000000"), 2));
+            assertTrue(NumberUtils.exceedsDigitLimit(NumberUtils.roundHalfUp(new BigDecimal("1e300000000"), 2)));
             assertEquals(new BigDecimal("0.00"), NumberUtils.roundHalfUp(new BigDecimal("1e-300000000"), 2));
             assertEquals(BigDecimal.ZERO, NumberUtils.roundHalfUp(new BigDecimal("-1e-999999999"), 0));
         });
     }
 
     @Test
-    void parseGermanNumberRejectsEnormousExponents() {
+    void parseGermanNumberSaturatesEnormousExponents() {
         assertEquals(new BigDecimal("1234.57"), NumberUtils.parseGermanNumber("1.234,567", 2));
-        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertNull(NumberUtils.parseGermanNumber("1,5e300000000", 2)));
+        assertTimeoutPreemptively(
+                Duration.ofSeconds(5),
+                () -> assertEquals(new BigDecimal("1e100").setScale(2), NumberUtils.parseGermanNumber("1,5e300000000", 2))
+        );
     }
 
     @Test

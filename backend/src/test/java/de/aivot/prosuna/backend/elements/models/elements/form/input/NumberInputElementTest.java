@@ -18,14 +18,16 @@ class NumberInputElementTest {
     }
 
     @Test
-    void formatValueTreatsEnormousExponentsAsInvalidAndTinyValuesAsZero() {
+    void formatValueSaturatesEnormousExponentsAndRoundsTinyValuesToZero() {
         var element = new NumberInputElement().setDecimalPlaces(2);
+        var saturated = new BigDecimal("1e100").setScale(2);
 
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-            assertNull(element.formatValue("1e300000000"));
-            assertNull(element.formatValue("1e999999999"));
-            assertNull(element.formatValue(new BigDecimal("1e300000000")));
-            assertNull(element.formatValue("1,5e300000000"));
+            assertEquals(saturated, element.formatValue("1e300000000"));
+            assertEquals(saturated, element.formatValue("1e999999999"));
+            assertEquals(saturated, element.formatValue(new BigDecimal("1e300000000")));
+            assertEquals(saturated, element.formatValue("1,5e300000000"));
+            assertEquals(saturated.negate(), element.formatValue("-1e300000000"));
             assertEquals(new BigDecimal("0.00"), element.formatValue("1e-300000000"));
             assertEquals(new BigDecimal("0.00"), element.formatValue("1e-999999999"));
         });
@@ -40,5 +42,25 @@ class NumberInputElementTest {
                 Duration.ofSeconds(5),
                 () -> assertThrows(ValidationException.class, () -> element.validate("1e300000000"))
         );
+    }
+
+    @Test
+    void validateReportsTheRangeErrorForEnormousValuesInOptionalFields() {
+        var element = new NumberInputElement();
+
+        // Form derivation formats the value first and skips validation if an optional field is then empty.
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            var tooLarge = assertThrows(
+                    ValidationException.class,
+                    () -> element.validate(element.formatValue("1e300000000"))
+            );
+            assertEquals("Der Wert darf maximal 2.147.483.648 betragen.", tooLarge.getMessage());
+
+            var tooSmall = assertThrows(
+                    ValidationException.class,
+                    () -> element.validate(element.formatValue(-1e150))
+            );
+            assertEquals("Der Wert muss mindestens -2.147.483.648 betragen.", tooSmall.getMessage());
+        });
     }
 }

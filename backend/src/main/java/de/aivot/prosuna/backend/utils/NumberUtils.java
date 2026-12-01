@@ -69,14 +69,18 @@ public class NumberUtils {
     }
 
     /**
-     * Rounds half up to the given decimal places. Returns null for numbers with more than {@link #MAX_NUMBER_DIGITS}
-     * digits before the decimal point.
+     * Rounds half up to the given decimal places. Numbers with more than {@link #MAX_NUMBER_DIGITS} digits before the
+     * decimal point saturate at ±10^{@value #MAX_NUMBER_DIGITS}, which still exceeds the digit limit.
      */
-    @Nullable
+    @Nonnull
     public static BigDecimal roundHalfUp(@Nonnull BigDecimal value, int scale) {
         var integerDigits = countIntegerDigits(value);
         if (integerDigits > MAX_NUMBER_DIGITS) {
-            return null;
+            // Saturate instead of dropping the value, so range checks such as those of number fields still reject it.
+            // The signum keeps zero with a huge exponent, e.g. "0e300000000", at zero.
+            return BigDecimal.ONE.scaleByPowerOfTen(MAX_NUMBER_DIGITS)
+                    .multiply(BigDecimal.valueOf(value.signum()))
+                    .setScale(scale);
         }
         // Below half a unit of the last decimal place, so the result is zero. Rounding text such as "1e-300000000"
         // would divide by an enormous power of ten.

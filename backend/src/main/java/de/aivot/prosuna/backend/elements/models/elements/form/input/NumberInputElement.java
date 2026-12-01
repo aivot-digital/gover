@@ -133,7 +133,7 @@ public class NumberInputElement extends BaseInputElement<BigDecimal> implements 
             default -> null;
         };
 
-        // Numbers beyond the digit limit are invalid, like text that is not a number.
+        // Numbers beyond the digit limit saturate, so performValidation still reports the range error.
         return res == null ? null : NumberUtils.roundHalfUp(res, scale);
     }
 
