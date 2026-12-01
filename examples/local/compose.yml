@@ -12,6 +12,13 @@ services:
     image: ghcr.io/aivot-digital/gover-next:5.0.0-beta-321
     restart: unless-stopped
     command: serve
+    # Podman ignores HEALTHCHECK in OCI-format images, so the image's check is repeated here.
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     depends_on:
       - prosuna_database
       - keycloak
@@ -85,6 +92,13 @@ services:
     image: ghcr.io/aivot-digital/gover-next:5.0.0-beta-321
     restart: unless-stopped
     command: web
+    # Podman ignores HEALTHCHECK in OCI-format images, so the image's check is repeated here.
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     network_mode: "service:prosuna_api"
     depends_on:
       prosuna_api:
@@ -142,6 +156,10 @@ services:
   keycloak_setup:
     image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
     restart: on-failure
+    # The image's dev realm configs require STARTTLS, which Mailpit doesn't offer. Root is
+    # needed only because the config files are read-only for the image's default user.
+    user: root
+    entrypoint: ["sh", "-c", "sed -i 's/starttls: \"true\"/starttls: \"false\"/' /configs/dev/*.yml && exec /opt/keycloak-config-cli/entrypoint.sh"]
     depends_on:
       - keycloak
     environment:
@@ -188,6 +206,10 @@ services:
   clamav:
     image: docker.io/clamav/clamav:1.5.5-debian
     restart: unless-stopped
+    # Podman ignores HEALTHCHECK in OCI-format images, so the image's check is repeated here.
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]
+      start_period: 360s
     networks:
       - prosuna
 
@@ -217,6 +239,11 @@ services:
   mailpit:
     image: docker.io/axllent/mailpit:v1.34.0
     restart: unless-stopped
+    # Podman ignores HEALTHCHECK in OCI-format images, so the image's check is repeated here.
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 15s
+      start_period: 10s
     environment:
       MP_MAX_MESSAGES: 5000
       MP_DATABASE: /data/mailpit.db
