@@ -8,12 +8,16 @@ import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.models.dtos.ApiErrorDto;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
+import io.sentry.Sentry;
+import io.sentry.SentryEvent;
+import io.sentry.logback.SentryAppender;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.MethodParameter;
@@ -32,6 +36,7 @@ import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,6 +65,40 @@ class GlobalExceptionHandlerTest {
         assertTrue(output.getAll().contains("Caused by: java.lang.IllegalStateException: diagnostic for operations"));
         assertFalse(output.getAll().contains("client error detail"));
         assertFalse(output.getAll().contains("Server error without cause"));
+    }
+
+    @Test
+    void serverErrorsShouldBeReportedToSentryOnceAndClientErrorsNot() {
+        List<SentryEvent> events = new CopyOnWriteArrayList<>();
+        Sentry.init(options -> {
+            options.setDsn("https://key@sentry.invalid/1");
+            // Record the event and drop it, so the test never sends anything.
+            options.setBeforeSend((event, hint) -> {
+                events.add(event);
+                return null;
+            });
+        });
+        // The appender the Sentry starter registers in the application reports logged server errors.
+        var rootLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        var appender = new SentryAppender();
+        appender.setContext(rootLogger.getLoggerContext());
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            var handler = new GlobalExceptionHandler(mock(ExceptionMailService.class), mock(ProsunaConfig.class));
+            var withoutCause = ResponseException.internalServerError("Server error without cause");
+            var withCause = ResponseException.internalServerError("Server error with cause", new IllegalStateException());
+
+            handler.handleBaseResponseException(ResponseException.badRequest("Ungültig", new Exception("client error")));
+            handler.handleBaseResponseException(withoutCause);
+            handler.handleBaseResponseException(withCause);
+
+            assertEquals(List.of(withoutCause, withCause), events.stream().map(SentryEvent::getThrowable).toList());
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+            Sentry.close();
+        }
     }
 
     @Test

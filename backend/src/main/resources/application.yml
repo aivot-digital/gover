@@ -197,6 +197,8 @@ sentry:
   release: "${build.buildVersion}.${build.buildNumber}"
   traces-sample-rate: 0.1
   in-app-includes: "de.aivot.prosuna"
+  # Breadcrumbs would attach earlier log messages, which can contain personal data, to every event.
+  max-breadcrumbs: 0
 
 # Set the properties for the ClamAV server
 clam:
