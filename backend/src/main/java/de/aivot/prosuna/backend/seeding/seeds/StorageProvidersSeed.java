@@ -33,7 +33,7 @@ import java.util.List;
 public class StorageProvidersSeed implements SeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(StorageProvidersSeed.class);
 
-    private static final long MAX_FILE_SIZE_IN_BYTES = 10 * 1024 * 1024;
+    private static final long MAX_FILE_SIZE_IN_BYTES = 100 * 1024 * 1024;
 
     private final StorageProviderRepository storageProviderRepository;
     private final SystemConfigRepository systemConfigRepository;
