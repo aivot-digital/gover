@@ -21,6 +21,8 @@ import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -31,6 +33,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -241,6 +244,53 @@ class StorageServiceTest {
         assertEquals("text/markdown", savedIndexItem.getMimeType());
 
         verify(knownExtensionsService).determineMimeType("test.md");
+    }
+
+    @Test
+    void storeDocumentRejectsFilesAboveTheProviderLimitWithoutNamingTheProvider() {
+        var provider = createWritableProvider().setMaxFileSizeInBytes(1_500_000L);
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        var service = new StorageService(
+                storageProviderRepository,
+                storageProviderDefinitionService,
+                storageProviderConfigurationService,
+                storageIndexItemRepository,
+                assetRepository,
+                knownExtensionsService,
+                avService,
+                DataSize.ofMegabytes(500)
+        );
+
+        var exception = assertThrows(ResponseException.class, () -> service.storeDocument(
+                1,
+                "/folder/large.pdf",
+                new ByteArrayInputStream(new byte[1_500_001]),
+                StorageItemMetadata.empty()
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals(
+                "Eine Datei ist zu groß. Jede Datei darf höchstens 1,5 MB groß sein, alle Dateien zusammen höchstens 500 MB.",
+                exception.getTitle()
+        );
+        verifyNoInteractions(avService, storageIndexItemRepository, assetRepository);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "50  | 500 | Jede Datei darf höchstens 50 MB groß sein, alle Dateien zusammen höchstens 500 MB.",
+            "50  | -1  | Jede Datei darf höchstens 50 MB groß sein.",
+            "-1  | 500 | Alle Dateien zusammen dürfen höchstens 500 MB groß sein.",
+            "0   | -1  | ''",
+    })
+    void describeUploadLimitsOmitsUnlimitedLimits(double maxFileSize, double maxTotalSize, String expected) {
+        assertEquals(expected, StorageService.describeUploadLimits(maxFileSize, maxTotalSize));
+    }
+
+    @Test
+    void toMegabytesShowsTheConfiguredSpringValue() {
+        assertEquals(100, StorageService.toMegabytes(DataSize.parse("100MB")));
     }
 
     private static StorageProviderEntity createWritableProvider() {
