@@ -1,6 +1,9 @@
 import {describe, expect, it} from 'vitest';
-import type {ErrorEvent} from '@sentry/react';
-import {groupApiErrors} from './init-sentry';
+import type {ErrorEvent, Event} from '@sentry/react';
+import {groupApiErrors, scrubBreadcrumbUrls, scrubUrls} from './init-sentry';
+
+const ACCESS_KEY = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const TASK_KEY = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 
 function rejectionEvent(): ErrorEvent {
     return {
@@ -12,21 +15,22 @@ function rejectionEvent(): ErrorEvent {
 }
 
 describe('groupApiErrors', () => {
-    it('groups API errors by status and request path', () => {
+    it('groups API errors by status and operation', () => {
         const event = groupApiErrors(rejectionEvent(), {
             originalException: {
                 status: 500,
-                message: 'Internal Server Error',
-                details: {path: '/api/process-edges/'},
+                message: 'Interner Serverfehler',
+                details: null,
                 displayableToUser: false,
+                operation: 'DELETE /api/teams/:id/',
             },
         });
 
-        expect(event.fingerprint).toEqual(['api-error', '500', '/api/process-edges/']);
-        expect(event.exception?.values?.[0]).toMatchObject({type: 'ApiError', value: '500 /api/process-edges/'});
+        expect(event.fingerprint).toEqual(['api-error', '500', 'DELETE /api/teams/:id/']);
+        expect(event.exception?.values?.[0]).toMatchObject({type: 'ApiError', value: '500 DELETE /api/teams/:id/'});
     });
 
-    it('falls back to the message when the details carry no path', () => {
+    it('falls back to the message for errors without a request', () => {
         const event = groupApiErrors(rejectionEvent(), {
             originalException: {
                 status: 503,
@@ -39,10 +43,98 @@ describe('groupApiErrors', () => {
         expect(event.fingerprint).toEqual(['api-error', '503', 'Der Server ist nicht erreichbar.']);
     });
 
+    it('removes access keys from the serialized error body', () => {
+        const event = rejectionEvent();
+        event.extra = {__serialized__: {details: {path: `/api/public/process/${ACCESS_KEY}/`}}};
+
+        groupApiErrors(event, {
+            originalException: {
+                status: 500,
+                message: 'Der Server hat die Anfrage mit einem Fehler beantwortet.',
+                details: {path: `/api/public/process/${ACCESS_KEY}/`},
+                displayableToUser: false,
+                operation: '/api/public/process/:id/',
+            },
+        });
+
+        expect(event.extra).toEqual({__serialized__: {details: {path: '/api/public/process/:id/'}}});
+    });
+
     it('leaves other errors unchanged', () => {
         const event = groupApiErrors(rejectionEvent(), {originalException: new Error('render failed')});
 
         expect(event.fingerprint).toBeUndefined();
         expect(event.exception?.values?.[0]?.type).toBe('UnhandledRejection');
+    });
+});
+
+describe('scrubUrls', () => {
+    it('removes access keys and query strings from error events', () => {
+        const event = scrubUrls<ErrorEvent>({
+            type: undefined,
+            transaction: `/process/${ACCESS_KEY}/tasks/${TASK_KEY}`,
+            request: {
+                url: `https://prosuna.example/process/${ACCESS_KEY}/tasks/${TASK_KEY}?code=login-code#top`,
+                headers: {'Referer': `https://prosuna.example/staff/login?code=login-code`, 'User-Agent': 'Browser'},
+            },
+        });
+
+        expect(event.transaction).toBe('/process/:id/tasks/:id');
+        expect(event.request).toEqual({
+            url: 'https://prosuna.example/process/:id/tasks/:id',
+            headers: {'Referer': 'https://prosuna.example/staff/login', 'User-Agent': 'Browser'},
+        });
+    });
+
+    it('keeps route templates and removes request URLs from transaction spans', () => {
+        const event = scrubUrls<Event>({
+            type: 'transaction',
+            transaction: '/process/:instanceAccessKey/tasks/:taskAccessKey',
+            contexts: {trace: {trace_id: 't', span_id: 's', data: {url: `/process/${ACCESS_KEY}?code=login-code`}}},
+            spans: [
+                {
+                    span_id: 'a',
+                    trace_id: 't',
+                    start_timestamp: 0,
+                    op: 'http.client',
+                    description: `GET https://prosuna.example/api/public/process/${ACCESS_KEY}/`,
+                    data: {
+                        'url': `/api/public/process/${ACCESS_KEY}/?token=secret`,
+                        'http.url': `https://prosuna.example/api/public/process/${ACCESS_KEY}/?token=secret`,
+                        'url.full': `https://prosuna.example/api/public/process/${ACCESS_KEY}/?token=secret`,
+                        'http.query': '?token=secret',
+                        'http.method': 'GET',
+                    },
+                },
+                {span_id: 'b', trace_id: 't', start_timestamp: 0, op: 'ui.interaction', description: 'div#root > button', data: {}},
+            ],
+        });
+
+        expect(event.transaction).toBe('/process/:instanceAccessKey/tasks/:taskAccessKey');
+        expect(event.contexts?.trace?.data).toEqual({url: '/process/:id'});
+        expect(event.spans?.[0]).toMatchObject({
+            description: 'GET https://prosuna.example/api/public/process/:id/',
+            data: {
+                'url': '/api/public/process/:id/',
+                'http.url': 'https://prosuna.example/api/public/process/:id/',
+                'url.full': 'https://prosuna.example/api/public/process/:id/',
+                'http.method': 'GET',
+            },
+        });
+        expect(event.spans?.[0]?.data).not.toHaveProperty('http.query');
+        expect(event.spans?.[1]?.description).toBe('div#root > button');
+    });
+});
+
+describe('scrubBreadcrumbUrls', () => {
+    it('removes access keys and query strings from navigation and request breadcrumbs', () => {
+        expect(scrubBreadcrumbUrls({
+            category: 'navigation',
+            data: {from: '/staff/login?code=login-code', to: `/process/${ACCESS_KEY}/tasks/${TASK_KEY}`},
+        }).data).toEqual({from: '/staff/login', to: '/process/:id/tasks/:id'});
+        expect(scrubBreadcrumbUrls({
+            category: 'fetch',
+            data: {method: 'GET', url: `/api/public/process/${ACCESS_KEY}/?token=secret`, status_code: 500},
+        }).data).toEqual({method: 'GET', url: '/api/public/process/:id/', status_code: 500});
     });
 });
