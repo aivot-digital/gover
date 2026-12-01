@@ -46,6 +46,7 @@ import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolv
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
+import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -300,11 +301,16 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
             @Nonnull String fieldId,
             @Nullable String value
     ) {
-        if (context.isDeferred(fieldId)) {
+        var addresses = StringUtils.toNullableTrimmedString(value);
+        if (addresses == null || context.isDeferred(fieldId)) {
+            return;
+        }
+        // Literal templates retain their authored text until runtime, even when the input mode is not deferred.
+        if (context.isAuthoring() && !addresses.equals(TemplateRenderService.extractLiteralText(addresses))) {
             return;
         }
         try {
-            parseRecipients(StringUtils.toNullableTrimmedString(value));
+            parseRecipients(addresses);
         } catch (MessagingException exception) {
             errors.put(fieldId, List.of(INVALID_RECIPIENTS_MESSAGE));
         }

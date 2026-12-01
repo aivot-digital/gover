@@ -1,10 +1,13 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
@@ -15,7 +18,13 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -23,6 +32,7 @@ import de.aivot.prosuna.backend.mail.enums.MailTemplate;
 import de.aivot.prosuna.backend.mail.models.MailSendOptions;
 import de.aivot.prosuna.backend.mail.services.MailService;
 import de.aivot.prosuna.backend.models.lib.MailAttachmentBytes;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
@@ -50,6 +60,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -57,6 +68,7 @@ import jakarta.mail.MessagingException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -572,6 +584,53 @@ class EMailActionNodeV1Test {
                 processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Runtime
         ));
         assertEquals(Set.of("cc"), runtimeErrors.keySet());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"team@example.test, false", "invalid, true"})
+    void validatesLiteralRecipientTemplatesAfterDerivation(String copyAddress, boolean invalidCopyAddress) throws Exception {
+        var processNode = processNode();
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), processNode
+        ));
+        var recipientFields = Set.of("to", "cc", "bcc");
+        layout.setChildren(layout.getChildren().stream().filter(field -> recipientFields.contains(field.getId())).toList());
+        var authoredValues = authored(
+                "to", "{{ $.mailbox }}@example.test",
+                "cc", "office@example.test, {! $.cc !}",
+                "bcc", "{% if $.archive %}archive@example.test{% endif %}{# Archive copy #}"
+        );
+        var processData = new ProcessExecutionData().addProcessData(Map.of(
+                "mailbox", "customer", "cc", copyAddress, "archive", true
+        ));
+        var request = new ElementDerivationRequest(layout, authoredValues, processData);
+        var derivationService = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of()),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
+                new InputVariableResolver(),
+                mock(AssetSelectionValidationService.class)
+        );
+
+        var authoringData = derivationService.derive(request, InputModeEvaluationContext.Authoring);
+        assertFalse(authoringData.hasAnyError());
+        var authoringConfig = ElementPOJOMapper.mapToPOJO(authoringData.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode, authoringConfig, authoringData, ProcessNodeConfigurationValidationPhase.Authoring
+        )));
+
+        var runtimeData = derivationService.derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(runtimeData.hasAnyError());
+        var runtimeConfig = ElementPOJOMapper.mapToPOJO(runtimeData.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertEquals("customer@example.test", runtimeConfig.to);
+        assertEquals("office@example.test, " + copyAddress, runtimeConfig.cc);
+        assertEquals("archive@example.test", runtimeConfig.bcc);
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode, runtimeConfig, runtimeData, ProcessNodeConfigurationValidationPhase.Runtime
+        ));
+        assertEquals(invalidCopyAddress ? Set.of("cc") : Set.of(), errors == null ? Set.of() : errors.keySet());
     }
 
     @ParameterizedTest
