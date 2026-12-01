@@ -1,6 +1,6 @@
 import {getConfigurationErrorMessages} from '../utils/configuration-error-utils';
 import {ConfigurationErrorList} from './configuration-error-list';
-import {Box, Button, Chip, Grid, Stack, Typography} from '@mui/material';
+import {Alert, Box, Button, Chip, Grid, Stack, Typography} from '@mui/material';
 import React, {useEffect, useMemo, useState} from 'react';
 import {alpha} from '@mui/material/styles';
 import {BaseViewProps} from './base-view';
@@ -39,7 +39,7 @@ export function IdentityConfigView(props: BaseViewProps<IdentityConfigElement, I
 
     const [providers, setProviders] = useState<IdentityProviderListDTO[]>([]);
     const [providersError, setProvidersError] = useState<string>();
-    const [isLoadingProviders, setIsLoadingProviders] = useState(false);
+    const [isLoadingProviders, setIsLoadingProviders] = useState(true);
 
     useEffect(() => {
         setIsLoadingProviders(true);
@@ -70,8 +70,12 @@ export function IdentityConfigView(props: BaseViewProps<IdentityConfigElement, I
     }, [element, isDeriving, isLoadingProviders]);
 
     const Component = useMemo(() => {
-        return wrapIdentityConfigSlot(providers, element.optionalSlotsAllowed !== false);
-    }, [providers, element.optionalSlotsAllowed]);
+        return wrapIdentityConfigSlot(
+            providers,
+            element.optionalSlotsAllowed !== false,
+            !isLoadingProviders && providersError == null,
+        );
+    }, [providers, element.optionalSlotsAllowed, isLoadingProviders, providersError]);
 
     const shouldShowEmptyState = (value?.length ?? 0) === 0;
     const messages = [
@@ -221,7 +225,11 @@ export function IdentityConfigView(props: BaseViewProps<IdentityConfigElement, I
     );
 }
 
-function wrapIdentityConfigSlot(providers: IdentityProviderListDTO[], optionalSlotsAllowed: boolean): DialogListPropsDialogContentComponent<IdentityConfigElementSlot> {
+function wrapIdentityConfigSlot(
+    providers: IdentityProviderListDTO[],
+    optionalSlotsAllowed: boolean,
+    providersLoaded: boolean,
+): DialogListPropsDialogContentComponent<IdentityConfigElementSlot> {
     return (props: {
         item: IdentityConfigElementSlot,
         onChange: (item: IdentityConfigElementSlot) => void,
@@ -233,6 +241,7 @@ function wrapIdentityConfigSlot(providers: IdentityProviderListDTO[], optionalSl
             item={props.item}
             onChange={props.onChange}
             providers={providers}
+            providersLoaded={providersLoaded}
             optionalSlotsAllowed={optionalSlotsAllowed}
             validationErrors={props.validationErrors}
             disabled={props.readOnly || props.busy}
@@ -264,6 +273,7 @@ function IdentityConfigSlot(props: {
     onChange: (value: IdentityConfigElementSlot) => void;
     disabled?: boolean;
     providers: IdentityProviderListDTO[];
+    providersLoaded: boolean;
     optionalSlotsAllowed: boolean;
     validationErrors?: Record<string, string>;
 }) {
@@ -272,8 +282,12 @@ function IdentityConfigSlot(props: {
         onChange,
         disabled = false,
         providers,
+        providersLoaded,
         optionalSlotsAllowed,
     } = props;
+
+    // A disabled provider stays visible while selected, so it can still be removed from the identity.
+    const visibleProviders = providers.filter((provider) => provider.isEnabled || item.options?.some((option) => option.identityProviderKey === provider.key));
 
     return (
         <Stack
@@ -407,10 +421,14 @@ function IdentityConfigSlot(props: {
                     spacing={2}
                     sx={{mt: 4}}
                 >
+                    {providersLoaded && visibleProviders.length === 0 &&
+                        <Grid size={{xs: 12}}>
+                            <Alert severity="info">
+                                Derzeit sind keine Identitätsanbieter aktiv. Daher stehen keine Anbieter zur Auswahl.
+                            </Alert>
+                        </Grid>}
                     {
-                        providers
-                            // A disabled provider stays visible while selected, so it can still be removed from the identity.
-                            .filter((providerOption) => providerOption.isEnabled || item.options?.some((option) => option.identityProviderKey === providerOption.key))
+                        visibleProviders
                             .map((providerOption) => (
                                 <Grid
                                     key={providerOption.key}

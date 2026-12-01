@@ -1,10 +1,10 @@
-import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {ReactNode} from 'react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../models/element-data';
-import type {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
+import type {IdentityConfigElement, IdentityConfigElementSlot} from '../models/elements/form/input/identity-config-element';
 import {InputVariableSource} from '../models/input-mode';
 import {ConfirmProvider} from '../providers/confirm-provider';
 import {generateElementWithDefaultValues} from '../utils/generate-element-with-default-values';
@@ -21,12 +21,13 @@ vi.mock('../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
 
 const mocks = vi.hoisted(() => ({
     providers: [] as IdentityProviderListDTO[],
+    listAll: vi.fn<() => Promise<{content: IdentityProviderListDTO[]}>>(),
 }));
 
 vi.mock('../modules/identity/identity-providers-api-service', () => ({
     IdentityProvidersApiService: class {
         listAll() {
-            return Promise.resolve({content: mocks.providers});
+            return mocks.listAll();
         }
     },
 }));
@@ -34,6 +35,133 @@ vi.mock('../modules/identity/identity-providers-api-service', () => ({
 describe('IdentityConfigView', () => {
     beforeEach(() => {
         mocks.providers = [];
+        mocks.listAll.mockReset().mockImplementation(() => Promise.resolve({content: mocks.providers}));
+    });
+
+    describe('empty provider selection', () => {
+        const emptyNotice = 'Derzeit sind keine Identitätsanbieter aktiv. Daher stehen keine Anbieter zur Auswahl.';
+        const provider: IdentityProviderListDTO = {
+            key: 'service-account',
+            metadataIdentifier: 'service-account',
+            type: IdentityProviderType.Custom,
+            name: 'Servicekonto',
+            description: '',
+            iconAssetKey: null,
+            attributes: [],
+            isEnabled: false,
+            isTestProvider: false,
+        };
+
+        async function openProviderSelection(overrides: Partial<IdentityConfigElementSlot> = {}) {
+            const user = userEvent.setup();
+            const setValue = vi.fn();
+
+            render(
+                <TestViewDispatcherProvider>
+                    <ConfirmProvider>
+                        <IdentityConfigView
+                            element={{
+                                type: ElementType.IdentityConfigElement,
+                                id: 'identity-config',
+                                label: 'Benötigte Identitäten',
+                            } as IdentityConfigElement}
+                            value={[{
+                                id: 'applicant',
+                                title: 'Antragstellende Person',
+                                description: null,
+                                allowsMail: false,
+                                isOptional: false,
+                                options: [],
+                                ...overrides,
+                            }]}
+                            setValue={setValue}
+                            onBlur={vi.fn()}
+                            errors={null}
+                            isBusy={false}
+                            isDeriving={false}
+                            authoredElementValues={{}}
+                            onAuthoredElementValuesChange={vi.fn()}
+                            derivedData={createDerivedRuntimeElementData()}
+                            onDerive={async () => createDerivedRuntimeElementData()}
+                            onEvent={async () => undefined}
+                            onResetErrors={vi.fn()}
+                            suppressErrors={false}
+                            derivationTriggerIdQueue={[]}
+                        />
+                    </ConfirmProvider>
+                </TestViewDispatcherProvider>,
+            );
+
+            await user.click(screen.getByText('Antragstellende Person').closest('button')!);
+            expect(screen.getByText('Aktive Identitätsanbieter')).toBeVisible();
+            return {user, setValue};
+        }
+
+        it.each([
+            {name: 'no providers exist', providers: [], allowsMail: false},
+            {name: 'only unselected disabled providers exist', providers: [provider], allowsMail: false},
+            {name: 'email is allowed without providers', providers: [], allowsMail: true},
+        ])('explains the empty selection when $name', async ({providers, allowsMail}) => {
+            mocks.providers = providers;
+            await openProviderSelection({allowsMail});
+
+            expect(await screen.findByRole('alert')).toHaveTextContent(emptyNotice);
+            expect(screen.queryByRole('switch', {name: 'Servicekonto'})).not.toBeInTheDocument();
+            expect(screen.getByRole('switch', {name: 'E-Mail-Adresse zulassen'})).toHaveProperty('checked', allowsMail);
+        });
+
+        it('offers an active provider without an empty notice', async () => {
+            mocks.providers = [{...provider, isEnabled: true}];
+            await openProviderSelection();
+
+            expect(await screen.findByRole('switch', {name: 'Servicekonto'})).toBeEnabled();
+            expect(screen.queryByText(emptyNotice)).not.toBeInTheDocument();
+        });
+
+        it('keeps a selected disabled provider removable and shows the notice after removal', async () => {
+            mocks.providers = [provider];
+            const {user, setValue} = await openProviderSelection({
+                options: [{identityProviderKey: provider.key, additionalScopes: []}],
+            });
+
+            const selectedProvider = await screen.findByRole('switch', {name: 'Servicekonto'});
+            expect(selectedProvider).toBeChecked();
+            expect(selectedProvider).toBeEnabled();
+            expect(screen.queryByText(emptyNotice)).not.toBeInTheDocument();
+
+            await user.click(selectedProvider);
+
+            expect(screen.queryByRole('switch', {name: 'Servicekonto'})).not.toBeInTheDocument();
+            expect(screen.getByRole('alert')).toHaveTextContent(emptyNotice);
+            await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+            expect(setValue).toHaveBeenCalledWith([expect.objectContaining({options: []})]);
+        });
+
+        it('waits for providers to load before showing an empty notice', async () => {
+            let resolveProviders!: (response: {content: IdentityProviderListDTO[]}) => void;
+            mocks.listAll.mockReturnValue(new Promise((resolve) => {
+                resolveProviders = resolve;
+            }));
+            await openProviderSelection();
+
+            expect(screen.queryByText(emptyNotice)).not.toBeInTheDocument();
+            expect(screen.getByRole('switch', {name: 'E-Mail-Adresse zulassen'})).toBeDisabled();
+
+            await act(async () => {
+                resolveProviders({content: []});
+            });
+
+            expect(await screen.findByRole('alert')).toHaveTextContent(emptyNotice);
+        });
+
+        it('preserves a provider loading error without claiming no providers are active', async () => {
+            mocks.listAll.mockRejectedValue(new Error('Network error'));
+            await openProviderSelection();
+
+            expect(await screen.findByText('Beim Abruf der Identitätsanbieter ist ein unbekannter Fehler aufgetreten.')).toBeInTheDocument();
+            expect(within(screen.getByRole('dialog')).queryByRole('alert')).not.toBeInTheDocument();
+            expect(screen.queryByText(emptyNotice)).not.toBeInTheDocument();
+        });
     });
 
     it('offers only enabled identity providers and keeps a selected disabled one removable', async () => {
