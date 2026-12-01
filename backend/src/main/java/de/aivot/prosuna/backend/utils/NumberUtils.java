@@ -43,9 +43,7 @@ public class NumberUtils {
 
     @Nullable
     public static BigDecimal parseGermanNumber(@Nonnull String value, int scale) {
-        var normalizedValue = value
-                .replaceAll("\\.", "")
-                .replace(",", ".");
+        var normalizedValue = normalizeGermanNumber(value);
 
         try {
             return roundHalfUp(new BigDecimal(normalizedValue), scale);
@@ -59,6 +57,25 @@ public class NumberUtils {
                 return null;
             }
         }
+    }
+
+    /**
+     * Parses a German number such as "1.234,5" without rounding it. Returns null for text that is not a number.
+     */
+    @Nullable
+    public static BigDecimal parseGermanNumberExactly(@Nonnull String value) {
+        try {
+            return new BigDecimal(normalizeGermanNumber(value));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    @Nonnull
+    private static String normalizeGermanNumber(@Nonnull String value) {
+        return value
+                .replaceAll("\\.", "")
+                .replace(",", ".");
     }
 
     /**

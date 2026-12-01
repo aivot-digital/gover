@@ -500,7 +500,9 @@ public class PaymentPayloadCreationService {
                 try {
                     yield new BigDecimal(trimmedString);
                 } catch (NumberFormatException ignored) {
-                    yield NumberUtils.parseGermanNumber(trimmedString, MONEY_SCALE);
+                    // Unrounded, so the digit limit and the later rounding of amounts and quantities treat a decimal
+                    // comma like a decimal point.
+                    yield NumberUtils.parseGermanNumberExactly(trimmedString);
                 }
             }
             default -> null;

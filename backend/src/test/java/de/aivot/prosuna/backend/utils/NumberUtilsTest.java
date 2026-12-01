@@ -39,6 +39,13 @@ class NumberUtilsTest {
     }
 
     @Test
+    void parseGermanNumberExactlyKeepsAllDecimalPlaces() {
+        assertEquals(new BigDecimal("1234.567"), NumberUtils.parseGermanNumberExactly("1.234,567"));
+        assertEquals(new BigDecimal("1.5e-300000000"), NumberUtils.parseGermanNumberExactly("1,5e-300000000"));
+        assertNull(NumberUtils.parseGermanNumberExactly("abc"));
+    }
+
+    @Test
     void exceedsDigitLimitChecksBothSidesOfTheDecimalPoint() {
         assertFalse(NumberUtils.exceedsDigitLimit(new BigDecimal("1e99")));
         assertFalse(NumberUtils.exceedsDigitLimit(new BigDecimal("1e-100")));
