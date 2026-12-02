@@ -66,6 +66,7 @@ Object.defineProperty(globalThis, 'AppConfig', {
         },
         moduleFlags: [],
         processNodeLimits: {},
+        maxAttachmentFileSizeInBytes: 0,
     },
     configurable: true,
 });

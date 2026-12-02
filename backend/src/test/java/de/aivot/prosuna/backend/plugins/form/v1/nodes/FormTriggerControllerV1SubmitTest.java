@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
-import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -53,7 +52,6 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessSubmissionCookieUtils;
 import de.aivot.prosuna.backend.services.PdfService;
-import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
@@ -588,8 +586,6 @@ class FormTriggerControllerV1SubmitTest {
                 processTestClaimService,
                 processVersionService,
                 processNodeDefinitionService,
-                mock(SystemConfigService.class),
-                mock(StorageProviderService.class),
                 new RedisCaptchaReplayGuard(inMemoryRedis()),
                 processInstanceService,
                 mock(ProcessInstanceTaskService.class),

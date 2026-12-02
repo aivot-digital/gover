@@ -112,6 +112,14 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         }
     }
 
+    /**
+     * The size limit of the storage provider for attachments for each file in bytes, or 0 if it sets none.
+     */
+    public long getMaxFileSizeInBytes() {
+        var defaultStorageProviderId = resolveDefaultStorageProviderId();
+        return defaultStorageProviderId != null ? storageService.getMaxFileSizeInBytes(defaultStorageProviderId) : 0L;
+    }
+
     @Nullable
     private Integer resolveDefaultStorageProviderId() {
         return systemConfigRepository
