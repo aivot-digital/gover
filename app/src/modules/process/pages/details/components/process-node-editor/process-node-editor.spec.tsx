@@ -209,6 +209,22 @@ describe('ProcessNodeEditor metadata loading', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    it.each([true, false])('handles a failed testing request with displayableToUser set to %s', async (displayableToUser) => {
+        const message = 'Die Konfiguration des Prozesselements konnte nicht verarbeitet werden.';
+        const details = 'Internal configuration error';
+        vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockRejectedValue({
+            status: 500,
+            message,
+            details,
+            displayableToUser,
+        });
+        renderEditor({tab: 'testing', testing: true});
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toBe(displayableToUser ? message : 'Die Testinformationen konnten nicht geladen werden.');
+        expect(screen.getByRole('button', {name: 'Erneut laden'})).toBeEnabled();
+    });
+
     it('keeps configuration saving available in the testing tab when there are unsaved changes', async () => {
         vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockResolvedValue(null);
         renderEditor({testing: true});

@@ -2,6 +2,7 @@ import {Alert, Box, Button, Skeleton, Stack, Typography} from '@mui/material';
 import React, {type ReactNode, useEffect, useState} from 'react';
 import {Navigate, useSearchParams} from 'react-router-dom';
 import {ElementEditorSectionHeader} from '../../../../../../../components/element-editor-section-header/element-editor-section-header';
+import {isApiError} from '../../../../../../../models/api-error';
 import {type GroupLayout} from '../../../../../../../models/elements/form/layout/group-layout';
 import {ElementDerivationContext} from '../../../../../../elements/components/element-derivation-context';
 import {ProcessNodeApiService} from '../../../../../services/process-node-api-service';
@@ -12,7 +13,7 @@ import {useProcessNodeEditorContext} from '../process-node-editor-context';
 type TestingLayoutState =
     | {status: 'loading'}
     | {status: 'loaded'; layout: GroupLayout | null}
-    | {status: 'failed'};
+    | {status: 'failed'; message: string};
 
 export function ProcessNodeEditorTestingTab(): ReactNode {
     const {node, originalNode, testClaim} = useProcessNodeEditorContext();
@@ -56,8 +57,13 @@ function TestingLayout({nodeId, onShowTestInstances}: {nodeId: number; onShowTes
             (layout) => {
                 if (!cancelled) setState({status: 'loaded', layout});
             },
-            () => {
-                if (!cancelled) setState({status: 'failed'});
+            (error: unknown) => {
+                if (!cancelled) {
+                    const message = isApiError(error) && error.displayableToUser && error.message.trim().length > 0
+                        ? error.message
+                        : 'Die Testinformationen konnten nicht geladen werden.';
+                    setState({status: 'failed', message});
+                }
             },
         );
         return () => {
@@ -92,7 +98,7 @@ function TestingLayout({nodeId, onShowTestInstances}: {nodeId: number; onShowTes
         return (
             <Stack spacing={1.5} sx={{alignItems: 'flex-start'}}>
                 <Alert severity="error" sx={{alignSelf: 'stretch'}}>
-                    Die Testinformationen konnten nicht geladen werden.
+                    {state.message}
                 </Alert>
                 <Button variant="outlined" onClick={() => setState({status: 'loading'})}>
                     Erneut laden
