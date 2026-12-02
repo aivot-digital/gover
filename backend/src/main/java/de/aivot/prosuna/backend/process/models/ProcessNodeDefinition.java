@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.enums.AlertType;
@@ -83,6 +84,17 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull NodeConfig configuration) {
         return List.of();
+    }
+
+    /**
+     * Get the Personenkreis responsible for this node's staff task. Staff see its members first when reassigning
+     * the task; it groups the options but never restricts them. Return empty if the node creates no staff task.
+     *
+     * @param configuration The configuration derived from the current process data.
+     */
+    @Nonnull
+    default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
+        return Optional.empty();
     }
 
     /**

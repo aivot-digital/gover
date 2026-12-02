@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
@@ -267,6 +268,12 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull EMailActionNodeConfig configuration) {
         return SemiAutomaticMessageConfig.isManual(configuration.messageConfig)
                 ? List.of(MESSAGE_DISPATCH_DEADLINE) : List.of();
+    }
+
+    @Nonnull
+    @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull EMailActionNodeConfig configuration) {
+        return SemiAutomaticMessageConfig.manualAssignmentContext(configuration.messageConfig);
     }
 
     @Nonnull
