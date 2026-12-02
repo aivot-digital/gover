@@ -493,9 +493,10 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
         @InputElementPOJOBinding(id = CONTENT_HTML_CODE_FIELD_ID, type = ElementType.CodeInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "HTML-Code der Dokumentvorlage"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Hinterlegen Sie den HTML-Code für das PDF-Dokument. Angaben aus dem Vorgang können über Vorlagenausdrücke eingefügt werden. Beachten Sie die Hinweise zu Kopf- und Fußzeile in der Elementbeschreibung."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Hinterlegen Sie den HTML-Code für das PDF-Dokument. Über „Variable referenzieren“ fügen Sie Angaben aus dem Vorgang ein. Beachten Sie die Hinweise zu Kopf- und Fußzeile in der Elementbeschreibung."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "language", strValue = "html")
+                @ElementPOJOBindingProperty(key = "language", strValue = "html"),
+                @ElementPOJOBindingProperty(key = "templateVariables", boolValue = true)
         })
         public String contentHtml;
 
