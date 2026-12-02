@@ -29,6 +29,7 @@ public class UserSyncService {
     private final UserRepository userRepository;
     private final KeyCloakApiService keycloakApiService;
     private final ImportedUserSystemRoleService importedUserSystemRoleService;
+    private final UserPurgeService userPurgeService;
     private final MeterRegistry meterRegistry;
 
     @Autowired
@@ -36,6 +37,7 @@ public class UserSyncService {
                            UserRepository userRepository,
                            KeyCloakApiService keycloakApiService,
                            ImportedUserSystemRoleService importedUserSystemRoleService,
+                           UserPurgeService userPurgeService,
                            MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
         this.auditService = auditService.createScopedAuditService(UserSyncService.class, "Mitarbeiter:innen");
@@ -43,6 +45,7 @@ public class UserSyncService {
         this.userRepository = userRepository;
         this.keycloakApiService = keycloakApiService;
         this.importedUserSystemRoleService = importedUserSystemRoleService;
+        this.userPurgeService = userPurgeService;
     }
 
     @Scheduled(fixedDelay = delayInMS)
@@ -150,24 +153,24 @@ public class UserSyncService {
                     continue;
                 }
 
-                if (localUser.isArtificialUser()) {
+                if (localUser.isArtificialUser() || Boolean.TRUE.equals(localUser.getDeletedInIdp())) {
                     continue;
                 }
 
-                var formerEmail = localUser.getEmail();
+                // The purge cannot be undone, and the user list is capped, so missing from it does not prove deletion.
+                if (keycloakApiService.retrieveUser(localUser.getId()).isPresent()) {
+                    continue;
+                }
 
-                localUser.clearPersonalData();
-                localUser.setDeletedInIdp(true);
-                localUser.setEnabled(false);
-
-                userRepository
-                        .save(localUser);
+                userPurgeService
+                        .purge(localUser);
 
                 deletedInIdpCount++;
 
+                // Read after the purge, so the entry keeps only the masked email address, as on a manual deletion.
                 syncedUsers.add(Map.of(
                         "userId", localUser.getId(),
-                        "email", formerEmail != null ? formerEmail : "",
+                        "email", localUser.getEmail() != null ? localUser.getEmail() : "",
                         "enabled", false,
                         "verified", false,
                         "deletedInIdp", true,
