@@ -27,7 +27,8 @@ class NoCodeEditorMetadataCleanerTest {
                         "missing":{"text":"","type":"String","mode":"missing"},
                         "null":{"text":"","type":"String","mode":"null"},
                         "number":{"text":"0","type":"Number","mode":"value"},
-                        "bool":{"text":"false","type":"Boolean","mode":"value"}
+                        "bool":{"text":"false","type":"Boolean","mode":"value"},
+                        "formatted":{"text":"**Wichtig**\\n\\nAbsatz","type":"String","mode":"markdown"}
                     },"sourceValues":{"instanceData":{"mode":"json","json":"{unfinished-secret"}},
                     "visibility":{"field":"false"}
                 }}}
@@ -51,6 +52,8 @@ class NoCodeEditorMetadataCleanerTest {
         assertEquals("missing", data.elementValues().get("missing").mode());
         assertEquals("0", data.elementValues().get("number").text());
         assertEquals("false", data.elementValues().get("bool").text());
+        assertEquals("**Wichtig**\n\nAbsatz", data.elementValues().get("formatted").text());
+        assertEquals("markdown", data.elementValues().get("formatted").mode());
         var copy = configuration.clone();
         ((NoCodeAuthoredInputValue) copy.get("rule")).operand().setEditorMetadata(null);
         assertNotNull(original.getEditorMetadata());
