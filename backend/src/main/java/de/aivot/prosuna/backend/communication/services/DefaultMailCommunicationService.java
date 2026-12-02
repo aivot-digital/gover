@@ -93,7 +93,7 @@ public class DefaultMailCommunicationService {
             try {
                 replyToAddress = EmailAddressUtils.normalizeSingleAddress(rawReplyToAddress);
             } catch (IllegalArgumentException e) {
-                throw new CommunicationException("Die konfigurierte Reply-To-Adresse ist ungültig.", e);
+                throw new CommunicationException("Die konfigurierte Antwortadresse (Reply-To) ist ungültig.", e);
             }
         }
 
