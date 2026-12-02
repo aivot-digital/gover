@@ -722,6 +722,9 @@ public class FormTriggerControllerV1 {
                                         @Nullable List<String> fileUris,
                                         @Nonnull IdentityDataMap identities,
                                         @Nullable String identitySessionId) throws ResponseException {
+        // A rejected file is the submitter's to correct, so it must not leave a failed instance behind.
+        fileUploadMultipartInputService.validateFiles(files);
+
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
                 null,

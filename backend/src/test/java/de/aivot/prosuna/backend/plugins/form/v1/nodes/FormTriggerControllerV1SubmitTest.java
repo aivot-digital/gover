@@ -66,6 +66,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -200,6 +202,34 @@ class FormTriggerControllerV1SubmitTest {
         assertEquals("Strict", cookie.getAttribute("SameSite"));
         assertTrue(cookie.getSecure());
         assertTrue(cookie.isHttpOnly());
+    }
+
+    @Test
+    void submitShouldNotCreateAnInstanceWhenAnUploadedFileIsRejected() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        var files = new MultipartFile[]{new MockMultipartFile("files", "large.pdf", "application/pdf", new byte[]{1})};
+        var rejection = ResponseException.badRequest("Eine Datei ist zu groß.");
+        doThrow(rejection).when(fixture.fileUploadMultipartInputService()).validateFiles(files);
+        var response = new MockHttpServletResponse();
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                files,
+                null,
+                response
+        ));
+
+        // The submitter corrects the file and submits again, so no failed instance may be left behind.
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
+        assertEquals(0, response.getCookies().length);
+        verify(fixture.identityService(), never()).clearIdentitySession(any(), any());
     }
 
     @Test

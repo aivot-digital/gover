@@ -32,6 +32,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -94,6 +95,38 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         this(processInstanceAttachmentRepository, storageService, systemConfigRepository, processInstanceRepository, null, null, null);
     }
 
+    /**
+     * Rejects files above the size limit of the storage provider for attachments before anything is stored. Run it
+     * before creating a process instance for uploaded files, so a rejected file does not leave a failed instance
+     * behind. A missing storage provider is not rejected here, because {@link #create} reports it.
+     */
+    public void requireWithinMaxFileSize(@Nonnull Collection<MultipartFile> files) throws ResponseException {
+        var largestFileSize = files.stream().mapToLong(MultipartFile::getSize).max();
+        if (largestFileSize.isEmpty()) {
+            return;
+        }
+
+        var defaultStorageProviderId = resolveDefaultStorageProviderId();
+        if (defaultStorageProviderId != null) {
+            storageService.requireWithinMaxFileSize(defaultStorageProviderId, largestFileSize.getAsLong());
+        }
+    }
+
+    @Nullable
+    private Integer resolveDefaultStorageProviderId() {
+        return systemConfigRepository
+                .findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)
+                .map(SystemConfigEntity::getValue)
+                .map(v -> {
+                    try {
+                        return Integer.parseInt(v);
+                    } catch (NumberFormatException ex) {
+                        return null;
+                    }
+                })
+                .orElse(null);
+    }
+
     @Nonnull
     @Override
     public ProcessInstanceAttachmentEntity create(@Nonnull ProcessInstanceAttachmentEntity entity) throws ResponseException {
@@ -105,18 +138,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
 
         // region Store the attachment in the default storage provider
 
-        var defaultStorageProviderId = systemConfigRepository
-                .findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)
-                .map(SystemConfigEntity::getValue)
-                .map(v -> {
-                    try {
-                        return Integer.parseInt(v);
-                    } catch (NumberFormatException ex) {
-                        return null;
-                    }
-                })
-                .orElse(null);
-
+        var defaultStorageProviderId = resolveDefaultStorageProviderId();
         if (defaultStorageProviderId == null) {
             throw ResponseException.internalServerError("Es wurde kein Standard-Speicheranbieter für Vorgangsanlagen konfiguriert.");
         }
