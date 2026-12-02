@@ -4,10 +4,15 @@ import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DateJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.NumberJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.OrgJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.SecretJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.TextJavascriptV1;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -15,16 +20,21 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.graalvm.polyglot.HostAccess;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,6 +75,44 @@ class HtmlTemplateInputElementResolverTest {
     @AfterEach
     void restoreMapper() {
         JsonMapperTestUtils.restoreMapper(previousMapper);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"A", "B"})
+    void resolvePreviewRendersBundledLetterWithMultilineAddressAndFooter(String form) throws Exception {
+        var departments = mock(VDepartmentShadowedService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity()
+                .setPostalAddress("Organisation & Service\r\n\r\n  Hauptstraße 1  \n12345 Musterstadt")));
+        resolver = new HtmlTemplateInputElementResolver(assetService, storageService,
+                new TemplateRenderService(new JavascriptEngineFactoryService(List.of(
+                        new DateJavascriptV1(), new TextJavascriptV1(), new OrgJavascriptV1(departments)))));
+        var path = Path.of("../default-assets/Vorlagen/Briefe/Brief – DIN 5008 – Form " + form + ".html");
+        var templateHtml = Files.readString(path);
+        var value = template(templateHtml).setSlots(Map.of("betreff", "Ihre Anfrage & weitere Schritte", "datum", ""));
+        var sample = new ProcessExecutionData()
+                .addProcessData("brief", Map.of("kontakt", "Toni Beispiel"))
+                .addProcessData("person", Map.of("vorname", "Lina ", "nachname", "Beispiel & <Partner>"))
+                .addProcessData("anschrift", Map.of("strasse", "Beispielweg", "hausnummer", 12, "plz", "12345", "ort", "Musterstadt"))
+                .addProcessMetadata(Map.of("caseNumber", "BEISPIEL-001"));
+
+        var sections = PdfHtmlSections.parse(resolver.resolvePreview(value, sample));
+
+        assertTrue(sections.header().isEmpty());
+        assertTrue(sections.content().contains("Organisation &amp; Service, Hauptstraße 1, 12345 Musterstadt"));
+        verify(departments).retrieve(1);
+        assertTrue(sections.content().contains("Lina  Beispiel &amp; &lt;Partner&gt;\nBeispielweg 12\n12345 Musterstadt"));
+        assertFalse(sections.content().contains("<Partner>"));
+        assertTrue(sections.content().contains("BEISPIEL-001"));
+        assertTrue(sections.content().contains("data-slot-label=\"Ansprechperson\">Toni Beispiel</dd>"));
+        assertTrue(sections.content().contains("<div class=\"default-letter-body\"></div>"));
+        assertTrue(sections.content().contains("Ihre Anfrage &amp; weitere Schritte"));
+        assertFalse(sections.content().contains("{{"));
+        assertTrue(sections.content().contains("data-slot-label=\"Datum\" data-slot-hint=\"Lassen Sie das Feld leer, um das Datum auszublenden.\"></dd>"));
+        assertTrue(sections.footer().contains("class=\"totalPages\">X</span>"));
+
+        var withoutName = resolver.resolvePreview(template(templateHtml), new ProcessExecutionData()
+                .addProcessData("anschrift", Map.of("strasse", "Beispielweg", "hausnummer", 12, "plz", "12345", "ort", "Musterstadt")));
+        assertTrue(withoutName.contains("<span data-prosuna-letter-default-address> \nBeispielweg 12\n12345 Musterstadt</span>"));
     }
 
     @Test

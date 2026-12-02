@@ -1,4 +1,6 @@
 import {describe, expect, it} from 'vitest';
+import fs from 'fs';
+import path from 'path';
 import {
     HtmlTemplateFormatError,
     parseHtmlTemplateSlots,
@@ -7,6 +9,44 @@ import {
 } from './html-template-input-utils';
 
 describe('html-template-input-utils', () => {
+    it('uses the same editable contents in both DIN letter forms and preserves address lines', () => {
+        const [formA, formB] = ['A', 'B'].map((form) => parseHtmlTemplateSlots(fs.readFileSync(
+            path.resolve(__dirname, `../../../../default-assets/Vorlagen/Briefe/Brief – DIN 5008 – Form ${form}.html`),
+            'utf-8',
+        )));
+
+        expect(formA.unsupportedSlots).toEqual([]);
+        expect(formB.unsupportedSlots).toEqual([]);
+        expect(formA.slots).toEqual(formB.slots);
+        expect(formA.slots).toContainEqual(expect.objectContaining({id: 'anschrift', type: 'text', multiline: true}));
+        expect(transferHtmlTemplateSlotValues({slots: {datum: ''}}, formA.slots, formB.slots))
+            .toEqual({slots: {}, clearedSlots: ['datum'], lostLabels: []});
+        for (const {sections, slots} of [formA, formB]) {
+            expect(sections.map(({kind}) => kind)).toEqual(['body', 'footer']);
+            const auto = renderHtmlTemplateSectionPreview(sections[0], slots, {slots: {}}, (text) => text);
+            const autoDocument = new DOMParser().parseFromString(auto, 'text/html');
+            expect(autoDocument.querySelector('[data-prosuna-slot="absender_overline"]')?.textContent)
+                .toContain('{{ (_org_v1.getPostalAddress(1)');
+            const addressExpression = slots.find(({id}) => id === 'anschrift')?.defaultValue;
+            expect(addressExpression).toBe([
+                "{{ $.person?.vorname ?? '' }} {{ $.person?.nachname ?? '' }}",
+                "{{ $.anschrift?.strasse ?? '' }} {{ $.anschrift?.hausnummer ?? '' }}",
+                "{{ $.anschrift?.plz ?? '' }} {{ $.anschrift?.ort ?? '' }}",
+            ].join('\n'));
+            expect(autoDocument.querySelector('[data-prosuna-slot="anschrift"]')?.textContent).toBe(addressExpression);
+            expect(autoDocument.querySelector('[data-prosuna-slot="contact_name"]')?.textContent)
+                .toBe("{{ $.brief?.kontakt ?? '' }}");
+            const address = 'Lina Beispiel\nBeispielweg 12\n12345 Musterstadt';
+            const preview = renderHtmlTemplateSectionPreview(sections[0], slots, {slots: {anschrift: address, datum: ''}}, (text) => text);
+            const document = new DOMParser().parseFromString(preview, 'text/html');
+            expect(document.querySelector('[data-prosuna-slot="anschrift"]')?.textContent).toBe(address);
+            expect(document.querySelectorAll('svg.mark')).toHaveLength(3);
+            expect(document.querySelector('[data-prosuna-slot="datum"] [data-prosuna-empty-slot]')?.textContent).toBe('Datum');
+            const footer = new DOMParser().parseFromString(sections[1].html, 'text/html');
+            expect(footer.querySelector('.page-count')?.textContent).toBe('Seite X von X');
+        }
+    });
+
     it('applies text, image and richtext slot values across preview sections', () => {
         const {sections, slots, unsupportedSlots} = parseHtmlTemplateSlots(`
             <header data-slot="title" data-slot-type="text">Titel</header><!-- KOPFZEILE -->
