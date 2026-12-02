@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.nocode.services;
 import de.aivot.prosuna.backend.core.converters.AuthoredElementValuesConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementValue;
 import de.aivot.prosuna.backend.elements.models.input.NoCodeAuthoredInputValue;
 import de.aivot.prosuna.backend.nocode.models.*;
 import org.junit.jupiter.api.Test;
@@ -90,5 +91,29 @@ class NoCodeEditorMetadataCleanerTest {
         value.setEditorMetadata(expression().getEditorMetadata());
         var evaluator = new NoCodeEvaluationService(List.of());
         assertEquals("same", evaluator.evaluate(value, new de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData()).getValue());
+    }
+
+    @Test
+    void persistsHtmlTemplateDraftsWithTheConfigurationAndExcludesThemFromCleanedCopies() {
+        var template = mapper.readValue("""
+                {"assetKey":"10000000-0000-0000-0000-000000000001","slots":{"betreff":"Brief"},
+                 "previewTestData":{"version":1,"sourceValues":{"processData":{
+                   "mode":"fields","json":"{unfinished-draft",
+                   "values":{"key":{"text":"**Brief**","type":"String","mode":"markdown"}}
+                 }}}}
+                """, HtmlTemplateInputElementValue.class);
+        var configuration = new AuthoredElementValues();
+        configuration.putLiteral("template", template);
+        configuration.putLiteral("ordinary", Map.of("assetKey", "ordinary", "previewTestData", "domain data"));
+        var converter = new AuthoredElementValuesConverter(mapper);
+        var restored = converter.convertToEntityAttribute(converter.convertToDatabaseColumn(configuration));
+        var restoredTemplate = mapper.treeToValue(mapper.valueToTree(restored).at("/template/value"), HtmlTemplateInputElementValue.class);
+
+        assertEquals(template, restoredTemplate);
+        var cleaned = mapper.valueToTree(cleaner.cleanConfiguration(restored));
+        assertEquals("Brief", cleaned.at("/template/value/slots/betreff").asString());
+        assertTrue(cleaned.at("/template/value/previewTestData").isMissingNode());
+        assertEquals("domain data", cleaned.at("/ordinary/value/previewTestData").asString());
+        assertNotNull(restoredTemplate.getPreviewTestData());
     }
 }

@@ -12,13 +12,15 @@ export type RichTextInputWithVariablePickerProps = Omit<
 > & {
     /** Set when the backend renders the template as Markdown, so `{! !}` keeps a value's formatting. */
     offerFormattedInsertion?: boolean;
+    includeElementData?: boolean;
 };
 
 export function RichTextInputWithVariablePicker(props: RichTextInputWithVariablePickerProps) {
-    const {offerFormattedInsertion, ...inputProps} = props;
+    const {offerFormattedInsertion, includeElementData, ...inputProps} = props;
     const inputRef = useRef<RichTextInputComponentMethods | null>(null);
     const picker = useTemplateVariablePicker(inputRef, {
         offerFormattedInsertion,
+        includeElementData,
         readOnly: Boolean(inputProps.disabled || inputProps.readOnly || inputProps.busy),
     });
 

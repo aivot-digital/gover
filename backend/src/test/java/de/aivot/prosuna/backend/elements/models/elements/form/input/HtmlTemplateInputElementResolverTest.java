@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.NumberJavascriptV1;
@@ -15,15 +17,18 @@ import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.graalvm.polyglot.HostAccess;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,12 +45,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class HtmlTemplateInputElementResolverTest {
+    private JsonMapper previousMapper;
     private AssetService assetService;
     private StorageService storageService;
     private HtmlTemplateInputElementResolver resolver;
 
     @BeforeEach
     void setUp() {
+        previousMapper = JsonMapperTestUtils.installMapper();
         assetService = mock(AssetService.class);
         storageService = mock(StorageService.class);
         resolver = new HtmlTemplateInputElementResolver(
@@ -53,6 +60,11 @@ class HtmlTemplateInputElementResolverTest {
                 storageService,
                 new TemplateRenderService(new JavascriptEngineFactoryService(List.of()))
         );
+    }
+
+    @AfterEach
+    void restoreMapper() {
+        JsonMapperTestUtils.restoreMapper(previousMapper);
     }
 
     @Test
@@ -88,7 +100,8 @@ class HtmlTemplateInputElementResolverTest {
                     <body>
                         <h1 data-slot="title" data-slot-type="text">Default title</h1>
                         <p data-slot="title" data-slot-type="text">Default title again</p>
-                        <img data-slot="logo" data-slot-type="image" src="/default-logo.png"/>
+                        <img data-slot="logo" data-slot-type="image" srcset='/hd-logo.png 2x' src="/default-logo.png"/>
+                        <img data-slot="logo" data-slot-type="image" src="/default-logo.png" srcset=/hd-logo.png >
                         <section data-slot="content" data-slot-type="richtext">Default content</section>
                         <p data-slot="default_text" data-slot-type="text">Keep me</p>
                     </body>
@@ -119,7 +132,8 @@ class HtmlTemplateInputElementResolverTest {
 
         assertTrue(result.contains("<h1 data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</h1>"));
         assertTrue(result.contains("<p data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</p>"));
-        assertTrue(result.contains("src=\"/api/public/assets/" + imageAssetKey + "/\""));
+        assertEquals(2, result.split("src=\"/api/public/assets/" + imageAssetKey + "/\"", -1).length - 1);
+        assertFalse(result.contains("srcset"));
         assertTrue(result.contains("<strong>Hallo</strong> &lt;script&gt;alert(1)&lt;/script&gt;"));
         assertTrue(result.contains("<p data-slot=\"default_text\" data-slot-type=\"text\">Keep me</p>"));
     }
@@ -141,6 +155,27 @@ class HtmlTemplateInputElementResolverTest {
                         + "<p data-slot=\"missing\" data-slot-type=\"text\">Default &amp; text</p>",
                 resolver.resolve(value, data)
         );
+    }
+
+    @Test
+    void resolveClearsTextRichTextAndImagesWithoutEvaluatingTheDefaults() throws Exception {
+        var value = template("""
+                <p data-slot="title" data-slot-type="text">{{ invalid default</p>
+                <section data-slot="body" data-slot-type="richtext"><strong>Vorlagentext</strong></section>
+                <img data-slot="logo" data-slot-type="image" src="default.png" srcset="default-2x.png 2x">
+                <p data-slot="keep" data-slot-type="text">Vorgabe</p>
+                """).setSlots(Map.of("title", "Vorheriger Inhalt"))
+                .setClearedSlots(Set.of("title", "body", "logo"));
+        var mapper = JsonMapperFactory.getInstance();
+        var saved = mapper.readValue(mapper.writeValueAsString(value), HtmlTemplateInputElementValue.class);
+        assertEquals(value, saved);
+
+        assertEquals("""
+                <p data-slot="title" data-slot-type="text"></p>
+                <section data-slot="body" data-slot-type="richtext"></section>
+
+                <p data-slot="keep" data-slot-type="text">Vorgabe</p>
+                """, resolver.resolve(saved, new ProcessExecutionData()));
     }
 
     @Test
