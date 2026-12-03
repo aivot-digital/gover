@@ -4,6 +4,7 @@ import com.beust.jcommander.Strings;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.elements.enums.OverrideFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValidationFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
@@ -15,11 +16,13 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeAndOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
@@ -33,6 +36,7 @@ import de.aivot.prosuna.backend.process.filters.ProcessNodeFilter;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
@@ -43,6 +47,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinit
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.security.ApiKeyJwtDecoder;
 import de.aivot.prosuna.backend.utils.FormattedStringBuilder;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
@@ -72,6 +77,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
     public static final String INITIAL_DATA_KEY_FILES = "files";
     public static final String INITIAL_DATA_KEY_REQUEST = "request";
     public static final String INITIAL_DATA_KEY_STARTED = "started";
+    public static final String INITIAL_DATA_KEY_TRANSFORMED = "transformed";
     private static final String OUTPUT_ATTACHMENTS_TYPE_DEFINITION =
             "Array<{ key: string; filename: string; originalFilename: string; group: string | null; " +
                     "storageProviderId: number; storagePathFromRoot: string; }>";
@@ -82,12 +88,15 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
     private final PublicUrlService publicUrlService;
     private final ProcessNodeRepository processDefinitionNodeRepository;
+    private final JavascriptEngineFactoryService javascriptEngineFactoryService;
 
     @Autowired
     public WebhookTriggerNodeV1(PublicUrlService publicUrlService,
-                                ProcessNodeRepository processDefinitionNodeRepository) {
+                                ProcessNodeRepository processDefinitionNodeRepository,
+                                JavascriptEngineFactoryService javascriptEngineFactoryService) {
         this.publicUrlService = publicUrlService;
         this.processDefinitionNodeRepository = processDefinitionNodeRepository;
+        this.javascriptEngineFactoryService = javascriptEngineFactoryService;
     }
 
     @Nonnull
@@ -129,6 +138,13 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
     @Nonnull
     @Override
+    public AuthoredElementValues getInitialConfiguration() {
+        return new AuthoredElementValues()
+                .putLiteral(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_AUTOMATIC);
+    }
+
+    @Nonnull
+    @Override
     public ProcessNodeType getType() {
         return ProcessNodeType.Trigger;
     }
@@ -163,21 +179,25 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Wählen Sie die HTTP-Methode und legen Sie ein URL-Segment für den Webhook fest. Bei POST, PUT oder PATCH wählen Sie außerdem unter „Datenformat“ JSON, XML oder Multipart für Felder und Dateien. Stimmen Sie diese Einstellungen mit dem aufrufenden System ab. Über das Kopiersymbol am URL-Segment erhalten Sie die vollständige passende Adresse.
 
-                Aktivieren Sie bei Bedarf „Authentifizierung erforderlich“ und legen Sie entweder Benutzername und Passwort oder ein Token fest. Das andere System muss diese Zugangsdaten beim Aufruf mitsenden. Ohne diese Option sind Aufrufe ohne Zugangsdaten möglich.
+                Aktivieren Sie bei Bedarf „Authentifizierung erforderlich“ und legen Sie entweder Benutzername und Passwort oder ein Token fest. Das Token sendet das andere System als URL-Parameter oder als Bearer-Token im Authorization-Header mit. Ohne diese Option sind Aufrufe ohne Zugangsdaten möglich.
 
-                Mit „Daten in Vorgangsdaten übernehmen“ legen Sie fest, ob die empfangenen Angaben zusätzlich in die Vorgangsdaten übernommen werden. Ohne diese Option stehen sie ausschließlich in den Elementdaten bereit.
+                Für JSON und XML können Sie „Schema zur Prüfung verwenden“ aktivieren und ein JSON-Schema beziehungsweise XSD-Schema hinterlegen. Aufrufe, deren Daten nicht dazu passen, werden abgelehnt. Bei Multipart nennen Sie unter „Dateifelder“ die Felder, deren Dateien nachfolgende Prozesselemente als Anlagensätze verwenden sollen.
+
+                Unter „Datenübernahme“ wählen Sie, ob die empfangenen Werte unverändert übernommen oder vorher mit Low-Code umgewandelt werden. Mit „Daten in Vorgangsdaten übernehmen“ legen Sie fest, ob sie zusätzlich in die Vorgangsdaten übernommen werden. Ohne diese Option stehen sie ausschließlich in den Elementdaten bereit.
 
                 ### Was passiert bei der Ausführung?
 
-                Prosuna prüft die HTTP-Methode, das Übertragungsformat und die gegebenenfalls erforderlichen Zugangsdaten. Anschließend wird ein Vorgang angelegt. Empfangene Angaben und Dateien werden übernommen; danach wird der Vorgang über „Webhook empfangen“ fortgesetzt.
+                Prosuna prüft die HTTP-Methode, das Übertragungsformat, die gegebenenfalls erforderlichen Zugangsdaten und ein hinterlegtes Schema. Ist die Umwandlung mit Low-Code gewählt, wird danach der JavaScript-Code ausgeführt. Erst dann wird ein Vorgang angelegt. Empfangene Angaben und Dateien werden übernommen; danach wird der Vorgang über „Webhook empfangen“ fortgesetzt.
+
+                Abgelehnte Aufrufe erhalten eine Fehlermeldung und legen keinen Vorgang an: fehlerhafte Zugangsdaten mit HTTP 401, Abweichungen vom Schema und Dateinamen mit mehr als 255 Zeichen mit HTTP 400 und eine fehlgeschlagene Umwandlung mit HTTP 422. Können Daten oder Dateien nach dem Anlegen nicht gespeichert werden, bleibt der Vorgang fehlgeschlagen; die Ursache steht im Vorgangsverlauf.
 
                 Die Antwort auf den Aufruf bestätigt, dass der Webhook-Aufruf angenommen wurde. Die nachfolgenden Schritte werden anschließend ausgeführt.
 
                 ### Welches Ergebnis steht danach bereit?
 
-                In den Elementdaten stehen die empfangenen Angaben, Anlageninformationen, Dateiverweise, Anfragedetails und der Eingangszeitpunkt bereit. Bei aktivierter Übernahme stehen die Angaben aus dem Anfrageinhalt zusätzlich in den Vorgangsdaten. Andernfalls bleiben die Vorgangsdaten leer.
+                In den Elementdaten stehen die empfangenen Angaben, bei einer Umwandlung mit Low-Code auch deren Ergebnis, sowie Anlageninformationen, Dateiverweise, Anfragedetails und der Eingangszeitpunkt bereit. Bei aktivierter Übernahme stehen die Angaben aus dem Anfrageinhalt beziehungsweise das Ergebnis der Umwandlung zusätzlich in den Vorgangsdaten. Andernfalls bleiben die Vorgangsdaten leer.
 
-                Übermittelte Dateien werden als Anlagen beim Vorgang gespeichert. Im Vorgangsverlauf ist erkennbar, wann der Vorgang durch den Webhook ausgelöst wurde. Eine mitgesendete Herkunftsadresse kann ergänzend angezeigt werden.
+                Übermittelte Dateien werden als Anlagen beim Vorgang gespeichert, je Multipart-Feld in einem eigenen Anlagensatz. Gleichnamige Dateien eines Anlagensatzes werden durchnummeriert, zum Beispiel „nachweis-2.pdf“; der ursprüngliche Dateiname bleibt in den Anlageninformationen erhalten. Im Vorgangsverlauf ist erkennbar, wann der Vorgang durch den Webhook ausgelöst wurde. Eine mitgesendete Herkunftsadresse kann ergänzend angezeigt werden.
 
                 ### Wie sieht ein Beispiel aus?
 
@@ -187,7 +207,9 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Die kopierte Adresse enthält bei POST, PUT und PATCH den passenden Zusatz für das Datenformat. GET und DELETE verwenden die Adresse ohne diesen Zusatz und werten keinen Anfrageinhalt aus; ihre Anfrageparameter stehen unter „Anfragedetails“ bereit.
 
-                Für JSON wird ein Objekt mit Feldnamen und Werten erwartet. Die Übertragungsprüfung prüft keine fachlichen Vorgaben wie Pflichtfelder oder erlaubte Feldwerte. Richten Sie benötigte Prüfungen und Transformationen in nachfolgenden Prozesselementen ein.
+                Für JSON wird ein Objekt mit Feldnamen und Werten erwartet. Ohne hinterlegtes Schema prüft Prosuna keine fachlichen Vorgaben wie Pflichtfelder oder erlaubte Feldwerte. Für Multipart ist keine Schemaprüfung möglich; richten Sie benötigte Prüfungen dort in nachfolgenden Prozesselementen ein. Wird ein Multipart-Textfeld mehrfach übertragen, stehen seine Werte als Liste bereit.
+
+                Ein Token für den Authorization-Header darf nicht mit `prosuna_api_` beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.
 
                 Verwenden Sie zum Erproben die Testadresse aus dem Testmodus. Ihr Testschlüssel ordnet den Aufruf der Testsitzung zu; eine konfigurierte Webhook-Authentifizierung bleibt zusätzlich erforderlich. Jeder angenommene Aufruf kann einen neuen Vorgang erzeugen.
                 """;
@@ -213,6 +235,12 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                         INITIAL_DATA_KEY_PAYLOAD,
                         "Empfangene Daten",
                         "Die Werte aus dem Anfrageinhalt als Objekt mit Feldnamen und Werten. Auf Wunsch werden sie zusätzlich in die Vorgangsdaten übernommen.",
+                        "Record<string, unknown>"
+                ),
+                new ProcessNodeOutput(
+                        INITIAL_DATA_KEY_TRANSFORMED,
+                        "Umgewandelte Daten",
+                        "Das Ergebnis der Umwandlung mit Low-Code. Steht nur bereit, wenn die Datenübernahme mit Low-Code gewählt ist.",
                         "Record<string, unknown>"
                 ),
                 new ProcessNodeOutput(
@@ -294,8 +322,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 .ifPresent(field -> {
                     var options = List.of(
                             SelectInputElementOption.of(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC, "Benutzername und Passwort (Basic Auth)"),
-                            // Bearer Token is removed because it clashes with the default spring boot jwt bearer token implementation
-                            // SelectInputElementOption.of(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER, "Bearer Token"),
+                            SelectInputElementOption.of(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER, "Token im Authorization-Header (Bearer)"),
                             SelectInputElementOption.of(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM, "Token als URL-Parameter")
                     );
 
@@ -314,6 +341,13 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                     field.setOptions(options);
                 });
+
+        configLayout
+                .findChild(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, SelectInputElement.class)
+                .ifPresent(field -> field.setOptions(List.of(
+                        SelectInputElementOption.of(WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_AUTOMATIC, "Unverändert übernehmen"),
+                        SelectInputElementOption.of(WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE, "Mit Low-Code umwandeln")
+                )));
 
         // Set visibility function for request body config group
         configLayout
@@ -340,6 +374,26 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                             ))
                             .recalculateReferencedIds();
                     group.setVisibility(visibilityFunc);
+
+                    // Each check and the announced file fields only apply to their data format. The schema editors take
+                    // much space, so they only show while the schema check is switched on.
+                    showWhen(group, WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeOrOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON),
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML)
+                    ));
+                    showWhen(group, WebhookTriggerConfigV1.JSON_SCHEMA_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON),
+                            equalsExpression(WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, true)
+                    ));
+                    showWhen(group, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML),
+                            equalsExpression(WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, true)
+                    ));
+                    showWhenEquals(group, WebhookTriggerConfigV1.FILE_FIELDS_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM);
+                    showWhenEquals(group, WebhookTriggerConfigV1.TRANSFORM_CODE_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE);
                 });
 
         // Set visibility function for auth config group
@@ -380,12 +434,6 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                                 // Set visibility for token field (bearer or query param)
                                 var keyAuthVisibility = ElementVisibilityFunctions
                                         .of(NoCodeExpression.of(
-                                                NoCodeEqualsOperator.OPERATOR_ID,
-                                                new NoCodeReference(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY),
-                                                new NoCodeStaticValue(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM)
-                                        ))
-                                        /* Bearer Token is removed because it clashes with the default spring boot jwt bearer token implementation
-                                        .of(NoCodeExpression.of(
                                                 NoCodeOrOperator.OPERATOR_ID,
                                                 NoCodeExpression.of(
                                                         NoCodeEqualsOperator.OPERATOR_ID,
@@ -398,13 +446,39 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                                                         new NoCodeStaticValue(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM)
                                                 )
                                         ))
-                                         */
                                         .recalculateReferencedIds();
                                 token.setVisibility(keyAuthVisibility);
                             });
                 });
 
         return configLayout;
+    }
+
+    private static void showWhenEquals(@Nonnull GroupLayoutElement group,
+                                       @Nonnull String fieldId,
+                                       @Nonnull String referencedFieldId,
+                                       @Nonnull String value) {
+        showWhen(group, fieldId, equalsExpression(referencedFieldId, value));
+    }
+
+    private static void showWhen(@Nonnull GroupLayoutElement group,
+                                 @Nonnull String fieldId,
+                                 @Nonnull NoCodeExpression condition) {
+        group
+                .findChild(fieldId)
+                .ifPresent(field -> field.setVisibility(ElementVisibilityFunctions
+                        .of(condition)
+                        .recalculateReferencedIds()));
+    }
+
+    @Nonnull
+    private static NoCodeExpression equalsExpression(@Nonnull String referencedFieldId,
+                                                     @Nonnull Object value) {
+        return NoCodeExpression.of(
+                NoCodeEqualsOperator.OPERATOR_ID,
+                new NoCodeReference(referencedFieldId),
+                new NoCodeStaticValue(value)
+        );
     }
 
     @Nonnull
@@ -532,7 +606,115 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             }
         }
 
+        if (Boolean.TRUE.equals(configuration.authRequired)
+                && configuration.authConfig != null
+                && WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(configuration.authConfig.authMethod)
+                && configuration.authConfig.authToken != null
+                && configuration.authConfig.authToken.startsWith(ApiKeyJwtDecoder.API_KEY_PREFIX)) {
+            // The security configuration authenticates such bearer tokens as API keys and rejects the call before it
+            // reaches the webhook.
+            addValidationError(
+                    errors,
+                    WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY,
+                    "Das Token darf nicht mit „%s“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.".formatted(ApiKeyJwtDecoder.API_KEY_PREFIX)
+            );
+        }
+
+        var bodyConfig = configuration.requestBodyConfig;
+        if (requestMethodAllowsBody(configuration.requestMethod) && bodyConfig != null) {
+            validateBodyConfiguration(bodyConfig, errors);
+        }
+
         return errors.isEmpty() ? null : errors;
+    }
+
+    private void validateBodyConfiguration(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig,
+                                           @Nonnull Map<String, List<String>> errors) {
+        if (bodyConfig.checksJsonSchema()) {
+            try {
+                WebhookJsonSchemaSupport.compile(bodyConfig.jsonSchema);
+            } catch (RuntimeException e) {
+                addValidationError(errors, WebhookTriggerConfigV1.JSON_SCHEMA_CONFIG_KEY,
+                        "Das JSON-Schema kann nicht verwendet werden: %s".formatted(e.getMessage()));
+            }
+        }
+
+        if (bodyConfig.checksXmlSchema()) {
+            try {
+                WebhookXmlSchemaSupport.compile(bodyConfig.xmlSchema);
+            } catch (org.xml.sax.SAXParseException e) {
+                addValidationError(errors, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY,
+                        "Das XSD-Schema kann nicht verwendet werden. %s".formatted(WebhookXmlSchemaSupport.format(e)));
+            } catch (org.xml.sax.SAXException e) {
+                addValidationError(errors, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY,
+                        "Das XSD-Schema kann nicht verwendet werden: %s".formatted(e.getMessage()));
+            }
+        }
+
+        if (bodyConfig.usesLowCode()) {
+            if (StringUtils.isNullOrEmpty(bodyConfig.transformCode)) {
+                addValidationError(errors, WebhookTriggerConfigV1.TRANSFORM_CODE_CONFIG_KEY,
+                        "Hinterlegen Sie den JavaScript-Code für die Umwandlung.");
+            } else {
+                try (var engine = javascriptEngineFactoryService.getEngine()) {
+                    engine.validateCode(new JavascriptCode().setCode(bodyConfig.transformCode));
+                } catch (Exception e) {
+                    addValidationError(errors, WebhookTriggerConfigV1.TRANSFORM_CODE_CONFIG_KEY,
+                            "Der JavaScript-Code enthält einen Fehler: %s".formatted(e.getMessage()));
+                }
+            }
+        }
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
+                                                     @Nonnull WebhookTriggerConfigV1 configuration,
+                                                     @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
+        var metadata = ProcessNodeDefinitionMetadata.reuse(previousMetadata);
+        var bodyConfig = configuration.requestBodyConfig;
+        if (!requestMethodAllowsBody(configuration.requestMethod) || bodyConfig == null) {
+            return metadata;
+        }
+
+        if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(bodyConfig.requestBodyType) && bodyConfig.fileFields != null) {
+            for (var fileField : bodyConfig.fileFields) {
+                var dataKey = WebhookTriggerControllerV1.toAttachmentSetDataKey(fileField);
+                if (dataKey != null) {
+                    metadata.addForwardedAttachmentSet(
+                            dataKey,
+                            fileField.strip(),
+                            "Dateien aus dem Multipart-Feld „%s“".formatted(fileField.strip()),
+                            true,
+                            processNodeEntity
+                    );
+                }
+            }
+        }
+
+        // Only data taken over unchanged has the shape that the schema describes.
+        if (Boolean.TRUE.equals(bodyConfig.copyToProcessData) && !bodyConfig.usesLowCode()) {
+            for (var key : deriveSchemaProcessDataKeys(bodyConfig)) {
+                metadata.addForwardedProcessDataKey(key.path(), key.label(), key.description(), processNodeEntity);
+            }
+        }
+
+        return metadata;
+    }
+
+    @Nonnull
+    private static List<WebhookProcessDataKey> deriveSchemaProcessDataKeys(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig) {
+        try {
+            if (bodyConfig.checksJsonSchema()) {
+                return WebhookJsonSchemaSupport.deriveProcessDataKeys(bodyConfig.jsonSchema);
+            }
+            if (bodyConfig.checksXmlSchema()) {
+                return WebhookXmlSchemaSupport.deriveProcessDataKeys(bodyConfig.xmlSchema);
+            }
+        } catch (Exception e) {
+            // The configuration validation reports an unusable schema; until it is fixed, no keys are offered.
+        }
+        return List.of();
     }
 
     private static void addValidationError(@Nonnull Map<String, List<String>> errors,
@@ -596,6 +778,16 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             if (config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(config.requestBodyConfig.requestBodyType)) {
                 sb.appendLine("Für JSON ist ein Objekt erforderlich, zum Beispiel `{\"key\":\"value\"}`.");
             }
+            if (config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(config.requestBodyConfig.requestBodyType)) {
+                sb.appendLine(
+                        "Dateien werden je Multipart-Feld in einem Anlagensatz gespeichert, dessen Datenschlüssel der Feldname ist (Punkte werden durch Unterstriche ersetzt). " +
+                                "Im Beispiel landet die Datei im Anlagensatz `%s`.",
+                        WebhookTriggerControllerV1.toAttachmentSetDataKey(exampleFileField(config))
+                );
+            }
+            if (config.requestBodyConfig != null && (config.requestBodyConfig.checksJsonSchema() || config.requestBodyConfig.checksXmlSchema())) {
+                sb.appendLine("Die Daten müssen dem hinterlegten Schema entsprechen, sonst wird der Aufruf mit HTTP 400 abgelehnt.");
+            }
         }
 
         if (Boolean.TRUE.equals(config.authRequired) && config.authConfig != null) {
@@ -611,18 +803,13 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                         "Senden Sie zusätzlich die für diesen Webhook eingerichteten Zugangsdaten als Basic Auth mit. " +
                                 "Das folgende Beispiel enthält den passenden Authorization-Header."
                 );
-            }
-            /* Bearer Token is removed because it clashes with the default spring boot jwt bearer token implementation
-            else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
+            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
                 sb.appendLine("");
                 sb.appendLine(
-                        "Da in der Konfiguration des Prozesselements die Authentifizierung über ein Bearer-Token aktiviert ist, " +
-                                "müssen Sie zusätzlich den Authentifizierungs-Token `%s` im " +
-                                "Authorization-Header mit dem Präfix `Bearer` hinzufügen.",
-                        config.authConfig.authToken
+                        "Senden Sie zusätzlich das für diesen Webhook eingerichtete Token im Header `Authorization: Bearer …` mit. " +
+                                "Das folgende Beispiel enthält den passenden Header."
                 );
             }
-            */
         }
 
         var curlLines = new LinkedList<String>();
@@ -634,7 +821,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
             if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(config.requestBodyConfig.requestBodyType)) {
                 curlLines.add("--form 'key=value'");
-                curlLines.add("--form 'file=@/path/to/file'");
+                curlLines.add("--form '" + exampleFileField(config) + "=@/path/to/file'");
             } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(config.requestBodyConfig.requestBodyType)) {
                 curlLines.add("--data '{\"key\": \"value\"}'");
             } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(config.requestBodyConfig.requestBodyType)) {
@@ -645,12 +832,9 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         if (Boolean.TRUE.equals(config.authRequired) && config.authConfig != null) {
             if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(config.authConfig.authMethod)) {
                 curlLines.add("--header 'Authorization: Basic " + StringUtils.encodeBase64String(config.authConfig.authUsername + ":" + config.authConfig.authPassword) + "'");
-            }
-            /* Bearer Token is removed because it clashes with the default spring boot jwt bearer token implementation
-            else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
+            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
                 curlLines.add("--header 'Authorization: Bearer " + config.authConfig.authToken + "'");
             }
-            */
         }
 
         sb.appendLine("");
@@ -685,9 +869,11 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 .setViaPort(PORT_NAME)
                 .setNodeData(initialPayload);
 
-        // Copy the initial payload to the process data if configured
+        // Copy the initial payload, or the result of its Low-Code transformation, to the process data if configured
         if (config.requestBodyConfig != null && Boolean.TRUE.equals(config.requestBodyConfig.copyToProcessData)) {
-            Object payloadObj = initialPayload.get(INITIAL_DATA_KEY_PAYLOAD);
+            Object payloadObj = initialPayload.get(config.requestBodyConfig.usesLowCode()
+                    ? INITIAL_DATA_KEY_TRANSFORMED
+                    : INITIAL_DATA_KEY_PAYLOAD);
 
             if (payloadObj == null) {
                 // If there is no payload, we can just set an empty map as process data
@@ -711,7 +897,17 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         return result;
     }
 
-    private boolean requestMethodAllowsBody(@Nullable String requestMethod) {
+    @Nonnull
+    private static String exampleFileField(@Nonnull WebhookTriggerConfigV1 config) {
+        var fileFields = config.requestBodyConfig == null ? null : config.requestBodyConfig.fileFields;
+        return fileFields == null ? "file" : fileFields.stream()
+                .map(StringUtils::toNullableTrimmedString)
+                .filter(java.util.Objects::nonNull)
+                .findFirst()
+                .orElse("file");
+    }
+
+    private static boolean requestMethodAllowsBody(@Nullable String requestMethod) {
         return WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST.equals(requestMethod) ||
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_PATCH.equals(requestMethod) ||
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_PUT.equals(requestMethod);

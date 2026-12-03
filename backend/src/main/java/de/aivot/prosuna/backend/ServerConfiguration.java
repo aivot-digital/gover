@@ -52,7 +52,11 @@ public class ServerConfiguration implements WebMvcConfigurer {
         builder.withXmlConverter(new JacksonXmlHttpMessageConverter(createXmlMapperBuilder()));
     }
 
-    private static XmlMapper.Builder createXmlMapperBuilder() {
+    /**
+     * The XML mapping of request bodies. Code that reads an XML body itself uses it to get the same data as a
+     * {@code @RequestBody} parameter would.
+     */
+    public static XmlMapper.Builder createXmlMapperBuilder() {
         return XmlMapper.builder(JacksonXmlHttpMessageConverter.defensiveXmlFactory())
                 .nameForTextElement("$text")
                 .enable(XmlReadFeature.EMPTY_ELEMENT_AS_NULL)
