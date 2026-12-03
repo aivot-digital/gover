@@ -393,14 +393,28 @@ class ProcessNodeServiceTest {
         assertTrue(service.validate(node, provider, true).isEmpty());
         node.setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
         var edge = createEdge(10, 1, 2).setViaPort("processing_overdue");
-        assertTrue(service.validate(node, provider, true).orElseThrow().problems().stream()
+        var unconnectedPort = service.validate(node, provider, true).orElseThrow();
+        assertTrue(unconnectedPort.hasAnyProblems());
+        assertTrue(unconnectedPort.elementProblems().isEmpty());
+        assertTrue(unconnectedPort.problems().stream()
                 .anyMatch(problem -> problem.contains("Fristüberschreitung")));
+        assertTrue(service.validate(node, provider, false).isEmpty());
+
+        var oldEdge = createEdge(11, 1, 2).setViaPort("removed");
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(oldEdge));
+        var mixedProblems = service.validate(node, provider, true).orElseThrow();
+        var removedPortMessage = "Die Verbindung über den Ausgangsport „removed“ verweist auf einen nicht mehr verfügbaren Ausgangsport.";
+        assertEquals(List.of(removedPortMessage), mixedProblems.elementProblems());
+        assertEquals(List.of(removedPortMessage, unconnectedPort.problems().getFirst()), mixedProblems.problems());
+
         when(processEdgeRepository.existsByFromNodeIdAndViaPort(1, "processing_overdue")).thenReturn(true);
         when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(edge));
         assertTrue(service.validate(node, provider, true).isEmpty());
 
         node.setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, false)));
-        assertTrue(service.validate(node, provider, true).orElseThrow().problems().stream()
+        var removedPort = service.validate(node, provider, true).orElseThrow();
+        assertEquals(removedPort.problems(), removedPort.elementProblems());
+        assertTrue(removedPort.elementProblems().stream()
                 .anyMatch(problem -> problem.contains("nicht mehr verfügbaren Ausgangsport")));
         org.mockito.Mockito.verify(processEdgeRepository, org.mockito.Mockito.never()).delete(any(ProcessEdgeEntity.class));
         assertEquals("processing_overdue", edge.getViaPort());

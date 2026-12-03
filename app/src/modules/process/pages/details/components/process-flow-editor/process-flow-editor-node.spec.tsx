@@ -155,6 +155,34 @@ function dispatchedSnackbar(message: string, severity: SnackbarSeverity) {
     });
 }
 
+it.each([undefined, 'Datenschlüssel: Der Datenschlüssel wird bereits verwendet.'])(
+    'keeps unconnected ports out of the revealed element tooltip when the element problem is %s',
+    async elementProblem => {
+        const missingConnection = 'Es gibt keine Verbindung von diesem Prozesselement über den Ausgangsport „Weiter“. Verbinden Sie diesen Ausgangsport mit einem Prozesselement.';
+        const elementProblems = elementProblem == null ? [] : [elementProblem];
+        renderNode({}, {
+            runtimeData: undefined,
+            showNodeProblemsForNodes: {1: true},
+            nodeProblems: [{
+                node: {...ProcessNodeApiService.initialize(), id: 1},
+                commonErrors: {},
+                derivedRuntimeElementData: {elementStates: {}, effectiveValues: {}},
+                problems: [...elementProblems, missingConnection],
+                elementProblems,
+            }],
+        });
+
+        if (elementProblem == null) {
+            expect(screen.queryByRole('img', {name: 'Fehler des Prozesselements'})).not.toBeInTheDocument();
+        } else {
+            await userEvent.hover(screen.getByRole('img', {name: 'Fehler des Prozesselements'}));
+            const tooltip = await screen.findByRole('tooltip');
+            expect(tooltip).toHaveTextContent(elementProblem);
+            expect(tooltip).not.toHaveTextContent(missingConnection);
+        }
+    },
+);
+
 it.each([null, 'Unterlagen angefordert'])('shows the runtime identity in the diagram status tooltip (%s)', async statusOverride => {
     renderNode({
         status: ProcessTaskStatus.AwaitingCustomer,

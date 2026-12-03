@@ -9,6 +9,27 @@ vi.mock('@xyflow/react', () => ({
     Handle: ({isConnectable}: {isConnectable: boolean}) => <div data-testid="source-handle" data-connectable={isConnectable}/>,
 }));
 
+it('describes an open output port until it is connected', async () => {
+    const port = {deadlineKey: null, key: 'next', label: 'Weiter', description: 'Setzt den Prozess fort.'};
+    const props = {
+        editable: true,
+        port,
+        onClick: vi.fn(),
+        onConnectToExisting: vi.fn(),
+        onDeleteEdge: vi.fn(),
+        wasPerformed: false,
+    };
+    const {rerender} = render(<ProcessFlowEditorNodeHandle {...props} isConnected={false}/>);
+    const openPort = screen.getByRole('button', {name: 'Weiter Mit bestehendem Element verbinden', description: 'Nicht verbunden'});
+    await userEvent.tab();
+    expect(openPort).toHaveFocus();
+    expect(screen.getByRole('button', {name: 'Element hinzufügen'})).toBeVisible();
+
+    rerender(<ProcessFlowEditorNodeHandle {...props} isConnected/>);
+
+    expect(screen.getByRole('button', {name: 'Weiter Verbindung aufheben'})).not.toHaveAccessibleDescription('Nicht verbunden');
+});
+
 it('allows deleting an unavailable connection and prevents new connections through its anchor', async () => {
     const onDeleteEdge = vi.fn();
     const onConnect = vi.fn();
