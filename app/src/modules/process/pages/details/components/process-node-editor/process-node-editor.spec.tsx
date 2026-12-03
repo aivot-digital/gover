@@ -5,6 +5,7 @@ import {prepareEditorDraftLogin, stopEditorDraftForLogout} from '../../../../../
 import {UsersApiService} from '../../../../../users/users-api-service';
 import {ProcessNodeEditorOutputsTab} from './tabs/process-node-editor-outputs-tab';
 import {ProcessNodeEditorConfigurationTab} from './tabs/process-node-editor-configuration-tab';
+import {ProcessNodeEditorTestingTab} from './tabs/process-node-editor-testing-tab';
 import userEvent from '@testing-library/user-event';
 import {useState} from 'react';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
@@ -32,6 +33,7 @@ import {SnackbarAction} from '../../../../../../slices/shell-slice';
 const testState = vi.hoisted(() => ({
     userId: 'user', dispatch: vi.fn(), save: vi.fn(), stored: vi.fn(), confirm: vi.fn(),
     remove: vi.fn(), replace: vi.fn(), loadDraft: vi.fn(), clearDraft: vi.fn(), trackDraft: vi.fn(), realDraft: false,
+    showTestInstances: vi.fn(),
     beginManualSave: vi.fn(async () => ({signal: new AbortController().signal, generation: 'current', resumesDrafts: false})),
     confirmManualSave: vi.fn(), isDraftRecoveryCurrent: vi.fn().mockResolvedValue(true), backUpDraft: vi.fn(),
 }));
@@ -117,12 +119,14 @@ function EditorFields() {
     </>;
 }
 
-function EditorPage({editable: initiallyEditable}: {editable: boolean}) {
+function EditorPage({editable: initiallyEditable, testing}: {editable: boolean; testing: boolean}) {
     const [editable, setEditable] = useState(initiallyEditable);
     const [version, setVersion] = useState(0);
     return <ProcessDetailsPageProvider value={{
         editable, structureEditable: editable, onSave: testState.save, onStoredNode: testState.stored,
-        onDelete: testState.remove, onStartReplaceNode: testState.replace, testClaim: null,
+        onDelete: testState.remove, onStartReplaceNode: testState.replace,
+        testClaim: testing ? {id: 1, accessKey: 'test-session', processId: 10, processVersion: 1, created: '', owningUserId: 'user'} : null,
+        onShowTestInstances: testState.showTestInstances,
         nodeRefreshSignal: {nodeId: 1, version}, nodeProblems: [], showNodeProblemsForNodes: {},
     }}>
         <button onClick={() => setVersion((value) => value + 1)}>Element neu laden</button>
@@ -131,14 +135,18 @@ function EditorPage({editable: initiallyEditable}: {editable: boolean}) {
     </ProcessDetailsPageProvider>;
 }
 
-function renderEditor({editable = true, tab = 'configuration', realConfiguration = false}: {editable?: boolean; tab?: string; realConfiguration?: boolean} = {}) {
+function renderEditor({editable = true, tab = 'configuration', realConfiguration = false, testing = false}: {
+    editable?: boolean; tab?: string; realConfiguration?: boolean; testing?: boolean;
+} = {}) {
     const router = createMemoryRouter([{
         path: '/processes/:processId/versions/:processVersion/nodes/:nodeId',
-        element: <EditorPage editable={editable}/>,
+        element: <EditorPage editable={editable} testing={testing}/>,
         children: [
+            {index: true, element: <EditorFields/>},
             {path: 'tabs/configuration', element: realConfiguration ? <ProcessNodeEditorConfigurationTab/> : <EditorFields/>},
             {path: 'tabs/more', element: <EditorFields/>},
             {path: 'tabs/outputs', element: <ProcessNodeEditorOutputsTab/>},
+            {path: 'tabs/testing', element: <ProcessNodeEditorTestingTab/>},
         ],
     }], {initialEntries: [`/processes/10/versions/1/nodes/1/tabs/${tab}`]});
     render(<RouterProvider router={router}/>);
@@ -175,6 +183,74 @@ describe('ProcessNodeEditor metadata loading', () => {
 
     afterEach(() => {
         Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+    });
+
+    it('offers a retry after a failed testing request and opens the test instances for an empty layout', async () => {
+        const pending = Promise.withResolvers<null>();
+        const getTesting = vi.spyOn(ProcessNodeApiService.prototype, 'getTesting')
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValueOnce(null);
+        const user = userEvent.setup();
+        renderEditor({testing: true});
+        await findReadyTextbox('Name bearbeiten');
+        await user.click(screen.getByRole('tab', {name: 'Testen'}));
+
+        expect(await screen.findByRole('status', {name: 'Testinformationen werden geladen'})).toBeInTheDocument();
+        await act(async () => pending.reject(new Error('Testing layout failed')));
+        expect(screen.getByRole('alert')).toHaveTextContent('Die Testinformationen konnten nicht geladen werden.');
+        expect(screen.queryByRole('button', {name: 'Konfiguration speichern'})).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', {name: 'Erneut laden'}));
+        expect(await screen.findByText('Erproben Sie dieses Prozesselement im Ablauf eines Testvorgangs. Öffnen Sie einen Testvorgang, um zu sehen, ob und wie das Element ausgeführt wurde.')).toBeInTheDocument();
+        await user.click(await screen.findByRole('button', {name: 'Testvorgänge anzeigen'}));
+
+        expect(getTesting).toHaveBeenCalledTimes(2);
+        expect(testState.showTestInstances).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])('handles a failed testing request with displayableToUser set to %s', async (displayableToUser) => {
+        const message = 'Die Konfiguration des Prozesselements konnte nicht verarbeitet werden.';
+        const details = 'Internal configuration error';
+        vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockRejectedValue({
+            status: 500,
+            message,
+            details,
+            displayableToUser,
+        });
+        renderEditor({tab: 'testing', testing: true});
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toBe(displayableToUser ? message : 'Die Testinformationen konnten nicht geladen werden.');
+        expect(screen.getByRole('button', {name: 'Erneut laden'})).toBeEnabled();
+    });
+
+    it('keeps configuration saving available in the testing tab when there are unsaved changes', async () => {
+        vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockResolvedValue(null);
+        renderEditor({testing: true});
+        fireEvent.change(await findReadyTextbox('Name bearbeiten'), {target: {value: 'Geändert'}});
+        await userEvent.click(screen.getByRole('tab', {name: 'Testen'}));
+
+        expect(await screen.findByRole('button', {name: 'Testvorgänge anzeigen'})).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Konfiguration speichern'})).toBeEnabled();
+    });
+
+    it('loads the testing layout once when the editor is opened directly on the testing tab', async () => {
+        const getTesting = vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockResolvedValue(null);
+        renderEditor({tab: 'testing', testing: true});
+
+        expect(await screen.findByRole('button', {name: 'Testvorgänge anzeigen'})).toBeInTheDocument();
+        expect(getTesting).toHaveBeenCalledExactlyOnceWith(1);
+    });
+
+    it('returns to the configuration when the testing tab is opened without a test session', async () => {
+        const getTesting = vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockResolvedValue(null);
+        renderEditor({tab: 'testing'});
+
+        await findReadyTextbox('Name bearbeiten');
+        expect(screen.getByRole('tab', {name: 'Eigenschaften', selected: true})).toBeInTheDocument();
+        expect(screen.queryByRole('tab', {name: 'Testen'})).not.toBeInTheDocument();
+        expect(getTesting).not.toHaveBeenCalled();
     });
 
     it('opens, edits and saves after a metadata failure without losing saved paths or variable references', async () => {
