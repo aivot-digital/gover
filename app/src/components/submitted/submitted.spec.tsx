@@ -84,6 +84,8 @@ describe('Submitted', () => {
         });
 
         expect(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+        expect(screen.queryByRole('heading', {name: 'Wie hat Ihnen dieser Prozess gefallen?'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('radio', {name: 'Sehr zufrieden, 5 von 5'})).not.toBeInTheDocument();
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(3000);

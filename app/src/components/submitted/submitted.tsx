@@ -14,7 +14,6 @@ import PictureAsPdfOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlin
 import PaymentOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/CreditCard';
 import CheckCircleTwoToneIcon from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircle';
 import ErrorOutlineOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Error';
-import {Rating} from '../rating/rating';
 import {AlertComponent} from '../alert/alert-component';
 import qrcode from 'qrcode';
 import {HelpDialogId} from '../../dialogs/help-dialog/help.dialog';
@@ -627,42 +626,6 @@ export function Submitted(props: SubmittedProps) {
                     </AlertComponent>
                 </Box>
             }
-            <Divider sx={{my: 8, maxWidth: 800}}/>
-            <Typography
-                component="h3"
-                variant="h5"
-            >
-                Wie hat Ihnen dieser Prozess gefallen?
-            </Typography>
-            <Typography
-                sx={{
-                    mt: 1,
-                    maxWidth: 500,
-                }}
-                variant={'body2'}
-            >
-                Ihre Rückmeldung wird anonym an uns übertragen und hilft uns
-                bei der Verbesserung unserer Formulare und Prozesse. Vielen Dank!
-            </Typography>
-            <Box
-                sx={{
-                    display: 'flex',
-                    justifyContent: 'flex-start',
-                    mt: 4,
-                }}
-            >
-                <Rating
-                    onChange={(newValue) => {
-                        if (status != null && newValue != null) {
-                            /* TODO: Implement Rating
-                            new FormApiService()
-                                .rateApplication(status.submissionId, newValue);
-                             */
-                        }
-                    }}
-                />
-            </Box>
-
             <InfoDialog
                 title="E-Mail versendet"
                 severity="success"
