@@ -8,15 +8,16 @@
       können einen Inhalt in mehreren Abschnitten wiederverwenden. Verwenden Sie
       dabei auch dieselben Einstellungen für Zeilenumbrüche und leere Werte.
     - data-slot-type legt die Bearbeitung fest. text steht für Text, richtext für formatierten
-      Text (Markdown bei der Bearbeitung in Prosuna) und image für ein Bild aus „Dateien & Medien“.
+      Text und image für ein Bild aus „Dateien & Medien“.
       Verwenden Sie für ein austauschbares Bild ein img-Element. data-slot-label und
       data-slot-hint steuern die Bezeichnung und den Hinweis im Editor. data-slot-multiline
       erlaubt bei Text die Eingabe mehrerer Zeilen. data-slot-allow-empty lässt einen
       eingesetzten Textwert leer bleiben, wie beim Datum.
-    - Der Editor zeigt die mit data-slot markierten Inhalte als bearbeitbar an. Der Inhalt
-      eines Slots im HTML ist seine Vorgabe. Einfache Variablenausdrücke werden
-      für HTML maskiert. Der Brieftext zeigt einen Ausdruck mit unmaskierter Ausgabe,
-      der den Text vorher mit escapeHtmlText für HTML aufbereitet.
+    - Der Inhalt zwischen den Tags eines Slots ist seine Vorgabe. Prosuna gibt sie
+      standardmäßig als HTML aus. Mit data-slot-markdown-default verarbeitet Prosuna
+      die Vorgabe eines richtext-Slots als Markdown. Der Brieftext zeigt das mit
+      der Variablen $.brief.nachricht. Im Editor werden Anpassungen an einem
+      richtext-Slot immer als Markdown verarbeitet.
     - Die Vorgaben verwenden die Vorgangsdaten unter $.brief, $.person und $.anschrift.
       Die Vorgangskennung kommt aus $$.caseNumber. Rücksendeangabe und Datum werden
       über Low-Code-Funktionen ermittelt. Passen Sie die Pfade an Ihren Prozess an.
@@ -152,7 +153,6 @@
             break-after: avoid;
         }
         main { overflow-wrap: anywhere; }
-        .default-letter-body { white-space: pre-line; }
         main p { margin: 0 0 5mm; widows: 2; orphans: 2; }
         .closing { break-inside: avoid; margin-top: 5mm; }
         .closing p:last-child { margin-bottom: 0; }
@@ -210,7 +210,7 @@
 
     <main>
         <h1 data-slot="betreff" data-slot-type="text" data-slot-label="Betreff">{{ $.brief?.betreff ?? '' }}</h1>
-        <div data-slot="nachricht" data-slot-type="richtext" data-slot-label="Brieftext" data-slot-hint="Tragen Sie hier Anrede und Brieftext ein."><div class="default-letter-body">{! _text_v1.escapeHtmlText($.brief?.nachricht) !}</div></div>
+        <div data-slot="nachricht" data-slot-type="richtext" data-slot-markdown-default data-slot-label="Brieftext" data-slot-hint="Tragen Sie hier Anrede und Brieftext ein.">{! $.brief?.nachricht ?? '' !}</div>
         <div class="closing" data-slot="signatur" data-slot-type="richtext" data-slot-label="Grußformel und Unterzeichnung">
             <p>Mit freundlichen Grüßen</p>
         </div>

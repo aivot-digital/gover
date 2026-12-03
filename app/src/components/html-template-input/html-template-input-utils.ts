@@ -179,7 +179,9 @@ export function renderHtmlTemplateSectionPreview(
             continue;
         }
 
-        const value = getHtmlTemplateSlotValue(values, id, type === 'text' && element.hasAttribute('data-slot-allow-empty'));
+        const useMarkdownDefault = type === 'richtext' && element.hasAttribute('data-slot-markdown-default');
+        const value = getHtmlTemplateSlotValue(values, id, type === 'text' && element.hasAttribute('data-slot-allow-empty'))
+            ?? (useMarkdownDefault ? getSlotDefaultValue(element, type, false) : null);
         if (value === '') {
             element.textContent = '';
             if (type === 'image') {

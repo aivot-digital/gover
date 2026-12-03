@@ -38,6 +38,7 @@ public class HtmlTemplateInputElementResolver {
     private static final String SLOT_ATTRIBUTE = "data-slot";
     private static final String SLOT_TYPE_ATTRIBUTE = "data-slot-type";
     private static final String SLOT_ALLOW_EMPTY_ATTRIBUTE = "data-slot-allow-empty";
+    private static final String SLOT_MARKDOWN_DEFAULT_ATTRIBUTE = "data-slot-markdown-default";
     private static final String SLOT_TYPE_IMAGE = "image";
     private static final String SLOT_TYPE_TEXT = "text";
     private static final String SLOT_TYPE_RICHTEXT = "richtext";
@@ -239,9 +240,13 @@ public class HtmlTemplateInputElementResolver {
             var slotTypeAttribute = startTag.attributeValue(SLOT_TYPE_ATTRIBUTE);
             var slotType = slotTypeAttribute == null ? null : slotTypeAttribute.trim().toLowerCase(Locale.ROOT);
             var allowEmpty = SLOT_TYPE_TEXT.equals(slotType) && startTag.attribute(SLOT_ALLOW_EMPTY_ATTRIBUTE) != null;
-            var slotTemplate = slotTemplates.get(slotId.trim());
-            var cleared = clearedSlots.contains(slotId.trim());
-            if (!cleared && (slotTemplate == null || (!allowEmpty && StringUtils.isNullOrEmpty(slotTemplate)))) {
+            var richText = SLOT_TYPE_RICHTEXT.equals(slotType);
+            var useMarkdownDefault = richText && startTag.attribute(SLOT_MARKDOWN_DEFAULT_ATTRIBUTE) != null;
+            var slotKey = slotId.trim();
+            var slotTemplate = slotTemplates.get(slotKey);
+            var cleared = clearedSlots.contains(slotKey);
+            var hasOverride = slotTemplate != null && (allowEmpty || StringUtils.isNotNullOrEmpty(slotTemplate));
+            if (!cleared && !hasOverride && !useMarkdownDefault) {
                 resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
                 cursor = startTag.end() + 1;
                 continue;
@@ -254,9 +259,11 @@ public class HtmlTemplateInputElementResolver {
                 continue;
             }
 
-            var slotValue = cleared ? "" : renderSlot(slotId.trim(), slotTemplate, slotOutputFormat, processExecutionData, slotContext);
+            var slotValue = cleared || !hasOverride
+                    ? ""
+                    : renderSlot(slotKey, slotTemplate, slotOutputFormat, processExecutionData, slotContext);
             if (StringUtils.isNullOrEmpty(slotValue)) {
-                if (!cleared && !allowEmpty) {
+                if (!cleared && !allowEmpty && !useMarkdownDefault) {
                     resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
                     cursor = startTag.end() + 1;
                     continue;
@@ -279,12 +286,18 @@ public class HtmlTemplateInputElementResolver {
                 continue;
             }
 
-            if (SLOT_TYPE_TEXT.equals(slotType) || SLOT_TYPE_RICHTEXT.equals(slotType)) {
+            if (SLOT_TYPE_TEXT.equals(slotType) || richText) {
                 var closeTag = findMatchingCloseTag(templateHtml, startTag);
                 if (closeTag == null) {
                     resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
                     cursor = startTag.end() + 1;
                     continue;
+                }
+
+                if (useMarkdownDefault && !cleared && slotValue.isEmpty()) {
+                    // The editor reads this source as HTML text. Keep asset defaults in the asset execution context.
+                    var source = HtmlUtils.htmlUnescape(templateHtml.substring(startTag.end() + 1, closeTag.start())).strip();
+                    slotValue = renderSlot(slotKey, source, slotOutputFormat, processExecutionData, JavascriptExecutionContext.AssetTemplate);
                 }
 
                 resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);

@@ -51,7 +51,7 @@ describe('html-template-input-utils', () => {
         const {sections, slots, unsupportedSlots} = parseHtmlTemplateSlots(`
             <header data-slot="title" data-slot-type="text">Titel</header><!-- KOPFZEILE -->
             <img data-slot="logo" data-slot-type="image" src="logo.png">
-            <main data-slot="body" data-slot-type="richtext"><p>Vorgabe</p></main><!-- FUSSZEILE -->
+            <main data-slot="body" data-slot-type="richtext">Vorgabe</main><!-- FUSSZEILE -->
             <footer data-slot="footer" data-slot-type="text">Fußzeile</footer>
         `);
         expect(unsupportedSlots).toEqual([]);
@@ -73,6 +73,21 @@ describe('html-template-input-utils', () => {
         expect(body).toContain('/api/public/assets/logoAssetKey/');
         expect(body).toContain('<strong>**Max Mustermann**</strong>');
         expect(footer).toContain('Neue Fußzeile');
+    });
+
+    it('uses the editor source for marked Markdown defaults and displays unmarked rich text defaults as HTML', () => {
+        const {sections, slots} = parseHtmlTemplateSlots(
+            '<div data-slot="body" data-slot-type="richtext" data-slot-markdown-default>**Text**</div>'
+                + '<div data-slot="greeting" data-slot-type="richtext"><p>Grußformel</p></div>',
+        );
+        expect(slots.find(({id}) => id === 'body')?.defaultValue).toBe('**Text**');
+        const html = renderHtmlTemplateSectionPreview(sections[0], slots, {slots: {}}, (markdown) => {
+            expect(markdown).toBe('**Text**');
+            return '<p><strong>Text</strong></p>';
+        });
+        const document = new DOMParser().parseFromString(html, 'text/html');
+        expect(document.querySelector('[data-prosuna-slot="body"] strong')?.textContent).toBe('Text');
+        expect(document.querySelector('[data-prosuna-slot="greeting"] p')?.textContent).toBe('Grußformel');
     });
 
     it('marks empty text and image slots without adding their labels to saved values', () => {

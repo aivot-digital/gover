@@ -1,5 +1,7 @@
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../../models/element-data';
@@ -393,6 +395,47 @@ describe('HtmlTemplateInputComponentDialog', () => {
         fireEvent.click(iframe.contentDocument!.querySelector('[data-prosuna-empty-slot]')!);
 
         expect(screen.getByRole('dialog', {name: 'betreff'})).toBeVisible();
+    });
+
+    it.each(['A', 'B'])('preserves the DIN form %s Markdown expression when adding a prefix', async (form) => {
+        const html = readFileSync(
+            resolve(import.meta.dirname, `../../../../default-assets/Vorlagen/Briefe/Brief – DIN 5008 – Form ${form}.html`),
+            'utf-8',
+        );
+        const {onChangeSlots, user} = renderTemplate(html, {});
+        await user.click(screen.getByRole('button', {name: 'Brieftext'}));
+        const dialog = within(screen.getByRole('dialog', {name: 'Brieftext'}));
+        const editor = await dialog.findByRole('textbox', {name: /^Brieftext/});
+        await act(async () => {
+            editor.focus();
+            const range = document.createRange();
+            range.selectNodeContents(editor.querySelector('p')!);
+            range.collapse(true);
+            const selection = window.getSelection()!;
+            selection.removeAllRanges();
+            selection.addRange(range);
+            fireEvent(document, new Event('selectionchange'));
+        });
+
+        vi.stubGlobal('DragEvent', class DragEvent extends Event {});
+        vi.stubGlobal('ClipboardEvent', class ClipboardEvent extends Event {});
+        try {
+            await act(async () => {
+                fireEvent.paste(editor, {
+                    clipboardData: {
+                        types: ['text/plain'],
+                        files: [],
+                        getData: (type: string) => type === 'text/plain' ? 'Hinweis: ' : '',
+                    },
+                });
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        await waitFor(() => expect(editor).toHaveTextContent('Hinweis:'));
+        await user.click(dialog.getByRole('button', {name: 'Übernehmen'}));
+        await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+        expect(onChangeSlots).toHaveBeenCalledExactlyOnceWith({slots: {nachricht: "Hinweis: {! $.brief?.nachricht ?? '' !}"}});
     });
 
     it('opens an empty rich-text slot from the list with the keyboard and inserts a variable', async () => {
