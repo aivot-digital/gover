@@ -180,7 +180,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Prosuna prüft die HTTP-Methode, das Übertragungsformat, die gegebenenfalls erforderlichen Zugangsdaten und ein hinterlegtes Schema. Ist die Umwandlung mit Low-Code gewählt, wird danach der JavaScript-Code ausgeführt. Erst dann wird ein Vorgang angelegt. Empfangene Angaben und Dateien werden übernommen; danach wird der Vorgang über „Webhook empfangen“ fortgesetzt.
 
-                Abgelehnte Aufrufe erhalten eine Fehlermeldung und legen keinen Vorgang an: fehlerhafte Zugangsdaten mit HTTP 401, Abweichungen vom Schema mit HTTP 400 und eine fehlgeschlagene Umwandlung mit HTTP 422. Können Daten oder Dateien nach dem Anlegen nicht gespeichert werden, bleibt der Vorgang fehlgeschlagen; die Ursache steht im Vorgangsverlauf.
+                Abgelehnte Aufrufe erhalten eine Fehlermeldung und legen keinen Vorgang an: fehlerhafte Zugangsdaten mit HTTP 401, Abweichungen vom Schema und Dateinamen mit mehr als 255 Zeichen mit HTTP 400 und eine fehlgeschlagene Umwandlung mit HTTP 422. Können Daten oder Dateien nach dem Anlegen nicht gespeichert werden, bleibt der Vorgang fehlgeschlagen; die Ursache steht im Vorgangsverlauf.
 
                 Die Antwort auf den Aufruf bestätigt, dass der Webhook-Aufruf angenommen wurde. Die nachfolgenden Schritte werden anschließend ausgeführt.
 

@@ -52,6 +52,8 @@ public class WebhookTriggerControllerV1 {
     private static final String BASIC_PREFIX = "Basic ";
     private static final String BEARER_PREFIX = "Bearer ";
     private static final int MAX_REPORTED_VIOLATIONS = 20;
+    private static final int MAX_FILE_NAME_LENGTH = 255;
+    private static final String UNNAMED_FILE_NAME = "Unbenannte Datei.dat";
     private static final Logger logger = LoggerFactory.getLogger(WebhookTriggerControllerV1.class);
     private static final XmlMapper XML_MAPPER = ServerConfiguration.createXmlMapperBuilder().build();
 
@@ -316,6 +318,7 @@ public class WebhookTriggerControllerV1 {
         // Checks and the transformation run before the instance exists, so a rejected call leaves no instance behind.
         validateReceivedData(config, storedPayload, rawXmlBody);
         var transformedPayload = transformReceivedData(config, storedPayload, requestData);
+        var fileNames = resolveFileNames(files);
 
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
@@ -356,6 +359,7 @@ public class WebhookTriggerControllerV1 {
                         createdInstance.getId()
                 );
 
+                var fieldFileNames = fileNames.get(fileEntry.getKey());
                 var filePosition = 1;
                 for (var file : fileEntry.getValue()) {
                     byte[] bytes;
@@ -366,7 +370,7 @@ public class WebhookTriggerControllerV1 {
                     }
 
                     var attachment = ProcessInstanceAttachmentEntity.of(
-                            file.getOriginalFilename() != null ? file.getOriginalFilename() : "Unbenannte Datei.dat",
+                            fieldFileNames.get(filePosition - 1),
                             filePosition++,
                             createdInstance.getId(),
                             null,
@@ -413,6 +417,32 @@ public class WebhookTriggerControllerV1 {
             processInstanceService.update(createdInstance.getId(), createdInstance);
             throw e;
         }
+    }
+
+    /**
+     * The names under which the uploaded files are stored, per multipart field and in the order of its files. The
+     * names are checked before the instance exists, so a name that attachments cannot store rejects the call instead
+     * of leaving a failed instance behind.
+     */
+    @Nonnull
+    private static Map<String, List<String>> resolveFileNames(@Nonnull Map<String, List<MultipartFile>> files) throws ResponseException {
+        var fileNames = new HashMap<String, List<String>>();
+        for (var fileEntry : files.entrySet()) {
+            var fieldFileNames = new ArrayList<String>();
+            for (var file : Objects.requireNonNullElse(fileEntry.getValue(), List.<MultipartFile>of())) {
+                var fileName = StringUtils.isNullOrEmpty(file.getOriginalFilename()) ? UNNAMED_FILE_NAME : file.getOriginalFilename();
+                if (fileName.length() > MAX_FILE_NAME_LENGTH) {
+                    throw ResponseException.badRequest(
+                            "Der Name einer Datei im Multipart-Feld %s darf höchstens %d Zeichen enthalten.",
+                            StringUtils.quote(fileEntry.getKey()),
+                            MAX_FILE_NAME_LENGTH
+                    );
+                }
+                fieldFileNames.add(fileName);
+            }
+            fileNames.put(fileEntry.getKey(), fieldFileNames);
+        }
+        return fileNames;
     }
 
     /**

@@ -677,6 +677,44 @@ class WebhookTriggerControllerV1Test {
         assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
     }
 
+    // OP#1622
+    @Test
+    void handleFormDataShouldRejectAFileNameThatAttachmentsCannotStoreBeforeCreatingAnInstance() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", new MockMultipartFile("documents", "a".repeat(252) + ".txt", "text/plain", "1".getBytes(StandardCharsets.UTF_8)));
+        when(request.getMultiFileMap()).thenReturn(files);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("Der Name einer Datei im Multipart-Feld „documents“ darf höchstens 255 Zeichen enthalten.", exception.getTitle());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+    }
+
+    // OP#1622
+    @Test
+    void handleFormDataShouldNameAFileWithoutNameInsteadOfFailingToStoreIt() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", new MockMultipartFile("documents", " ", "text/plain", "1".getBytes(StandardCharsets.UTF_8)));
+        when(request.getMultiFileMap()).thenReturn(files);
+
+        fixture.controller().handleFormData(request, PROCESS_SLUG, "example-slug", null, null, null);
+
+        assertEquals("Unbenannte Datei.dat", fixture.createdAttachments().getFirst().getFileName());
+    }
+
     // OP#1548
     @Test
     void handleJsonShouldRejectDataThatDoesNotMatchTheJsonSchema() throws ResponseException {
