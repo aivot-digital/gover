@@ -6,7 +6,7 @@ import {ProcessVersionEntity} from '../../entities/process-version-entity';
 import {ElementEditorSectionHeader} from '../../../../components/element-editor-section-header/element-editor-section-header';
 import {TextFieldComponent} from '../../../../components/text-field/text-field-component';
 import {RadioFieldComponent} from '../../../../components/radio-field/radio-field-component';
-import {CASE_NUMBER_TEMPLATE_MAX_LENGTH, validateCaseNumberTemplate} from '../../utils/process-case-number-utils';
+import {identifierTemplateHint, identifierTemplateLimits, validateIdentifierTemplate} from '../../../../utils/identifier-template-utils';
 import {ProcessStatus} from '../../enums/process-status';
 import {deepEquals} from '../../../../utils/equality-utils';
 import {ProcessDefinitionVersionApiService} from '../../services/process-definition-version-api-service';
@@ -155,7 +155,7 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
             return undefined;
         }
 
-        return validateCaseNumberTemplate(draft.caseNumberTemplate);
+        return validateIdentifierTemplate(draft.caseNumberTemplate?.trim(), 'caseNumber');
     }, [caseNumberType, draft.caseNumberTemplate]);
 
     const notesError = useMemo(() => {
@@ -791,8 +791,8 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
                     disabled={!isEditable || isSaving}
                     error={caseNumberTemplateError}
                     minCharacters={3}
-                    maxCharacters={CASE_NUMBER_TEMPLATE_MAX_LENGTH}
-                    hint="Unterstützte Platzhalter: %YYY, %Y, %M, %D, %h, %m und genau einmal %I(n) mit 4 bis 12 Stellen, z. B. VG-%YYY-%I(6)."
+                    maxCharacters={identifierTemplateLimits.caseNumber.templateLength}
+                    hint={`${identifierTemplateHint} Die Vorgangskennung darf höchstens ${identifierTemplateLimits.caseNumber.identifierLength} Zeichen lang sein. Ein Beispiel ist VG-%YYYY-%I(6).`}
                 />
             )}
         </Stack>

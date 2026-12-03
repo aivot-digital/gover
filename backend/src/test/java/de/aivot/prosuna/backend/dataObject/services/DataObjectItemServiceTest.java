@@ -97,6 +97,17 @@ class DataObjectItemServiceTest {
     }
 
     @Test
+    void generatesAnIdFromTheCounterForThisSchemaAndBothRenderedSegments() throws Exception {
+        schemas.findById("contacts").orElseThrow().setIdGen("C-%I(12)-REG");
+        when(items.getMaxTemplateCounter("contacts", "C-", "-REG", 2, 4, 12, 18))
+                .thenReturn(123456789012L);
+
+        var created = service.create(entity(data("Initial")));
+
+        assertEquals("C-123456789013-REG", created.getId());
+    }
+
+    @Test
     void shouldLeaveTheExistingDataUntouchedWhenAnUpdateFailsValidation() {
         var existing = entity(data("Original"));
         var original = json(existing);

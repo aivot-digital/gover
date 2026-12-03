@@ -42,6 +42,7 @@ import {formatMissingPermissionTooltip} from '../../../permissions/utils/permiss
 import {useHasSystemPermission} from '../../../permissions/hooks/use-permissions';
 import {DisabledTooltip} from '../../../../components/disabled-tooltip/disabled-tooltip';
 import {deepEquals} from '../../../../utils/equality-utils';
+import {identifierTemplateHint, identifierTemplateLimits, validateIdentifierTemplate} from '../../../../utils/identifier-template-utils';
 
 const ID_FIELD_ID = '$id';
 
@@ -57,6 +58,17 @@ const AllowedDisplayFieldTypes = [
     ElementType.Checkbox,
     ElementType.MultiCheckbox,
 ];
+
+const idGenSchema = yup.string().typeError('Bitte geben Sie einen Text ein.')
+    .max(identifierTemplateLimits.dataObjectId.templateLength, 'Die ID-Formatvorlage darf maximal 64 Zeichen lang sein.')
+    .required('Die Angabe des ID-Typs ist ein Pflichtfeld.')
+    .test('id-template', (value, context) => {
+        if (value === ID_GEN_UUID || value === ID_GEN_SERIAL || value === ID_GEN_CUSTOM) {
+            return true;
+        }
+        const message = validateIdentifierTemplate(value, 'dataObjectId');
+        return message === undefined || context.createError({message});
+    });
 
 export const YupSchema: ObjectSchema<Omit<DataObjectSchema, 'created' | 'updated' | 'displayFields'>> = yup.object({
     key: yup.string().typeError('Bitte geben Sie einen Text ein.')
@@ -75,10 +87,7 @@ export const YupSchema: ObjectSchema<Omit<DataObjectSchema, 'created' | 'updated
         .min(10, 'Die Beschreibung muss mindestens 10 Zeichen lang sein.')
         .max(500, 'Die Beschreibung darf maximal 500 Zeichen lang sein.')
         .required('Die Beschreibung des Datenmodells ist ein Pflichtfeld.'),
-    idGen: yup.string().typeError('Bitte geben Sie einen Text ein.')
-        .trim()
-        .max(64, 'Die ID-Formatvorlage darf maximal 64 Zeichen lang sein.')
-        .required('Die Angabe des ID-Typs ist ein Pflichtfeld.'),
+    idGen: idGenSchema,
     schema: yup.mixed<GroupLayout>()
         .required('Bitte legen Sie eine UI-Definition mit mindestens einem Eingabefeld fest.')
         .test('has-data-field', 'Die UI-Definition muss mindestens ein Eingabefeld enthalten.', schema => (
@@ -105,7 +114,7 @@ const IdGenOptions = [
     },
     {
         label: 'Formatvorlage',
-        subLabel: 'Erzeugt fortlaufende IDs nach einem vorgegebenen Muster mit der Unterstützung von Platzhaltern (z. B. ANT-%Y-%M-%D-%I4 → ANT-2025-10-01-0001). ',
+        subLabel: 'Erzeugt fortlaufende IDs aus einer Formatvorlage, z. B. OBJ-%YYYY-%I(4) → OBJ-2026-0001.',
         value: '',
     },
 ];
@@ -414,8 +423,8 @@ export function DataObjectSchemaDetailsPageIndex() {
                     onBlur={handleInputBlur('idGen')}
                     error={errors.idGen}
                     minCharacters={3}
-                    maxCharacters={64}
-                    hint="Unterstützte Platzhalter: %Y (Jahr), %M (Monat), %D (Tag) und %I1 bis %I9 (Zähler mit führenden Nullen). Die Formatvorlage muss mit einem Zählerplatzhalter wie %I4 beginnen oder enden, z. B. OBJ-%Y-%I4."
+                    maxCharacters={identifierTemplateLimits.dataObjectId.templateLength}
+                    hint={`${identifierTemplateHint} Die Datenobjekt-ID darf höchstens ${identifierTemplateLimits.dataObjectId.identifierLength} Zeichen lang sein. Ein Beispiel ist OBJ-%YYYY-%I(4).`}
                     disabled={isBusy || !isEditable || !isNewItem}
                 />
             }
