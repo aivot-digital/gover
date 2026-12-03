@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeAndOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
@@ -180,7 +181,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Aktivieren Sie bei Bedarf „Authentifizierung erforderlich“ und legen Sie entweder Benutzername und Passwort oder ein Token fest. Das Token sendet das andere System als URL-Parameter oder als Bearer-Token im Authorization-Header mit. Ohne diese Option sind Aufrufe ohne Zugangsdaten möglich.
 
-                Für JSON können Sie ein JSON-Schema und für XML ein XSD-Schema hinterlegen. Aufrufe, deren Daten nicht dazu passen, werden abgelehnt. Bei Multipart nennen Sie unter „Erwartete Dateifelder“ die Felder, deren Dateien nachfolgende Prozesselemente als Anlagensätze verwenden sollen.
+                Für JSON und XML können Sie „Schema zur Prüfung verwenden“ aktivieren und ein JSON-Schema beziehungsweise XSD-Schema hinterlegen. Aufrufe, deren Daten nicht dazu passen, werden abgelehnt. Bei Multipart nennen Sie unter „Erwartete Dateifelder“ die Felder, deren Dateien nachfolgende Prozesselemente als Anlagensätze verwenden sollen.
 
                 Unter „Datenübernahme“ wählen Sie, ob die empfangenen Werte unverändert übernommen oder vorher mit Low-Code umgewandelt werden. Mit „Daten in Vorgangsdaten übernehmen“ legen Sie fest, ob sie zusätzlich in die Vorgangsdaten übernommen werden. Ohne diese Option stehen sie ausschließlich in den Elementdaten bereit.
 
@@ -374,9 +375,23 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                             .recalculateReferencedIds();
                     group.setVisibility(visibilityFunc);
 
-                    // Each check and the announced file fields only apply to their data format.
-                    showWhenEquals(group, WebhookTriggerConfigV1.JSON_SCHEMA_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON);
-                    showWhenEquals(group, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML);
+                    // Each check and the announced file fields only apply to their data format. The schema editors take
+                    // much space, so they only show while the schema check is switched on.
+                    showWhen(group, WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeOrOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON),
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML)
+                    ));
+                    showWhen(group, WebhookTriggerConfigV1.JSON_SCHEMA_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON),
+                            equalsExpression(WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, true)
+                    ));
+                    showWhen(group, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML),
+                            equalsExpression(WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY, true)
+                    ));
                     showWhenEquals(group, WebhookTriggerConfigV1.FILE_FIELDS_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM);
                     showWhenEquals(group, WebhookTriggerConfigV1.TRANSFORM_CODE_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE);
                 });
@@ -443,15 +458,27 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                                        @Nonnull String fieldId,
                                        @Nonnull String referencedFieldId,
                                        @Nonnull String value) {
+        showWhen(group, fieldId, equalsExpression(referencedFieldId, value));
+    }
+
+    private static void showWhen(@Nonnull GroupLayoutElement group,
+                                 @Nonnull String fieldId,
+                                 @Nonnull NoCodeExpression condition) {
         group
                 .findChild(fieldId)
                 .ifPresent(field -> field.setVisibility(ElementVisibilityFunctions
-                        .of(NoCodeExpression.of(
-                                NoCodeEqualsOperator.OPERATOR_ID,
-                                new NoCodeReference(referencedFieldId),
-                                new NoCodeStaticValue(value)
-                        ))
+                        .of(condition)
                         .recalculateReferencedIds()));
+    }
+
+    @Nonnull
+    private static NoCodeExpression equalsExpression(@Nonnull String referencedFieldId,
+                                                     @Nonnull Object value) {
+        return NoCodeExpression.of(
+                NoCodeEqualsOperator.OPERATOR_ID,
+                new NoCodeReference(referencedFieldId),
+                new NoCodeStaticValue(value)
+        );
     }
 
     @Nonnull
@@ -603,8 +630,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
     private void validateBodyConfiguration(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig,
                                            @Nonnull Map<String, List<String>> errors) {
-        if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(bodyConfig.requestBodyType)
-                && StringUtils.isNotNullOrEmpty(bodyConfig.jsonSchema)) {
+        if (bodyConfig.checksJsonSchema()) {
             try {
                 WebhookJsonSchemaSupport.compile(bodyConfig.jsonSchema);
             } catch (RuntimeException e) {
@@ -613,8 +639,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             }
         }
 
-        if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(bodyConfig.requestBodyType)
-                && StringUtils.isNotNullOrEmpty(bodyConfig.xmlSchema)) {
+        if (bodyConfig.checksXmlSchema()) {
             try {
                 WebhookXmlSchemaSupport.compile(bodyConfig.xmlSchema);
             } catch (org.xml.sax.SAXParseException e) {
@@ -680,12 +705,10 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
     @Nonnull
     private static List<WebhookProcessDataKey> deriveSchemaProcessDataKeys(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig) {
         try {
-            if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(bodyConfig.requestBodyType)
-                    && StringUtils.isNotNullOrEmpty(bodyConfig.jsonSchema)) {
+            if (bodyConfig.checksJsonSchema()) {
                 return WebhookJsonSchemaSupport.deriveProcessDataKeys(bodyConfig.jsonSchema);
             }
-            if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(bodyConfig.requestBodyType)
-                    && StringUtils.isNotNullOrEmpty(bodyConfig.xmlSchema)) {
+            if (bodyConfig.checksXmlSchema()) {
                 return WebhookXmlSchemaSupport.deriveProcessDataKeys(bodyConfig.xmlSchema);
             }
         } catch (Exception e) {
@@ -762,7 +785,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                         WebhookTriggerControllerV1.toAttachmentSetDataKey(exampleFileField(config))
                 );
             }
-            if (config.requestBodyConfig != null && hasSchema(config.requestBodyConfig)) {
+            if (config.requestBodyConfig != null && (config.requestBodyConfig.checksJsonSchema() || config.requestBodyConfig.checksXmlSchema())) {
                 sb.appendLine("Die Daten müssen dem hinterlegten Schema entsprechen, sonst wird der Aufruf mit HTTP 400 abgelehnt.");
             }
         }
@@ -882,11 +905,6 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 .filter(java.util.Objects::nonNull)
                 .findFirst()
                 .orElse("file");
-    }
-
-    private static boolean hasSchema(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig) {
-        return (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(bodyConfig.requestBodyType) && StringUtils.isNotNullOrEmpty(bodyConfig.jsonSchema))
-                || (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(bodyConfig.requestBodyType) && StringUtils.isNotNullOrEmpty(bodyConfig.xmlSchema));
     }
 
     private static boolean requestMethodAllowsBody(@Nullable String requestMethod) {

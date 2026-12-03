@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.enums.ElementType;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nullable;
 
 import java.util.List;
@@ -46,6 +47,7 @@ public class WebhookTriggerConfigV1 {
     public static final String REQUEST_BODY_TYPE_OPTION_XML = "xml";
 
     // Optional validation of the received data
+    public static final String SCHEMA_CHECK_CONFIG_KEY = "schema_check";
     public static final String JSON_SCHEMA_CONFIG_KEY = "json_schema";
     public static final String XML_SCHEMA_CONFIG_KEY = "xml_schema";
     // Multipart fields whose files are offered as attachment sets
@@ -136,18 +138,28 @@ public class WebhookTriggerConfigV1 {
         public String requestBodyType;
 
         @Nullable
+        @InputElementPOJOBinding(id = SCHEMA_CHECK_CONFIG_KEY, type = ElementType.Checkbox, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Schema zur Prüfung verwenden"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Prüft die empfangenen Daten vor dem Anlegen des Vorgangs: JSON mit einem JSON-Schema, XML mit einem XSD-Schema."),
+                @ElementPOJOBindingProperty(key = "variant", strValue = "switch"),
+        })
+        public Boolean schemaCheck;
+
+        @Nullable
         @InputElementPOJOBinding(id = JSON_SCHEMA_CONFIG_KEY, type = ElementType.CodeInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "JSON-Schema zur Prüfung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Felder in nachfolgenden Prozesselementen an."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Felder in nachfolgenden Prozesselementen an."),
                 @ElementPOJOBindingProperty(key = "language", strValue = "json"),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
         })
         public String jsonSchema;
 
         @Nullable
         @InputElementPOJOBinding(id = XML_SCHEMA_CONFIG_KEY, type = ElementType.CodeInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "XSD-Schema zur Prüfung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Das Schema muss vollständig sein, eingebundene oder importierte Dateien werden nicht geladen. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Elemente und Attribute in nachfolgenden Prozesselementen an."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Aufrufe, deren Daten nicht dem Schema entsprechen, werden mit HTTP 400 und den gefundenen Abweichungen abgelehnt; es wird kein Vorgang angelegt. Das Schema muss vollständig sein, eingebundene oder importierte Dateien werden nicht geladen. Werden die Daten unverändert in die Vorgangsdaten übernommen, bietet Prosuna die im Schema beschriebenen Elemente und Attribute in nachfolgenden Prozesselementen an."),
                 @ElementPOJOBindingProperty(key = "language", strValue = "xml"),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
         })
         public String xmlSchema;
 
@@ -185,6 +197,19 @@ public class WebhookTriggerConfigV1 {
         // Nodes created before the option existed have no value and keep taking the data over unchanged.
         boolean usesLowCode() {
             return DATA_TRANSFER_OPTION_LOW_CODE.equals(dataTransfer);
+        }
+
+        // A schema stays stored when the check is switched off, but only applies while it is switched on.
+        boolean checksJsonSchema() {
+            return Boolean.TRUE.equals(schemaCheck)
+                    && REQUEST_BODY_TYPE_OPTION_JSON.equals(requestBodyType)
+                    && StringUtils.isNotNullOrEmpty(jsonSchema);
+        }
+
+        boolean checksXmlSchema() {
+            return Boolean.TRUE.equals(schemaCheck)
+                    && REQUEST_BODY_TYPE_OPTION_XML.equals(requestBodyType)
+                    && StringUtils.isNotNullOrEmpty(xmlSchema);
         }
     }
 }

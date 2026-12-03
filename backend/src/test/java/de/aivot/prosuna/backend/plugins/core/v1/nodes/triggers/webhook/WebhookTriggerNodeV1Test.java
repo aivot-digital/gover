@@ -42,6 +42,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -179,6 +180,38 @@ class WebhookTriggerNodeV1Test {
                 WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_AUTOMATIC,
                 node().getInitialConfiguration().getLiteral(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY)
         );
+    }
+
+    // OP#1618
+    @Test
+    void schemaEditorsShouldOnlyShowForTheirDataFormatWhileTheSchemaCheckIsSwitchedOn() throws Exception {
+        var layout = node().getConfigurationLayout(configurationLayoutContext());
+
+        for (var schemaField : List.of(WebhookTriggerConfigV1.JSON_SCHEMA_CONFIG_KEY, WebhookTriggerConfigV1.XML_SCHEMA_CONFIG_KEY)) {
+            var visibility = layout.findChild(schemaField).orElseThrow().getVisibility();
+            assertNotNull(visibility);
+            assertEquals(
+                    Set.of(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY, WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY),
+                    Set.copyOf(visibility.getReferencedIds())
+            );
+        }
+        assertEquals(
+                Set.of(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_CONFIG_KEY),
+                Set.copyOf(layout.findChild(WebhookTriggerConfigV1.SCHEMA_CHECK_CONFIG_KEY).orElseThrow().getVisibility().getReferencedIds())
+        );
+    }
+
+    // OP#1618
+    @Test
+    void getMetadata_ShouldIgnoreAStoredSchemaWhileTheSchemaCheckIsSwitchedOff() {
+        var config = bodyConfig(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON);
+        config.requestBodyConfig.schemaCheck = false;
+        config.requestBodyConfig.jsonSchema = """
+                {"type": "object", "properties": {"name": {"type": "string"}}}
+                """;
+        config.requestBodyConfig.copyToProcessData = true;
+
+        assertTrue(node().getMetadata(processNode(), config, ProcessNodeDefinitionMetadata.empty()).forwardedProcessDataKeys().isEmpty());
     }
 
     @Test
@@ -461,6 +494,8 @@ class WebhookTriggerNodeV1Test {
         config.requestMethod = WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST;
         config.requestBodyConfig = new WebhookTriggerConfigV1.WebhookRequestBodyConfig();
         config.requestBodyConfig.requestBodyType = requestBodyType;
+        // Switched on, so a test only needs to set a schema to have it checked.
+        config.requestBodyConfig.schemaCheck = true;
         return config;
     }
 

@@ -778,6 +778,7 @@ class WebhookTriggerControllerV1Test {
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                 WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
         );
+        fixture.config().requestBodyConfig.schemaCheck = true;
         fixture.config().requestBodyConfig.jsonSchema = """
                 {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}}
                 """;
@@ -805,6 +806,7 @@ class WebhookTriggerControllerV1Test {
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                 WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
         );
+        fixture.config().requestBodyConfig.schemaCheck = true;
         fixture.config().requestBodyConfig.jsonSchema = """
                 {"$ref": "classpath:application.yml"}
                 """;
@@ -817,6 +819,23 @@ class WebhookTriggerControllerV1Test {
         verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
     }
 
+    // OP#1618
+    @Test
+    void handleJsonShouldIgnoreAStoredSchemaWhileTheSchemaCheckIsSwitchedOff() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        fixture.config().requestBodyConfig.schemaCheck = false;
+        fixture.config().requestBodyConfig.jsonSchema = """
+                {"type": "object", "required": ["name"]}
+                """;
+
+        fixture.controller().handleJson(jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("age", 3), null, null, null);
+
+        verify(fixture.processInstanceService()).create(any(ProcessInstanceEntity.class));
+    }
+
     // OP#1548
     @Test
     void handleXmlShouldRejectDocumentsThatDoNotMatchTheXsd() throws ResponseException {
@@ -824,6 +843,7 @@ class WebhookTriggerControllerV1Test {
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                 WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
         );
+        fixture.config().requestBodyConfig.schemaCheck = true;
         fixture.config().requestBodyConfig.xmlSchema = """
                 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
                     <xs:element name="antrag">

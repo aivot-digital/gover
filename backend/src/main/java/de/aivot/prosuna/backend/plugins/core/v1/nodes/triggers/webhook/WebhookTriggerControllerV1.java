@@ -525,8 +525,7 @@ public class WebhookTriggerControllerV1 {
             return;
         }
 
-        if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(bodyConfig.requestBodyType)
-                && StringUtils.isNotNullOrEmpty(bodyConfig.jsonSchema)) {
+        if (bodyConfig.checksJsonSchema()) {
             com.networknt.schema.Schema schema;
             try {
                 schema = WebhookJsonSchemaSupport.compile(bodyConfig.jsonSchema);
@@ -536,9 +535,7 @@ public class WebhookTriggerControllerV1 {
             rejectViolations("JSON-Schema", WebhookJsonSchemaSupport.validate(schema, payload));
         }
 
-        if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(bodyConfig.requestBodyType)
-                && StringUtils.isNotNullOrEmpty(bodyConfig.xmlSchema)
-                && rawXmlBody != null) {
+        if (bodyConfig.checksXmlSchema() && rawXmlBody != null) {
             javax.xml.validation.Schema schema;
             try {
                 schema = WebhookXmlSchemaSupport.compile(bodyConfig.xmlSchema);
