@@ -1,38 +1,30 @@
-import {Box, Button, CircularProgress, Container, Divider, Grid, Link, Typography, useTheme} from '@mui/material';
-import React, {useEffect, useState} from 'react';
-import {Preamble} from '../preamble/preamble';
-import {showDialog} from '../../slices/app-slice';
-import {validateEmail} from '../../utils/validate-email';
-import {isStringNullOrEmpty} from '../../utils/string-utils';
-import {InfoDialog} from '../../dialogs/info-dialog/info-dialog';
-import {TextFieldComponent} from '../text-field/text-field-component';
-import {CheckboxFieldComponent} from '../checkbox-field/checkbox-field-component';
-import {useAppDispatch} from '../../hooks/use-app-dispatch';
-import {showErrorSnackbar} from '../../slices/snackbar-slice';
-import EmailOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Mail';
+import {AlertTitle, Box, Button, CircularProgress, Container, Paper, Stack, Typography} from '@mui/material';
+import React, {useEffect, useId, useRef, useState} from 'react';
 import PictureAsPdfOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/PictureAsPdf';
 import PaymentOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/CreditCard';
-import CheckCircleTwoToneIcon from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircle';
-import ErrorOutlineOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Error';
+import RefreshIcon from '@aivot/mui-material-symbols-400-n25-outlined/Refresh';
+import CheckCircleIcon from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircle';
+import CheckCircleFilledIcon from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircleFilled';
+import {DEFAULT_SUBMISSION_CONFIRMATION_TEXT} from './default-submission-confirmation-text';
 import {AlertComponent} from '../alert/alert-component';
-import qrcode from 'qrcode';
-import {HelpDialogId} from '../../dialogs/help-dialog/help.dialog';
-import {SubmissionStatusResponseDTO} from '../../modules/submissions/dtos/submission-status-response-dto';
-import {ElementType} from '../../data/element-type/element-type';
-import {SubmitStepElement} from '../../models/elements/steps/submit-step-element';
-import type {IntroductionStepElement} from '../../models/elements/steps/introduction-step-element';
-import {FormLayoutElement} from '../../models/elements/form-layout-element';
+import {CopyToClipboardButton} from '../copy-to-clipboard-button/copy-to-clipboard-button';
+import {Preamble} from '../preamble/preamble';
 import {FormDepartmentAddresses} from '../form-department-addresses/form-department-addresses';
-import {
-    CustomerTaskViewApiService,
-} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
+import {ElementType} from '../../data/element-type/element-type';
+import {type FormLayoutElement} from '../../models/elements/form-layout-element';
+import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-api-service';
-import {downloadBlobFile} from '../../utils/download-utils';
-import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
+import {resolveSubmittedSummaryPdfFilename} from '../../modules/forms/utils/printable-pdf-filename';
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
+import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
+import {CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
+import {showErrorSnackbar} from '../../slices/snackbar-slice';
+import {downloadBlobFile} from '../../utils/download-utils';
+import {isStringNullOrEmpty} from '../../utils/string-utils';
 
 interface SubmittedProps {
     startedProcessAccessKey: string;
+    caseNumber: string;
     paymentRequired: boolean;
     formElement: FormLayoutElement;
     processSlug: string;
@@ -40,79 +32,52 @@ interface SubmittedProps {
     processVersion: number;
 }
 
-const useSetMailErrorWithSnackbar = (setMailError: (message: string) => void) => {
+type Preparation =
+    | {phase: 'preparing' | 'delayed' | 'unavailable'}
+    | {phase: 'awaiting-payment' | 'completed'; taskAccessKey: string}
+    | {phase: 'failed'; taskAccessKey?: string; formTaskCompleted: boolean};
+
+const cardTextRowMinHeight = '1.875rem';
+
+function getPaymentPreparationMessage(preparation: Preparation): string | undefined {
+    switch (preparation.phase) {
+        case 'preparing':
+            return 'Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.';
+        case 'awaiting-payment':
+            return 'Für diesen Vorgang ist eine Zahlung erforderlich.';
+        case 'completed':
+            return 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.';
+        case 'failed':
+            return preparation.formTaskCompleted
+                ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
+                : 'Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.';
+    }
+}
+
+export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired, formElement, processSlug, formSlug, processVersion}: SubmittedProps) {
     const dispatch = useAppDispatch();
+    const headingRef = useRef<HTMLHeadingElement>(null);
+    const pdfCardLabelId = useId();
+    const accessKey = startedProcessAccessKey.trim();
+    const pdfFormSlug = formSlug?.trim();
+    const submitStep = formElement.children?.find(child => child.type === ElementType.SubmitStep);
+    const introductionStep = formElement.children?.find(child => child.type === ElementType.IntroductionStep);
+    const postSubmitText = submitStep?.textPostSubmit;
 
-    return (message: string) => {
-        setMailError(message);
-        dispatch(showErrorSnackbar(message));
-    };
-};
-
-const useSetPrivacyErrorWithSnackbar = (setPrivacyError: (message: string) => void) => {
-    const dispatch = useAppDispatch();
-
-    return (message: string) => {
-        setPrivacyError(message);
-        dispatch(showErrorSnackbar(message));
-    };
-};
-
-export function Submitted(props: SubmittedProps) {
-    const {
-        formElement,
-        formSlug,
-        paymentRequired,
-        processSlug,
-        processVersion,
-        startedProcessAccessKey,
-    } = props;
-
-    const theme = useTheme();
-
-    const submitStep = formElement.children?.find(c => c.type === ElementType.SubmitStep) as SubmitStepElement;
-
-    const [status, setStatus] = useState<SubmissionStatusResponseDTO>();
-
-    const [qrCode, setQrCode] = useState<string>();
-    const [formTaskAccessKey, setFormTaskAccessKey] = useState<string>();
-    const [processFailed, setProcessFailed] = useState(false);
-    const [isPrintDownloadPending, setIsPrintDownloadPending] = useState(false);
-    const [preparationError, setPreparationError] = useState<string>();
-    const [preparationDelayed, setPreparationDelayed] = useState(false);
+    const [preparation, setPreparation] = useState<Preparation>({phase: 'preparing'});
     const [preparationAttempt, setPreparationAttempt] = useState(0);
-    const [paymentReady, setPaymentReady] = useState(false);
-    const [formTaskCompleted, setFormTaskCompleted] = useState(false);
-    const SubmittedStatusIcon = processFailed ? ErrorOutlineOutlinedIcon : CheckCircleTwoToneIcon;
+    const [isPrintDownloadPending, setIsPrintDownloadPending] = useState(false);
 
     useEffect(() => {
-        if (
-            status == null ||
-            status.paymentProviderUrl == null
-        ) {
-            return;
-        }
-        const url = status.paymentProviderUrl;
-        qrcode.toDataURL(url, function (err, url) {
-            setQrCode(url);
-        });
-    }, [status]);
-
-    const dispatch = useAppDispatch();
+        headingRef.current?.focus();
+    }, []);
 
     useEffect(() => {
-        const accessKey = startedProcessAccessKey.trim();
-        setFormTaskAccessKey(undefined);
-        setProcessFailed(false);
-        setPreparationError(undefined);
-        setPreparationDelayed(false);
-        setPaymentReady(false);
-        setFormTaskCompleted(false);
-
         if (accessKey.length === 0) {
-            setPreparationError('Der Status Ihres Vorgangs konnte nicht abgerufen werden.');
+            setPreparation({phase: 'unavailable'});
             return;
         }
+        setPreparation({phase: 'preparing'});
 
         let cancelled = false;
         let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,7 +85,7 @@ export function Submitted(props: SubmittedProps) {
         const preparationTimer = setTimeout(() => {
             cancelled = true;
             clearTimeout(pollTimer);
-            setPreparationDelayed(true);
+            setPreparation({phase: 'delayed'});
         }, 30_000);
 
         const fetchFirstTask = async () => {
@@ -136,16 +101,18 @@ export function Submitted(props: SubmittedProps) {
                     task?.status === ProcessTaskStatus.Failed ||
                     task?.status === ProcessTaskStatus.Aborted ||
                     task?.status === ProcessTaskStatus.DeadlineExceeded;
-                const ready = task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed;
-                if (failed || ready) {
-                    setProcessFailed(failed);
-                    // Keep the submitted PDF accessible even if later processing has failed.
-                    setFormTaskAccessKey(task?.accessKey);
-                    setPaymentReady(!failed && task?.status === ProcessTaskStatus.AwaitingPayment);
-                    // Completion also covers submissions whose calculated payment has no positive positions.
-                    // It does not prove that money was paid.
-                    setFormTaskCompleted(task?.status === ProcessTaskStatus.Completed);
+                if (failed) {
                     clearTimeout(preparationTimer);
+                    // The PDF of the submitted values can still be available after a processing failure.
+                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey, formTaskCompleted: task?.status === ProcessTaskStatus.Completed});
+                    return;
+                }
+                if (task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed) {
+                    clearTimeout(preparationTimer);
+                    setPreparation({
+                        phase: task.status === ProcessTaskStatus.AwaitingPayment ? 'awaiting-payment' : 'completed',
+                        taskAccessKey: task.accessKey,
+                    });
                     return;
                 }
                 // Schedule after the response so slow requests cannot overlap and overwrite newer results.
@@ -155,7 +122,7 @@ export function Submitted(props: SubmittedProps) {
                     return;
                 }
                 clearTimeout(preparationTimer);
-                setPreparationError('Der Status Ihres Vorgangs konnte nicht abgerufen werden. Bitte prüfen Sie den Status erneut.');
+                setPreparation({phase: 'unavailable'});
             }
         };
 
@@ -165,36 +132,29 @@ export function Submitted(props: SubmittedProps) {
             clearTimeout(pollTimer);
             clearTimeout(preparationTimer);
         };
-    }, [startedProcessAccessKey, preparationAttempt]);
+    }, [accessKey, preparationAttempt]);
 
-    const [email, setEmail] = useState('');
-    const [privacy, setPrivacy] = useState(false);
-    const [privacyError, setPrivacyError] = useState<string>();
-    const setPrivacyErrorWithSnackbar = useSetPrivacyErrorWithSnackbar(setPrivacyError);
-    const [mailError, setMailError] = useState<string>();
-    const setMailErrorWithSnackbar = useSetMailErrorWithSnackbar(setMailError);
-    const [mailSent, setMailSent] = useState(false);
-    const [showMailSentDialog, setShowMailSentDialog] = useState(false);
-    const paymentTaskPath = !paymentReady || formTaskAccessKey == null ?
-        undefined :
-        `/process/${encodeURIComponent(startedProcessAccessKey.trim())}/tasks/${encodeURIComponent(formTaskAccessKey)}`;
+    const taskAccessKey = 'taskAccessKey' in preparation ? preparation.taskAccessKey : undefined;
+    const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey);
+    const pdfPreparing = preparation.phase === 'preparing' && accessKey.length > 0;
+    const showPdfCard = Boolean(pdfFormSlug) && (pdfAvailable || pdfPreparing || preparation.phase === 'failed');
+    const paymentTaskPath = paymentRequired && preparation.phase === 'awaiting-payment' && preparation.taskAccessKey
+        ? `/process/${encodeURIComponent(accessKey)}/tasks/${encodeURIComponent(preparation.taskAccessKey)}`
+        : undefined;
+    const preparationDelayed = preparation.phase === 'delayed';
+    const statusUnavailable = preparation.phase === 'unavailable';
+    const paymentMessage = paymentRequired ? getPaymentPreparationMessage(preparation) : undefined;
 
     const downloadSubmittedPrint = (): void => {
-        if (formSlug == null || formSlug.trim().length === 0 || formTaskAccessKey == null) {
+        if (!pdfFormSlug || !taskAccessKey) {
             return;
         }
 
         setIsPrintDownloadPending(true);
         new FormTriggerApiService()
-            .downloadSubmittedSummaryPdf(
-                processSlug,
-                formSlug.trim(),
-                startedProcessAccessKey,
-                formTaskAccessKey,
-                processVersion,
-            )
+            .downloadSubmittedSummaryPdf(processSlug, pdfFormSlug, accessKey, taskAccessKey, processVersion)
             .then((blob) => {
-                downloadBlobFile('Angaben.pdf', blob);
+                downloadBlobFile(resolveSubmittedSummaryPdfFilename(caseNumber), blob);
             })
             .catch(() => {
                 dispatch(showErrorSnackbar('Die Kopie Ihrer Angaben konnte nicht als PDF heruntergeladen werden. Bitte versuchen Sie es später erneut.'));
@@ -204,439 +164,150 @@ export function Submitted(props: SubmittedProps) {
             });
     };
 
-    const sendApplicationCopyMail = (): void => {
-        if (status != null) {
-            if (privacy) {
-                if (validateEmail(email)) {
-                    setMailSent(true);
-                    setPrivacyError(undefined);
-                    setMailError(undefined);
-
-                    /* TODO: Implement Send Mail Copy
-                    new FormApiService()
-                        .sendApplicationCopy(status.submissionId, email)
-                        .then(() => {
-                            setShowMailSentDialog(true);
-                        })
-                        .catch((err) => {
-                            if (err.status === 400) {
-                                setMailErrorWithSnackbar('Es konnte keine E-Mail an diese Adresse verschickt werden.');
-                                setMailSent(false);
-                            } else if (err.status === 403) {
-                                setMailErrorWithSnackbar('Die Zugriffsfrist für diesen Vorgang ist bereits abgelaufen. Bitte wenden Sie sich an die verantwortliche Stelle. Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.');
-                            } else if (err.status === 404) {
-                                setMailErrorWithSnackbar('Der Vorgang konnte nicht gefunden werden.');
-                            } else if (err.status === 409) {
-                                setMailErrorWithSnackbar('Sie hatten bereits zu viele Fehlversuche.');
-                            } else if (err.status === 406) {
-                                setMailErrorWithSnackbar('Sie haben bereits eine E-Mail für diesen Vorgang verschickt.');
-                            } else {
-                                console.error(err);
-                                dispatch(showErrorSnackbar('Es ist ein Fehler aufgetreten. Bitte versuchen Sie es später erneut.'));
-                            }
-                        });
-                     */
-                } else {
-                    setMailErrorWithSnackbar('Bitte geben Sie eine gültige E-Mail-Adresse ein.');
-                }
-            } else {
-                setPrivacyErrorWithSnackbar('Sie müssen Ihr Einverständnis zum Versand der E-Mail geben.');
-            }
-        }
-    };
-
     return (
-        <Container
-            component="main"
-            role="main"
-            sx={{
-                pt: 8,
-                pb: 16,
-            }}
-        >
-            <Box
-                sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    mb: 4,
-                }}
-            >
-                <Typography
-                    component="h2"
-                    sx={{
-                        fontFamily: theme.typography.h2.fontFamily,
-                        fontWeight: 500,
-                        fontSize: '1.3125rem',
-                        lineHeight: 1.2,
-                        color: 'text.primary',
-                        pt: '4px',
-                        m: 0,
-                    }}
-                >
-                    {processFailed ? 'Verarbeitung fehlgeschlagen' : 'Angaben erfolgreich übermittelt'}
-                </Typography>
-                <SubmittedStatusIcon
-                    sx={{
-                        color: processFailed ? theme.palette.error.main : theme.palette.primary.main,
-                        flexShrink: 0,
-                        mt: -0.75,
-                        ml: 0.75,
-                        transform: 'translateY(5px)',
-                    }}
-                />
-            </Box>
-
-            {
-                processFailed &&
-                !formTaskCompleted &&
-                <AlertComponent
-                    color="error"
-                    title="Ihre Angaben konnten nicht weiterverarbeitet werden"
-                    sx={{my: 0, mb: 4}}
-                >
-                    Bei der weiteren Verarbeitung Ihrer Angaben ist ein Fehler aufgetreten. Bitte wenden Sie sich an die
-                    verantwortliche Stelle. Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.
-                </AlertComponent>
-            }
-
-            {
-                status != null &&
-                status.paymentProviderName != null &&
-                status.paymentProviderUrl != null &&
-                !status.paymentDone &&
-                <Box>
-                    <Grid
-                        container
-                        columnSpacing={4}
-                    >
-                        <Grid
-                            size={{
-                                xs: 12,
-                                md: 8,
-                            }}
-                        >
-                            <AlertComponent
-                                color="warning"
-                                title="Bitte schließen Sie die Zahlung ab"
-                                sx={{my: 0}}
-                            >
-                                <p>
-                                    Für diesen Vorgang ist eine Zahlung erforderlich.
-                                    Die Zahlung wird durch den
-                                    Dienstleister <strong>{status.paymentProviderName}</strong> abgewickelt.
-                                    Bitte achten Sie darauf, dass Sie die Zahlungs&shy;informationen korrekt eingeben
-                                    und den Bezahlvorgang vollständig abschließen.
-                                </p>
-                                <p>
-                                    <strong>Wichtig:</strong>
-                                    &nbsp;Die weitere Verarbeitung wartet auf die Bestätigung der Zahlung.
-                                </p>
-                            </AlertComponent>
-                        </Grid>
-
-                        <Grid
+        <Container component="main" sx={{pt: {xs: 4, md: 8}, pb: 16}}>
+            <Stack spacing={4} sx={{maxWidth: 800}}>
+                <Stack component="header" spacing={2}>
+                    <Stack direction="row" spacing={1} sx={{alignItems: 'center'}}>
+                        <Typography component="h2" variant="h4" ref={headingRef} tabIndex={-1}>
+                            Angaben erfolgreich übermittelt
+                        </Typography>
+                        <Box
+                            component="span"
+                            aria-hidden
                             sx={{
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                            }}
-                            size={{
-                                xs: 12,
-                                md: 4,
+                                display: 'inline-grid',
+                                flexShrink: 0,
+                                color: 'primary.main',
+                                '& > svg': {gridArea: '1 / 1'},
                             }}
                         >
-                            <Box
-                                sx={{
-                                    mt: {
-                                        xs: 2,
-                                        md: -2,
-                                    },
-                                }}
-                            >
-                                <a
-                                    href={processFailed ? undefined : status.paymentProviderUrl}
-                                    aria-disabled={processFailed}
-                                    target={'_blank'}
-                                >
-                                    <img
-                                        src={qrCode}
-                                        width="200px"
-                                        height="200px"
-                                        alt="QR-Code"
-                                    />
-                                </a>
-                            </Box>
-
-                            <Button
-                                component="a"
-                                variant="contained"
-                                href={processFailed ? undefined : status.paymentProviderUrl}
-                                disabled={processFailed}
-                                size={'large'}
-                                startIcon={<PaymentOutlinedIcon
-                                    sx={{marginTop: '-2px'}}
-                                />}
-                                sx={{mt: '5px'}}
-                                target={'_blank'}
-                            >
-                                Jetzt online bezahlen
-                            </Button>
-                        </Grid>
-                    </Grid>
-                </Box>
-            }
-            {
-                status != null &&
-                status.paymentDone &&
-                <AlertComponent
-                    color="success"
-                    title="Zahlung abgeschlossen"
-                    sx={{
-                        my: 0,
-                        mb: 4,
-                    }}
-                >
-                    Die Zahlung wurde erfolgreich abgeschlossen.
-                </AlertComponent>
-            }
-            {
-                status != null &&
-                status.paymentFailed &&
-                <AlertComponent
-                    color="error"
-                    title="Zahlung fehlgeschlagen"
-                    sx={{
-                        my: 0,
-                        mb: 4,
-                    }}
-                >
-                    Die Zahlung ist fehlgeschlagen. Bitte wenden Sie sich an die verantwortliche Stelle.
-                    Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.
-                    <br/>
-                    Bitte geben Sie zur Zuordnung Ihres Vorgangs folgende Kennung
-                    an: {status.submissionId}.
-                </AlertComponent>
-            }
-            {
-                status != null &&
-                status.paymentProviderName != null &&
-                status.paymentProviderUrl != null &&
-                <Divider sx={{my: 8, maxWidth: 800}}/>
-            }
-            {
-                submitStep?.textPostSubmit != null &&
-                !isStringNullOrEmpty(submitStep?.textPostSubmit) &&
-                <Preamble
-                    text={submitStep?.textPostSubmit}
-                    logoLink={(formElement.children?.find(c => c.type === ElementType.IntroductionStep) as IntroductionStepElement)?.initiativeLogoLink ?? undefined}
-                    logoAlt={(formElement.children?.find(c => c.type === ElementType.IntroductionStep) as IntroductionStepElement)?.initiativeName ?? undefined}
-                />
-            }
-            <FormDepartmentAddresses
-                formElement={formElement}
-                variant="grid"
-            />
-            {(preparationError != null || preparationDelayed) && (
-                <AlertComponent
-                    color={preparationError != null ? 'error' : 'info'}
-                    title={preparationError != null ? 'Status nicht verfügbar' : 'Die Vorbereitung dauert länger'}
-                    sx={{mt: 4, maxWidth: 800}}
-                >
-                    <Typography variant="body2">
-                        {preparationError ?? 'Die Vorbereitung ist noch nicht abgeschlossen. Sie können den Status erneut prüfen. Sie müssen Ihre Angaben dafür nicht erneut übermitteln.'}
-                    </Typography>
-                    {startedProcessAccessKey.trim().length > 0 && (
-                        <Button sx={{mt: 2}} onClick={() => setPreparationAttempt((attempt) => attempt + 1)}>
-                            Status erneut prüfen
-                        </Button>
+                            <CheckCircleFilledIcon sx={{opacity: 0.22}}/>
+                            <CheckCircleIcon/>
+                        </Box>
+                    </Stack>
+                    {postSubmitText != null && !isStringNullOrEmpty(postSubmitText) ? (
+                        <Preamble
+                            text={postSubmitText}
+                            logoLink={introductionStep?.initiativeLogoLink ?? undefined}
+                            logoAlt={introductionStep?.initiativeName ?? undefined}
+                        />
+                    ) : (
+                        <Typography sx={{maxWidth: '66ch'}}>
+                            {DEFAULT_SUBMISSION_CONFIRMATION_TEXT}
+                        </Typography>
                     )}
-                </AlertComponent>
-            )}
-            {paymentRequired && (
-                <Box sx={{mt: 4, maxWidth: 800}}>
-                    <Typography component="h3" variant="h5">
-                        Zahlung
-                    </Typography>
-                    <Typography variant="body2" sx={{mt: 1, mb: 2}}>
-                        {formTaskCompleted
-                            ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
-                            : processFailed
-                                ? 'Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.'
-                                : paymentReady
-                                    ? 'Für diesen Vorgang ist eine Zahlung erforderlich. Sie können jetzt zur Zahlung wechseln.'
-                                    : preparationError != null || preparationDelayed
-                                        ? 'Bitte prüfen Sie den Status, um festzustellen, ob die Zahlung bereitsteht.'
-                                        : 'Die Zahlung für Ihren Vorgang wird vorbereitet. Sobald die Schaltfläche aktiv ist, können Sie zur Zahlung wechseln.'}
-                    </Typography>
-                    {!formTaskCompleted && (paymentTaskPath != null ? (
+                </Stack>
+
+                {preparation.phase === 'failed' && (
+                    <AlertComponent
+                        color="error"
+                        title={preparation.formTaskCompleted ? 'Fehler im weiteren Ablauf' : 'Fehler bei der Weiterverarbeitung'}
+                    >
+                        {preparation.formTaskCompleted
+                            ? 'Wenden Sie sich bei Rückfragen an die verantwortliche Stelle.'
+                            : 'Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle. Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.'}
+                    </AlertComponent>
+                )}
+
+                {(preparationDelayed || statusUnavailable) && (
+                    <AlertComponent
+                        color="info"
+                        sx={{maxWidth: '40rem', '& .MuiAlert-message': {flex: 1}}}
+                    >
+                        <Stack direction="row" spacing={1.5} useFlexGap sx={{alignItems: 'center', flexWrap: 'wrap'}}>
+                            <Box sx={{flex: '1 1 17rem', minWidth: 0}}>
+                                <AlertTitle>{statusUnavailable ? 'Status nicht verfügbar' : 'Die Vorbereitung dauert länger'}</AlertTitle>
+                                <Typography variant="body2">
+                                    {statusUnavailable
+                                        ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
+                                        : 'Die Vorbereitung ist noch nicht abgeschlossen.'}
+                                </Typography>
+                            </Box>
+                            {accessKey.length > 0 && (
+                                <Button
+                                    size="small"
+                                    variant="outlined"
+                                    startIcon={<RefreshIcon/>}
+                                    onClick={() => setPreparationAttempt((attempt) => attempt + 1)}
+                                >
+                                    Status erneut prüfen
+                                </Button>
+                            )}
+                        </Stack>
+                    </AlertComponent>
+                )}
+
+                {paymentTaskPath != null ? (
+                    <Stack spacing={1.5} sx={{alignItems: 'flex-start'}}>
+                        <Stack spacing={0.5} role="status">
+                            <Typography component="h3" variant="h5">Zahlung erforderlich</Typography>
+                            <Typography>Die Bearbeitung Ihres Vorgangs wird nach bestätigter Zahlung fortgesetzt.</Typography>
+                        </Stack>
                         <Button component="a" variant="contained" href={paymentTaskPath} startIcon={<PaymentOutlinedIcon/>}>
                             Zur Zahlung
                         </Button>
-                    ) : (
-                        <Button
-                            variant="contained"
-                            disabled
-                            startIcon={!processFailed && preparationError == null && !preparationDelayed
-                                ? <CircularProgress color="inherit" size={18} aria-hidden="true"/>
-                                : <PaymentOutlinedIcon/>}
-                        >
-                            {processFailed || preparationError != null || preparationDelayed ? 'Zahlung nicht verfügbar' : 'Zahlung wird vorbereitet'}
-                        </Button>
-                    ))}
-                </Box>
-            )}
-            {
-                (status == null || !status.accessExpired) &&
-                <Grid
-                    container
-                    columnSpacing={6}
-                    rowSpacing={6}
-                    sx={{
-                        mt: 4,
-                    }}
-                >
-                    <Grid
-                        size={{
-                            xs: 12,
-                            md: status == null ? 12 : 6,
-                        }}
-                    >
-                        <Typography
-                            component="h3"
-                            variant="h5"
-                        >
-                            Angaben als PDF herunterladen
-                        </Typography>
-                        <Typography
-                            sx={{
-                                mt: 1,
-                                mb: 4,
-                            }}
-                            variant={'body2'}
-                        >
-                            Hier können Sie eine Kopie Ihrer übermittelten Angaben als PDF herunterladen.
-                        </Typography>
+                    </Stack>
+                ) : paymentMessage && (
+                    <Typography role="status" variant="body2" color="text.secondary">
+                        {paymentMessage}
+                    </Typography>
+                )}
 
-                        <Button
-                            variant="contained"
-                            startIcon={
-                                isPrintDownloadPending || (formTaskAccessKey == null && !processFailed && preparationError == null && !preparationDelayed) ?
-                                    <CircularProgress
-                                        color="inherit"
-                                        size={18}
-                                    /> :
-                                    <PictureAsPdfOutlinedIcon
-                                        sx={{marginTop: '-2px'}}
-                                    />
-                            }
-                            onClick={downloadSubmittedPrint}
-                            size="large"
-                            disabled={formTaskAccessKey == null || isPrintDownloadPending}
-                        >
-                            {
-                                formTaskAccessKey == null ?
-                                    processFailed || preparationError != null || preparationDelayed ? 'PDF nicht verfügbar' : 'PDF wird vorbereitet' :
-                                    'Angaben als PDF herunterladen'
-                            }
-                        </Button>
-                    </Grid>
-                    {
-                        status != null &&
-                        <Grid
-                            size={{
-                                xs: 12,
-                                md: 6,
-                            }}
-                        >
-                            <Typography
-                                component="h3"
-                                variant="h5"
-                            >
-                                Kopie der Angaben per E-Mail erhalten
-                            </Typography>
-
-                            <Typography
-                                sx={{
-                                    mt: 1,
-                                    mb: 2.4,
-                                }}
-                                variant={'body2'}
-                            >
-                                Sie können sich eine Kopie Ihrer Angaben an die folgende E-Mail-Adresse senden lassen.
-                            </Typography>
-
-                            <TextFieldComponent
-                                label="E-Mail-Adresse"
-                                placeholder="name@beispiel.de"
-                                value={email}
-                                disabled={status.copySent || mailSent}
-                                onChange={(val) => {
-                                    setEmail(val ?? '');
-                                }}
-                                required
-                                error={mailError}
+                <Box sx={{
+                    display: 'grid',
+                    gridTemplateColumns: {xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))'},
+                    gap: 2,
+                    maxWidth: '40rem',
+                }}>
+                    <Paper variant="outlined" sx={{p: 2}}>
+                        <Typography variant="body2" color="text.secondary">Vorgangskennung</Typography>
+                        <Stack direction="row" spacing={1} sx={{mt: 1, alignItems: 'center', minHeight: cardTextRowMinHeight}}>
+                            <Typography sx={{fontWeight: 600, overflowWrap: 'anywhere', minWidth: 0}}>{caseNumber}</Typography>
+                            <CopyToClipboardButton
+                                text={caseNumber}
+                                ariaLabel="Vorgangskennung kopieren"
+                                successMessage="Vorgangskennung kopiert."
+                                errorMessage="Die Vorgangskennung konnte nicht kopiert werden."
                             />
-
-                            <CheckboxFieldComponent
-                                label="Ich bin damit einverstanden, dass eine Kopie meiner Angaben per E-Mail ohne Ende-zu-Ende-Verschlüsselung versandt wird."
-                                value={privacy}
-                                onChange={setPrivacy}
-                                error={privacyError}
-                                disabled={status.copySent || mailSent}
-                            />
-
-                            <Button
-                                sx={{mt: 4}}
-                                variant="contained"
-                                startIcon={<EmailOutlinedIcon
-                                    sx={{marginTop: '-2px'}}
-                                />}
-                                onClick={sendApplicationCopyMail}
-                                size={'large'}
-                                disabled={status.copySent || mailSent}
-                            >
-                                Kopie der Angaben per E-Mail erhalten
-                            </Button>
-                        </Grid>
-                    }
-                </Grid>
-            }
-            {
-                status != null &&
-                status.accessExpired &&
-                <Box
-                    sx={{
-                        mt: 4,
-                    }}
-                >
-                    <AlertComponent
-                        color="warning"
-                        title="Zugriff abgelaufen"
-                    >
-                        Der Zugriff auf Ihre übermittelten Angaben ist abgelaufen.
-                        Wenn Sie eine Kopie Ihrer Angaben oder einen Zahlungsbeleg benötigen, wenden Sie sich bitte
-                        an den fachlichen Support. Öffnen Sie „<Link
-                        onClick={() => {
-                            dispatch(showDialog(HelpDialogId));
-                        }}
-                    >Hilfe</Link>“ am Ende der Seite, falls dort Kontaktinformationen hinterlegt sind.
-                        <br/>
-                        Bitte geben Sie zur Zuordnung Ihres Vorgangs folgende Kennung
-                        an: {status.submissionId}.
-                    </AlertComponent>
+                        </Stack>
+                    </Paper>
+                    {showPdfCard && (
+                        <Paper variant="outlined" role="group" aria-labelledby={pdfCardLabelId} sx={{p: 2}}>
+                            <Typography id={pdfCardLabelId} variant="body2" color="text.secondary">Angaben als PDF</Typography>
+                            <Box sx={{display: 'flex', alignItems: 'center', mt: 1, minHeight: '2.25rem'}}>
+                                {pdfAvailable ? (
+                                    <Button
+                                        size="small"
+                                        variant="outlined"
+                                        startIcon={isPrintDownloadPending
+                                            ? <CircularProgress color="inherit" size={18} aria-hidden/>
+                                            : <PictureAsPdfOutlinedIcon/>}
+                                        onClick={downloadSubmittedPrint}
+                                        disabled={isPrintDownloadPending}
+                                        aria-label="Angaben als PDF herunterladen"
+                                        aria-busy={isPrintDownloadPending}
+                                    >
+                                        Herunterladen
+                                    </Button>
+                                ) : (
+                                    <Stack direction="row" spacing={1} role="status" sx={{
+                                        alignSelf: 'flex-start',
+                                        alignItems: 'center',
+                                        minHeight: cardTextRowMinHeight,
+                                    }}>
+                                        {pdfPreparing && <CircularProgress size={18} aria-hidden sx={{flexShrink: 0}}/>}
+                                        <Typography color="text.secondary">
+                                            {pdfPreparing ? 'PDF wird vorbereitet.' : 'Eine PDF-Kopie steht derzeit nicht zur Verfügung.'}
+                                        </Typography>
+                                    </Stack>
+                                )}
+                            </Box>
+                        </Paper>
+                    )}
                 </Box>
-            }
-            <InfoDialog
-                title="E-Mail versendet"
-                severity="success"
-                open={showMailSentDialog}
-                onClose={() => {
-                    setShowMailSentDialog(false);
-                }}
-            >
-                Eine Kopie Ihrer Angaben wurde an die
-                angegebene <span style={{whiteSpace: 'nowrap'}}>E-Mail-Adresse</span> versendet.
-            </InfoDialog>
+                <FormDepartmentAddresses formElement={formElement} variant="grid"/>
+            </Stack>
         </Container>
     );
 }

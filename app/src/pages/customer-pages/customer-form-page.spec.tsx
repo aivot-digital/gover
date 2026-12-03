@@ -107,7 +107,7 @@ vi.mock('../../components/meta-element/meta-element', () => ({MetaElement: () =>
 vi.mock('../../components/form/form-header-component', () => ({FormHeaderComponent: () => null}));
 vi.mock('../../components/form/root-component-footer', () => ({RootComponentFooter: () => null}));
 vi.mock('../../components/submitted/submitted', () => ({
-    Submitted: (props: {startedProcessAccessKey: string; formSlug: string | null}) => {
+    Submitted: (props: {startedProcessAccessKey: string; caseNumber: string; formSlug: string | null}) => {
         mocks.observeSubmitted(props);
         return <div>{`Übermittelt: ${props.startedProcessAccessKey}`}</div>;
     },
@@ -148,6 +148,7 @@ describe('CustomerFormPage', () => {
         vi.spyOn(FormTriggerApiService.prototype, 'calculateCosts').mockResolvedValue(createCosts());
         vi.spyOn(FormTriggerApiService.prototype, 'submitForm').mockResolvedValue({
             startedProcessAccessKey: 'started-process',
+            caseNumber: '2026-0042',
         });
         vi.spyOn(CustomerInputService, 'loadCustomerInputDraft').mockReturnValue(null);
         vi.spyOn(CustomerInputService, 'cleanCustomerInput').mockImplementation(() => undefined);
@@ -326,7 +327,7 @@ describe('CustomerFormPage', () => {
         fireEvent.click(screen.getByRole('button', {name: 'Formular absenden'}));
 
         expect(await screen.findByText('Übermittelt: started-process')).toBeVisible();
-        expect(mocks.observeSubmitted).toHaveBeenLastCalledWith(expect.objectContaining({formSlug: 'test-form'}));
+        expect(mocks.observeSubmitted).toHaveBeenLastCalledWith(expect.objectContaining({formSlug: 'test-form', caseNumber: '2026-0042'}));
         await waitFor(() => expect(mocks.eventResolved).toHaveBeenCalledOnce());
         expectActionTypeDispatched('shell/clearLoadingMessage');
     });

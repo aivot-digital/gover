@@ -104,7 +104,7 @@ class FormTriggerControllerV1Test {
         )).thenReturn(new DerivedRuntimeElementData());
         when(fixture.processInstanceService().create(any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceEntity.class)
-                        .setId(17L).setAccessKey("instance-access-key"));
+                        .setId(17L).setAccessKey("instance-access-key").setCaseNumber("2026-0042"));
         when(fixture.processInstanceService().update(eq(17L), any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(1));
         when(fixture.fileUploadMultipartInputService().normalizeInputs(
@@ -113,8 +113,10 @@ class FormTriggerControllerV1Test {
 
         var previousMapper = JsonMapperTestUtils.installMapper();
         try {
-            fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null,
+            var result = fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null,
                     "session", "{}", null, null, new MockHttpServletResponse());
+            assertEquals("instance-access-key", result.startedProcessAccessKey());
+            assertEquals("2026-0042", result.caseNumber());
         } finally {
             JsonMapperTestUtils.restoreMapper(previousMapper);
         }

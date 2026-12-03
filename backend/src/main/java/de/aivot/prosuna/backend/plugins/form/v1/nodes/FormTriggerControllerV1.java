@@ -681,7 +681,10 @@ public class FormTriggerControllerV1 {
                 startedProcess.instance().getAccessKey(),
                 startedProcess.submissionSecret()
         ));
-        return new FormTriggerSubmissionStatusResponseV1(startedProcess.instance().getAccessKey());
+        return new FormTriggerSubmissionStatusResponseV1(
+                startedProcess.instance().getAccessKey(),
+                startedProcess.instance().getCaseNumber()
+        );
     }
 
     void testCaptchaReplayProtection(@Nonnull FormLayoutElement form,

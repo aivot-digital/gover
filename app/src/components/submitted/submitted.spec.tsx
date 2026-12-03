@@ -1,7 +1,8 @@
 import React from 'react';
-import {act, fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {Submitted} from './submitted';
+import {DEFAULT_SUBMISSION_CONFIRMATION_TEXT} from './default-submission-confirmation-text';
 import {
     CustomerTaskViewApiService,
     type ProcessInstanceStatusResponse,
@@ -9,7 +10,13 @@ import {
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
 import type {FormLayoutElement} from '../../models/elements/form-layout-element';
+import {DepartmentApiService} from '../../modules/departments/services/department-api-service';
 import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-api-service';
+import {ElementType} from '../../data/element-type/element-type';
+import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
+import {copyToClipboardText} from '../../utils/copy-to-clipboard';
+
+vi.mock('../../utils/copy-to-clipboard', () => ({copyToClipboardText: vi.fn().mockResolvedValue(true)}));
 
 const dispatchMock = vi.hoisted(() => vi.fn());
 const downloadBlobFileMock = vi.hoisted(() => vi.fn());
@@ -27,12 +34,14 @@ describe('Submitted', () => {
         vi.clearAllTimers();
         vi.useRealTimers();
         vi.restoreAllMocks();
+        dispatchMock.mockClear();
+        vi.mocked(copyToClipboardText).mockClear();
         downloadBlobFileMock.mockClear();
     });
 
     it('does not offer a status retry without an access key', async () => {
         const getInstanceStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus');
-        render(<Submitted startedProcessAccessKey="  " paymentRequired formElement={{children: []} as unknown as FormLayoutElement}
+        render(<Submitted startedProcessAccessKey="  " caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement}
             processSlug="process" formSlug="form" processVersion={1}/>);
         expect(await screen.findByText('Status nicht verfügbar')).toBeVisible();
         expect(screen.queryByRole('button', {name: 'Status erneut prüfen'})).not.toBeInTheDocument();
@@ -42,14 +51,14 @@ describe('Submitted', () => {
     it('does not claim payment success from a completed form task', async () => {
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
-        render(<Submitted startedProcessAccessKey="access-key" paymentRequired formElement={{children: []} as unknown as FormLayoutElement}
+        render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement}
             processSlug="process" formSlug="form" processVersion={1}/>);
         expect(await screen.findByText('Für diese Übermittlung ist keine weitere Zahlung erforderlich.')).toBeVisible();
         expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
 
-    it('enables the PDF download when form processing completes without payment', async () => {
+    it('replaces the preparation status with the download in the same card after a payment-free submission', async () => {
         vi.useFakeTimers();
 
         const getInstanceStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
@@ -65,6 +74,7 @@ describe('Submitted', () => {
         render(
             <Submitted
                 startedProcessAccessKey="completed-process-access-key"
+                caseNumber="2026-0042"
                 paymentRequired={false}
                 formElement={{children: []} as unknown as FormLayoutElement}
                 processSlug="process"
@@ -77,14 +87,25 @@ describe('Submitted', () => {
             await Promise.resolve();
         });
 
-        expect(screen.getByRole('button', {name: 'PDF wird vorbereitet'})).toBeDisabled();
+        const pdfCard = screen.getByRole('group', {name: 'Angaben als PDF'});
+        expect(within(pdfCard).getByRole('status')).toHaveTextContent('PDF wird vorbereitet.');
+        expect(within(pdfCard).getByRole('progressbar', {hidden: true})).toBeVisible();
+        expect(screen.getByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).toBeVisible();
+        expect(screen.getByText('2026-0042')).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(1000);
         });
 
-        expect(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+        expect(screen.getByRole('group', {name: 'Angaben als PDF'})).toBe(pdfCard);
+        expect(within(pdfCard).getByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+        expect(within(pdfCard).queryByRole('progressbar', {hidden: true})).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toHaveFocus();
+        expect(screen.getByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).toBeVisible();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
         expect(screen.queryByRole('heading', {name: 'Wie hat Ihnen dieser Prozess gefallen?'})).not.toBeInTheDocument();
+        expect(screen.queryByText(/Ihre Rückmeldung wird anonym an uns übertragen/)).not.toBeInTheDocument();
         expect(screen.queryByRole('radio', {name: 'Sehr zufrieden, 5 von 5'})).not.toBeInTheDocument();
 
         await act(async () => {
@@ -93,8 +114,93 @@ describe('Submitted', () => {
         expect(getInstanceStatus).toHaveBeenCalledTimes(2);
     });
 
+    it.each([undefined, null, ' \n ', 42])('shows the default confirmation when the configured text is %j', async (textPostSubmit) => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
+        const submitStep = {...generateElementWithDefaultValues(ElementType.SubmitStep), textPostSubmit};
+        render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired={false}
+            formElement={{children: [submitStep]} as unknown as FormLayoutElement} processSlug="process" formSlug={null} processVersion={1}/>);
+
+        await act(async () => {});
+
+        expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
+        expect(screen.getByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
+    });
+
+    it('shows the configured confirmation text, logo and contact addresses and keeps the case number copyable', async () => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
+        vi.spyOn(DepartmentApiService.prototype, 'retrievePublic')
+            .mockImplementation(async (id) => ({
+                id,
+                postalAddress: id === 10 ? 'Verantwortliche Fachstelle, Musterstraße 1' : 'Betreuende Stelle, Musterstraße 2',
+            }));
+        const introductionStep = {
+            ...generateElementWithDefaultValues(ElementType.IntroductionStep),
+            initiativeName: 'Beispielinitiative',
+            initiativeLogoLink: '/beispielinitiative.svg',
+        };
+        const submitStep = {
+            ...generateElementWithDefaultValues(ElementType.SubmitStep),
+            textPostSubmit: 'Sie erhalten den Bescheid **per Post**.',
+        };
+        render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired={false}
+            formElement={{
+                children: [introductionStep, submitStep],
+                responsibleDepartmentId: 10,
+                managingDepartmentId: 11,
+            } as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+        expect(screen.getByText('per Post', {selector: 'strong'})).toBeVisible();
+        expect(screen.getByRole('img', {name: 'Beispielinitiative'})).toHaveAttribute('src', '/beispielinitiative.svg');
+        expect(screen.queryByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).not.toBeInTheDocument();
+        expect(await screen.findByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+        expect(await screen.findByText('Verantwortliche Fachstelle, Musterstraße 1')).toBeVisible();
+        expect(await screen.findByText('Betreuende Stelle, Musterstraße 2')).toBeVisible();
+        expect(screen.getByText('2026-0042')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', {name: 'Vorgangskennung kopieren'}));
+        await waitFor(() => expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Vorgangskennung kopiert.'}),
+        })));
+        expect(copyToClipboardText).toHaveBeenCalledWith('2026-0042');
+    });
+
+    it('prevents duplicate PDF requests and enables retry after a download failure', async () => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
+        const pending = Promise.withResolvers<Blob>();
+        const pdf = new Blob(['pdf'], {type: 'application/pdf'});
+        const download = vi.spyOn(FormTriggerApiService.prototype, 'downloadSubmittedSummaryPdf')
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValueOnce(pdf);
+
+        render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired={false}
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+        const button = await screen.findByRole('button', {name: 'Angaben als PDF herunterladen'});
+        fireEvent.click(button);
+        expect(button).toBeDisabled();
+        expect(button).toHaveAttribute('aria-busy', 'true');
+        fireEvent.click(button);
+        expect(download).toHaveBeenCalledOnce();
+
+        await act(async () => pending.reject(new Error('offline')));
+        expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({
+                message: 'Die Kopie Ihrer Angaben konnte nicht als PDF heruntergeladen werden. Bitte versuchen Sie es später erneut.',
+            }),
+        }));
+        expect(button).toBeEnabled();
+        expect(downloadBlobFileMock).not.toHaveBeenCalled();
+
+        fireEvent.click(button);
+        await waitFor(() => expect(downloadBlobFileMock).toHaveBeenCalledWith('Angaben_2026-0042.pdf', pdf));
+        expect(download).toHaveBeenCalledTimes(2);
+    });
+
     it.each([ProcessTaskStatus.Completed, ProcessTaskStatus.Failed])(
-        'keeps PDF download available and payment disabled when first task is %s and process fails',
+        'preserves confirmation and the PDF download when first task is %s and processing fails',
         async (taskStatus) => {
             vi.useFakeTimers();
 
@@ -111,6 +217,7 @@ describe('Submitted', () => {
             render(
                 <Submitted
                     startedProcessAccessKey="process-access-key"
+                    caseNumber="2026-0042"
                     paymentRequired
                     formElement={{children: []} as unknown as FormLayoutElement}
                     processSlug="process"
@@ -129,16 +236,18 @@ describe('Submitted', () => {
                 await vi.advanceTimersByTimeAsync(1000);
             });
 
-            expect(screen.getByRole('heading', {name: 'Verarbeitung fehlgeschlagen'})).toBeVisible();
+            expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
             if (taskStatus === ProcessTaskStatus.Completed) {
-                expect(screen.queryByText('Ihre Angaben konnten nicht weiterverarbeitet werden')).not.toBeInTheDocument();
+                expect(screen.getByText('Fehler im weiteren Ablauf')).toBeVisible();
+                expect(screen.queryByText('Fehler bei der Weiterverarbeitung')).not.toBeInTheDocument();
                 expect(screen.queryByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).not.toBeInTheDocument();
                 expect(screen.getByText('Für diese Übermittlung ist keine weitere Zahlung erforderlich.')).toBeVisible();
                 expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
             } else {
-                expect(screen.getByText('Ihre Angaben konnten nicht weiterverarbeitet werden')).toBeVisible();
+                expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
+                expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle.');
                 expect(screen.getByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).toBeVisible();
-                expect(screen.getByRole('button', {name: 'Zahlung nicht verfügbar'})).toBeDisabled();
+                expect(screen.getByRole('status')).toHaveTextContent('Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.');
             }
             fireEvent.click(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'}));
             expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
@@ -153,7 +262,7 @@ describe('Submitted', () => {
                 'task-access-key',
                 1,
             );
-            expect(downloadBlobFileMock).toHaveBeenCalledWith('Angaben.pdf', pdf);
+            expect(downloadBlobFileMock).toHaveBeenCalledWith('Angaben_2026-0042.pdf', pdf);
 
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(3000);
@@ -169,6 +278,7 @@ describe('Submitted', () => {
         render(
             <Submitted
                 startedProcessAccessKey="process-access-key"
+                caseNumber="2026-0042"
                 paymentRequired
                 formElement={{children: []} as unknown as FormLayoutElement}
                 processSlug="process"
@@ -181,34 +291,44 @@ describe('Submitted', () => {
             await Promise.resolve();
         });
 
-        expect(screen.getByRole('button', {name: 'PDF nicht verfügbar'})).toBeDisabled();
-        expect(screen.getByRole('button', {name: 'Zahlung nicht verfügbar'})).toBeDisabled();
+        expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
+        expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt.');
+        const pdfCard = screen.getByRole('group', {name: 'Angaben als PDF'});
+        expect(within(pdfCard).getByRole('status')).toHaveTextContent('Eine PDF-Kopie steht derzeit nicht zur Verfügung.');
+        expect(within(pdfCard).queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
     it('shows a status error and retries without resubmitting the form', async () => {
         const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockRejectedValueOnce(new Error('offline'))
             .mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment));
         const submit = vi.spyOn(FormTriggerApiService.prototype, 'submitForm');
-        render(<Submitted startedProcessAccessKey="process-key" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
         expect(await screen.findByText('Status nicht verfügbar')).toBeVisible();
-        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: 'Status erneut prüfen'}));
-        expect(await screen.findByRole('link', {name: 'Zur Zahlung'})).toHaveAttribute('href', '/process/process-key/tasks/task-access-key');
+        expect(screen.queryByRole('progressbar', {hidden: true})).not.toBeInTheDocument();
+        fireEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Status erneut prüfen'}));
+        const paymentLink = await screen.findByRole('link', {name: 'Zur Zahlung'});
+        expect(paymentLink).toHaveAttribute('href', '/process/process-key/tasks/task-access-key');
+        expect(paymentLink.compareDocumentPosition(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})))
+            .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        expect(screen.getByRole('heading', {name: 'Zahlung erforderlich', level: 3})).toBeVisible();
+        expect(screen.getByRole('status')).toHaveTextContent('Die Bearbeitung Ihres Vorgangs wird nach bestätigter Zahlung fortgesetzt.');
         expect(getStatus).toHaveBeenCalledTimes(2);
         expect(submit).not.toHaveBeenCalled();
     });
 
-    it('stops the loading indicators after a long preparation without claiming failure', async () => {
+    it('offers a status retry after a long preparation', async () => {
         vi.useFakeTimers();
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Running));
-        render(<Submitted startedProcessAccessKey="process-key" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
-        expect(screen.getByRole('button', {name: 'Zahlung wird vorbereitet'})).toBeDisabled();
-        expect(screen.getAllByRole('progressbar', {hidden: true})).toHaveLength(2);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(screen.getByText('Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.')).toBeVisible();
+        expect(within(screen.getByRole('group', {name: 'Angaben als PDF'})).getByRole('progressbar', {hidden: true})).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
         await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
         expect(screen.getByText('Die Vorbereitung dauert länger')).toBeVisible();
-        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-        expect(screen.queryByRole('heading', {name: 'Verarbeitung fehlgeschlagen'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('progressbar', {hidden: true})).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
         expect(screen.getByRole('button', {name: 'Status erneut prüfen'})).toBeEnabled();
     });
 
