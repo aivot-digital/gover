@@ -375,6 +375,7 @@ public class WebhookTriggerControllerV1 {
 
                     var attachment = ProcessInstanceAttachmentEntity.of(
                             fieldFileNames.get(filePosition - 1),
+                            originalFileName(file),
                             filePosition++,
                             createdInstance.getId(),
                             null,
@@ -427,14 +428,23 @@ public class WebhookTriggerControllerV1 {
      * The names under which the uploaded files are stored, per multipart field and in the order of its files. The
      * names are checked before the instance exists, so a name that attachments cannot store rejects the call instead
      * of leaving a failed instance behind.
+     * <p>
+     * Storage exports save attachments under their file name and overwrite an existing file, so the files of one
+     * attachment set get distinct names. Like in the export, a repeated name is numbered: "nachweis-2.pdf".
      */
     @Nonnull
     private static Map<String, List<String>> resolveFileNames(@Nonnull Map<String, List<MultipartFile>> files) throws ResponseException {
         var fileNames = new HashMap<String, List<String>>();
+        // Fields whose names differ only in dots and underscores share one attachment set.
+        var usedFileNamesByAttachmentSet = new HashMap<String, Set<String>>();
         for (var fileEntry : files.entrySet()) {
+            var usedFileNames = usedFileNamesByAttachmentSet.computeIfAbsent(
+                    Objects.requireNonNullElse(toAttachmentSetDataKey(fileEntry.getKey()), ""),
+                    ignored -> new HashSet<>()
+            );
             var fieldFileNames = new ArrayList<String>();
             for (var file : Objects.requireNonNullElse(fileEntry.getValue(), List.<MultipartFile>of())) {
-                var fileName = StringUtils.isNullOrEmpty(file.getOriginalFilename()) ? UNNAMED_FILE_NAME : file.getOriginalFilename();
+                var fileName = numberRepeatedFileName(originalFileName(file), usedFileNames);
                 if (fileName.length() > MAX_FILE_NAME_LENGTH) {
                     throw ResponseException.badRequest(
                             "Der Name einer Datei im Multipart-Feld %s darf höchstens %d Zeichen enthalten.",
@@ -447,6 +457,26 @@ public class WebhookTriggerControllerV1 {
             fileNames.put(fileEntry.getKey(), fieldFileNames);
         }
         return fileNames;
+    }
+
+    @Nonnull
+    private static String originalFileName(@Nonnull MultipartFile file) {
+        return StringUtils.isNullOrEmpty(file.getOriginalFilename()) ? UNNAMED_FILE_NAME : file.getOriginalFilename();
+    }
+
+    /**
+     * @return the file name, or for a name that is already used the first free name numbered from 2 before the extension
+     */
+    @Nonnull
+    static String numberRepeatedFileName(@Nonnull String fileName, @Nonnull Set<String> usedFileNames) {
+        var extensionStart = fileName.lastIndexOf('.');
+        var candidate = fileName;
+        for (var number = 2; !usedFileNames.add(candidate); number++) {
+            candidate = extensionStart <= 0
+                    ? fileName + "-" + number
+                    : fileName.substring(0, extensionStart) + "-" + number + fileName.substring(extensionStart);
+        }
+        return candidate;
     }
 
     /**

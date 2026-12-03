@@ -188,7 +188,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 In den Elementdaten stehen die empfangenen Angaben, bei einer Umwandlung mit Low-Code auch deren Ergebnis, sowie Anlageninformationen, Dateiverweise, Anfragedetails und der Eingangszeitpunkt bereit. Bei aktivierter Übernahme stehen die Angaben aus dem Anfrageinhalt beziehungsweise das Ergebnis der Umwandlung zusätzlich in den Vorgangsdaten. Andernfalls bleiben die Vorgangsdaten leer.
 
-                Übermittelte Dateien werden als Anlagen beim Vorgang gespeichert, je Multipart-Feld in einem eigenen Anlagensatz. Im Vorgangsverlauf ist erkennbar, wann der Vorgang durch den Webhook ausgelöst wurde. Eine mitgesendete Herkunftsadresse kann ergänzend angezeigt werden.
+                Übermittelte Dateien werden als Anlagen beim Vorgang gespeichert, je Multipart-Feld in einem eigenen Anlagensatz. Gleichnamige Dateien eines Anlagensatzes werden durchnummeriert, zum Beispiel „nachweis-2.pdf“; der ursprüngliche Dateiname bleibt in den Anlageninformationen erhalten. Im Vorgangsverlauf ist erkennbar, wann der Vorgang durch den Webhook ausgelöst wurde. Eine mitgesendete Herkunftsadresse kann ergänzend angezeigt werden.
 
                 ### Wie sieht ein Beispiel aus?
 

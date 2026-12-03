@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -733,6 +734,41 @@ class WebhookTriggerControllerV1Test {
         fixture.controller().handleFormData(request, PROCESS_SLUG, "example-slug", null, null, null);
 
         assertEquals("Unbenannte Datei.dat", fixture.createdAttachments().getFirst().getFileName());
+    }
+
+    // OP#1619
+    @Test
+    void handleFormDataShouldNumberRepeatedFileNamesOfAnAttachmentSet() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("case.documents", new MockMultipartFile("case.documents", "test.pdf", "application/pdf", "1".getBytes(StandardCharsets.UTF_8)));
+        files.add("case.documents", new MockMultipartFile("case.documents", "test.pdf", "application/pdf", "2".getBytes(StandardCharsets.UTF_8)));
+        // Stored in the same attachment set "case_documents" as the field above.
+        files.add("case_documents", new MockMultipartFile("case_documents", "test.pdf", "application/pdf", "3".getBytes(StandardCharsets.UTF_8)));
+        files.add("other", new MockMultipartFile("other", "test.pdf", "application/pdf", "4".getBytes(StandardCharsets.UTF_8)));
+        when(request.getMultiFileMap()).thenReturn(files);
+
+        fixture.controller().handleFormData(request, PROCESS_SLUG, "example-slug", null, null, null);
+
+        assertEquals(
+                List.of("test.pdf", "test-2.pdf", "test-3.pdf", "test.pdf"),
+                fixture.createdAttachments().stream().map(ProcessInstanceAttachmentEntity::getFileName).toList()
+        );
+        assertTrue(fixture.createdAttachments().stream().allMatch(attachment -> "test.pdf".equals(attachment.getOriginalFileName())));
+    }
+
+    // OP#1619
+    @Test
+    void numberRepeatedFileNameShouldNumberNamesWithoutExtensionAndSkipUsedNumbers() {
+        var usedFileNames = new HashSet<>(Set.of("scan", "scan-2", "bericht.pdf"));
+
+        assertEquals("scan-3", WebhookTriggerControllerV1.numberRepeatedFileName("scan", usedFileNames));
+        assertEquals("anlage.pdf", WebhookTriggerControllerV1.numberRepeatedFileName("anlage.pdf", usedFileNames));
+        assertEquals(Set.of("scan", "scan-2", "scan-3", "bericht.pdf", "anlage.pdf"), usedFileNames);
     }
 
     // OP#1548
