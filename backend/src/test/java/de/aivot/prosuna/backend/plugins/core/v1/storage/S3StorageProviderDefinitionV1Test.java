@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.S3StorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
@@ -8,6 +9,7 @@ import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
+import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import io.minio.BucketExistsArgs;
@@ -22,7 +24,11 @@ import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
 import io.minio.messages.Item;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -34,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -45,6 +52,69 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class S3StorageProviderDefinitionV1Test {
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  "})
+    void metadataFieldNameReportsMissingInput(String key) {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey(key);
+
+        var exception = assertThrows(ResponseException.class, () -> provider.validateMetadataAttributes(List.of(attribute)));
+
+        assertEquals("Geben Sie einen Feldnamen für das Metadaten-Attribut an.", exception.getTitle());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "x-amz-meta-case id",
+            "x-amz-meta-größe",
+            "x-amz-meta-Größe",
+            "x-amz-meta-case:id",
+            " x-amz-meta-case-id",
+    })
+    void metadataFieldNameReportsInvalidCharactersBeforePrefixOrCase(String key) {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey(key);
+
+        var exception = assertThrows(ResponseException.class, () -> provider.validateMetadataAttributes(List.of(attribute)));
+
+        var expectedMessage = ("Der Feldname „%s“ des Metadaten-Attributs enthält ungültige Zeichen. " +
+                "Verwenden Sie einen Feldnamen wie „x-amz-meta-vorgangs-id“.").formatted(key);
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals(expectedMessage, exception.getTitle());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Vorgang", "X-Amz-Meta-vorgang"})
+    void metadataFieldNameReportsTheRequiredPrefixBeforeCase(String key) {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey(key);
+
+        var exception = assertThrows(ResponseException.class, () -> provider.validateMetadataAttributes(List.of(attribute)));
+
+        assertEquals("Der Feldname „%s“ des Metadaten-Attributs muss mit „x-amz-meta-“ beginnen.".formatted(key),
+                exception.getTitle());
+    }
+
+    @Test
+    void metadataFieldNameWithUppercaseReportsTheCaseRestriction() {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey("x-amz-meta-Case-id2");
+
+        var exception = assertThrows(ResponseException.class, () -> provider.validateMetadataAttributes(List.of(attribute)));
+
+        assertEquals("Der Feldname „x-amz-meta-Case-id2“ des Metadaten-Attributs darf keine Großbuchstaben enthalten.", exception.getTitle());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x-amz-meta-case-id2", "x-amz-meta-case_id.2", "x-amz-meta-!#$%&'*+.^_`|~-"})
+    void metadataFieldNameAllowsDigitsAndHttpHeaderPunctuation(String key) {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey(key);
+
+        assertDoesNotThrow(() -> provider.validateMetadataAttributes(List.of(attribute)));
+    }
 
     @Test
     void clientGivesUpWhenTheStorageDoesNotAnswer() throws Exception {
