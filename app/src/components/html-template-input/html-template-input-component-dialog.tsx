@@ -89,7 +89,7 @@ export function HtmlTemplateInputComponentDialog({
             section,
             template.slots,
             draft,
-            (markdown) => renderToStaticMarkup(<MarkdownContent markdown={markdown}/>),
+            renderRichTextMarkdown,
         ),
     })), [template, draft]);
 
@@ -485,6 +485,11 @@ function SlotInput({slot, value, readOnly, onChange}: {
         case 'image':
             return <ImageSelector {...props} value={value || null} selectLabel="Bild auswählen" size={{aspectRatio: 1}}/>;
     }
+}
+
+function renderRichTextMarkdown(markdown: string): string {
+    // The iframe receives static HTML, so use the plain renderer for code blocks.
+    return renderToStaticMarkup(<MarkdownContent markdown={markdown} components={{pre: 'pre'}}/>);
 }
 
 function HtmlTemplatePreviewFrame({html, title, isFooter, highlightedSlot, onSelect}: {

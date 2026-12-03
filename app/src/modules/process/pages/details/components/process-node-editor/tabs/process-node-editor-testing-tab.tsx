@@ -1,130 +1,133 @@
-import {Box, Skeleton} from '@mui/material';
-import {useProcessNodeEditorContext} from '../process-node-editor-context';
-import Typography from '@mui/material/Typography';
+import {Alert, Box, Button, Skeleton, Stack, Typography} from '@mui/material';
 import React, {type ReactNode, useEffect, useState} from 'react';
-import {type GroupLayout} from '../../../../../../../models/elements/form/layout/group-layout';
-import {ProcessNodeApiService} from '../../../../../services/process-node-api-service';
-import {useAppDispatch} from '../../../../../../../hooks/use-app-dispatch';
-import {showApiErrorSnackbar} from '../../../../../../../slices/snackbar-slice';
-import {ElementDerivationContext} from '../../../../../../elements/components/element-derivation-context';
-import {withDelay} from '../../../../../../../utils/with-delay';
-import {useNavigate} from 'react-router-dom';
-import {getProcessNodeEditURL} from '../../../process-details-page';
+import {Navigate, useSearchParams} from 'react-router-dom';
 import {ElementEditorSectionHeader} from '../../../../../../../components/element-editor-section-header/element-editor-section-header';
+import {isApiError} from '../../../../../../../models/api-error';
+import {type GroupLayout} from '../../../../../../../models/elements/form/layout/group-layout';
+import {ElementDerivationContext} from '../../../../../../elements/components/element-derivation-context';
+import {ProcessNodeApiService} from '../../../../../services/process-node-api-service';
+import {useProcessDetailsPageContext} from '../../../process-details-page-context';
+import {getProcessNodeEditURL} from '../../../process-details-page';
+import {useProcessNodeEditorContext} from '../process-node-editor-context';
+
+type TestingLayoutState =
+    | {status: 'loading'}
+    | {status: 'loaded'; layout: GroupLayout | null}
+    | {status: 'failed'; message: string};
 
 export function ProcessNodeEditorTestingTab(): ReactNode {
-    const dispatch = useAppDispatch();
+    const {node, originalNode, testClaim} = useProcessNodeEditorContext();
+    const {onShowTestInstances} = useProcessDetailsPageContext();
+    const [searchParams] = useSearchParams();
 
-    const {
-        node,
-        testClaim,
-    } = useProcessNodeEditorContext();
+    if (testClaim == null) {
+        return <Navigate replace to={getProcessNodeEditURL(node.processId, node.processVersion, node.id, searchParams)}/>;
+    }
 
-    const navigate = useNavigate();
+    return (
+        <Box sx={{
+            pt: 1,
+            pb: 2,
+            '& .richtext-component-content > h5': {
+                typography: 'body2',
+                fontWeight: 700,
+                mt: 3,
+                mb: 1,
+                '&:first-child': {mt: 1},
+            },
+        }}>
+            <ElementEditorSectionHeader title="Prozesselement testen" disableMarginTop sx={{mb: 1}}/>
+            <TestingLayout
+                key={`${node.id}:${testClaim.id}:${originalNode?.updated ?? ''}`}
+                nodeId={node.id}
+                onShowTestInstances={onShowTestInstances}
+            />
+        </Box>
+    );
+}
 
-    const [layout, setLayout] = useState<GroupLayout | null>(null);
-    const [noTestingLayout, setNoTestingLayout] = useState<boolean>(false);
+function TestingLayout({nodeId, onShowTestInstances}: {nodeId: number; onShowTestInstances: () => void}): ReactNode {
+    const [state, setState] = useState<TestingLayoutState>({status: 'loading'});
 
     useEffect(() => {
+        if (state.status !== 'loading') return;
+
         let cancelled = false;
-
-        if (testClaim == null) {
-            setLayout(null);
-            return () => {
-                cancelled = true;
-            };
-        }
-
-        withDelay(new ProcessNodeApiService()
-                .getTesting(node.id)
-            , 1000)
-            .then((data) => {
-                if (cancelled) {
-                    return;
+        new ProcessNodeApiService().getTesting(nodeId).then(
+            (layout) => {
+                if (!cancelled) setState({status: 'loaded', layout});
+            },
+            (error: unknown) => {
+                if (!cancelled) {
+                    const message = isApiError(error) && error.displayableToUser && error.message.trim().length > 0
+                        ? error.message
+                        : 'Die Testinformationen konnten nicht geladen werden.';
+                    setState({status: 'failed', message});
                 }
-                if (data == null) {
-                    setNoTestingLayout(true);
-                    setLayout(null);
-                } else {
-                    setNoTestingLayout(false);
-                    setLayout(data);
-                }
-            })
-            .catch((err) => {
-                if (cancelled) {
-                    return;
-                }
-                dispatch(showApiErrorSnackbar(err, 'Fehler beim Laden des Test-Layouts.'));
-            });
-
+            },
+        );
         return () => {
             cancelled = true;
         };
-    }, [dispatch, node.id, testClaim]);
+    }, [nodeId, state.status]);
 
-    useEffect(() => {
-        if (testClaim == null) {
-            navigate(getProcessNodeEditURL(node.processId, node.processVersion, node.id));
-        }
-    }, [testClaim]);
+    if (state.status === 'loading') {
+        return (
+            <Stack role="status" aria-label="Testinformationen werden geladen" spacing={2}>
+                <Box aria-hidden>
+                    <Skeleton variant="text" height={22} width="94%"/>
+                    <Skeleton variant="text" height={22} width="86%"/>
+                    <Skeleton variant="text" height={22} width="62%"/>
+                </Box>
+                <Skeleton aria-hidden variant="rounded" height={36} width={160}/>
+                <Box aria-hidden>
+                    <Skeleton variant="text" height={22} width="34%" sx={{mb: 1}}/>
+                    <Box sx={{display: 'flex', gap: 2, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1}}>
+                        <Box sx={{flex: 1, minWidth: 0}}>
+                            <Skeleton variant="text" height={20} width="92%"/>
+                            <Skeleton variant="text" height={20} width="67%"/>
+                        </Box>
+                        <Skeleton variant="rounded" width={24} height={24}/>
+                    </Box>
+                </Box>
+            </Stack>
+        );
+    }
+
+    if (state.status === 'failed') {
+        return (
+            <Stack spacing={1.5} sx={{alignItems: 'flex-start'}}>
+                <Alert severity="error" sx={{alignSelf: 'stretch'}}>
+                    {state.message}
+                </Alert>
+                <Button variant="outlined" onClick={() => setState({status: 'loading'})}>
+                    Erneut laden
+                </Button>
+            </Stack>
+        );
+    }
+
+    if (state.layout == null || state.layout.children.length === 0) {
+        return (
+            <Stack spacing={2} sx={{alignItems: 'flex-start'}}>
+                <Typography variant="body2">
+                    Erproben Sie dieses Prozesselement im Ablauf eines Testvorgangs. Öffnen Sie einen Testvorgang,
+                    um zu sehen, ob und wie das Element ausgeführt wurde.
+                </Typography>
+                <Button variant="outlined" onClick={onShowTestInstances}>
+                    Testvorgänge anzeigen
+                </Button>
+            </Stack>
+        );
+    }
 
     return (
-        <Box
-            sx={{
-                pt: 1,
-                pb: 2,
+        <ElementDerivationContext
+            element={state.layout}
+            authoredElementValues={{}}
+            onAuthoredElementValuesChange={() => {
+                // Testing layouts have no persistent form values.
             }}
-        >
-            <ElementEditorSectionHeader title="Prozesselement testen" disableMarginTop />
-
-            {
-                testClaim == null &&
-                <Typography
-                    variant="body1"
-                    sx={{
-                        my: 2,
-                        maxWidth: 400
-                    }}>
-                    Der Prozess befindet sich aktuell nicht im Testmodus.
-                    Sobald der Testmodus aktiviert ist, können hier zusätzliche Eigenschaften des Prozesselements
-                    konfiguriert werden.
-                </Typography>
-            }
-
-            {
-                testClaim != null &&
-                layout == null &&
-                !noTestingLayout &&
-                <Skeleton
-                    height={100}
-                />
-            }
-
-            {
-                testClaim != null &&
-                noTestingLayout &&
-                <Typography
-                    variant="body1"
-                    sx={{
-                        my: 2,
-                        maxWidth: 400
-                    }}>
-                    Für dieses Prozesselement sind keine weiteren Testinformationen vorhanden.
-                </Typography>
-            }
-
-            {
-                testClaim != null &&
-                !noTestingLayout &&
-                layout != null &&
-                <ElementDerivationContext
-                    element={layout}
-                    authoredElementValues={{}}
-                    onAuthoredElementValuesChange={() => {
-                        // Nothing to do here, since the data is not persisted.
-                    }}
-                />
-            }
-        </Box>
+        />
     );
 }

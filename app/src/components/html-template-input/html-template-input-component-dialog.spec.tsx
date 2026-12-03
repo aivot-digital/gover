@@ -89,6 +89,27 @@ describe('HtmlTemplateInputComponentDialog', () => {
         };
     });
 
+    it('renders rich-text code in the static preview and keeps the following slot editable', async () => {
+        renderTemplate(
+            '<div data-slot="message" data-slot-type="richtext" data-slot-label="Nachricht"></div>'
+                + '<div data-slot="subject" data-slot-type="text" data-slot-label="Betreff"></div>',
+            {message: '```text\nBeispiel\n```'},
+        );
+
+        const iframe = screen.getByTitle('Vorschau der Dokumentvorlage – Dokumentinhalt') as HTMLIFrameElement;
+        const previewDocument = new DOMParser().parseFromString(iframe.srcdoc, 'text/html');
+        const preview = iframe.contentDocument!.body;
+        preview.innerHTML = previewDocument.body.innerHTML;
+        fireEvent.load(iframe);
+
+        expect(preview.querySelector('[data-prosuna-slot="message"] pre > code')).toHaveTextContent('Beispiel');
+        expect(within(preview).queryByRole('button', {name: 'Codeblock kopieren'})).not.toBeInTheDocument();
+
+        fireEvent.click(preview.querySelector('[data-prosuna-slot="subject"]')!);
+        const dialog = screen.getByRole('dialog', {name: 'Betreff'});
+        expect(within(dialog).getByRole('textbox', {name: /^Betreff/})).toBeVisible();
+    });
+
     it('scrolls only the preview when a highlighted editable area is below it', async () => {
         const {user} = renderTemplate('<p data-slot="betreff" data-slot-type="text">Betreff</p>', {});
         const preview = screen.getByRole('region', {name: 'HTML-Vorschau'}).firstElementChild as HTMLElement;

@@ -191,7 +191,7 @@ class WebhookTriggerNodeV1Test {
             config.authConfig.authMethod = authentication;
             config.authConfig.authUsername = "user";
             config.authConfig.authPassword = "password";
-            config.authConfig.authToken = "hook-token";
+            config.authConfig.authToken = "hook+token&'=";
         }
         var claim = new ProcessTestClaimEntity().setAccessKey("test-session");
         var layout = node.getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
@@ -199,13 +199,16 @@ class WebhookTriggerNodeV1Test {
         var content = layout.findChild("text", RichTextContentElement.class).orElseThrow().getContent();
         var suffix = bodyType == null ? "" : bodyType.equals("form") ? "form-data/" : bodyType + "/";
         var expectedUrl = "https://example.test/api/public/webhook/antrag-prozess/eingang/" + suffix
-                + "?test-claim=test-session" + ("query_param".equals(authentication) ? "&token=hook-token" : "");
+                + "?test-claim=test-session" + ("query_param".equals(authentication) ? "&token=hook%2Btoken%26%27%3D" : "");
 
-        assertTrue(content.contains("Mit diesem Aufruf können Sie einen Testvorgang starten."), content);
+        assertTrue(content.startsWith("Senden Sie eine HTTP-Anfrage an die Testadresse"), content);
+        assertTrue(content.contains("in einem Terminal mit curl aus"), content);
         assertTrue(content.contains("Er ordnet den Aufruf Ihrer Testsitzung zu."), content);
         assertTrue(content.contains("Eine für den Webhook eingerichtete Authentifizierung ist zusätzlich erforderlich."), content);
-        assertTrue(content.contains("Beispielaufruf mit curl:"), content);
-        assertTrue(content.contains("--request " + method), content);
+        assertTrue(content.contains("```text\n" + expectedUrl + "\n```"), content);
+        assertTrue(content.contains("##### Beispielaufruf mit curl"), content);
+        assertTrue(content.contains("```sh\n"), content);
+        assertTrue(content.contains("--request '" + method + "'"), content);
         assertTrue(content.contains("--url '" + expectedUrl + "'"), content);
         assertFalse(content.contains("damit der Request authentifiziert ist"), content);
         assertFalse(content.contains("mit einem leeren Payload gestartet"), content);
@@ -235,6 +238,22 @@ class WebhookTriggerNodeV1Test {
         } else if ("query_param".equals(authentication)) {
             assertTrue(content.contains("Die Testadresse enthält bereits den für diesen Webhook eingerichteten Parameter `token`."), content);
         }
+    }
+
+    @Test
+    void testingHelpExplainsTheMissingContentTypeWithoutOfferingAnInvalidAddress() throws Exception {
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class));
+        var config = new WebhookTriggerConfigV1();
+        config.slug = "eingang";
+        config.requestMethod = WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST;
+        var claim = new ProcessTestClaimEntity().setAccessKey("test-session");
+        var layout = node.getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
+                new UserEntity().setId("staff"), process(), processVersion(), processNode(), claim, config));
+        var content = layout.findChild("text", RichTextContentElement.class).orElseThrow().getContent();
+
+        assertTrue(content.contains("Für die Testadresse und den Beispielaufruf muss ein Datenformat gespeichert sein."), content);
+        assertFalse(content.contains("test-claim=test-session"), content);
+        assertFalse(content.contains("```"), content);
     }
 
     @Test
