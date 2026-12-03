@@ -4,6 +4,7 @@ import com.beust.jcommander.Strings;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.elements.enums.OverrideFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValidationFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
@@ -132,6 +133,13 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
     @Override
     public String getComponentVersion() {
         return "1.0.0";
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues getInitialConfiguration() {
+        return new AuthoredElementValues()
+                .putLiteral(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_AUTOMATIC);
     }
 
     @Nonnull

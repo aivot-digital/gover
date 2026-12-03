@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -162,6 +163,21 @@ class WebhookTriggerNodeV1Test {
                         WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET,
                         WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
                 )
+        );
+    }
+
+    // OP#1617
+    @Test
+    void dataTransferShouldBeRequiredAndPreselectTakingTheDataOverUnchanged() throws Exception {
+        var layout = node().getConfigurationLayout(configurationLayoutContext());
+        var dataTransferField = layout
+                .findChild(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY, SelectInputElement.class)
+                .orElseThrow();
+
+        assertEquals(true, dataTransferField.getRequired());
+        assertEquals(
+                WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_AUTOMATIC,
+                node().getInitialConfiguration().getLiteral(WebhookTriggerConfigV1.DATA_TRANSFER_CONFIG_KEY)
         );
     }
 

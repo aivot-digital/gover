@@ -162,6 +162,7 @@ public class WebhookTriggerConfigV1 {
         @InputElementPOJOBinding(id = DATA_TRANSFER_CONFIG_KEY, type = ElementType.Select, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Datenübernahme"),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "„Unverändert übernehmen“ stellt die empfangenen Werte so bereit, wie sie im Anfrageinhalt stehen. „Mit Low-Code umwandeln“ gibt sie vor dem Anlegen des Vorgangs an eine JavaScript-Funktion; deren Ergebnis wird übernommen. Schlägt die Umwandlung fehl, wird der Aufruf mit HTTP 422 abgelehnt und kein Vorgang angelegt."),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
         })
         public String dataTransfer = DATA_TRANSFER_OPTION_AUTOMATIC;
 
