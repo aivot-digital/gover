@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -398,6 +399,25 @@ class WebhookTriggerControllerV1Test {
         assertEquals(Map.of("field", "value"), initialPayload.get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD));
         var requestData = (Map<?, ?>) initialPayload.get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_REQUEST);
         assertEquals(Set.of("field"), ((Map<?, ?>) requestData.get("queryParameters")).keySet());
+    }
+
+    // OP#1620
+    @Test
+    void handleFormDataShouldNotStoreTheTestClaimInThePayload() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        when(fixture.processTestClaimRepository().findByProcessIdAndAccessKey(1, "claim-key"))
+                .thenReturn(Optional.of(new ProcessTestClaimEntity().setId(7).setProcessId(1).setProcessVersion(1)));
+        var request = formDataRequest(Map.of(
+                WebhookTriggerControllerV1.TEST_CLAIM_QUERY_PARAM, new String[]{"claim-key"},
+                "field", new String[]{"value"}
+        ));
+
+        fixture.controller().handleFormData(request, PROCESS_SLUG, "example-slug", "claim-key", null, null);
+
+        assertEquals(Map.of("field", "value"), storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD));
     }
 
     @Test
@@ -1012,9 +1032,10 @@ class WebhookTriggerControllerV1Test {
         var processNodeExecutionLoggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
         when(processNodeExecutionLoggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
 
+        var processTestClaimRepository = mock(ProcessTestClaimRepository.class);
         var controller = new WebhookTriggerControllerV1(
                 processInstanceService,
-                mock(ProcessTestClaimRepository.class),
+                processTestClaimRepository,
                 processInstanceAttachmentService,
                 processInstanceAttachmentSetService,
                 processNodeService,
@@ -1025,13 +1046,14 @@ class WebhookTriggerControllerV1Test {
                 processNodeExecutionLoggerFactory
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, executionLogger, createdAttachments, createdAttachmentSets);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, processTestClaimRepository, executionLogger, createdAttachments, createdAttachmentSets);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
                                          WebhookTriggerConfigV1 config,
                                          ProcessInstanceService processInstanceService,
                                          ProcessInstanceAttachmentService processInstanceAttachmentService,
+                                         ProcessTestClaimRepository processTestClaimRepository,
                                          ProcessNodeExecutionLogger executionLogger,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
                                          List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets) {

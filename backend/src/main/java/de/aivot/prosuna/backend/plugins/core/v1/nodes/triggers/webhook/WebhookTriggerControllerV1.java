@@ -164,6 +164,10 @@ public class WebhookTriggerControllerV1 {
         var payload = new HashMap<String, Object>();
         for (var entry : request.getParameterMap().entrySet()) {
             var key = entry.getKey();
+            // The parameters include the URL parameters. The test claim only routes the call to the tested version.
+            if (TEST_CLAIM_QUERY_PARAM.equals(key)) {
+                continue;
+            }
             var values = entry.getValue();
             // A repeated field, e.g. several checked options, keeps all of its values; a single value stays a value.
             if (values == null || values.length == 0) {
