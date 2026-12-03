@@ -165,8 +165,8 @@ public class WebhookTriggerConfigV1 {
 
         @Nullable
         @InputElementPOJOBinding(id = FILE_FIELDS_CONFIG_KEY, type = ElementType.ChipInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Erwartete Dateifelder"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Dateien werden je Multipart-Feld in einem eigenen Anlagensatz gespeichert. Der Feldname ist der Datenschlüssel des Anlagensatzes, Punkte werden dabei durch Unterstriche ersetzt. Die hier genannten Felder bietet Prosuna in nachfolgenden Prozesselementen als Anlagensätze an. Dateien aus anderen Feldern werden ebenfalls gespeichert."),
+                @ElementPOJOBindingProperty(key = "label", strValue = "Dateifelder"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie die Namen der Multipart-Felder für Datei-Uploads an, zum Beispiel „nachweise“. Die Anlagensätze dieser Felder stehen in nachfolgenden Prozesselementen zur Auswahl. Dateien aus nicht angegebenen Feldern werden ebenfalls gespeichert; ihre Anlagensätze stehen dort jedoch nicht zur Auswahl."),
         })
         public List<String> fileFields;
 
