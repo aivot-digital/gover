@@ -155,6 +155,13 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 );
             }
 
+            if (S3_AMZ_PREFIX.equals(key)) {
+                throw ResponseException.badRequest(
+                        "Geben Sie nach %s einen Feldnamen an.",
+                        StringUtils.quote(S3_AMZ_PREFIX)
+                );
+            }
+
             if (!key.toLowerCase(Locale.ROOT).equals(key)) {
                 throw ResponseException.badRequest(
                         "Der Feldname %s des Metadaten-Attributs darf keine Großbuchstaben enthalten.",

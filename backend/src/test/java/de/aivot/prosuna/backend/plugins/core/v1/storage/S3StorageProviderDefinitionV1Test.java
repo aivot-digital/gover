@@ -86,7 +86,7 @@ class S3StorageProviderDefinitionV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Vorgang", "X-Amz-Meta-vorgang"})
+    @ValueSource(strings = {"Vorgang", "X-Amz-Meta-vorgang", "X-Amz-Meta-"})
     void metadataFieldNameReportsTheRequiredPrefixBeforeCase(String key) {
         var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
         var attribute = new StorageProviderMetadataAttribute().setKey(key);
@@ -95,6 +95,17 @@ class S3StorageProviderDefinitionV1Test {
 
         assertEquals("Der Feldname „%s“ des Metadaten-Attributs muss mit „x-amz-meta-“ beginnen.".formatted(key),
                 exception.getTitle());
+    }
+
+    @Test
+    void metadataFieldNameReportsMissingSuffixAfterPrefix() {
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
+        var attribute = new StorageProviderMetadataAttribute().setKey("x-amz-meta-");
+
+        var exception = assertThrows(ResponseException.class, () -> provider.validateMetadataAttributes(List.of(attribute)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("Geben Sie nach „x-amz-meta-“ einen Feldnamen an.", exception.getTitle());
     }
 
     @Test
@@ -108,7 +119,7 @@ class S3StorageProviderDefinitionV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"x-amz-meta-case-id2", "x-amz-meta-case_id.2", "x-amz-meta-!#$%&'*+.^_`|~-"})
+    @ValueSource(strings = {"x-amz-meta-x", "x-amz-meta-case-id2", "x-amz-meta-case_id.2", "x-amz-meta-!#$%&'*+.^_`|~-"})
     void metadataFieldNameAllowsDigitsAndHttpHeaderPunctuation(String key) {
         var provider = new ClientOnlyS3StorageProviderDefinitionV1(mock(MinioClient.class));
         var attribute = new StorageProviderMetadataAttribute().setKey(key);
