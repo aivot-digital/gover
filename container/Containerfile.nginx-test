@@ -4,4 +4,5 @@ FROM alpine:3.23
 RUN apk add --no-cache nginx nginx-mod-http-brotli nodejs curl
 COPY container/nginx.conf container/test-nginx.sh /tests/
 COPY app/scripts/compress-assets.mjs /tests/compress-assets.mjs
+COPY container/csp-reporting.conf /tests/
 CMD ["sh", "/tests/test-nginx.sh"]

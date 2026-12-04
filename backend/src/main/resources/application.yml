@@ -244,6 +244,9 @@ prosuna:
   departmentLevelLabels: "${PROSUNA_DEPARTMENT_LEVEL_LABELS:Organisation,Bereich,Abteilung,Sachgebiet,Arbeitsbereich}"
   security:
     csrfTtlSeconds: "${PROSUNA_CSRF_TTL_SECONDS:86400}"
+    csp-reporting:
+      enabled: "${PROSUNA_CSP_REPORTING_ENABLED:false}"
+      sentry-url: "${PROSUNA_CSP_REPORTING_SENTRY_URL:}"
   search:
     recent:
       max-items-per-user: "${PROSUNA_SEARCH_RECENT_MAX_ITEMS_PER_USER:50}"
