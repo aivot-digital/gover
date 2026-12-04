@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -36,6 +37,8 @@ import java.util.regex.Pattern;
 public class HtmlTemplateInputElementResolver {
     private static final String SLOT_ATTRIBUTE = "data-slot";
     private static final String SLOT_TYPE_ATTRIBUTE = "data-slot-type";
+    private static final String SLOT_ALLOW_EMPTY_ATTRIBUTE = "data-slot-allow-empty";
+    private static final String SLOT_MARKDOWN_DEFAULT_ATTRIBUTE = "data-slot-markdown-default";
     private static final String SLOT_TYPE_IMAGE = "image";
     private static final String SLOT_TYPE_TEXT = "text";
     private static final String SLOT_TYPE_RICHTEXT = "richtext";
@@ -95,6 +98,20 @@ public class HtmlTemplateInputElementResolver {
      */
     @Nonnull
     public String resolve(@Nullable HtmlTemplateInputElementValue value, @Nonnull ProcessExecutionData processExecutionData) throws ProcessNodeExecutionException {
+        return resolve(value, processExecutionData, JavascriptExecutionContext.Default);
+    }
+
+    @Nonnull
+    public String resolvePreview(@Nonnull HtmlTemplateInputElementValue value,
+                                 @Nonnull ProcessExecutionData sampleData) throws ProcessNodeExecutionException {
+        // The preview takes draft values from the request and restricts their function providers too.
+        return resolve(value, sampleData, JavascriptExecutionContext.AssetTemplate);
+    }
+
+    @Nonnull
+    private String resolve(@Nullable HtmlTemplateInputElementValue value,
+                           @Nonnull ProcessExecutionData processExecutionData,
+                           @Nonnull JavascriptExecutionContext slotContext) throws ProcessNodeExecutionException {
         if (value == null) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                     "Wählen Sie eine HTML-Dokumentvorlage aus."
@@ -145,11 +162,12 @@ public class HtmlTemplateInputElementResolver {
         }
 
         var slotTemplates = value.getSlots() == null ? Map.<String, String>of() : value.getSlots();
+        var clearedSlots = value.getClearedSlots() == null ? Set.<String>of() : value.getClearedSlots();
 
         // Replace slot defaults before rendering, but keep the already rendered slot contents out of the parser.
         // Otherwise template delimiters originating in process data would become executable template expressions.
         var slotContents = new LinkedHashMap<String, String>();
-        var preparedTemplate = applySlotValues(templateHtml, slotTemplates, processExecutionData, slotContents);
+        var preparedTemplate = applySlotValues(templateHtml, slotTemplates, clearedSlots, processExecutionData, slotContents, slotContext);
 
         // Unlike the slot values, which are part of the process configuration, the template content can be changed with
         // the asset permissions alone. Only function providers that opted in to asset templates are available to it.
@@ -186,8 +204,10 @@ public class HtmlTemplateInputElementResolver {
     @Nonnull
     private String applySlotValues(@Nonnull String templateHtml,
                                    @Nonnull Map<String, String> slotTemplates,
+                                   @Nonnull Set<String> clearedSlots,
                                    @Nonnull ProcessExecutionData processExecutionData,
-                                   @Nonnull Map<String, String> slotContents) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+                                   @Nonnull Map<String, String> slotContents,
+                                   @Nonnull JavascriptExecutionContext slotContext) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         var resolvedHtml = new StringBuilder(templateHtml.length());
         var cursor = 0;
 
@@ -217,15 +237,21 @@ public class HtmlTemplateInputElementResolver {
                 continue;
             }
 
-            var slotTemplate = slotTemplates.get(slotId.trim());
-            if (StringUtils.isNullOrEmpty(slotTemplate)) {
+            var slotTypeAttribute = startTag.attributeValue(SLOT_TYPE_ATTRIBUTE);
+            var slotType = slotTypeAttribute == null ? null : slotTypeAttribute.trim().toLowerCase(Locale.ROOT);
+            var allowEmpty = SLOT_TYPE_TEXT.equals(slotType) && startTag.attribute(SLOT_ALLOW_EMPTY_ATTRIBUTE) != null;
+            var richText = SLOT_TYPE_RICHTEXT.equals(slotType);
+            var useMarkdownDefault = richText && startTag.attribute(SLOT_MARKDOWN_DEFAULT_ATTRIBUTE) != null;
+            var slotKey = slotId.trim();
+            var slotTemplate = slotTemplates.get(slotKey);
+            var cleared = clearedSlots.contains(slotKey);
+            var hasOverride = slotTemplate != null && (allowEmpty || StringUtils.isNotNullOrEmpty(slotTemplate));
+            if (!cleared && !hasOverride && !useMarkdownDefault) {
                 resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
                 cursor = startTag.end() + 1;
                 continue;
             }
 
-            var slotTypeAttribute = startTag.attributeValue(SLOT_TYPE_ATTRIBUTE);
-            var slotType = slotTypeAttribute == null ? null : slotTypeAttribute.trim().toLowerCase(Locale.ROOT);
             var slotOutputFormat = slotType == null ? null : SLOT_OUTPUT_FORMATS.get(slotType);
             if (slotOutputFormat == null) {
                 resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
@@ -233,28 +259,45 @@ public class HtmlTemplateInputElementResolver {
                 continue;
             }
 
-            var slotValue = renderSlot(slotId.trim(), slotTemplate, slotOutputFormat, processExecutionData);
+            var slotValue = cleared || !hasOverride
+                    ? ""
+                    : renderSlot(slotKey, slotTemplate, slotOutputFormat, processExecutionData, slotContext);
             if (StringUtils.isNullOrEmpty(slotValue)) {
-                resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
-                cursor = startTag.end() + 1;
-                continue;
+                if (!cleared && !allowEmpty && !useMarkdownDefault) {
+                    resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
+                    cursor = startTag.end() + 1;
+                    continue;
+                }
+                slotValue = "";
             }
 
             if (SLOT_TYPE_IMAGE.equals(slotType)) {
+                if (cleared) {
+                    var closeTag = startTag.selfClosing() ? null : findMatchingCloseTag(templateHtml, startTag);
+                    resolvedHtml.append(templateHtml, cursor, startTag.start());
+                    cursor = closeTag == null ? startTag.end() + 1 : closeTag.end() + 1;
+                    continue;
+                }
                 var imageUrl = HtmlUtils.htmlEscape(createAssetUrl(slotId, slotValue));
                 var placeholder = protectSlotContent(templateHtml, imageUrl, slotContents);
                 resolvedHtml.append(templateHtml, cursor, startTag.start());
-                resolvedHtml.append(setAttribute(templateHtml, startTag, "src", placeholder));
+                resolvedHtml.append(replaceImageSource(templateHtml, startTag, placeholder));
                 cursor = startTag.end() + 1;
                 continue;
             }
 
-            if (SLOT_TYPE_TEXT.equals(slotType) || SLOT_TYPE_RICHTEXT.equals(slotType)) {
+            if (SLOT_TYPE_TEXT.equals(slotType) || richText) {
                 var closeTag = findMatchingCloseTag(templateHtml, startTag);
                 if (closeTag == null) {
                     resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
                     cursor = startTag.end() + 1;
                     continue;
+                }
+
+                if (useMarkdownDefault && !cleared && slotValue.isEmpty()) {
+                    // The editor reads this source as HTML text. Keep asset defaults in the asset execution context.
+                    var source = HtmlUtils.htmlUnescape(templateHtml.substring(startTag.end() + 1, closeTag.start())).strip();
+                    slotValue = renderSlot(slotKey, source, slotOutputFormat, processExecutionData, JavascriptExecutionContext.AssetTemplate);
                 }
 
                 resolvedHtml.append(templateHtml, cursor, startTag.end() + 1);
@@ -277,9 +320,10 @@ public class HtmlTemplateInputElementResolver {
     private String renderSlot(@Nonnull String slotId,
                               @Nonnull String slotTemplate,
                               @Nonnull TemplateOutputFormat outputFormat,
-                              @Nonnull ProcessExecutionData processExecutionData) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+                              @Nonnull ProcessExecutionData processExecutionData,
+                              @Nonnull JavascriptExecutionContext slotContext) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         try {
-            return templateRenderService.interpolate(processExecutionData, slotTemplate, outputFormat);
+            return templateRenderService.interpolate(processExecutionData, slotTemplate, outputFormat, slotContext);
         } catch (RuntimeException e) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                     e,
@@ -481,7 +525,7 @@ public class HtmlTemplateInputElementResolver {
             var name = html.substring(nameStart, nameEnd);
             attributes.put(
                     name.toLowerCase(Locale.ROOT),
-                    new Attribute(name, value, nameStart, nameEnd, valueStart, valueEnd)
+                    new Attribute(name, value, nameStart, nameEnd, valueStart, valueEnd, cursor)
             );
         }
 
@@ -574,6 +618,19 @@ public class HtmlTemplateInputElementResolver {
     }
 
     @Nonnull
+    private String replaceImageSource(@Nonnull String html, @Nonnull StartTag image, @Nonnull String value) {
+        var srcset = image.attribute("srcset");
+        if (srcset == null) {
+            return setAttribute(html, image, "src", value);
+        }
+
+        // The browser prefers candidates from srcset over the selected asset in src.
+        var tag = html.substring(image.start(), srcset.nameStart()) + html.substring(srcset.end(), image.end() + 1);
+        var tagWithoutSrcset = Objects.requireNonNull(parseStartTag(tag, 0));
+        return setAttribute(tag, tagWithoutSrcset, "src", value);
+    }
+
+    @Nonnull
     private String setAttribute(@Nonnull String html,
                                 @Nonnull StartTag startTag,
                                 @Nonnull String attributeName,
@@ -630,7 +687,8 @@ public class HtmlTemplateInputElementResolver {
                              int nameStart,
                              int nameEnd,
                              int valueStart,
-                             int valueEnd) {
+                             int valueEnd,
+                             int end) {
     }
 
     private record CloseTag(int start, int end) {
