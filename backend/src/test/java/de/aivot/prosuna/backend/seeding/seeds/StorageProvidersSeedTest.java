@@ -11,7 +11,10 @@ import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.util.unit.DataSize;
 
 import java.util.List;
 import java.util.Map;
@@ -32,8 +35,15 @@ class StorageProvidersSeedTest {
     private static StorageProvidersSeed createSeed(StorageProviderRepository repository,
                                                    SystemConfigRepository systemConfigRepository,
                                                    boolean localStorageProvidersEnabled) {
+        return createSeed(repository, systemConfigRepository, localStorageProvidersEnabled, DataSize.parse("100MB"));
+    }
+
+    private static StorageProvidersSeed createSeed(StorageProviderRepository repository,
+                                                   SystemConfigRepository systemConfigRepository,
+                                                   boolean localStorageProvidersEnabled,
+                                                   DataSize maxUploadFileSize) {
         var definition = new LocalDiskStorageProviderDefinitionV1(mock(LocalDiskStorageProviderDefinitionPropertiesV1.class), repository);
-        return new StorageProvidersSeed(repository, systemConfigRepository, definition, localStorageProvidersEnabled);
+        return new StorageProvidersSeed(repository, systemConfigRepository, definition, localStorageProvidersEnabled, maxUploadFileSize);
     }
 
     @Test
@@ -100,6 +110,26 @@ class StorageProvidersSeedTest {
                 configs.getAllValues().stream().collect(Collectors.toMap(SystemConfigEntity::getKey, SystemConfigEntity::getValue))
         );
         assertEquals(List.of(false, false), configs.getAllValues().stream().map(SystemConfigEntity::getPublicConfig).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "50MB, 50000000",
+            "200MB, 100000000",
+            "-1, 100000000",
+    })
+    void seedShouldCapProviderLimitsAtSystemUploadLimit(String maxUploadFileSize, long expectedMaxFileSizeInBytes) {
+        var repository = mock(StorageProviderRepository.class);
+        when(repository.save(any(StorageProviderEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var seed = createSeed(repository, mock(SystemConfigRepository.class), true, DataSize.parse(maxUploadFileSize));
+
+        seed.seed();
+
+        var providers = ArgumentCaptor.forClass(StorageProviderEntity.class);
+        verify(repository, times(3)).save(providers.capture());
+        for (var provider : providers.getAllValues()) {
+            assertEquals(expectedMaxFileSizeInBytes, provider.getMaxFileSizeInBytes());
+        }
     }
 
     @Test
