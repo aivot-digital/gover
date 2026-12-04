@@ -1,12 +1,14 @@
-import React, {type ReactNode} from 'react';
+import React, {type ReactNode, useId} from 'react';
 import {Handle, Position} from '@xyflow/react';
 import {Box, IconButton, Tooltip, useTheme} from '@mui/material';
 import Typography from '@mui/material/Typography';
 import {type ProcessNodePort} from '../../../../services/process-node-provider-api-service';
 import Chip from '@mui/material/Chip';
 import {alpha} from '@mui/material/styles';
+import {visuallyHidden} from '@mui/utils';
 import {useConfirm} from '../../../../../../providers/confirm-provider';
 import Add from '@aivot/mui-material-symbols-400-n25-outlined/Add';
+import Info from '@aivot/mui-material-symbols-400-n25-outlined/Info';
 import Link from '@aivot/mui-material-symbols-400-n25-outlined/Link';
 import LinkOffOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/LinkOff';
 import {
@@ -81,6 +83,7 @@ function PortChipActionIcon(props: PortChipActionIconProps): ReactNode {
 
 export function ProcessFlowEditorNodeHandle(props: ProcessFlowEditorNodeHandleProps): ReactNode {
     const theme = useTheme();
+    const connectionStatusId = useId();
 
     const {
         editable,
@@ -110,6 +113,7 @@ export function ProcessFlowEditorNodeHandle(props: ProcessFlowEditorNodeHandlePr
     const portTitle = port.description ?
         `${port.label}: ${port.description}` :
         port.label;
+    const connectionStatus = editable && !unavailable && !isConnected ? 'Nicht verbunden' : undefined;
 
     const handleDeleteEdge = (): void => {
         void confirm({
@@ -177,7 +181,19 @@ export function ProcessFlowEditorNodeHandle(props: ProcessFlowEditorNodeHandlePr
                     }}
                 />
 
+                {connectionStatus != null && (
+                    <Box component="span" id={connectionStatusId} sx={visuallyHidden}>
+                        {connectionStatus}
+                    </Box>
+                )}
+
                 <Chip
+                    aria-describedby={connectionStatus == null ? undefined : connectionStatusId}
+                    icon={connectionStatus == null ? undefined : (
+                        <Tooltip title={connectionStatus} arrow>
+                            <Info sx={{fontSize: PORT_CHIP_ACTION_ICON_SIZE}}/>
+                        </Tooltip>
+                    )}
                     label={
                         <Box
                             component="span"
