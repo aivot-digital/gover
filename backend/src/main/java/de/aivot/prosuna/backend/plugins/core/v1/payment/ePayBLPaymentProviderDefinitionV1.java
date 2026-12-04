@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
+import de.aivot.prosuna.backend.payment.models.XBezahldiensteVersion;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
@@ -223,6 +224,8 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
         paymentTransactionUrlInput.setValidation(urlValidation(PAYMENT_TRANSACTION_URL_FIELD));
         list.add(paymentTransactionUrlInput);
 
+        list.add(XBezahldiensteVersion.createConfigField());
+
         var group = new GroupLayoutElement();
         group.setType(ElementType.GroupLayout);
         group.setId("ePayBLConfig");
@@ -252,14 +255,14 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var originatorID = getOriginatorID(paymentProviderEntity, config);
         var endpointID = getEndpointID(paymentProviderEntity, config);
         var normalizedPaymentTransactionUrl = getNormalizedPaymentTransactionUrl(paymentProviderEntity, config);
+        var version = XBezahldiensteVersion.of(config);
 
         var objectMapper = JsonMapperFactory
                 .getInstance();
 
         String body;
         try {
-            body = objectMapper
-                    .writeValueAsString(paymentRequest);
+            body = version.toRequestBody(objectMapper, paymentRequest);
         } catch (JacksonException e) {
             throw new PaymentException(e, "Die Zahlungsanforderung für den Zahlungsanbieter %s (%s) konnte nicht in das benötigte Datenformat umgewandelt werden.", paymentProviderEntity.getName(), paymentProviderEntity.getKey());
         }
@@ -267,13 +270,16 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID);
 
-        var request = HttpRequest
+        var requestBuilder = HttpRequest
                 .newBuilder(URI.create(paymentPath))
                 .timeout(Duration.ofSeconds(httpServiceProperties.getReadTimeoutSeconds()))
                 .headers("Content-Type", ContentType.APPLICATION_JSON.getType())
                 .headers("Accept", ContentType.APPLICATION_JSON.getType())
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (version.sendsHeader()) {
+            requestBuilder.header(XBezahldiensteVersion.HEADER, version.getValue());
+        }
+        var request = requestBuilder.build();
 
         // We need to use a custom HttpClient to provide the client certificate for mutual TLS authentication and cannot use the common http service.
         // We need to pay attention to close the client after the request to avoid resource leaks.
@@ -343,11 +349,15 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID, transaction.getPaymentInformation().getTransactionId());
 
-        var request = HttpRequest
+        var version = XBezahldiensteVersion.of(config);
+        var requestBuilder = HttpRequest
                 .newBuilder(URI.create(paymentPath))
                 .timeout(Duration.ofSeconds(httpServiceProperties.getReadTimeoutSeconds()))
-                .GET()
-                .build();
+                .GET();
+        if (version.sendsHeader()) {
+            requestBuilder.header(XBezahldiensteVersion.HEADER, version.getValue());
+        }
+        var request = requestBuilder.build();
 
         HttpResponse<String> response;
         try {
