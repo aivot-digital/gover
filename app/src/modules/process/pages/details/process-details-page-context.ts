@@ -17,6 +17,7 @@ export interface ProcessDetailsPageContextType {
         version: number;
     };
     testClaim: ProcessTestClaimEntity | null;
+    onShowTestInstances: () => void;
     nodeProblems: ProcessNodeProblems[];
     showNodeProblemsForNodes: Record<number, boolean>;
 }

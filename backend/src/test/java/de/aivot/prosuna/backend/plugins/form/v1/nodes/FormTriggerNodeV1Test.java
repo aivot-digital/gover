@@ -42,6 +42,7 @@ import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -57,6 +58,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
@@ -67,6 +69,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.services.PdfService;
 import org.junit.jupiter.api.Assertions;
@@ -307,6 +310,31 @@ class FormTriggerNodeV1Test {
                 ),
                 List.copyOf(slugExpression.getOperands())
         );
+    }
+
+    @Test
+    void getTestingLayout_OpensAndDisplaysTheSameTestAddress() throws Exception {
+        var node = createNode(new PublicUrlService(prosunaConfig()));
+        var configuration = new FormTriggerConfigV1();
+        configuration.formSlug = "formular";
+        var context = new ProcessNodeDefinitionTestingLayoutContext<>(
+                new UserEntity(),
+                new ProcessEntity().setSlug("testprozess"),
+                new ProcessVersionEntity(),
+                new ProcessNodeEntity(),
+                new ProcessTestClaimEntity().setAccessKey("test-session"),
+                configuration
+        );
+
+        var layout = node.getTestingLayout(context);
+        var introduction = assertInstanceOf(RichTextContentElement.class, layout.getChildren().getFirst());
+        var button = assertInstanceOf(LinkButtonContentElement.class, layout.getChildren().get(1));
+        var address = assertInstanceOf(RichTextContentElement.class, layout.getChildren().get(2));
+        assertTrue(introduction.getContent().startsWith("Erproben Sie mit dem Testformular"));
+        assertEquals("Testformular öffnen", button.getLabel());
+        assertEquals("https://example.test/form/testprozess/formular/?test-claim=test-session", button.getHref());
+        assertEquals(true, button.getOpenInNewTab());
+        assertTrue(address.getContent().contains("```text\n" + button.getHref() + "\n```"));
     }
 
     @Test
@@ -660,6 +688,62 @@ class FormTriggerNodeV1Test {
                     "Keine Zahlung erforderlich",
                     "Es wurde keine Zahlungsanforderung erstellt, weil der Gesamtbetrag 0,00 Euro beträgt.");
         }
+    }
+
+    @Test
+    void keepsTheFormDataAsProcessDataWhilePaymentIsPendingAndAfterPayment() throws Exception {
+        var configuration = configuration("antrag-online", validFormLayout());
+        var providerKey = UUID.randomUUID();
+        configuration.payment = new PaymentConfigElementValue(providerKey, null, null, false, null, List.of(),
+                "Danke {{ $.person.name }}.", "Hallo {{ $.person.name }}.");
+        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
+        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(321));
+        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class)
+                        .setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf"));
+        var paymentProvider = paymentProvider(providerKey);
+        when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider));
+        var paymentPayload = new PaymentPayload();
+        paymentPayload.setPaymentItems(List.of());
+        paymentPayload.setTotal(new java.math.BigDecimal("12.50"));
+        when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenReturn(Optional.of(paymentPayload));
+        var pendingTransaction = paymentTransaction(providerKey, XBezahldienstStatus.INITIAL);
+        pendingTransaction.getPaymentInformation().setTransactionRedirectUrl(java.net.URI.create("https://payment.example/tx-1"));
+        when(paymentTransactionService.create(any(), any(), any())).thenReturn(pendingTransaction);
+        var paymentProviderDefinition = paymentProviderDefinition();
+        when(paymentProviderDefinitionsService.getProviderDefinition(
+                paymentProvider.getPaymentProviderDefinitionKey(),
+                paymentProvider.getPaymentProviderDefinitionVersion()
+        )).thenReturn(Optional.of(paymentProviderDefinition));
+        when(processService.retrieve(PROCESS_ID)).thenReturn(Optional.of(process()));
+        var formData = Map.<String, Object>of("person", Map.of("name", "Ada"));
+        var initialPayload = Map.<String, Object>of(
+                FormTriggerNodeV1.DATA_KEY_PAYLOAD, formData,
+                FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of()
+        );
+
+        var requested = assertInstanceOf(
+                ProcessNodeExecutionResultPaymentRequested.class,
+                node.init(context(configuration, initialPayload))
+        );
+        // The payment deadline completes the task with this process data unchanged.
+        assertEquals(formData, requested.getProcessData());
+
+        var pendingTask = task().setRuntimeData(requested.getRuntimeData()).setProcessData(requested.getProcessData());
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(pendingTransaction));
+        var pendingView = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
+                null, null, configuration, null
+        ));
+        assertNotNull(pendingView.layout());
+
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(providerKey, XBezahldienstStatus.PAYED)));
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.resume(new ProcessNodeExecutionInitContext<>(
+                mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
+                null, new ProcessExecutionData(), configuration
+        )));
+        assertEquals(formData, completed.getProcessData());
     }
 
     @Test

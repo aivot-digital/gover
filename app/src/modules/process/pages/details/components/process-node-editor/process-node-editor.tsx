@@ -723,7 +723,7 @@ export function ProcessNodeEditor(): ReactNode {
                     </Box>
 
                     <Tabs
-                        value={currentTab}
+                        value={currentTab === 'testing' && testClaim == null ? false : currentTab}
                         onChange={(_, value) => {
                             navigate(`/processes/${params.processId}/versions/${params.processVersion}/nodes/${nodeId}/tabs/${value}?${searchParams.toString()}`);
                         }}
@@ -821,7 +821,7 @@ export function ProcessNodeEditor(): ReactNode {
                                 incomingMetadataLoadFailed: incomingMetadataState.status === 'failed',
                             }}
                         >
-                            <Outlet/>
+                            {(currentTab !== 'testing' || !previewLocked) && <Outlet/>}
                         </ProcessNodeEditorProvider>
                     </Box>
                 </Box>
@@ -835,24 +835,26 @@ export function ProcessNodeEditor(): ReactNode {
                         pt: 2,
                         pb: 2.5,
                         display: 'flex',
-                        justifyContent: 'space-between',
                     }}
                 >
-                    <Button
-                        onClick={() => {
-                            void handleSaveSelected();
-                        }}
-                        variant="contained"
-                        startIcon={<Save/>}
-                        disabled={!canSave || isSaving}
-                    >
-                        Konfiguration speichern
-                    </Button>
+                    {(currentTab !== 'testing' || hasChanged) && (
+                        <Button
+                            onClick={() => {
+                                void handleSaveSelected();
+                            }}
+                            variant="contained"
+                            startIcon={<Save/>}
+                            disabled={!canSave || isSaving}
+                        >
+                            Konfiguration speichern
+                        </Button>
+                    )}
 
                     <Button
                         component={Link}
                         to={`/processes/${params.processId}/versions/${params.processVersion}?${searchParams.toString()}`}
                         color={hasChanged ? 'error' : 'primary'}
+                        sx={{ml: 'auto'}}
                     >
                         {hasChanged ? 'Abbrechen' : 'Schließen'}
                     </Button>

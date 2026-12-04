@@ -342,11 +342,17 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
         var text = new RichTextContentElement();
         text.setId("callback-url");
         text.setContent("""
-                Hinterlegen Sie für Ihren Test-Zustellpunkt in FIT-Connect die folgende vollständige Callback-URL:
+                Mit einem Test-Zustellpunkt können Sie erproben, wie diese Prozessversion Einreichungen aus FIT-Connect verarbeitet. Der Prosuna-Testmodus verwendet die im Prozesselement ausgewählte FIT-Connect-Umgebung.
 
-                <%s>
+                ##### Callback-URL
 
-                Hinterlegen Sie dort außerdem denselben Callback-Secret-Wert wie in Prosuna. FIT-Connect muss Benachrichtigungen weiterhin damit absichern. Der Parameter `test-claim` ordnet die Einreichung Ihrer Prosuna-Testsitzung zu. Die ausgewählte FIT-Connect-Umgebung wird durch den Prosuna-Testmodus nicht geändert.
+                Hinterlegen Sie die vollständige Callback-URL und denselben Callback-Secret-Wert wie in Prosuna beim Test-Zustellpunkt in FIT-Connect. Mit dem Callback-Secret werden die Benachrichtigungen abgesichert.
+
+                ```text
+                %s
+                ```
+
+                Der Parameter `test-claim` ordnet die Einreichung Ihrer Prosuna-Testsitzung zu. Senden Sie die Testeinreichung an den eingerichteten Zustellpunkt und öffnen Sie anschließend die Übersicht der Vorgänge, um den gestarteten Vorgang zu prüfen.
                 """.formatted(callbackUrl));
 
         var layout = new GroupLayoutElement();

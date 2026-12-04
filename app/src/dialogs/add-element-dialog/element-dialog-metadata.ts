@@ -1,6 +1,8 @@
 import {type ElementTypesMap} from '../../data/element-type/element-types-map';
 import {ElementType} from '../../data/element-type/element-type';
 
+export const experimentalElementTypes: ReadonlySet<ElementType> = new Set([ElementType.MapPoint]);
+
 export enum ElementTypeGroups {
     Display,
     Information,

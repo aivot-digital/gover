@@ -150,8 +150,9 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Get the testing layout for nodes of this provider type. This layout is used to be displayed in the testing tab of the node during an active test claim. <br/> Use this to
-     * display additional information for the user which is usefull for the testing.
+     * Provide the content of the node's testing tab during an active test claim.
+     * Start the layout with a paragraph that explains how to test the node.
+     * Use fenced Markdown code blocks in rich-text elements for values that should have a copy action.
      *
      * @param context The testing context.
      * @return The testing layout, or null if not provided.

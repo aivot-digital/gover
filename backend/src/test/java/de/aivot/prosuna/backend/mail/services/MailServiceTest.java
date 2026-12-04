@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nullable;
 import jakarta.mail.BodyPart;
+import jakarta.mail.Message;
 import jakarta.mail.Multipart;
 import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
@@ -208,8 +209,18 @@ class MailServiceTest {
 
     private record RenderedMail(String text, String html) {}
 
-    @Test
-    void sendMailRendersGenericMessageAndCallToActionsWithCustomEnvelopeHeaders() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+            "Custom Service, custom@example.org, replies@example.org, custom@example.org",
+            ", , replies@example.org, noreply@example.org",
+            ", , , noreply@example.org"
+    })
+    void sendMailRendersGenericMessageAndCallToActionsWithEnvelopeHeaders(
+            String senderName,
+            String senderAddress,
+            String replyToAddress,
+            String expectedSenderAddress
+    ) throws Exception {
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getFromMail()).thenReturn("noreply@example.org");
         var mailSender = mock(JavaMailSender.class);
@@ -249,27 +260,27 @@ class MailServiceTest {
         service.sendMail(
                 new ThemeEntity().setPrimaryColor("#005ea8"),
                 "recipient@example.org",
-                Optional.empty(),
+                Optional.of("\"Team, Bau\" <team@example.org>, info@example.org"),
                 Optional.empty(),
                 "Status update",
                 MailTemplate.GenericEmailMessage,
                 context,
                 Optional.empty(),
                 Optional.empty(),
-                new MailSendOptions(
-                        false,
-                        "Custom Service",
-                        "custom@example.org",
-                        "replies@example.org"
-                )
+                new MailSendOptions(false, senderName, senderAddress, replyToAddress)
         );
 
         verify(mailSender).send(message);
         message.saveChanges();
         var sender = (InternetAddress) message.getFrom()[0];
-        assertEquals("Custom Service", sender.getPersonal());
-        assertEquals("custom@example.org", sender.getAddress());
-        assertEquals("replies@example.org", message.getHeader("Reply-To")[0]);
+        assertEquals(senderName, sender.getPersonal());
+        assertEquals(expectedSenderAddress, sender.getAddress());
+        assertEquals(replyToAddress, message.getHeader("Reply-To", null));
+        var cc = message.getRecipients(Message.RecipientType.CC);
+        assertEquals(2, cc.length);
+        assertEquals("team@example.org", ((InternetAddress) cc[0]).getAddress());
+        assertEquals("Team, Bau", ((InternetAddress) cc[0]).getPersonal());
+        assertEquals("info@example.org", ((InternetAddress) cc[1]).getAddress());
 
         var parts = collectParts(message.getContent());
         var text = parts.stream()

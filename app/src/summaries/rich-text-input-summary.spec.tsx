@@ -1,8 +1,10 @@
 import {fireEvent, render, screen} from '@testing-library/react';
+import {Provider} from 'react-redux';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../models/element-data';
 import {type RichTextInputElement} from '../models/elements/form/input/rich-text-input-element';
+import {store} from '../store.customer';
 import {RichTextInputSummary} from './rich-text-input-summary';
 
 const model: RichTextInputElement = {
@@ -28,12 +30,14 @@ const model: RichTextInputElement = {
 
 function renderSummary(value: string | null) {
     render(
-        <RichTextInputSummary
-            model={model}
-            value={value as string}
-            authoredElementValues={{}}
-            derivedData={createDerivedRuntimeElementData()}
-        />,
+        <Provider store={store}>
+            <RichTextInputSummary
+                model={model}
+                value={value as string}
+                authoredElementValues={{}}
+                derivedData={createDerivedRuntimeElementData()}
+            />
+        </Provider>,
     );
 }
 
@@ -74,6 +78,7 @@ describe('RichTextInputSummary', () => {
 
         expect(screen.getByText('**wörtlich**').closest('pre')).toBeInTheDocument();
         expect(screen.queryByText('wörtlich')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Codeblock kopieren'})).toBeEnabled();
     });
 
     it('collapses long answers and shows them completely on request', () => {

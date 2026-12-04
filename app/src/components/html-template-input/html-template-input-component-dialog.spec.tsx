@@ -1,4 +1,4 @@
-import {fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
@@ -19,6 +19,46 @@ vi.mock('../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}))
 describe('HtmlTemplateInputComponentDialog', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('renders rich-text code in the static preview and keeps the following slot editable', async () => {
+        const template = `
+            <div data-slot="message" data-slot-type="richtext" data-slot-label="Nachricht"></div>
+            <div data-slot="subject" data-slot-label="Betreff"></div>
+        `;
+        vi.spyOn(AssetsApiService.prototype, 'downloadContentInStorageProvider')
+            .mockResolvedValue({text: async () => template} as Blob);
+        const rootElement = generateElementWithDefaultValues(ElementType.GroupLayout);
+
+        render(
+            <ViewDispatcherContextProvider value={{
+                mode: ViewDispatcherMode.Viewer,
+                rootElement,
+                allElements: [rootElement],
+                rootAuthoredElementValues: {},
+                rootDerivedData: createDerivedRuntimeElementData(),
+            }}>
+                <HtmlTemplateInputComponentDialog
+                    open
+                    label="Brief"
+                    asset={{pathFromRoot: '/template.html', storageProviderId: 1} as VStorageIndexItemWithAssetEntity}
+                    slots={{message: '```text\nBeispiel\n```'}}
+                    onChangeSlots={vi.fn()}
+                    onClose={vi.fn()}
+                />
+            </ViewDispatcherContextProvider>,
+        );
+
+        const iframe = await screen.findByTitle('Brief Vorschau') as HTMLIFrameElement;
+        const preview = iframe.contentWindow!.document.body;
+        preview.innerHTML = template;
+        fireEvent.load(iframe);
+
+        expect(preview.querySelector('[data-slot="message"] pre > code')).toHaveTextContent('Beispiel');
+        expect(within(preview).queryByRole('button', {name: 'Codeblock kopieren'})).not.toBeInTheDocument();
+
+        fireEvent.click(preview.querySelector('[data-slot="subject"]')!);
+        expect(await screen.findByRole('textbox', {name: /^Betreff/})).toHaveAttribute('contenteditable', 'true');
     });
 
     it('inserts a selected variable into the edited rich-text slot', async () => {

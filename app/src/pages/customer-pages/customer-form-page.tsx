@@ -310,6 +310,8 @@ export function CustomerFormPage() {
                 processInstanceAccessKey: startRes.startedProcessAccessKey,
                 paymentRequired: paymentRequired,
             });
+            // The confirmation replaces the form, so show it from the top instead of at the submit button's position.
+            scrollContainerRef?.current?.scrollTo({top: 0});
 
             try {
                 CustomerInputService.cleanCustomerInput(process.slug, resolvedFormSlug, version.processVersion);

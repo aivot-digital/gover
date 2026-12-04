@@ -2505,7 +2505,7 @@ export function ProcessDetailsPage(): ReactNode {
                                                                         width: 10,
                                                                         height: 10,
                                                                         borderRadius: '50%',
-                                                                        color: 'warning.main',
+                                                                        color: 'warning.light',
                                                                         bgcolor: 'currentColor',
                                                                         flexShrink: 0,
                                                                         transform: 'translateY(-1px)',
@@ -2515,7 +2515,9 @@ export function ProcessDetailsPage(): ReactNode {
                                                                 <Typography
                                                                     variant="caption"
                                                                     sx={{
-                                                                        color: 'warning.dark',
+                                                                        color: (theme) => theme.palette.mode === 'light'
+                                                                            ? theme.palette.warning.main
+                                                                            : theme.palette.warning.light,
                                                                         fontWeight: 700,
                                                                         letterSpacing: 0.3,
                                                                         textTransform: 'uppercase',
@@ -2722,6 +2724,7 @@ export function ProcessDetailsPage(): ReactNode {
                                     nodeRefreshSignal: nodeRefreshSignal,
                                     // The node testing tab loads data that requires the update permission.
                                     testClaim: canUpdateProcess ? currentTestClaim?.claim ?? null : null,
+                                    onShowTestInstances: () => setShowProcessTestClaimInstancesDialog(true),
                                     nodeProblems: processNodeProblems,
                                     showNodeProblemsForNodes: showProcessNodeProblemsForNodes,
                                 }}
