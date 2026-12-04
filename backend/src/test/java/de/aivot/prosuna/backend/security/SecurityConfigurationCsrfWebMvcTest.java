@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.security;
 
+import de.aivot.prosuna.backend.security.reporting.CspReportController;
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.entities.UserApiKeyEntity;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
@@ -152,6 +153,16 @@ class SecurityConfigurationCsrfWebMvcTest {
     }
 
     @Test
+    void acceptsCspReportsWithoutAuthenticatingCookiesOrAccessingRedis() throws Exception {
+        mockMvc.perform(post(CspReportController.PATH)
+                        .cookie(new Cookie(AuthController.ACCESS_COOKIE_NAME, "stale-token")))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist(RedisCsrfTokenRepository.HEADER_NAME));
+
+        verifyNoInteractions(redis, jwtDecoder);
+    }
+
+    @Test
     void acceptsStateChangingRequestsWithApiKeyWithoutCsrfTokenAsTheKeyUser() throws Exception {
         mockMvc
                 .perform(post("/api/csrf-test/")
@@ -259,6 +270,11 @@ class SecurityConfigurationCsrfWebMvcTest {
         @PostMapping("/api/public/csrf-test/")
         public String changePublic() {
             return "changed";
+        }
+
+        @PostMapping(CspReportController.PATH)
+        public String reportCsp() {
+            return "accepted";
         }
     }
 }

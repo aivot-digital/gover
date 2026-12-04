@@ -96,6 +96,33 @@ Check the startup logs with:
 docker compose logs -f caddy keycloak keycloak_setup prosuna_api
 ```
 
+### Optional CSP reporting
+
+Use API and web images that include CSP reporting. Set `PROSUNA_CSP_REPORTING_ENABLED=true`
+for a staging deployment to add `report-to` and the `report-uri` fallback to the
+existing report-only policy on both application entry documents. The browser sends
+both formats to the same-origin `POST /api/public/csp-reports/` endpoint.
+
+Start with `PROSUNA_CSP_REPORTING_SENTRY_URL` unset. Check
+`prosuna_csp_reports_total` on the internal Prometheus endpoint after exercising an
+ordinary staging page with a test resource outside the candidate policy. The receiver
+counts valid reports by surface, directive and disposition. It caps incoming bodies at
+32 KiB and batches at 20 reports and limits request rate and concurrency per API replica.
+
+After checking the staging reports with synthetic data, set
+`PROSUNA_CSP_REPORTING_SENTRY_URL` on the API container to the HTTPS Security Headers
+endpoint from the intended Sentry project. The receiver sends a new report with a
+static route template in both document URL fields. It omits arbitrary resource hosts,
+URL parameters, samples, referrers, source file paths and the original policy. It keeps
+the origins of supported Prosuna integrations for diagnosis. Reports originating from
+recognized browser extension schemes are filtered locally.
+
+Use `prosuna_csp_forwarding_total` to monitor the outcome of delivery attempts. In
+staging, confirm that both document URL fields in Sentry contain route templates and
+that routine application flows still work. Configure noise filters and spike alerts
+in the intended Sentry project. Set `PROSUNA_CSP_REPORTING_ENABLED=false` to disable
+both the receiving route and the browser reporting headers.
+
 ## 4. Access Prosuna
 
 After startup, use these URLs:
