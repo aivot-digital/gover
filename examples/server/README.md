@@ -20,6 +20,11 @@ Before starting the stack, make sure that:
 - You have SMTP credentials for outbound mail.
 
 Use a real HTTPS hostname. Do not use `localhost` or an IP address for this setup.
+The example starts with an HSTS lifetime of five minutes on HTTPS responses. After
+verifying the public HTTPS endpoint, increase the lifetime in the `Caddyfile` to
+match your security policy. When migrating a host with an established HSTS policy,
+carry over its existing lifetime and subdomain settings. Enable `includeSubDomains`
+only after confirming that all affected subdomains can be served over HTTPS.
 
 ## 2. Create `.env`
 
