@@ -7,16 +7,15 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpHeaders;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.servlet.HandlerMapping;
 
 /**
  * Keeps credentials and personal data out of what the Sentry SDK sends. Even with {@code send-default-pii} disabled,
- * the SDK sends request URLs, query strings and log messages as they are. Requests can carry secrets in them, such as
- * webhook tokens and login codes in the query string or access keys in the path, and log messages can contain personal
- * data in their arguments.
+ * the SDK sends request URLs, query strings, most request headers and log messages as they are. Requests can carry
+ * secrets in them, such as webhook tokens and login codes in the query string, access keys in the path or signatures in
+ * headers, and log messages can contain personal data in their arguments.
  */
 @Configuration
 public class SentryDataScrubbing {
@@ -52,11 +51,9 @@ public class SentryDataScrubbing {
     private static void scrubRequest(@Nonnull Request request) {
         request.setUrl(null);
         request.setQueryString(null);
-        var headers = request.getHeaders();
-        if (headers != null) {
-            // The URL of the referring page can carry the same secrets as the request URL.
-            headers.keySet().removeIf(HttpHeaders.REFERER::equalsIgnoreCase);
-        }
+        // All headers go: the SDK filters only a fixed list of names, but integrations carry secrets in their own
+        // headers (e.g. the FIT-Connect callback signature), and the Referer carries the same secrets as the URL.
+        request.setHeaders(null);
     }
 
     // Before-send callbacks run on the capturing thread, so the current request is the one the event belongs to.

@@ -90,6 +90,7 @@ class SentryDataScrubbingTest {
         request.setQueryString("token=query-secret");
         request.setHeaders(Map.of(
                 "referer", "https://prosuna.example/login?code=referer-secret",
+                "callback-authentication", "header-secret",
                 "accept", "application/json"
         ));
         return request;
@@ -99,6 +100,6 @@ class SentryDataScrubbingTest {
         assertEquals("GET", request.getMethod());
         assertNull(request.getUrl());
         assertNull(request.getQueryString());
-        assertEquals(Map.of("accept", "application/json"), request.getHeaders());
+        assertNull(request.getHeaders());
     }
 }
