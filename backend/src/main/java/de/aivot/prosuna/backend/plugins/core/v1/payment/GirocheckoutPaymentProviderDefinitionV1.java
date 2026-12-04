@@ -9,6 +9,8 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SecretSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.enums.ElementType;
@@ -37,6 +39,7 @@ import java.net.http.HttpResponse;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -46,7 +49,14 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
     private final static String MERCHANT_ID_FIELD = "sellerId";
     private final static String PROJECT_ID_FIELD = "projectId";
     private final static String PROJECT_PASSWORD_FIELD = "projectPasswordSecret";
-    private final static String PAYMENT_URL = "https://payment.girosolution.de/girocheckout/api/v2/transaction/start";
+    private final static String SYSTEM_FIELD = "system";
+    private final static String LEGACY_SYSTEM = "legacy";
+    // Merchants move to GiroCheckout 2.0 at different times, so the system is chosen per connection.
+    private final static Map<String, String> PAYMENT_URLS = Map.of(
+            LEGACY_SYSTEM, "https://payment.girosolution.de/girocheckout/api/v2/transaction/start",
+            "v2", "https://payment.girocheckout.de/girocheckout/v2/transaction/start",
+            "v2-test", "https://preprod-payment.girocheckout.de/girocheckout/v2/transaction/start"
+    );
 
     private final SecretService secretService;
     private final ScopedAuditService auditService;
@@ -144,6 +154,18 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         projectPasswordInput.setHint("Das Projekt-Passwort finden Sie in Ihrem GiroCockpit. Es muss zuvor unter \"Geheimnisse\" hinterlegt werden, um hier auswählbar zu sein.");
         list.add(projectPasswordInput);
 
+        var systemInput = new SelectInputElement();
+        systemInput.setId(SYSTEM_FIELD);
+        systemInput.setRequired(false);
+        systemInput.setLabel("GiroCheckout-System");
+        systemInput.setHint("Wählen Sie GiroCheckout 2.0, sobald Ihr Konto auf GiroCheckout 2.0 umgestellt ist. Ohne Auswahl wird das bisherige System verwendet.");
+        systemInput.setOptions(List.of(
+                SelectInputElementOption.of(LEGACY_SYSTEM, "Bisheriges System"),
+                SelectInputElementOption.of("v2", "GiroCheckout 2.0"),
+                SelectInputElementOption.of("v2-test", "GiroCheckout 2.0 (Testsystem)")
+        ));
+        list.add(systemInput);
+
         var group = new GroupLayoutElement();
         group.setType(ElementType.GroupLayout);
         group.setId("giroCheckoutConfig");
@@ -172,6 +194,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         }
 
         var passwordSecret = getPasswordSecret(paymentProviderEntity, config);
+        var paymentUrl = getPaymentUrl(config);
 
         var notifyUrl = paymentRequest
                 .getRedirectUrl()
@@ -195,7 +218,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         try {
             response = httpService
                     .post(
-                            URI.create(PAYMENT_URL),
+                            URI.create(paymentUrl),
                             xFormUrlEncoded,
                             HttpServiceHeaders
                                     .create()
@@ -234,7 +257,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
             );
         }
 
-        return transaction.toXBezahldienstePaymentTransaction(paymentRequest, PAYMENT_URL);
+        return transaction.toXBezahldienstePaymentTransaction(paymentRequest, paymentUrl);
     }
 
     @Nonnull
@@ -317,6 +340,16 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
                 && callbackResponse.getGcReference().equals(paymentInformation.getTransactionId())
                 && callbackResponse.getGcAmount() == GiroPayPaymentRequest.toCents(paymentRequest.getGrosAmount())
                 && Objects.equals(callbackResponse.getGcCurrency(), paymentRequest.getCurrency());
+    }
+
+    /**
+     * Connections saved before GiroCheckout 2.0 have no system and keep using the legacy system.
+     */
+    @Nonnull
+    private static String getPaymentUrl(@Nonnull DerivedRuntimeElementData config) {
+        // Map.of rejects null keys, so a missing value must not reach the lookup.
+        var system = Objects.requireNonNullElse(config.getEffectiveValues().get(SYSTEM_FIELD), LEGACY_SYSTEM);
+        return PAYMENT_URLS.getOrDefault(system, PAYMENT_URLS.get(LEGACY_SYSTEM));
     }
 
     @Nonnull

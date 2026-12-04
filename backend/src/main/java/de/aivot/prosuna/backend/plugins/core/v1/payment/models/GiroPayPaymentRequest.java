@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -93,9 +94,11 @@ public class GiroPayPaymentRequest {
     public String toApplicationXWwwFormUrlEncoded() {
         var sb = new StringBuilder();
 
+        // GiroCheckout 2.0 rejects malformed parameters, e.g. unencoded spaces in the purpose. The hash is built over
+        // the unencoded values.
         BiConsumer<String, Object> append = (String key, Object value) -> {
             if (value != null) {
-                sb.append(key).append("=").append(value).append("&");
+                sb.append(key).append("=").append(URLEncoder.encode(String.valueOf(value), StandardCharsets.UTF_8)).append("&");
             }
         };
 
