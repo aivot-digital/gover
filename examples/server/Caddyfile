@@ -2,6 +2,11 @@
 # URL without a trailing slash. Caddy listens on ports 80 and 443, redirects HTTP to
 # HTTPS, and obtains and renews the public certificate automatically.
 {$PROSUNA_HOSTNAME} {
+    # This HTTPS endpoint owns the host-wide HSTS policy. Suppress upstream
+    # values so all public routes use the same initial lifetime.
+    @https protocol https
+    header @https Strict-Transport-Security "max-age=300"
+
     # Match the four public route groups. The customer matcher is a catch-all, so its
     # handle block must remain after the more specific staff, identity, and API routes.
     @customer {
@@ -27,7 +32,9 @@
     # Keycloak is configured with /idp as its internal relative path, so preserve the
     # prefix when forwarding requests over the private proxy network.
     handle @idp {
-        reverse_proxy keycloak:8080
+        reverse_proxy keycloak:8080 {
+            header_down -Strict-Transport-Security
+        }
     }
 
     # Proxy API calls to the backend. Retry connection attempts for up to 30 seconds
@@ -36,6 +43,7 @@
         reverse_proxy prosuna_api:9595 {
             lb_try_duration 30s
             lb_try_interval 1s
+            header_down -Strict-Transport-Security
         }
     }
 
@@ -44,6 +52,7 @@
         reverse_proxy prosuna_app:8080 {
             lb_try_duration 30s
             lb_try_interval 1s
+            header_down -Strict-Transport-Security
         }
     }
 
@@ -52,6 +61,7 @@
         reverse_proxy prosuna_app:8080 {
             lb_try_duration 30s
             lb_try_interval 1s
+            header_down -Strict-Transport-Security
         }
     }
 
