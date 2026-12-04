@@ -20,11 +20,7 @@ if [ "$1" = "serve" ]; then
 
   echo "IdP is available, starting api…"
 
-  # The JVM default heap is 25% of the container memory limit, too little for the API under a
-  # limit. Exit on OOM so the restart policy recovers the API. -Xmx in JAVA_TOOL_OPTIONS still wins.
   java \
-    -XX:MaxRAMPercentage=70 \
-    -XX:+ExitOnOutOfMemoryError \
     -cp /app/prosuna.jar \
     -Dloader.path="${PROSUNA_PLUGINS_DIR}" \
     -Duser.timezone="${TZ}" \
