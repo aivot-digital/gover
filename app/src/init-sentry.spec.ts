@@ -2,8 +2,9 @@ import {describe, expect, it} from 'vitest';
 import type {ErrorEvent, Event} from '@sentry/react';
 import {groupApiErrors, scrubBreadcrumbUrls, scrubUrls} from './init-sentry';
 
-const ACCESS_KEY = '0f8fad5b-d9cb-469f-a165-70867728950e';
-const TASK_KEY = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+// Access keys in the backend's format: 64 random bytes as Base64URL without padding.
+const ACCESS_KEY = 'UQNAHABE5voQC0689WHqlrvK9UHa_0e7Rj_h5y3zKJB-9q7KwgrHH-L4uEDZlpUrEIqarn5WvM6oYXksV_6NjQ';
+const TASK_KEY = 'ZL_r7ePJkDPee0thvksvuWOf39m077dLgLfTG7cLYYbQdIJNGWC2iX5BzO5gule0C4K9yOA1w1ulwJJa-E-fYg';
 
 function rejectionEvent(): ErrorEvent {
     return {

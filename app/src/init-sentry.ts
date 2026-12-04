@@ -20,20 +20,13 @@ if (isStringNotNullOrEmpty(AppConfig.sentryDsn)) {
                 createRoutesFromChildren, // Included for type compliance; unused with createBrowserRouter setup.
                 matchRoutes,
             }),
-            Sentry.replayIntegration({
-                maskAllText: true,
-                blockAllMedia: true,
-            }),
+            // No Session Replay: replays record the visited URLs with their access keys, which the callbacks below
+            // cannot scrub.
         ],
 
         // Capture 20% of transactions for performance monitoring.
         tracesSampleRate: 0.2,
         tracePropagationTargets: ['localhost', /^\//],
-
-        // Capture a replay only for sessions with an error. Replays record the visited URLs, which the callbacks
-        // below cannot scrub.
-        replaysSessionSampleRate: 0,
-        replaysOnErrorSampleRate: 1.0,
 
         release: `${AppInfo.version}.${AppInfo.number}`,
         beforeSend: (event, hint) => scrubUrls(groupApiErrors(event, hint)),
