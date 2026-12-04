@@ -31,6 +31,7 @@
 * **App:** Let authors choose whether a variable is inserted into a Markdown field as text or with its formatting. Payment texts and text slots of HTML templates offer the variable picker as well. Identity descriptions no longer offer variables, as they were never filled in.
 * **Payment:** Add an XBezahldienste version setting (1.0.0, 1.1.0 or 1.2.0) to ePayBL, ePay21 and pmPayment connections. Connections without a version keep using 1.0.0; switch them once the payment provider supports the newer version. Tax rates are sent without trailing zeros, e.g. `19` instead of `19.0000`.
 * **Payment:** Add a GiroCheckout system setting to choose between the previous system, GiroCheckout 2.0 and the GiroCheckout 2.0 test system. Connections without a choice keep using the previous system; switch them once the account has moved to GiroCheckout 2.0. GiroCheckout payments are recorded with the payment method „Sonstige“, as giropay is no longer available.
+* **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)
 
