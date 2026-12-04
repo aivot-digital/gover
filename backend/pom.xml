@@ -25,6 +25,8 @@
 
     <properties>
         <revision>0.0.0</revision>
+        <!-- Before raising the JDK, check GraalJS support: Truffle still uses sun.misc.Unsafe memory access (JEP 498),
+             and JavaScript evaluation fails once the JDK denies it. JDK 25 only warns. -->
         <java.version>25</java.version>
         <postgresql.version>42.7.15</postgresql.version>
         <orgjson.version>20260814</orgjson.version>
@@ -359,8 +361,8 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <!-- GraalJS/Truffle loads native code and uses sun.misc.Unsafe memory access; see container/entrypoint.sh. -->
-                    <argLine>--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow</argLine>
+                    <!-- GraalJS/Truffle loads native code; JDK 24+ warns about this and a future release will block it without the grant. -->
+                    <argLine>--enable-native-access=ALL-UNNAMED</argLine>
                     <!-- Keep Batik/ImageIO rendering tests independent of a display server in local and CI runs. -->
                     <systemPropertyVariables>
                         <java.awt.headless>true</java.awt.headless>
@@ -373,8 +375,8 @@
                 <configuration>
                     <layout>ZIP</layout>
                     <classifier>exec</classifier>
-                    <!-- Same JVM flags as in container/entrypoint.sh, for local `spring-boot:run`. -->
-                    <jvmArguments>--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow</jvmArguments>
+                    <!-- Same native access grant as in container/entrypoint.sh, for local `spring-boot:run`. -->
+                    <jvmArguments>--enable-native-access=ALL-UNNAMED</jvmArguments>
                 </configuration>
             </plugin>
         </plugins>

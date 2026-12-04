@@ -22,11 +22,8 @@ if [ "$1" = "serve" ]; then
 
   # GraalJS/Truffle loads native code; JDK 24+ warns about this and a future release will block it without the grant.
   # The manifest attribute Enable-Native-Access only applies to `java -jar`, so the grant must be passed here.
-  # Truffle (TStringUnsafe) also uses sun.misc.Unsafe memory access, which JDK 24+ warns about.
-  # shortcut: the Unsafe flag is JVM-wide and also hides other libraries' warnings, remove it once GraalJS stops using Unsafe.
   java \
     --enable-native-access=ALL-UNNAMED \
-    --sun-misc-unsafe-memory-access=allow \
     -cp /app/prosuna.jar \
     -Dloader.path="${PROSUNA_PLUGINS_DIR}" \
     -Duser.timezone="${TZ}" \
