@@ -9,7 +9,9 @@ import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ImageContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -237,6 +239,33 @@ class PdfServiceTest {
         // Keep a single <style> block so Chromium loads the regular font instead of rendering normal text in bold.
         assertEquals(1, indexHtml.split("<style\\b", -1).length - 1);
         assertEquals(1, indexHtml.split("</style>", -1).length - 1);
+    }
+
+    @Test
+    void generatePrintableForm_RendersThePublicAssetAndOmitsTheRemoteImage() throws Exception {
+        mockPrintableFormDependencies();
+        var form = createPrintableForm(null);
+        var step = new GenericStepElement();
+        step.setId("step");
+
+        var assetPath = "/api/public/assets/07fa75a1-e1ef-4f94-9f75-7681b899866c/";
+        var asset = new ImageContentElement().setSrc(assetPath).setAlt("Prosuna-Bild");
+        asset.setId("asset");
+        step.addChild(asset);
+
+        var remote = new ImageContentElement().setSrc("https://media.example/image.png").setAlt("Externes Bild");
+        remote.setId("remote");
+        step.addChild(remote);
+        form.getRootElement().addChild(step);
+
+        pdfService.generatePrintableForm(form, new ThemeEntity(),
+                new VDepartmentShadowedEntity().setName("Example Department"), null, null);
+
+        var indexHtml = captureSubmittedIndexHtml();
+        assertTrue(indexHtml.contains("src=\"https://prosuna.example" + assetPath + "\""));
+        assertTrue(indexHtml.contains("alt=\"Prosuna-Bild\""));
+        assertFalse(indexHtml.contains("https://media.example/image.png"));
+        assertFalse(indexHtml.contains("Externes Bild"));
     }
 
     @Test
