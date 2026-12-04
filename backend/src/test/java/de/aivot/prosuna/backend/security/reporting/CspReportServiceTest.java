@@ -60,21 +60,33 @@ class CspReportServiceTest {
     private final HttpClient client = mock(HttpClient.class);
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void forwardsOnlyTheSanitizedReportingApiShape(boolean reportingApi) throws Exception {
+    @ValueSource(strings = {"legacy", "modern", "webkit"})
+    void forwardsOnlyTheSanitizedReportingApiShape(String format) throws Exception {
         @SuppressWarnings("unchecked")
         HttpResponse<Void> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
         when(client.<Void>send(any(), any())).thenReturn(response);
         var service = service(SENTRY_URL);
 
-        assertTrue(service.accept(bytes(reportingApi ? MODERN : LEGACY), reportingApi));
+        var input = switch (format) {
+            case "legacy" -> bytes(LEGACY);
+            case "modern" -> bytes(MODERN);
+            case "webkit" -> bytes("""
+                    {"type":"csp-violation","url":"https://prosuna.example/process/synthetic-envelope?fixture=private",
+                     "body":{"documentURL":"https://prosuna.example/process/synthetic-case/tasks/synthetic-task?fixture=private",
+                     "blockedURL":"https://synthetic-target.example/private-resource?fixture=private",
+                     "effectiveDirective":"connect-src","disposition":"report","statusCode":200,
+                     "sample":"synthetic-private-text","originalPolicy":"synthetic-private-policy"}}
+                    """);
+            default -> throw new AssertionError(format);
+        };
+        assertTrue(service.accept(input, "modern".equals(format)));
 
         var request = ArgumentCaptor.forClass(HttpRequest.class);
         verify(client).send(request.capture(), any());
         assertEquals(URI.create(SENTRY_URL), request.getValue().uri());
         assertEquals("application/reports+json", request.getValue().headers().firstValue("Content-Type").orElseThrow());
-        var blocked = reportingApi ? "https://external.invalid" : "https://nominatim.openstreetmap.org";
+        var blocked = "legacy".equals(format) ? "https://nominatim.openstreetmap.org" : "https://external.invalid";
         assertEquals(mapper.readTree("""
                 [{
                   "type":"csp-violation","age":0,"user_agent":"",

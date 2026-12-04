@@ -79,12 +79,13 @@ public class CspReportService {
                     addSanitized(reports, item.path("body"), true);
                 }
             }
+        } else if (tree.path("csp-report").isObject()) {
+            addSanitized(reports, tree.path("csp-report"), false);
+        } else if (REPORT_TYPE.equals(tree.path("type").asString("")) && tree.path("body").isObject()) {
+            // WebKit sends a single Reporting API object with the legacy application/csp-report media type.
+            addSanitized(reports, tree.path("body"), true);
         } else {
-            var body = tree.path("csp-report");
-            if (!body.isObject()) {
-                return false;
-            }
-            addSanitized(reports, body, false);
+            return false;
         }
 
         for (var report : reports) {
