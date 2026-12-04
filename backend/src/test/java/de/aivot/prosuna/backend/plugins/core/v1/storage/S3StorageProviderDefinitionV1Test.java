@@ -30,6 +30,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 
+import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
@@ -49,6 +50,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class S3StorageProviderDefinitionV1Test {
@@ -283,6 +285,36 @@ class S3StorageProviderDefinitionV1Test {
         assertEquals("/target/", copiedFolder.getPathFromRoot());
         assertEquals(List.of("/target/"), provider.deletedFolders);
         verify(client).copyObject(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x-amz-meta-case id", "x-amz-meta-", "X-Amz-Meta-"})
+    void storeDocumentRejectsInvalidMetadataBeforeContactingStorage(String key) {
+        var client = mock(MinioClient.class);
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
+        var metadata = new StorageItemMetadata();
+        metadata.put(key, "example");
+
+        var exception = assertThrows(StorageException.class, () -> provider.storeDocument(
+                createConfig(), "/document.pdf", new ByteArrayInputStream(new byte[0]), metadata));
+
+        assertTrue(exception.getMessage().contains("„" + key + "“"));
+        verifyNoInteractions(client);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x-amz-meta-case id", "x-amz-meta-"})
+    void updateDocumentMetadataRejectsInvalidMetadataBeforeContactingStorage(String key) {
+        var client = mock(MinioClient.class);
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
+        var metadata = new StorageItemMetadata();
+        metadata.put(key, "example");
+
+        var exception = assertThrows(StorageException.class, () -> provider.updateDocumentMetadata(
+                createConfig(), "/document.pdf", metadata));
+
+        assertTrue(exception.getMessage().contains("„" + key + "“"));
+        verifyNoInteractions(client);
     }
 
     @Test

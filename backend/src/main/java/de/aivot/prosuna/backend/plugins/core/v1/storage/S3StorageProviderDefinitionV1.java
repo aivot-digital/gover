@@ -35,7 +35,6 @@ import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @Component
 public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<S3StorageProviderDefinitionV1.Config> {
@@ -139,7 +138,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 );
             }
 
-            if (!HTTP_FIELD_NAME_PATTERN.matcher(key).matches()) {
+            if (!isHttpFieldName(key)) {
                 throw ResponseException.badRequest(
                         "Der Feldname %s des Metadaten-Attributs enthält ungültige Zeichen. " +
                                 "Verwenden Sie einen Feldnamen wie „x-amz-meta-vorgangs-id“.",
@@ -521,6 +520,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     public StorageDocument updateDocumentMetadata(@Nonnull Config config,
                                                   @Nonnull String pathFromRoot,
                                                   @Nonnull StorageItemMetadata metadata) throws StorageException {
+        var userMetadata = toUserMetadata(metadata);
         var client = getClient(config);
         var statObjectArgs = StatObjectArgs
                 .builder()
@@ -552,7 +552,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                                 .build()
                 )
                 .metadataDirective(Directive.REPLACE)
-                .userMetadata(toUserMetadata(metadata));
+                .userMetadata(userMetadata);
 
         if (objectStats.contentType() != null && !objectStats.contentType().isBlank()) {
             copyObjectArgsBuilder.headers(Map.of("Content-Type", objectStats.contentType()));
@@ -797,20 +797,31 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     }
 
     @Nonnull
-    private static Map<String, String> toUserMetadata(@Nonnull StorageItemMetadata metadata) {
-        return metadata
-                .entrySet()
-                .stream()
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,
-                        entry -> entry.getValue().toString()
-                ));
+    private static Map<String, String> toUserMetadata(@Nonnull StorageItemMetadata metadata) throws StorageException {
+        var userMetadata = new HashMap<String, String>();
+        for (var entry : metadata.entrySet()) {
+            var key = entry.getKey();
+            // MinIO adds the prefix to bare names and recognizes an existing prefix regardless of case.
+            if (!isHttpFieldName(key) || S3_AMZ_PREFIX.equalsIgnoreCase(key)) {
+                throw new StorageException(
+                        "Der Feldname %s ist für S3-Metadaten ungültig. " +
+                                "Prüfen Sie die Metadaten-Attribute in der Konfiguration des Speicheranbieters.",
+                        StringUtils.quote(key)
+                );
+            }
+            userMetadata.put(key, entry.getValue().toString());
+        }
+        return userMetadata;
     }
 
     private static final String S3_AMZ_PREFIX = "x-amz-meta-";
 
     // S3 sends metadata keys as HTTP field names, which must be tokens (RFC 9110, sections 5.1 and 5.6.2).
     private static final Pattern HTTP_FIELD_NAME_PATTERN = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]+");
+
+    private static boolean isHttpFieldName(@Nullable String key) {
+        return key != null && HTTP_FIELD_NAME_PATTERN.matcher(key).matches();
+    }
 
     @Nonnull
     private static StorageItemMetadata fromUserMetadata(@Nullable Http.Headers userMetadata) {
