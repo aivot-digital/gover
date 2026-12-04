@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.core.enums.ModuleFlags;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -1443,6 +1444,29 @@ class ProcessNodeServiceTest {
                 null,
                 UiDefinitionTestNodeDefinition.FIELD_ID,
                 new ConfigLayoutElement(),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions(),
+                new IdentityDataMap()
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        verify(elementDerivationService, never()).derive(any(), any(IdentityDataMap.class), any(ElementDerivationLogger.class));
+    }
+
+    @Test
+    void deriveUiDefinitionForAuthoring_ShouldRejectStoredUiDefinitionsWithMismatchedValueTypes() {
+        // An imported configuration can hold a value of the wrong type, e.g. a text weight.
+        Map<String, Object> storedUiDefinition = new HashMap<>(JsonMapperFactory.getInstance().convertValue(new GroupLayoutElement(), Map.class));
+        storedUiDefinition.put("weight", "invalid_weight");
+        var node = createNode(1, "a");
+        node.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, storedUiDefinition);
+
+        var exception = assertThrows(ResponseException.class, () -> service.deriveUiDefinitionForAuthoring(
+                node,
+                new UiDefinitionTestNodeDefinition(),
+                null,
+                UiDefinitionTestNodeDefinition.FIELD_ID,
+                null,
                 new AuthoredElementValues(),
                 new ElementDerivationOptions(),
                 new IdentityDataMap()

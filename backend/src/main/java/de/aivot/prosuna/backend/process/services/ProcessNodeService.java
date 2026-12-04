@@ -70,6 +70,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.JacksonException;
 
 import java.time.Instant;
 import java.util.*;
@@ -452,7 +453,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                               @Nonnull UiDefinitionInputElement field) throws ResponseException {
         try {
             return field.formatValue(entity.getConfiguration().getLiteral(field.getId()));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw ResponseException.badRequest("Die gespeicherte UI-Definition dieses Prozesselements ist ungültig.");
         }
     }
