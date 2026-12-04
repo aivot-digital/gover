@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.payment.exceptions.PaymentMissingDataException;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
+import de.aivot.prosuna.backend.payment.models.XBezahldiensteVersion;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
@@ -165,6 +166,8 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
         paymentTransactionUrlInput.setValidation(urlValidation(PAYMENT_TRANSACTION_URL_FIELD));
         list.add(paymentTransactionUrlInput);
 
+        list.add(XBezahldiensteVersion.createConfigField());
+
         var group = new GroupLayoutElement();
         group.setType(ElementType.GroupLayout);
         group.setId("epay21Config");
@@ -210,22 +213,27 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var paymentTransactionUrl = (String) effectiveValues.get(PAYMENT_TRANSACTION_URL_FIELD);
         var normalizedPaymentTransactionUrl = StringUtils.normalizeUrl(paymentTransactionUrl);
 
+        var version = XBezahldiensteVersion.of(config);
+
         var objectMapper = JsonMapperFactory
                 .getInstance();
 
-        var body = serializePaymentRequest(paymentRequest, objectMapper);
+        var body = serializePaymentRequest(paymentRequest, objectMapper, version);
 
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID);
 
-        var request = HttpRequest
+        var requestBuilder = HttpRequest
                 .newBuilder(URI.create(paymentPath))
                 .timeout(Duration.ofSeconds(httpServiceProperties.getReadTimeoutSeconds()))
                 .headers("Content-Type", ContentType.APPLICATION_JSON.getType())
                 .headers("Accept", ContentType.APPLICATION_JSON.getType())
                 .headers("Authorization", "Basic " + auth)
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (version.sendsHeader()) {
+            requestBuilder.header(XBezahldiensteVersion.HEADER, version.getValue());
+        }
+        var request = requestBuilder.build();
 
         var client = HttpClient
                 .newBuilder()
@@ -259,7 +267,8 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
 
     static String serializePaymentRequest(
             @Nonnull XBezahldienstePaymentRequest paymentRequest,
-            @Nonnull JsonMapper baseMapper
+            @Nonnull JsonMapper baseMapper,
+            @Nonnull XBezahldiensteVersion version
     ) throws PaymentException {
         for (var item : paymentRequest.getItems()) {
             if (item.getBookingData().isEmpty()) {
@@ -276,8 +285,7 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
                 .build();
 
         try {
-            return objectMapper
-                    .writeValueAsString(paymentRequest);
+            return version.toRequestBody(objectMapper, paymentRequest);
         } catch (JacksonException e) {
             throw new PaymentException(e, "Die Zahlungsanforderung konnte nicht in das benötigte Datenformat umgewandelt werden.");
         }
@@ -305,14 +313,18 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID, transaction.getPaymentInformation().getTransactionId());
 
-        var request = HttpRequest
+        var version = XBezahldiensteVersion.of(config);
+        var requestBuilder = HttpRequest
                 .newBuilder(URI.create(paymentPath))
                 .timeout(Duration.ofSeconds(httpServiceProperties.getReadTimeoutSeconds()))
                 .headers("Content-Type", ContentType.APPLICATION_JSON.getType())
                 .headers("Accept", ContentType.APPLICATION_JSON.getType())
                 .headers("Authorization", "Basic " + auth)
-                .GET()
-                .build();
+                .GET();
+        if (version.sendsHeader()) {
+            requestBuilder.header(XBezahldiensteVersion.HEADER, version.getValue());
+        }
+        var request = requestBuilder.build();
 
         HttpResponse<String> response;
         try {

@@ -24,7 +24,8 @@ public class GiroPaymentStartResponse {
         xInfo.setTransactionId(reference);
         xInfo.setTransactionReference(reference);
         xInfo.setTransactionRedirectUrl(URI.create(redirect));
-        xInfo.setPaymentMethod(XBezahldienstPaymentMethod.GIROPAY);
+        // GiroCheckout 2.0 no longer offers giropay, and transaction/start does not report the payment method used.
+        xInfo.setPaymentMethod(XBezahldienstPaymentMethod.OTHER);
         xInfo.setPaymentMethodDetail(null);
         xInfo.setTransactionTimestamp(Instant.now().toString());
         xInfo.setTransactionUrl(URI.create(paymentProviderUrl));

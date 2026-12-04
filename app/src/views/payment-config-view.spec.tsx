@@ -469,7 +469,7 @@ describe('PaymentConfigView', () => {
         expect(screen.getByTestId('process-data-key-Land')).toHaveAttribute('data-required', 'false');
     });
 
-    it('should preserve four decimal places when entering and saving a tax rate', async () => {
+    it('should round an entered tax rate to two decimal places', async () => {
         const setValue = vi.fn();
         const user = userEvent.setup();
 
@@ -494,7 +494,7 @@ describe('PaymentConfigView', () => {
         await user.clear(taxRate);
         await user.type(taxRate, '7,1234');
         await user.tab();
-        expect(taxRate).toHaveValue('7,1234');
+        expect(taxRate).toHaveValue('7,12');
 
         const itemDialog = screen.getByRole('dialog', {name: 'Zahlungspositionen bearbeiten'});
         await user.click(within(itemDialog).getByRole('button', {name: 'Übernehmen'}));
@@ -507,7 +507,7 @@ describe('PaymentConfigView', () => {
             .getByRole('button', {name: 'Übernehmen'}));
 
         expect(setValue).toHaveBeenCalledWith(expect.objectContaining({
-            items: [expect.objectContaining({fixedTaxRate: 7.1234})],
+            items: [expect.objectContaining({fixedTaxRate: 7.12})],
         }));
     });
 

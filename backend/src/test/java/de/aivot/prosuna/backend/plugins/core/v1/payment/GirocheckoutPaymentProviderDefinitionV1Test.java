@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
@@ -19,28 +20,49 @@ import de.aivot.prosuna.backend.secrets.services.SecretService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GirocheckoutPaymentProviderDefinitionV1Test {
     private static final String PROJECT_PASSWORD = "project-password";
     private static final String MERCHANT_TX_ID = "request-1";
     private static final String REFERENCE = "giro-reference-1";
+    private static final String REDIRECT_URL = "https://prosuna.example/api/public/payment-transaction-callback/key-1/redirect/";
+    private static final String LEGACY_URL = "https://payment.girosolution.de/girocheckout/api/v2/transaction/start";
 
     private JsonMapper previousMapper;
     private GirocheckoutPaymentProviderDefinitionV1 definition;
     private DerivedRuntimeElementData config;
+    private EffectiveElementValues effectiveValues;
+    private HttpService httpService;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -52,13 +74,14 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         when(secretService.retrieve(secretKey)).thenReturn(Optional.of(secretEntity));
         when(secretService.decrypt(secretEntity)).thenReturn(PROJECT_PASSWORD);
 
+        httpService = mock(HttpService.class);
         definition = new GirocheckoutPaymentProviderDefinitionV1(
                 new AuditService(mock(AuditLogService.class)),
                 secretService,
-                mock(HttpService.class)
+                httpService
         );
 
-        var effectiveValues = new EffectiveElementValues();
+        effectiveValues = new EffectiveElementValues();
         effectiveValues.put("projectPasswordSecret", secretKey.toString());
         config = new DerivedRuntimeElementData(effectiveValues, new ComputedElementStates());
     }
@@ -79,6 +102,51 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         );
 
         assertEquals(XBezahldienstStatus.PAYED, result.getPaymentInformation().getStatus());
+        assertEquals(XBezahldienstPaymentMethod.OTHER, result.getPaymentInformation().getPaymentMethod());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "NULL,    " + LEGACY_URL,
+            "legacy,  " + LEGACY_URL,
+            "v2,      https://payment.girocheckout.de/girocheckout/v2/transaction/start",
+            "v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/transaction/start"
+    }, nullValues = "NULL")
+    void startsThePaymentAtTheSelectedSystem(String system, String expectedUrl) throws Exception {
+        if (system != null) {
+            effectiveValues.put("system", system);
+        }
+        respondWithStartedTransaction();
+
+        var transaction = definition.initiatePayment(createProvider(), config, createStartRequest());
+
+        verify(httpService).post(eq(URI.create(expectedUrl)), any(), any());
+        assertEquals(URI.create(expectedUrl), transaction.getPaymentInformation().getTransactionUrl());
+        assertEquals(XBezahldienstPaymentMethod.OTHER, transaction.getPaymentInformation().getPaymentMethod());
+    }
+
+    @Test
+    void sendsEncodedFormValuesSignedOverTheUnencodedValues() throws Exception {
+        respondWithStartedTransaction();
+
+        definition.initiatePayment(createProvider(), config, createStartRequest());
+
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(httpService).post(any(), body.capture(), any());
+        assertTrue(body.getValue().contains("purpose=Antrag+123"), body.getValue());
+        assertTrue(body.getValue().contains("urlRedirect=https%3A%2F%2Fprosuna.example%2F"), body.getValue());
+
+        var values = Arrays.stream(body.getValue().split("&"))
+                .map(pair -> pair.split("=", 2))
+                .collect(Collectors.toMap(pair -> pair[0], pair -> URLDecoder.decode(pair[1], StandardCharsets.UTF_8)));
+        var notifyUrl = REDIRECT_URL.replace("redirect", "notify");
+        assertEquals(REDIRECT_URL, values.get("urlRedirect"));
+        assertEquals(notifyUrl, values.get("urlNotify"));
+        assertEquals("Antrag 123", values.get("purpose"));
+        assertEquals(
+                hmacMd5("1234567" + "1234" + MERCHANT_TX_ID + "1250" + "EUR" + "Antrag 123" + REDIRECT_URL + notifyUrl),
+                values.get("hash")
+        );
     }
 
     @Test
@@ -141,6 +209,40 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
                 createTransaction(),
                 callback
         ));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void respondWithStartedTransaction() throws Exception {
+        effectiveValues.put("sellerId", "1234567");
+        effectiveValues.put("projectId", "1234");
+
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("{\"rc\":0,\"msg\":\"\",\"reference\":\"" + REFERENCE + "\",\"redirect\":\"https://payment.example/pay\"}");
+        when(httpService.post(any(), any(), any())).thenReturn(response);
+    }
+
+    private static PaymentProviderEntity createProvider() {
+        var provider = new PaymentProviderEntity();
+        provider.setName("GiroCheckout Musterstadt");
+        return provider;
+    }
+
+    private static XBezahldienstePaymentRequest createStartRequest() {
+        var paymentRequest = new XBezahldienstePaymentRequest();
+        paymentRequest.setRequestId(MERCHANT_TX_ID);
+        paymentRequest.setGrosAmount(new BigDecimal("12.50"));
+        paymentRequest.setCurrency("EUR");
+        paymentRequest.setPurpose("Antrag 123");
+        paymentRequest.setRedirectUrl(REDIRECT_URL);
+        return paymentRequest;
+    }
+
+    // Computed independently of GiroPayPaymentRequest, as GiroCheckout documents it: HMAC-MD5 over the values in order.
+    private static String hmacMd5(String value) throws Exception {
+        var mac = Mac.getInstance("HmacMD5");
+        mac.init(new SecretKeySpec(PROJECT_PASSWORD.getBytes(StandardCharsets.UTF_8), "HmacMD5"));
+        return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static XBezahldienstePaymentTransaction createTransaction() {
