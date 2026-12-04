@@ -5,12 +5,9 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentCo
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessTaskAssignmentOptionDTO;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
-import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,10 +19,11 @@ import java.util.Set;
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -37,7 +35,6 @@ class ProcessTaskAssignmentOptionServiceTest {
     private ProcessAssignmentService assignmentService;
     private AssignmentContextAssigneeResolverService resolver;
     private ProcessNodeService processNodeService;
-    private ProcessDataService processDataService;
     private ProcessNodeDefinition<Object> definition;
     private ProcessNodeEntity node;
     private Object configuration;
@@ -49,15 +46,12 @@ class ProcessTaskAssignmentOptionServiceTest {
         assignmentService = mock(ProcessAssignmentService.class);
         resolver = mock(AssignmentContextAssigneeResolverService.class);
         processNodeService = mock(ProcessNodeService.class);
-        processDataService = mock(ProcessDataService.class);
         definition = mock(ProcessNodeDefinition.class);
         configuration = new Object();
 
         var taskRepository = mock(ProcessInstanceTaskRepository.class);
-        var instanceRepository = mock(ProcessInstanceRepository.class);
         var definitionService = mock(ProcessNodeDefinitionService.class);
         var task = new ProcessInstanceTaskEntity().setId(TASK_ID).setProcessInstanceId(INSTANCE_ID).setProcessNodeId(NODE_ID);
-        var instance = new ProcessInstanceEntity().setId(INSTANCE_ID);
         node = new ProcessNodeEntity().setId(NODE_ID).setProcessId(42).setProcessVersion(3);
 
         when(assignmentService.taskOptions("actor", TASK_ID)).thenReturn(List.of(
@@ -66,15 +60,13 @@ class ProcessTaskAssignmentOptionServiceTest {
                 new ProcessAssignmentOptionDTO("clara", "Clara Muster", null)
         ));
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
-        when(instanceRepository.findById(INSTANCE_ID)).thenReturn(Optional.of(instance));
         when(processNodeService.retrieve(NODE_ID)).thenReturn(Optional.of(node));
         when(definitionService.getProcessNodeDefinition(node)).thenReturn(Optional.<ProcessNodeDefinition<?>>of(definition));
-        when(processDataService.foldProcessInstanceData(instance, null, task)).thenReturn(new ProcessExecutionData());
         doReturn(new ProcessNodeService.ProcessConfigurationDetails<>(configuration, new DerivedRuntimeElementData()))
-                .when(processNodeService).deriveRuntimeConfiguration(eq(node), eq(definition), eq(null), eq(false), any());
+                .when(processNodeService).deriveConfiguration(node, definition, null, false);
 
-        service = new ProcessTaskAssignmentOptionService(assignmentService, resolver, taskRepository, instanceRepository,
-                processNodeService, definitionService, processDataService);
+        service = new ProcessTaskAssignmentOptionService(assignmentService, resolver, taskRepository,
+                processNodeService, definitionService);
     }
 
     @Test
@@ -89,6 +81,8 @@ class ProcessTaskAssignmentOptionServiceTest {
                 new ProcessTaskAssignmentOptionDTO("clara", "Clara Muster", null, true),
                 new ProcessTaskAssignmentOptionDTO("bernd", "Bernd Beispiel", null, false)
         ), service.taskOptions("actor", TASK_ID));
+        // The runtime derivation would run the code of every field, which may call external systems.
+        verify(processNodeService, never()).deriveRuntimeConfiguration(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -102,7 +96,7 @@ class ProcessTaskAssignmentOptionServiceTest {
     @Test
     void taskOptions_ListsOptionsUngroupedWhenTheConfigurationCannotBeDerived() throws ResponseException {
         doThrow(ResponseException.internalServerError("Die Konfiguration ist ungültig."))
-                .when(processNodeService).deriveRuntimeConfiguration(eq(node), eq(definition), eq(null), eq(false), any());
+                .when(processNodeService).deriveConfiguration(node, definition, null, false);
 
         assertEquals(ungroupedOptions(), service.taskOptions("actor", TASK_ID));
         verifyNoInteractions(resolver);

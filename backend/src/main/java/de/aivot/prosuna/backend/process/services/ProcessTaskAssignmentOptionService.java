@@ -5,9 +5,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessTaskAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
-import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
@@ -38,27 +36,21 @@ public class ProcessTaskAssignmentOptionService {
     private final ProcessAssignmentService processAssignmentService;
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
     private final ProcessInstanceTaskRepository taskRepository;
-    private final ProcessInstanceRepository instanceRepository;
     private final ProcessNodeService processNodeService;
     private final ProcessNodeDefinitionService processNodeDefinitionService;
-    private final ProcessDataService processDataService;
 
     public ProcessTaskAssignmentOptionService(
             ProcessAssignmentService processAssignmentService,
             AssignmentContextAssigneeResolverService assigneeResolverService,
             ProcessInstanceTaskRepository taskRepository,
-            ProcessInstanceRepository instanceRepository,
             ProcessNodeService processNodeService,
-            ProcessNodeDefinitionService processNodeDefinitionService,
-            ProcessDataService processDataService
+            ProcessNodeDefinitionService processNodeDefinitionService
     ) {
         this.processAssignmentService = processAssignmentService;
         this.assigneeResolverService = assigneeResolverService;
         this.taskRepository = taskRepository;
-        this.instanceRepository = instanceRepository;
         this.processNodeService = processNodeService;
         this.processNodeDefinitionService = processNodeDefinitionService;
-        this.processDataService = processDataService;
     }
 
     // Deliberately not transactional: a failing derivation must not mark a shared transaction as rollback-only.
@@ -83,13 +75,9 @@ public class ProcessTaskAssignmentOptionService {
     private Set<String> assignmentContextMembers(@Nonnull Long taskId, @Nonnull Set<String> eligibleUserIds) {
         try {
             var task = taskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
-            var instance = instanceRepository.findById(task.getProcessInstanceId()).orElseThrow(ResponseException::notFound);
             var node = processNodeService.retrieve(task.getProcessNodeId()).orElseThrow(ResponseException::notFound);
             var definition = processNodeDefinitionService.getProcessNodeDefinition(node).orElseThrow(ResponseException::notFound);
-            // Read the Personenkreis like the staff task view does, so changes to the node apply immediately.
-            var data = processDataService.foldProcessInstanceData(instance, task.getPreviousProcessNodeId(), task);
-
-            return currentAssignmentContext(node, definition, data)
+            return currentAssignmentContext(node, definition)
                     .map(context -> assigneeResolverService.filterToAssignmentContext(
                             node.getProcessId(), node.getProcessVersion(), context,
                             ASSIGNMENT_CONTEXT_PERMISSIONS, eligibleUserIds))
@@ -104,12 +92,14 @@ public class ProcessTaskAssignmentOptionService {
     @Nonnull
     private <NodeConfig> Optional<AssignmentContextInputElementValue> currentAssignmentContext(
             @Nonnull ProcessNodeEntity node,
-            @Nonnull ProcessNodeDefinition<NodeConfig> definition,
-            @Nonnull ProcessExecutionData data
+            @Nonnull ProcessNodeDefinition<NodeConfig> definition
     ) throws ResponseException {
-        var derived = processNodeService.deriveRuntimeConfiguration(node, definition, null, false, data);
+        // Read the current node configuration, so changes to the node apply immediately. The authoring derivation
+        // does not run the code, templates or variables of other fields, which may call external systems. The
+        // Personenkreis fields are literal-only, so they need none of these.
+        var derived = processNodeService.deriveConfiguration(node, definition, null, false);
         if (derived.derivedRuntimeElementData().hasAnyError()) {
-            logger.warn("The runtime configuration of process node {} has errors; listing assignment options ungrouped.", node.getId());
+            logger.warn("The configuration of process node {} has errors; listing assignment options ungrouped.", node.getId());
             return Optional.empty();
         }
         return definition.getTaskAssignmentContext(derived.configuration());

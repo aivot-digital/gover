@@ -90,7 +90,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * Get the Personenkreis responsible for this node's staff task. Staff see its members first when reassigning
      * the task; it groups the options but never restricts them. Return empty if the node creates no staff task.
      *
-     * @param configuration The configuration derived from the current process data.
+     * @param configuration The configuration derived without process data. Values of dynamic input modes are empty,
+     *                      so the Personenkreis must be read from literal-only fields.
      */
     @Nonnull
     default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
