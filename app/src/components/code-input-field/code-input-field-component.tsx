@@ -2,6 +2,7 @@ import {Dialog, DialogContent, IconButton, Stack, type SxProps, type Theme, Tool
 import {useState} from 'react';
 import OpenInFull from '@aivot/mui-material-symbols-400-n25-outlined/OpenInFull';
 import {CodeEditor} from '../code-editor/code-editor';
+import {type CodeEditorProps} from '../code-editor/code-editor-props';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
 import {DialogTitleWithClose} from '../dialog-title-with-close/dialog-title-with-close';
 import {FormField, type FormFieldLayoutProps} from '../form-field';
@@ -24,6 +25,7 @@ export interface CodeInputFieldComponentProps extends FormFieldLayoutProps {
     language?: string | null | undefined;
     height?: string | null | undefined;
     controlSx?: SxProps<Theme> | null | undefined;
+    typeHints?: CodeEditorProps['typeHints'];
 }
 
 export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
@@ -42,6 +44,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
         language,
         height,
         controlSx,
+        typeHints,
     } = props;
 
     const generatedId = useNormalizedReactId();
@@ -85,6 +88,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
             height={editorHeight ?? DEFAULT_EDITOR_HEIGHT}
             actions={[]}
             sx={controlSx ?? undefined}
+            typeHints={typeHints}
         />
     );
 

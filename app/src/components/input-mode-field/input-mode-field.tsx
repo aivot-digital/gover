@@ -53,6 +53,10 @@ import {NoCodeDataType} from '../../data/no-code-data-type';
 import {type AnyElement} from '../../models/elements/any-element';
 import {CodeEditor} from '../code-editor/code-editor';
 import {useNoCodePreview} from '../../modules/nocode/hooks/use-no-code-preview';
+import {useOptionalProcessNodeEditorContext} from '../../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
+import {createElementGlobalType, createLowCodeContextType} from '../../utils/create-low-code-context-type';
+import {createProcessDataContextType} from '../../utils/create-process-data-context-type';
+import {ProcessNodeType} from '../../modules/process/services/process-node-provider-api-service';
 
 export type {InputMode} from '../../models/input-mode';
 
@@ -106,6 +110,8 @@ export interface InputModeFieldProps<T> extends Omit<FormFieldLayoutProps, 'labe
     onInsertVariable?: (variable: InputModeVariable, insertion: DynamicTextInsertion) => void;
     renderLiteral: (context: InputModeLiteralRenderContext<T>) => React.ReactNode;
     rootElement?: AnyElement;
+    /** The element whose value this field configures. Scripts receive it as `element`. */
+    element?: AnyElement;
     noCodeReturnType?: NoCodeDataType;
 }
 
@@ -448,6 +454,8 @@ export function InputModeField<T>(props: InputModeFieldProps<T>) {
             label={label}
             value={drafts.LowCode}
             readOnly={editingDisabled}
+            rootElement={props.rootElement}
+            element={props.element}
             onClose={() => setLowCodeEditorOpen(false)}
             onApply={(lowCode) => {
                 updateDraft(InputMode.LowCode, lowCode);
@@ -868,12 +876,25 @@ interface LowCodeEditorDialogProps {
     label: string;
     value: string;
     readOnly: boolean;
+    rootElement?: AnyElement;
+    element?: AnyElement;
     onApply: (value: string) => void;
     onClose: () => void;
 }
 
 function LowCodeEditorDialog(props: LowCodeEditorDialogProps) {
     const [draft, setDraft] = useState(props.value);
+    const processNodeEditor = useOptionalProcessNodeEditorContext();
+    const incomingMetadata = processNodeEditor?.incomingMetadata;
+    const isTrigger = processNodeEditor?.provider.type === ProcessNodeType.Trigger;
+    const {open, rootElement, element} = props;
+    // The backend runs these scripts with ctx, element and the incoming process data (ElementDerivationService).
+    // The process data does not contain the values of the configuration form, so no form is passed here.
+    const typeHints = useMemo(() => open ? [
+        ...(rootElement != null ? [{name: 'Context', content: createLowCodeContextType(rootElement)}] : []),
+        ...(element != null ? [{name: 'Element', content: createElementGlobalType(element)}] : []),
+        {name: 'ProcessData', content: createProcessDataContextType(incomingMetadata, undefined, isTrigger)},
+    ] : undefined, [open, rootElement, element, incomingMetadata, isTrigger]);
 
     useEffect(() => {
         if (props.open) setDraft(props.value);
@@ -893,6 +914,7 @@ function LowCodeEditorDialog(props: LowCodeEditorDialogProps) {
                 height="min(55vh, 520px)"
                 wordWrap
                 actions={[]}
+                typeHints={typeHints}
             />
         </DialogContent>
         <DialogActions>

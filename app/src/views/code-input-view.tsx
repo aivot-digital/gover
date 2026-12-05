@@ -3,6 +3,8 @@ import {CodeInputElement, CodeInputFieldLanguage} from '../models/elements/form/
 import {useMemo} from 'react';
 import {hasDerivableAspects} from '../utils/has-derivable-aspects';
 import {CodeInputFieldComponent} from '../components/code-input-field/code-input-field-component';
+import {useOptionalProcessNodeEditorContext} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
+import {createProcessDataContextType} from '../utils/create-process-data-context-type';
 
 export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
     const {
@@ -23,6 +25,15 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
         return isDeriving && hasDerivableAspects(element);
     }, [isDeriving, element]);
 
+    const language = element.language ?? CodeInputFieldLanguage.Javascript;
+    const processNodeEditor = useOptionalProcessNodeEditorContext();
+    const incomingMetadata = processNodeEditor?.incomingMetadata;
+    const isProcessScript = processNodeEditor != null && language === CodeInputFieldLanguage.Javascript;
+    // JavaScript in a process element's configuration runs with the incoming process data (ProcessDataService.fillJsEngineWithData).
+    const typeHints = useMemo(() => isProcessScript
+        ? [{name: 'ProcessData', content: createProcessDataContextType(incomingMetadata)}]
+        : undefined, [isProcessScript, incomingMetadata]);
+
     const editorHeight = useMemo(() => {
         if (element.editorHeight == null) {
             return undefined;
@@ -42,9 +53,10 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
             value={value}
             onChange={setValue}
             onBlur={onBlur != null ? (nextValue) => onBlur(nextValue, [element.id]) : undefined}
-            language={element.language ?? CodeInputFieldLanguage.Javascript}
+            language={language}
             height={editorHeight}
             wordWrap={element.wordWrap ?? false}
+            typeHints={typeHints}
         />
     );
 }
