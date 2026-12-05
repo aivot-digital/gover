@@ -27,6 +27,7 @@ export type FormTriggerConfiguration = AuthoredElementValues;
 
 export interface FormTriggerSubmissionStatusResponseV1 {
     startedProcessAccessKey: string;
+    caseNumber: string;
 }
 
 export interface FormTriggerCostCalculationResponseV1 {

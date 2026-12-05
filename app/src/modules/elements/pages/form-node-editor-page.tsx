@@ -260,6 +260,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
 
     const [startedProcessAccessInfo, setStartedProcessAccessInfo] = useState<{
         processInstanceAccessKey: string;
+        caseNumber: string;
         paymentRequired: boolean;
     } | null>(null);
 
@@ -1547,6 +1548,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
             signal.throwIfAborted();
             setStartedProcessAccessInfo({
                 processInstanceAccessKey: startRes.startedProcessAccessKey,
+                caseNumber: startRes.caseNumber,
                 paymentRequired: paymentRequired,
             });
         } catch (err) {
@@ -1679,6 +1681,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                                     startedProcessAccessInfo != null &&
                                                     <Submitted
                                                         startedProcessAccessKey={startedProcessAccessInfo.processInstanceAccessKey}
+                                                        caseNumber={startedProcessAccessInfo.caseNumber}
                                                         paymentRequired={startedProcessAccessInfo.paymentRequired}
                                                         formElement={formLayout}
                                                         processSlug={process.slug}
