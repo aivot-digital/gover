@@ -278,7 +278,7 @@ class ProcessNodeExecutionResultHandlerTest {
         var task = processInstanceTask(null);
         var logger = new RecordingProcessNodeExecutionLogger();
 
-        assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> handler.handleResult(
+        var failure = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> handler.handleResult(
                 logger, null,
                 new TestProcessNodeDefinition("Formularanforderung"), new AuthoredElementValues(), processNode("Formularanforderung"),
                 instance, task, null,
@@ -298,6 +298,9 @@ class ProcessNodeExecutionResultHandlerTest {
         assertNull(task.getAssignedCustomerIdentityId());
         assertEquals(List.of(task), savedTasks);
         assertEquals(ProcessInstanceStatus.Failed, instance.getStatus());
+        // Callers report the exception to Sentry, only the process history may name the address.
+        assertFalse(failure.getMessage().contains("invitee@example.test"));
+        assertTrue(failure.getHistoryMessage().contains("invitee@example.test"));
         assertTrue(savedInstances.isEmpty());
         assertTrue(logger.events.isEmpty());
     }
@@ -1397,6 +1400,7 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(1, mailService.sendCount);
         assertEquals(1, mailService.unassignedSendCount);
         assertEquals(1, logger.exceptionCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Previous User");
     }
 
     @Test
@@ -1430,6 +1434,13 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
         assertEquals(1, logger.exceptionCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Assigned User");
+    }
+
+    // The exception message reaches the application log and Sentry, the history message names the person.
+    private static void assertNamedOnlyInTheHistory(ProcessNodeExecutionException exception, String name) {
+        assertFalse(exception.getMessage().contains(name));
+        assertTrue(exception.getHistoryMessage().contains(name));
     }
 
     private static ProcessNodeExecutionResultHandler createHandler(List<ProcessInstanceTaskEntity> savedTasks,
@@ -1823,6 +1834,7 @@ class ProcessNodeExecutionResultHandlerTest {
 
     private static final class RecordingProcessNodeExecutionLogger extends ProcessNodeExecutionLogger {
         private int exceptionCount;
+        private final List<ProcessNodeExecutionException> exceptions = new ArrayList<>();
         private final List<RecordedLogEvent> events = new ArrayList<>();
 
         private RecordingProcessNodeExecutionLogger() {
@@ -1892,6 +1904,7 @@ class ProcessNodeExecutionResultHandlerTest {
         @Override
         public void logException(ProcessNodeExecutionException exception) {
             exceptionCount++;
+            exceptions.add(exception);
         }
 
         @Override

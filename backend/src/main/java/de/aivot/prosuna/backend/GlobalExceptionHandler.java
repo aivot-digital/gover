@@ -63,8 +63,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(ResponseException.class)
     public ResponseEntity<Object> handleBaseResponseException(ResponseException e) {
-        if (e.getStatus().is5xxServerError() && e.getCause() != null) {
-            logger.error("API request failed with a server error", e);
+        if (e.getStatus().is5xxServerError()) {
+            if (e.getCause() != null) {
+                // The Sentry Logback appender reports this error.
+                logger.error("API request failed with a server error", e);
+            } else {
+                // Server errors without a cause stay out of the log, but they still need to reach error reporting.
+                Sentry.captureException(e);
+            }
         }
         var apiError = new ApiErrorDto(
                 e.getStatus(),
