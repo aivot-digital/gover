@@ -15,13 +15,17 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -77,6 +81,7 @@ class UserSyncServiceTest {
                 userRepository,
                 keycloakApiService,
                 importedUserSystemRoleService,
+                mock(UserPurgeService.class),
                 meterRegistry
         );
 
@@ -88,5 +93,67 @@ class UserSyncServiceTest {
         verify(userRepository).save(captor.capture());
         assertEquals(3, captor.getValue().getSystemRoleId());
         assertEquals("user-1", captor.getValue().getId());
+    }
+
+    @Test
+    void syncUsersShouldPurgeOnlyAccountsKeycloakConfirmsAsDeleted() throws ResponseException {
+        var auditService = mock(AuditService.class);
+        var scopedAuditService = mock(ScopedAuditService.class);
+        var auditLogPayload = mock(AuditLogPayload.class, RETURNS_SELF);
+        when(auditService.createScopedAuditService(UserSyncService.class, "Mitarbeiter:innen")).thenReturn(scopedAuditService);
+        when(scopedAuditService.create()).thenReturn(auditLogPayload);
+
+        var userRepository = mock(UserRepository.class);
+        var keycloakApiService = mock(KeyCloakApiService.class);
+        var importedUserSystemRoleService = mock(ImportedUserSystemRoleService.class);
+        var userPurgeService = mock(UserPurgeService.class);
+
+        var removedUser = new UserEntity()
+                .setId("user-1")
+                .setEmail("user@example.org")
+                .setEnabled(true)
+                .setDeletedInIdp(false);
+        var alreadyPurgedUser = new UserEntity()
+                .setId("user-2")
+                .setEmail("e******@example.org")
+                .setEnabled(false)
+                .setDeletedInIdp(true);
+        // Beyond the capped user list, but still present in Keycloak.
+        var unlistedUser = new UserEntity()
+                .setId("user-3")
+                .setEmail("unlisted@example.org")
+                .setEnabled(true)
+                .setDeletedInIdp(false);
+
+        when(importedUserSystemRoleService.getDefaultSystemRoleId()).thenReturn(3);
+        when(importedUserSystemRoleService.getMostPrivilegedSystemRoleId()).thenReturn(1);
+        when(userRepository.findAll()).thenReturn(List.of(removedUser, alreadyPurgedUser, unlistedUser));
+        when(keycloakApiService.listUsers()).thenReturn(List.of());
+        when(keycloakApiService.retrieveUser("user-1")).thenReturn(Optional.empty());
+        when(keycloakApiService.retrieveUser("user-3")).thenReturn(Optional.of(new KeycloakUser().setId("user-3")));
+        doAnswer(invocation -> {
+            invocation.<UserEntity>getArgument(0).clearPersonalData();
+            return null;
+        }).when(userPurgeService).purge(any());
+
+        new UserSyncService(
+                auditService,
+                userRepository,
+                keycloakApiService,
+                importedUserSystemRoleService,
+                userPurgeService,
+                new SimpleMeterRegistry()
+        ).syncUsers();
+
+        verify(userPurgeService).purge(removedUser);
+        verify(userPurgeService, never()).purge(alreadyPurgedUser);
+        verify(userPurgeService, never()).purge(unlistedUser);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> metadata = ArgumentCaptor.forClass(Map.class);
+        verify(auditLogPayload).setMetadata(metadata.capture());
+        var syncedUsers = (List<?>) metadata.getValue().get("syncedUsers");
+        assertEquals(1, syncedUsers.size());
+        assertEquals("u******@example.org", ((Map<?, ?>) syncedUsers.getFirst()).get("email"));
     }
 }

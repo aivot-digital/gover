@@ -4,7 +4,9 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.models.KeycloakUser;
@@ -19,6 +21,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -33,10 +36,20 @@ public class UserService implements EntityService<UserEntity, String> {
             ProcessTaskStatus.Restarted
     );
 
+    // Every status that is not finished; failed cases can still be restarted.
+    private static final List<ProcessInstanceStatus> DELETION_BLOCKING_INSTANCE_STATUSES = List.of(
+            ProcessInstanceStatus.Created,
+            ProcessInstanceStatus.Running,
+            ProcessInstanceStatus.Paused,
+            ProcessInstanceStatus.Failed
+    );
+
     private final KeyCloakApiService keyCloakApiService;
     private final ImportedUserSystemRoleService importedUserSystemRoleService;
     private final PermissionService permissionService;
+    private final ProcessInstanceRepository processInstanceRepository;
     private final ProcessInstanceTaskRepository processInstanceTaskRepository;
+    private final UserPurgeService userPurgeService;
     private final UserRepository userRepository;
 
     @Autowired
@@ -44,13 +57,17 @@ public class UserService implements EntityService<UserEntity, String> {
             KeyCloakApiService keyCloakApiService,
             ImportedUserSystemRoleService importedUserSystemRoleService,
             PermissionService permissionService,
+            ProcessInstanceRepository processInstanceRepository,
             ProcessInstanceTaskRepository processInstanceTaskRepository,
+            UserPurgeService userPurgeService,
             UserRepository userRepository
     ) {
         this.keyCloakApiService = keyCloakApiService;
         this.importedUserSystemRoleService = importedUserSystemRoleService;
         this.permissionService = permissionService;
+        this.processInstanceRepository = processInstanceRepository;
         this.processInstanceTaskRepository = processInstanceTaskRepository;
+        this.userPurgeService = userPurgeService;
         this.userRepository = userRepository;
     }
 
@@ -69,7 +86,8 @@ public class UserService implements EntityService<UserEntity, String> {
 
         var stored = retrieve(id);
         if (stored.isPresent()) {
-            return stored;
+            // An access token stays valid until it expires, even after the account was deleted or disabled.
+            return stored.filter(user -> Boolean.TRUE.equals(user.getEnabled()) && !Boolean.TRUE.equals(user.getDeletedInIdp()));
         }
 
         return importUserFromKeycloak(id);
@@ -195,8 +213,21 @@ public class UserService implements EntityService<UserEntity, String> {
         return userRepository.exists(specification);
     }
 
+    // The purge must be rolled back when the account cannot be deleted in Keycloak. ResponseException is checked,
+    // so it needs an explicit rollback rule.
+    @Nonnull
+    @Override
+    @Transactional(rollbackFor = ResponseException.class)
+    public UserEntity delete(@Nonnull String id) throws ResponseException {
+        return EntityService.super.delete(id);
+    }
+
     @Override
     public void performDelete(@Nonnull UserEntity entity) throws ResponseException {
+        if (entity.isArtificialUser()) {
+            throw ResponseException.conflict("Beispieldatensätze können nicht gelöscht werden.");
+        }
+
         var blockingAssignedTaskCount = processInstanceTaskRepository.countByAssignedUserIdAndStatusIn(
                 entity.getId(),
                 DELETION_BLOCKING_TASK_STATUSES
@@ -206,14 +237,29 @@ public class UserService implements EntityService<UserEntity, String> {
             throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Aufgaben zugewiesen sind.");
         }
 
+        var blockingAssignedInstanceCount = processInstanceRepository.countByAssignedUserIdAndStatusIn(
+                entity.getId(),
+                DELETION_BLOCKING_INSTANCE_STATUSES
+        );
+
+        if (blockingAssignedInstanceCount > 0) {
+            throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Vorgänge zugewiesen sind.");
+        }
+
+        // Without an active account in this role nobody can manage the instance anymore.
+        var mostPrivilegedSystemRoleId = importedUserSystemRoleService.getMostPrivilegedSystemRoleId();
+        var isActive = Boolean.TRUE.equals(entity.getEnabled()) && !Boolean.TRUE.equals(entity.getDeletedInIdp());
+        if (isActive &&
+            mostPrivilegedSystemRoleId.equals(entity.getSystemRoleId()) &&
+            !userRepository.existsBySystemRoleIdAndIdNotAndEnabledTrueAndDeletedInIdpFalse(mostPrivilegedSystemRoleId, entity.getId())) {
+            throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da es das letzte aktive Konto mit der Systemrolle mit der höchsten Berechtigungsstufe ist.");
+        }
+
+        userPurgeService.purge(entity);
+
+        // Keycloak comes last, so a failure there rolls back the purge instead of leaving a usable login behind.
         keyCloakApiService
                 .deleteUser(entity.getId());
-
-        entity.clearPersonalData();
-        entity.setDeletedInIdp(true);
-        entity.setEnabled(false);
-
-        userRepository.save(entity);
     }
 
     public UserEntity updatePassword(String id, String password) throws ResponseException {
@@ -254,7 +300,11 @@ public class UserService implements EntityService<UserEntity, String> {
 
             return userRepository.save(createdUserEntity);
         } catch (Exception e) {
-            keyCloakApiService.deleteUser(createdKeycloakUser.getId());
+            try {
+                keyCloakApiService.deleteUser(createdKeycloakUser.getId());
+            } catch (ResponseException cleanupException) {
+                e.addSuppressed(cleanupException);
+            }
 
             if (e instanceof ResponseException responseException) {
                 throw responseException;
