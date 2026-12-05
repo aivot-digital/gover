@@ -35,6 +35,21 @@ export function createLowCodeContextType(rootElement: AnyElement) {
     `;
 }
 
+/** Keeps authored text such as labels inside a JSDoc comment; a `*\/` in it would end the declaration file's comment. */
+export function escapeDocComment(text: string): string {
+    return text.replace(/\*\//g, '*\\/').replace(/\r?\n/g, ' ');
+}
+
+/** Declares `element`, the element whose code the backend runs (JavascriptEngine.registerElementObject). */
+export function createElementGlobalType(element: AnyElement): string {
+    return `/** Das Formularelement „${escapeDocComment(generateComponentTitle(element))}“, für das dieser Code ausgeführt wird. */
+    declare var element: {
+        id: ${JSON.stringify(element.id)};
+        [key: string]: any;
+    };
+    `;
+}
+
 function createElementStateInterfaceName(element: AnyElement): string {
     return `${element.id}_state`;
 }
@@ -43,7 +58,7 @@ function elementToEffectiveValueFields(element: AnyElement): string[] {
     const fields = [];
 
     if (isAnyInputElement(element)) {
-        fields.push(`/** ${generateComponentTitle(element)} */
+        fields.push(`/** ${escapeDocComment(generateComponentTitle(element))} */
             ${element.id}: ${elementToValueType(element)} | undefined | null;`);
     }
 
@@ -60,7 +75,7 @@ function elementToElementStateFields(element: AnyElement): string[] {
     const fields = [];
 
     if (isAnyInputElement(element)) {
-        fields.push(`/** ${generateComponentTitle(element)} */
+        fields.push(`/** ${escapeDocComment(generateComponentTitle(element))} */
             ${element.id}: ${createElementStateInterfaceName(element)} | undefined;`);
     }
 
@@ -76,9 +91,9 @@ function elementToElementStateFields(element: AnyElement): string[] {
 function elementToContextStateInterface({element, parents}: ElementWithParents): string {
     return `
     /**
-     * Der Runtime-State für das Element "${generateComponentTitle(element)}".
+     * Der Runtime-State für das Element "${escapeDocComment(generateComponentTitle(element))}".
      * Das Element hat die ID "${element.id}" und den Typ "${getElementNameForType(element.type)}".
-     * Der Pfad zu diesem Element lautet: ${parents.map(generateInternalComponentTitle).join(' -> ')}
+     * Der Pfad zu diesem Element lautet: ${escapeDocComment(parents.map(generateInternalComponentTitle).join(' -> '))}
      */
     declare interface ${createElementStateInterfaceName(element)} {
         /** Gibt an, ob das Element sichtbar ist. */
@@ -94,7 +109,7 @@ function elementToContextStateInterface({element, parents}: ElementWithParents):
     }`;
 }
 
-function elementToValueType(element: AnyElement): string {
+export function elementToValueType(element: AnyElement): string {
     switch (element.type) {
         case ElementType.Checkbox:
             return 'boolean';
