@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -78,7 +79,7 @@ class LegacyNoCodePublicationPolicyTest {
         var nodes = mock(ProcessNodeService.class);
         when(nodes.findAllByProcessIdAndProcessVersion(12, 3)).thenReturn(List.of(legacyNode()));
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), nodes,
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy("5.1.0"));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy("5.1.0"), mock(AuditService.class));
         var version = version(status);
         var error = assertThrows(ResponseException.class, () -> service.updateStatus(version, ProcessVersionStatus.Published));
         assertEquals(HttpStatus.NOT_ACCEPTABLE, error.getStatus());
@@ -95,7 +96,7 @@ class LegacyNoCodePublicationPolicyTest {
             when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(call -> call.getArgument(0));
             var nodes = mock(ProcessNodeService.class);
             var service = new ProcessVersionService(repository, mock(ProcessRepository.class), nodes,
-                    mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy(release));
+                    mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy(release), mock(AuditService.class));
             var initial = release.equals("5.0.0") ? ProcessVersionStatus.Drafted : ProcessVersionStatus.Published;
             var target = release.equals("5.0.0") ? ProcessVersionStatus.Published : ProcessVersionStatus.Revoked;
             var version = version(initial);
@@ -113,7 +114,7 @@ class LegacyNoCodePublicationPolicyTest {
         when(nodes.findAllByProcessIdAndProcessVersion(12, 3)).thenReturn(List.of(new ProcessNodeEntity()
                 .setId(23).setName("Antrag").setConfiguration(new AuthoredElementValues())));
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), nodes,
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy("5.1.0"));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), policy("5.1.0"), mock(AuditService.class));
         assertEquals(ProcessVersionStatus.Published, service.updateStatus(version(ProcessVersionStatus.Drafted), ProcessVersionStatus.Published).getStatus());
     }
 
@@ -128,7 +129,7 @@ class LegacyNoCodePublicationPolicyTest {
         var definitions = mock(ProcessNodeDefinitionService.class);
         when(definitions.getProcessNodeDefinition(any(ProcessNodeEntity.class))).thenReturn(java.util.Optional.of(mock(de.aivot.prosuna.backend.process.models.ProcessNodeDefinition.class)));
         var service = new ProcessVersionService(mock(ProcessVersionRepository.class), processes, nodes, definitions,
-                mock(CaseNumberGeneratorService.class), policy(release));
+                mock(CaseNumberGeneratorService.class), policy(release), mock(AuditService.class));
         var problems = service.validate(version(ProcessVersionStatus.Drafted));
         assertEquals(expected, problems.versionProblems().stream().anyMatch(problem -> problem.contains("Sichtbarkeit") && problem.contains("Konfiguration.form.value.children[0]")));
     }

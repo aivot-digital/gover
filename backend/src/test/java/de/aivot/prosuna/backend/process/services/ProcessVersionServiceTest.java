@@ -1,5 +1,10 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
+import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
+import org.mockito.ArgumentCaptor;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -21,6 +26,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.HttpStatus;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,7 +74,7 @@ class ProcessVersionServiceTest {
                 mock(ProcessNodeService.class),
                 mock(ProcessNodeDefinitionService.class),
                 caseNumberGeneratorService,
-                mock(LegacyNoCodePublicationPolicy.class));
+                mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
 
         var entity = new ProcessVersionEntity()
                 .setProcessId(12)
@@ -96,7 +102,7 @@ class ProcessVersionServiceTest {
                 mock(ProcessNodeService.class),
                 mock(ProcessNodeDefinitionService.class),
                 caseNumberGeneratorService,
-                mock(LegacyNoCodePublicationPolicy.class));
+                mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
 
         var existingEntity = new ProcessVersionEntity()
                 .setProcessId(12)
@@ -173,7 +179,7 @@ class ProcessVersionServiceTest {
                 processNodeService,
                 processNodeDefinitionService,
                 mock(CaseNumberGeneratorService.class),
-                mock(LegacyNoCodePublicationPolicy.class));
+                mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var version = new ProcessVersionEntity()
                 .setProcessId(12)
                 .setProcessVersion(5);
@@ -196,7 +202,7 @@ class ProcessVersionServiceTest {
                 processNodeService,
                 mock(ProcessNodeDefinitionService.class),
                 mock(CaseNumberGeneratorService.class),
-                mock(LegacyNoCodePublicationPolicy.class));
+                mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
 
         var result = service.validate(new ProcessVersionEntity()
                 .setProcessId(12)
@@ -224,7 +230,7 @@ class ProcessVersionServiceTest {
                 processNodeService,
                 mock(ProcessNodeDefinitionService.class),
                 mock(CaseNumberGeneratorService.class),
-                mock(LegacyNoCodePublicationPolicy.class));
+                mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
 
         var result = service.validate(new ProcessVersionEntity()
                 .setProcessId(12)
@@ -246,7 +252,7 @@ class ProcessVersionServiceTest {
     void create_RejectsIncompleteAndNonPositiveRetention() {
         var repository = mock(ProcessVersionRepository.class);
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var version = new ProcessVersionEntity().setProcessId(12).setStatus(ProcessVersionStatus.Drafted);
 
         assertThrows(ResponseException.class, () -> service.create(version.setRetentionTimeValue(1)));
@@ -261,7 +267,7 @@ class ProcessVersionServiceTest {
         var repository = mock(ProcessVersionRepository.class);
         when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var maximum = (int) ProcessRetentionTime.maximumValue(unit);
         var version = new ProcessVersionEntity().setProcessId(12).setStatus(ProcessVersionStatus.Drafted)
                 .setRetentionTimeUnit(unit).setRetentionTimeValue(maximum);
@@ -284,7 +290,7 @@ class ProcessVersionServiceTest {
     void validate_ReportsRetentionAboveMaximumBeforePublication() throws ResponseException {
         var service = new ProcessVersionService(mock(ProcessVersionRepository.class),
                 processRepository(new ProcessEntity().setId(12)), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var version = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
                 .setRetentionTimeValue(101).setRetentionTimeUnit(ProcessRetentionTimeUnit.Years);
 
@@ -326,6 +332,55 @@ class ProcessVersionServiceTest {
 
         assertEquals(ProcessVersionStatus.Revoked, service.updateStatus(version, ProcessVersionStatus.Revoked).getStatus());
         assertEquals(ProcessVersionStatus.Published, service.updateStatus(version, ProcessVersionStatus.Published).getStatus());
+    }
+
+    @Test
+    void publish_RecordsTheStatusChangeInTheAuditLog() throws ResponseException {
+        var audit = mock(ScopedAuditService.class);
+        var service = createService(savingRepository(), audit);
+        var draft = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
+                .setStatus(ProcessVersionStatus.Drafted)
+                .setRetentionTimeValue(30)
+                .setRetentionTimeUnit(ProcessRetentionTimeUnit.Days);
+
+        service.publish(draft, staffMember());
+
+        var payload = ArgumentCaptor.forClass(AuditLogPayload.class);
+        verify(audit).addAuditEntry(payload.capture());
+        assertEquals("user-1", payload.getValue().getActorId());
+        assertEquals("5", payload.getValue().getEntityRef());
+        assertEquals(Map.of("status", Map.of("old", "Drafted", "new", "Published")), payload.getValue().getDiff());
+        assertEquals("Die Prozessversion „5“ für den Prozess „12“ wurde von der Mitarbeiter:in „Erika Muster“ veröffentlicht.",
+                payload.getValue().getMessage());
+    }
+
+    @Test
+    void revoke_RecordsTheStatusChangeInTheAuditLog() throws ResponseException {
+        var audit = mock(ScopedAuditService.class);
+        var service = createService(savingRepository(), audit);
+        var published = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
+                .setStatus(ProcessVersionStatus.Published)
+                .setRetentionTimeValue(30)
+                .setRetentionTimeUnit(ProcessRetentionTimeUnit.Days);
+
+        service.revoke(published, staffMember());
+
+        var payload = ArgumentCaptor.forClass(AuditLogPayload.class);
+        verify(audit).addAuditEntry(payload.capture());
+        assertEquals(Map.of("status", Map.of("old", "Published", "new", "Revoked")), payload.getValue().getDiff());
+        assertEquals("Die Prozessversion „5“ für den Prozess „12“ wurde von der Mitarbeiter:in „Erika Muster“ zurückgezogen.",
+                payload.getValue().getMessage());
+    }
+
+    @Test
+    void publish_RecordsNothingWhenThePublicationFails() {
+        var audit = mock(ScopedAuditService.class);
+        var service = createService(savingRepository(), audit);
+        var draftWithoutRetention = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
+                .setStatus(ProcessVersionStatus.Drafted);
+
+        assertThrows(ResponseException.class, () -> service.publish(draftWithoutRetention, staffMember()));
+        verify(audit, never()).addAuditEntry(any());
     }
 
     @ParameterizedTest
@@ -386,7 +441,28 @@ class ProcessVersionServiceTest {
 
     private static ProcessVersionService createService(ProcessVersionRepository repository) {
         return new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
+    }
+
+    private static ProcessVersionService createService(ProcessVersionRepository repository, ScopedAuditService audit) {
+        var auditService = mock(AuditService.class);
+        when(auditService.createScopedAuditService(ProcessVersionService.class, "Prozesse")).thenReturn(audit);
+        when(audit.create()).thenAnswer(invocation -> AuditLogPayload.create(audit));
+        return new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), auditService);
+    }
+
+    private static ProcessVersionRepository savingRepository() {
+        var repository = mock(ProcessVersionRepository.class);
+        when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        return repository;
+    }
+
+    private static UserEntity staffMember() {
+        var user = mock(UserEntity.class);
+        when(user.getId()).thenReturn("user-1");
+        when(user.getFullName()).thenReturn("Erika Muster");
+        return user;
     }
 
     @Test
@@ -394,7 +470,7 @@ class ProcessVersionServiceTest {
         var repository = mock(ProcessVersionRepository.class);
         when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var version = new ProcessVersionEntity().setProcessId(12).setStatus(ProcessVersionStatus.Drafted);
 
         assertEquals(1, service.create(version.setInstanceDeadlineDays(1)).getInstanceDeadlineDays());
@@ -417,7 +493,7 @@ class ProcessVersionServiceTest {
         var repository = mock(ProcessVersionRepository.class);
         when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
         var service = new ProcessVersionService(repository, mock(ProcessRepository.class), mock(ProcessNodeService.class),
-                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                mock(ProcessNodeDefinitionService.class), mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class), mock(AuditService.class));
         var id = ProcessVersionEntityId.of(12, 5);
         var published = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
                 .setStatus(ProcessVersionStatus.Published)
