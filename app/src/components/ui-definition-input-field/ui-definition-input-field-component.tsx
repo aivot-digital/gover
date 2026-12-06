@@ -72,6 +72,7 @@ import {FormFieldTokens} from '../../theming/form-field-tokens';
 import {findLegacyNoCode} from '../../modules/nocode/utils/find-legacy-no-code';
 import Warning from '@aivot/mui-material-symbols-400-n25-outlined/Warning';
 import {normalizeElementDefinition} from '../../utils/normalize-element-definition';
+import {type MarketplaceLinkSource} from '../../modules/elements/marketplace-modules-api-service';
 
 export interface UiDefinitionInputFieldComponentProps extends FormFieldLayoutProps {
     label: string;
@@ -85,6 +86,7 @@ export interface UiDefinitionInputFieldComponentProps extends FormFieldLayoutPro
     expectedRootType?: ElementType | null;
     onChange: (value: UiDefinitionInputFieldElementItem | null) => void;
     displayContext: ElementDisplayContext;
+    marketplaceLinkSource?: MarketplaceLinkSource;
     openOverride?: () => void;
     controlSx?: SxProps<Theme>;
     /**
@@ -809,6 +811,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                             >
                                 <ElementTree
                                     value={effectiveValue}
+                                    marketplaceLinkSource={props.marketplaceLinkSource}
                                     onChange={handlePatchDraftValue}
                                     editable={!disabled}
                                     // The tree editor drawer needs to know the surrounding dialog layer.

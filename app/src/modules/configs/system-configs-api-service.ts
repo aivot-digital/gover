@@ -23,6 +23,10 @@ export class SystemConfigsApiService extends CrudApiService<SystemConfigRequestD
         };
     }
 
+    public listResourceDefaults(): Promise<Record<string, string>> {
+        return this.api.get('system-configs/resource-defaults/');
+    }
+
     public async listDefinitions(): Promise<SystemConfigDefinitionResponseDTO[]> {
         return await this.api.get<SystemConfigDefinitionResponseDTO[]>(`system-configs/definitions/`);
     }

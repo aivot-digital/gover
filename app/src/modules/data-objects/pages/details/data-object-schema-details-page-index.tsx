@@ -427,6 +427,10 @@ export function DataObjectSchemaDetailsPageIndex() {
                     error={errors.schema}
                     hint="Die UI-Definition legt die Formularelemente zur Erfassung der Datenobjekte sowie deren Anordnung und Eingaberegeln fest."
                     value={currentDataObject.schema}
+                    marketplaceLinkSource={isNewItem || originalDataObject == null ? undefined : {
+                        schemaKey: originalDataObject.key,
+                        updated: originalDataObject.updated,
+                    }}
                     expectedRootType={ElementType.GroupLayout}
                     onChange={(schema) => {
                         const idField = (schema as GroupLayout | null)?.children?.find(c => c.id === ID_FIELD_ID);

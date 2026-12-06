@@ -5,8 +5,6 @@ import {ElementType} from '../../data/element-type/element-type';
 import {PresetTab} from './tabs/preset-tab';
 import {ElementTab} from './tabs/element-tab';
 import {ElementInfoTab} from './tabs/element-info-tab';
-import {MarketplaceTab} from './tabs/marketplace-tab';
-import {MarketplaceModuleInfoTab} from './tabs/marketplace-module-info-tab';
 import {AnyElement} from '../../models/elements/any-element';
 import {type Preset} from '../../models/entities/preset';
 import {PresetInfoTab} from './tabs/preset-info-tab';
@@ -30,15 +28,13 @@ export function AddElementDialog(props: AddElementDialogProps) {
     const [currentTab, setCurrentTab] = useState(0);
     const [showElementInfo, setShowElementInfo] = useState<ElementType>();
     const [showPresetInfo, setShowPresetInfo] = useState<Preset>();
-    const [showMarketplaceModuleId, setShowMarketplaceModuleId] = useState<string>();
     const renderTitle = useRetainedDialogValue(props.show, props.title ?? 'Formularelement hinzufügen');
     const renderPrimaryActionLabel = useRetainedDialogValue(props.show, props.primaryActionLabel ?? 'Hinzufügen');
     const renderPrimaryActionIcon = useRetainedDialogValue(props.show, props.primaryActionIcon ??
         <Add sx={{fontSize: 18}}/>);
     const showElementDetailsPanel = currentTab === 0 && showElementInfo != null;
     const showPresetDetailsPanel = currentTab === 1 && showPresetInfo != null;
-    const showMarketplaceDetailsPanel = currentTab === 2 && showMarketplaceModuleId != null;
-    const showDetailsPanel = showElementDetailsPanel || showPresetDetailsPanel || showMarketplaceDetailsPanel;
+    const showDetailsPanel = showElementDetailsPanel || showPresetDetailsPanel;
 
     const opec = useOptionalProcessNodeEditorContext();
     const reusableUiDefinitionOptions = useMemo(() => {
@@ -103,7 +99,6 @@ export function AddElementDialog(props: AddElementDialogProps) {
                 setCurrentTab(0);
                 setShowElementInfo(undefined);
                 setShowPresetInfo(undefined);
-                setShowMarketplaceModuleId(undefined);
                 detailsTriggerRef.current = null;
             }}
             detailsPanel={
@@ -137,16 +132,6 @@ export function AddElementDialog(props: AddElementDialogProps) {
                         primaryActionIcon={renderPrimaryActionIcon}
                         onClose={() => {
                             setShowPresetInfo(undefined);
-                        }}
-                    />
-                ) : showMarketplaceDetailsPanel ? (
-                    <MarketplaceModuleInfoTab
-                        marketplaceModuleId={showMarketplaceModuleId}
-                        onAddElement={handleAddElement}
-                        primaryActionLabel={renderPrimaryActionLabel}
-                        primaryActionIcon={renderPrimaryActionIcon}
-                        onClose={() => {
-                            setShowMarketplaceModuleId(undefined);
                         }}
                     />
                 ) : undefined
@@ -190,19 +175,6 @@ export function AddElementDialog(props: AddElementDialogProps) {
                         primaryActionIcon={renderPrimaryActionIcon}
                         showPresetInfo={setShowPresetInfo}
                         highlightedPresetKey={showPresetInfo?.key}
-                    />
-                }
-                {
-                    currentTab === 2 &&
-                    <MarketplaceTab
-                        parentType={props.parentType}
-                        parentElement={props.parentElement}
-                        allParents={props.allParents}
-                        onAddElement={handleAddElement}
-                        primaryActionLabel={renderPrimaryActionLabel}
-                        primaryActionIcon={renderPrimaryActionIcon}
-                        showMarketplaceModuleId={setShowMarketplaceModuleId}
-                        highlightedModuleId={showMarketplaceModuleId}
                     />
                 }
                 {

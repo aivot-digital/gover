@@ -1,44 +1,25 @@
-import React, {useEffect, useState} from 'react';
+import React, {useContext, useEffect, useState} from 'react';
 import {type BaseEditorProps} from './base-editor';
 import {type GroupLayout} from '../models/elements/form/layout/group-layout';
 import {type MarketplaceDetailModule} from '../models/entities/marketplace-detail-module';
-import {ProsunaMarketplaceService} from '../services/prosuna-marketplace.service';
 import {Button, Grid, Paper} from '@mui/material';
 import {AlertComponent} from '../components/alert/alert-component';
 import LinkOffOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/LinkOff';
 import {ConfirmDialog} from '../dialogs/confirm-dialog/confirm-dialog';
 import {MarketplaceModuleInfoTable} from '../components/marketplace-module-info-table/marketplace-module-info-table';
-import {useAppSelector} from '../hooks/use-app-selector';
-import {selectSystemConfigValue} from '../slices/system-config-slice';
-import {SystemConfigKeys} from '../data/system-config-keys';
+import {ElementTreeContext} from '../components/element-tree-2/element-tree-context';
+import {type MarketplaceLinkSource, MarketplaceModulesApiService} from '../modules/elements/marketplace-modules-api-service';
 import {type AnyInputElement, isAnyInputElement} from '../models/elements/form/input/any-input-element';
 import {CheckboxFieldComponent} from '../components/checkbox-field/checkbox-field-component';
 import {TextFieldComponent} from '../components/text-field/text-field-component';
 
 export function ContainerEditor(props: BaseEditorProps<GroupLayout>) {
-    const [marketplaceModule, setMarketplaceModule] = useState<MarketplaceDetailModule>();
     const [confirmRemoveMarketplace, setConfirmRemoveMarketplace] = useState<() => void>();
-    const marketplaceKey = useAppSelector(selectSystemConfigValue(SystemConfigKeys.prosuna.marketplaceKey));
+    const source = useContext(ElementTreeContext)?.marketplaceLinkSource;
+    const link = props.element.marketplaceLink;
 
-    useEffect(() => {
-        if (props.element.marketplaceLink != null && (marketplaceModule == null || marketplaceModule.id !== props.element.marketplaceLink.marketplaceId)) {
-            ProsunaMarketplaceService
-                .fetchModule(props.element.marketplaceLink.marketplaceId, marketplaceKey)
-                .then((module) => {
-                    setMarketplaceModule(module);
-                })
-                .catch((err) => {
-                    console.error(err);
-                });
-        }
-    }, [props.element, marketplaceKey]);
-
-    if (props.element.marketplaceLink == null) {
-        return <></>;
-    }
-
-    if (marketplaceModule == null) {
-        return <></>;
+    if (link == null) {
+        return null;
     }
 
     const handleRemoveMarketplaceInformation = (): void => {
@@ -46,7 +27,7 @@ export function ContainerEditor(props: BaseEditorProps<GroupLayout>) {
             props.onPatch({
                 marketplaceLink: null,
             });
-            setMarketplaceModule(undefined);
+            setConfirmRemoveMarketplace(undefined);
         });
     };
 
@@ -130,17 +111,15 @@ export function ContainerEditor(props: BaseEditorProps<GroupLayout>) {
                     Verknüpfung auflösen
                 </Button>
             }
-            <Paper
-                sx={{
-                    p: 2,
-                    mt: 4,
-                }}
-            >
-                <MarketplaceModuleInfoTable
-                    module={marketplaceModule}
-                    currentVersion={props.element.marketplaceLink.marketplaceVersion}
+            {source != null &&
+                <LinkedMarketplaceModule
+                    key={JSON.stringify([source, props.element.id, link.marketplaceId])}
+                    source={source}
+                    elementId={props.element.id}
+                    moduleId={link.marketplaceId}
+                    currentVersion={link.marketplaceVersion}
                 />
-            </Paper>
+            }
             <ConfirmDialog
                 confirmButtonColor="error"
                 confirmButtonText="Verknüpfung auflösen"
@@ -155,4 +134,42 @@ export function ContainerEditor(props: BaseEditorProps<GroupLayout>) {
             </ConfirmDialog>
         </>
     );
-};
+}
+
+interface LinkedMarketplaceModuleProps {
+    source: MarketplaceLinkSource;
+    elementId: string;
+    moduleId: string;
+    currentVersion: string;
+}
+
+function LinkedMarketplaceModule({source, elementId, moduleId, currentVersion}: LinkedMarketplaceModuleProps) {
+    const [module, setModule] = useState<MarketplaceDetailModule>();
+
+    // The parent remounts this lookup after the source revision or stored link changes.
+    useEffect(() => {
+        const abort = new AbortController();
+        new MarketplaceModulesApiService().retrieve(source, elementId, moduleId, abort.signal)
+            .then((details) => {
+                if (!abort.signal.aborted) {
+                    setModule(details);
+                }
+            })
+            .catch(() => undefined); // Editing and unlinking also work when metadata is unavailable.
+
+        return () => abort.abort();
+    }, []);
+
+    if (module == null) {
+        return null;
+    }
+
+    return (
+        <Paper sx={{p: 2, mt: 4}}>
+            <MarketplaceModuleInfoTable
+                module={module}
+                currentVersion={currentVersion}
+            />
+        </Paper>
+    );
+}

@@ -51,10 +51,13 @@ import {
     useRefreshPermissionSet,
 } from '../../modules/permissions/hooks/use-permissions';
 import {AboutProsunaDialog} from './components/about-prosuna-dialog';
+import {type Api, useApi} from '../../hooks/use-api';
+import {SystemConfigsApiService} from '../../modules/configs/system-configs-api-service';
 
 export function StaffShell(): ReactNode {
     const routerError = useRouteError();
     const dispatch = useAppDispatch();
+    const api = useApi();
     const status = useAppSelector(selectStatus);
     const appError = useAppSelector(selectErrorMessage);
     const showAboutProsunaDialog = useAppSelector(selectShowAboutProsunaDialog);
@@ -122,7 +125,7 @@ export function StaffShell(): ReactNode {
             return;
         }
 
-        authenticateWithOidcCode()
+        authenticateWithOidcCode(api)
             .then((res) => {
                 if (res != null) {
                     dispatch(setUser(res.user));
@@ -247,7 +250,7 @@ export function StaffShell(): ReactNode {
     );
 }
 
-async function authenticateWithOidcCode(): Promise<{
+async function authenticateWithOidcCode(api: Api): Promise<{
     user: User;
     memberships: VDepartmentMembershipWithDetailsEntity[];
     configs: Record<string, any>;
@@ -264,10 +267,14 @@ async function authenticateWithOidcCode(): Promise<{
         });
     const memberships = membershipsPage.content;
 
-    const permissionSet = await new PermissionApiService()
-        .getOwnPermissionSet();
-
-    const configs = AppConfig.systemConfigs;
+    const [permissionSet, defaults] = await Promise.all([
+        new PermissionApiService().getOwnPermissionSet(),
+        new SystemConfigsApiService(api).listResourceDefaults().catch((err) => {
+            console.error(err);
+            return {};
+        }),
+    ]);
+    const configs = {...AppConfig.systemConfigs, ...defaults};
 
     return {
         user,
