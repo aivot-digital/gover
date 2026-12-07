@@ -28,6 +28,26 @@ public class JavascriptResult {
         return value == null || value.isNull();
     }
 
+    /**
+     * Whether the result is an ordinary object whose own properties {@link #asMap()} can read, such as an object literal, a parsed
+     * JSON object or a map passed in from Java. Arrays, functions and built-in objects like Date, Map or Promise do not count,
+     * because {@link #asMap()} would turn them into an index-keyed or empty map.
+     */
+    public boolean isPlainObject() {
+        if (isNull()) {
+            return false;
+        }
+
+        // Maps passed in from Java, such as the process data, are proxies whose meta object has no name.
+        if (value.isProxyObject()) {
+            return value.hasMembers() && !value.hasArrayElements() && !value.canExecute();
+        }
+
+        // Objects from literals, spread or JSON.parse have the constructor Object; Object.create(null) has none.
+        var metaObject = value.getMetaObject();
+        return metaObject == null ? value.hasMembers() : "Object".equals(metaObject.getMetaSimpleName());
+    }
+
     @Nullable
     public Number asNumber() {
         if (value == null || isNull()) {
