@@ -1,13 +1,13 @@
 export interface MarketplaceDetailModule {
     id: string;
-    organization: string;
-    organization_id: string;
-    title: string;
-    description_short: string;
+    organization: string | null;
+    organization_id: string | null;
+    title: string | null;
+    description_short: string | null;
     is_public: boolean;
-    current_version: string;
-    datenfeld_id: string;
-    description: string;
-    recent_changes: string;
+    current_version: string | null;
+    datenfeld_id: string | null;
+    description: string | null;
+    recent_changes: string | null;
     versions: string[];
 }

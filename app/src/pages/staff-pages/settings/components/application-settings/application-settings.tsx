@@ -93,8 +93,7 @@ export function ApplicationSettings() {
     const [isLoadingSystemConfigs, setIsLoadingSystemConfigs] = useState(true);
     const [hasSystemConfigsLoadingError, setHasSystemConfigsLoadingError] = useState(false);
 
-    // AppConfig may contain only public values when the access cookie is refreshed after page bootstrap.
-    // Administrative settings therefore use this authenticated response as their authoritative source.
+    // AppConfig only includes public settings. The authenticated settings API is the source for this page.
     useEffect(() => {
         let isActive = true;
         setIsLoadingSystemConfigs(true);

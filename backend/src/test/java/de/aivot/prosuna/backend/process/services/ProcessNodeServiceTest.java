@@ -76,6 +76,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -120,6 +121,7 @@ class ProcessNodeServiceTest {
     private IdentityCommunicationAvailabilityService identityCommunicationAvailabilityService;
     private ProsunaConfig prosunaConfig;
     private PermissionService permissionService;
+    private UserService userService;
 
     private ProcessNodeService service;
 
@@ -134,6 +136,7 @@ class ProcessNodeServiceTest {
         identityCommunicationAvailabilityService = mock(IdentityCommunicationAvailabilityService.class);
         prosunaConfig = new ProsunaConfig();
         permissionService = mock(PermissionService.class);
+        userService = mock(UserService.class);
 
         when(identityCommunicationAvailabilityService.validate(any()))
                 .thenReturn(new IdentityCommunicationAvailabilityService.ValidationResult(true, List.of()));
@@ -167,7 +170,7 @@ class ProcessNodeServiceTest {
                 processNodeRepository,
                 definitionService,
                 elementDerivationService,
-                mock(UserService.class),
+                userService,
                 processRepository,
                 processVersionRepository,
                 processEdgeRepository,
@@ -1367,6 +1370,39 @@ class ProcessNodeServiceTest {
         );
 
         assertEquals("forbidden", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,10,true", "false,11,false", "true,11,true", "false,-1,false"})
+    void retrieveStoredUiDefinitionHonorsScopedAndSystemReadGrants(boolean system, int grantedProcess, boolean allowed) throws Exception {
+        var systemPermissions = mock(VUserSystemPermissionRepository.class);
+        permissionService = new PermissionService(mock(VUserDepartmentPermissionRepository.class),
+                mock(VUserTeamPermissionRepository.class), systemPermissions, mock(DepartmentRepository.class),
+                mock(TeamRepository.class), processRepository, mock(ProcessInstanceRepository.class));
+        var provider = new UiDefinitionTestNodeDefinition();
+        service = createService(new ProcessNodeDefinitionService(List.of(provider)), prosunaConfig);
+        var jwt = Jwt.withTokenValue("synthetic-token").header("alg", "none").subject("reader").build();
+        when(userService.fromJWT(jwt)).thenReturn(Optional.of(new UserEntity().setId("reader")));
+        when(processRepository.hasPermission("reader", grantedProcess, ProcessPermissionProvider.PROCESS_DEFINITION_READ)).thenReturn(true);
+        when(systemPermissions.hasPermission("reader", ProcessPermissionProvider.PROCESS_DEFINITION_READ)).thenReturn(system);
+
+        var stored = new GroupLayoutElement()
+                .setMarketplaceLink(new GroupLayoutElement.GroupLayoutMarketplaceLink()
+                        .setMarketplaceId("legacy-module").setMarketplaceVersion("1.0"));
+        var node = createNode(1, "form").setProcessNodeDefinitionKey(provider.getKey());
+        node.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, stored);
+        when(processNodeRepository.findById(node.getId())).thenReturn(Optional.of(node));
+
+        if (allowed) {
+            var result = service.retrieveStoredUiDefinition(jwt, node.getId(), UiDefinitionTestNodeDefinition.FIELD_ID);
+            assertEquals(stored, result);
+            verifyNoInteractions(elementDerivationService);
+        } else {
+            var result = assertThrows(ResponseException.class, () ->
+                    service.retrieveStoredUiDefinition(jwt, node.getId(), UiDefinitionTestNodeDefinition.FIELD_ID));
+            assertEquals(HttpStatus.FORBIDDEN, result.getStatus());
+            verify(processVersionRepository, never()).findById(ProcessVersionEntityId.of(PROCESS_ID, PROCESS_VERSION));
+        }
     }
 
     @Test

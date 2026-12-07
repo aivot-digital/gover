@@ -28,9 +28,11 @@ import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
+import {type MarketplaceLinkSource} from '../../modules/elements/marketplace-modules-api-service';
 
 export interface ElementTreeProps<T extends AnyElement> {
     value: T;
+    marketplaceLinkSource?: MarketplaceLinkSource;
     onChange: (patch: T) => void;
     editable: boolean;
     parentModalZIndex?: number;
@@ -516,6 +518,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                     <ElementTreeContextProvider
                         value={{
                             root: value,
+                            marketplaceLinkSource: props.marketplaceLinkSource,
                             newElementIds: newElements.rootId === value.id ? newElements.ids : new Set(),
                             registerNewElement: (id) => setNewElements((previous) => ({
                                 rootId: value.id,

@@ -428,6 +428,20 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         return elementDerivationService.derive(request, identities, new ElementDerivationLogger());
     }
 
+    @Nullable
+    public BaseElement retrieveStoredUiDefinition(@Nullable Jwt jwt,
+                                                 @Nonnull Integer nodeId,
+                                                 @Nonnull String fieldId) throws ResponseException {
+        var user = userService.fromJWT(jwt).orElseThrow(ResponseException::unauthorized);
+        var node = retrieve(nodeId).orElseThrow(ResponseException::notFound);
+        permissionService.requireProcessPermission(user.getId(), node.getProcessId(), ProcessPermissionProvider.PROCESS_DEFINITION_READ);
+
+        var provider = processNodeProviderService.getProcessNodeDefinition(node)
+                .orElseThrow(ResponseException::notFound);
+        var layout = getConfigLayoutElement(node, provider, user);
+        return getStoredUiDefinition(node, findUiDefinitionField(layout, fieldId));
+    }
+
     @Nonnull
     private UiDefinitionInputElement findUiDefinitionField(@Nonnull ConfigLayoutElement layout,
                                                            @Nonnull String fieldId) throws ResponseException {

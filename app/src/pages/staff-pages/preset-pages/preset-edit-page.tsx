@@ -543,6 +543,11 @@ export function PresetEditPage() {
                                 >
                                     <ElementTree
                                         value={presetVersion.rootElement}
+                                        marketplaceLinkSource={{
+                                            presetKey: presetVersion.presetKey,
+                                            version: presetVersion.version,
+                                            updated: presetVersion.updated,
+                                        }}
                                         onChange={(p) => {
                                             handlePatch({
                                                 ...presetVersion,

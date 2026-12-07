@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.config.controllers;
 
+import de.aivot.prosuna.backend.asset.configs.DefaultStorageAssetsSystemConfigDefinition;
 import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.models.SystemConfigDefinition;
 import de.aivot.prosuna.backend.config.permissions.ConfigPermissionProvider;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
@@ -14,6 +16,11 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
+import de.aivot.prosuna.backend.storage.permissions.StoragePermissionProvider;
+import de.aivot.prosuna.backend.user.configs.DefaultUserSystemRoleSystemConfigDefinition;
+import de.aivot.prosuna.backend.userRoles.configs.MostPrivilegedSystemRoleSystemConfigDefinition;
+import de.aivot.prosuna.backend.userRoles.permissions.SystemRolePermissionProvider;
 import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,6 +66,34 @@ class SystemConfigControllerTest {
                 permissionService,
                 elementDerivationService
         );
+    }
+
+    @Test
+    void resourceDefaultsReturnsOnlyTheAssignmentsTheCallerCanRead() throws Exception {
+        var roleDefaults = Map.of(DefaultUserSystemRoleSystemConfigDefinition.KEY, "1",
+                MostPrivilegedSystemRoleSystemConfigDefinition.KEY, "2");
+        var storageDefaults = Map.of(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY, "14",
+                DefaultStorageAssetsSystemConfigDefinition.DEFAULT_STORAGE_ASSETS_KEY, "15");
+        for (var defaults : List.of(roleDefaults, storageDefaults)) {
+            for (var entry : defaults.entrySet()) {
+                when(systemConfigService.retrieve(entry.getKey())).thenReturn(new SystemConfigEntity().setValue(entry.getValue()));
+            }
+        }
+
+        when(permissionService.hasSystemPermission(jwt, SystemRolePermissionProvider.SYSTEM_ROLE_READ)).thenReturn(true);
+        var response = controller.retrieveResourceDefaults(jwt);
+        assertEquals(roleDefaults, response.getBody());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+
+        when(permissionService.hasSystemPermission(jwt, SystemRolePermissionProvider.SYSTEM_ROLE_READ)).thenReturn(false);
+        when(permissionService.hasSystemPermission(jwt, StoragePermissionProvider.STORAGE_PROVIDER_READ)).thenReturn(true);
+        assertEquals(storageDefaults, controller.retrieveResourceDefaults(jwt).getBody());
+    }
+
+    @Test
+    void resourceDefaultsWithoutMatchingPermissionDoesNotReadSettings() throws Exception {
+        assertEquals(Map.of(), controller.retrieveResourceDefaults(jwt).getBody());
+        verifyNoInteractions(systemConfigService);
     }
 
     @Test

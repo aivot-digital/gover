@@ -1747,6 +1747,11 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                         >
                                             <ElementTree
                                                 value={formLayout}
+                                                marketplaceLinkSource={{
+                                                    nodeId: node.id,
+                                                    fieldId: FormLayoutFieldKey,
+                                                    updated: node.updated,
+                                                }}
                                                 panelDraft={panelDraft}
                                                 onPanelDraftChange={(draft, reason) => {
                                                     if (!canEdit()) return;

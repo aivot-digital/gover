@@ -6,6 +6,7 @@ import {ElementDisplayContext} from '../../data/element-type/element-child-optio
 import {IdentityConfigElementSlotWithProviders} from '../../models/elements/form/input/identity-config-element';
 import {type ElementPanelDraft} from './element-panel-draft';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
+import {type MarketplaceLinkSource} from '../../modules/elements/marketplace-modules-api-service';
 
 export interface ElementTreeDragItem {
     id: string;
@@ -24,6 +25,7 @@ export const ELEMENT_TREE_DND_ITEM_TYPE = 'element-tree-item';
 
 export interface ElementTreeContextType {
     root: AnyElement;
+    marketplaceLinkSource?: MarketplaceLinkSource;
     editable: boolean;
     parentModalZIndex?: number;
     scrollToElement: (elementPath: string) => void;

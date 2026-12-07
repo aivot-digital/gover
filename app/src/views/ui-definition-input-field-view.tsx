@@ -58,6 +58,7 @@ export function UiDefinitionInputFieldView(
             disabled={Boolean(isDisabled)}
             busy={isBusy}
             value={value}
+            marketplaceLinkSource={{nodeId: node.id, fieldId: element.id, updated: node.updated}}
             expectedRootType={element.elementType}
             onChange={setValue}
             displayContext={element.displayContext ?? ElementDisplayContext.CustomerFacing}

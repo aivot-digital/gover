@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.config.controllers;
 
+import de.aivot.prosuna.backend.asset.configs.DefaultStorageAssetsSystemConfigDefinition;
 import de.aivot.prosuna.backend.audit.enums.AuditAction;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
@@ -20,6 +21,11 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
+import de.aivot.prosuna.backend.storage.permissions.StoragePermissionProvider;
+import de.aivot.prosuna.backend.user.configs.DefaultUserSystemRoleSystemConfigDefinition;
+import de.aivot.prosuna.backend.userRoles.configs.MostPrivilegedSystemRoleSystemConfigDefinition;
+import de.aivot.prosuna.backend.userRoles.permissions.SystemRolePermissionProvider;
 import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import io.swagger.v3.oas.annotations.Operation;
@@ -33,12 +39,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -98,6 +108,35 @@ public class SystemConfigController {
                         throw new RuntimeException(e); // This should never happen
                     }
                 });
+    }
+
+    @GetMapping("resource-defaults/")
+    @Operation(
+            summary = "Retrieve Resource Defaults",
+            description = "Returns the default role and storage assignments the caller can read. Role assignments require `" +
+                    SystemRolePermissionProvider.SYSTEM_ROLE_READ + "` and storage assignments require `" +
+                    StoragePermissionProvider.STORAGE_PROVIDER_READ + "`."
+    )
+    public ResponseEntity<Map<String, String>> retrieveResourceDefaults(
+            @Nullable @AuthenticationPrincipal Jwt jwt
+    ) throws ResponseException {
+        var defaults = new HashMap<String, String>();
+
+        if (permissionService.hasSystemPermission(jwt, SystemRolePermissionProvider.SYSTEM_ROLE_READ)) {
+            addDefault(defaults, DefaultUserSystemRoleSystemConfigDefinition.KEY);
+            addDefault(defaults, MostPrivilegedSystemRoleSystemConfigDefinition.KEY);
+        }
+
+        if (permissionService.hasSystemPermission(jwt, StoragePermissionProvider.STORAGE_PROVIDER_READ)) {
+            addDefault(defaults, DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY);
+            addDefault(defaults, DefaultStorageAssetsSystemConfigDefinition.DEFAULT_STORAGE_ASSETS_KEY);
+        }
+
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(defaults);
+    }
+
+    private void addDefault(@Nonnull Map<String, String> defaults, @Nonnull String key) throws ResponseException {
+        systemConfigService.retrieve(key).getValueAsString().ifPresent(value -> defaults.put(key, value));
     }
 
     @GetMapping("definitions/")

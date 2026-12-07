@@ -223,22 +223,6 @@ public class SystemConfigService {
     }
 
     @Nonnull
-    public Map<String, Object> getAllConfigsAsMap() throws ResponseException {
-        var publicConfigs = configRepository.findAll();
-
-        Map<String, Object> result = new HashMap<>();
-        for (var entity : publicConfigs) {
-            var def = getDefinition(entity.getKey())
-                    .orElseThrow(() -> ResponseException.internalServerError("Unbekannte Systemkonfiguration \"" + entity.getKey() + "\" gefunden."));
-
-            var value = def.parseValueFromDB(entity.getValue());
-            result.put(entity.getKey(), value);
-        }
-
-        return result;
-    }
-
-    @Nonnull
     public Map<String, Object> getPublicConfigsAsMap() throws ResponseException {
         var publicConfigs = configRepository.findAll(
                 SystemConfigFilter
@@ -249,8 +233,11 @@ public class SystemConfigService {
 
         Map<String, Object> result = new HashMap<>();
         for (var entity : publicConfigs) {
-            var def = getDefinition(entity.getKey())
-                    .orElseThrow(() -> ResponseException.internalServerError("Unbekannte Systemkonfiguration \"" + entity.getKey() + "\" gefunden."));
+            var def = configDefinitions.get(entity.getKey());
+            // A persisted visibility flag may outlive the definition that originally set it.
+            if (def == null || !Boolean.TRUE.equals(def.isPublicConfig())) {
+                continue;
+            }
 
             var value = def.parseValueFromDB(entity.getValue());
             result.put(entity.getKey(), value);

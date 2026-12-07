@@ -30,7 +30,7 @@ export function MarketplaceModuleInfoTable(props: MarketplaceModuleInfoTableProp
                             component="a"
                             target="_blank"
                             rel="noopener noreferrer"
-                            href={`https://marketplace.prosuna.de/modules/${props.module.id}`}
+                            href={`https://marketplace.prosuna.de/modules/${encodeURIComponent(props.module.id)}`}
                         >
                             <OpenInNewIcon/>
                         </IconButton>
@@ -46,13 +46,15 @@ export function MarketplaceModuleInfoTable(props: MarketplaceModuleInfoTableProp
                                 Urheber
                             </TableCell>
                             <TableCell>
-                                <a
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    href={`https://marketplace.prosuna.de/organizations/${props.module.organization_id}/`}
-                                >
-                                    @{props.module.organization}
-                                </a>
+                                {props.module.organization_id != null && props.module.organization != null &&
+                                    <a
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        href={`https://marketplace.prosuna.de/organizations/${encodeURIComponent(props.module.organization_id)}/`}
+                                    >
+                                        @{props.module.organization}
+                                    </a>
+                                }
                             </TableCell>
                         </TableRow>
                         <TableRow>
