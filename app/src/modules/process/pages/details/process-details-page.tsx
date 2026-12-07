@@ -60,7 +60,6 @@ import Refresh from '@aivot/mui-material-symbols-400-n25-outlined/Refresh';
 import Settings from '@aivot/mui-material-symbols-400-n25-outlined/Settings';
 import {type Action} from '../../../../components/actions/actions-props';
 import HomeStorage from '@aivot/mui-material-symbols-400-n25-outlined/HomeStorage';
-import History from '@aivot/mui-material-symbols-400-n25-outlined/History';
 import News from '@aivot/mui-material-symbols-400-n25-outlined/News';
 import AttachFile from '@aivot/mui-material-symbols-400-n25-outlined/AttachFile';
 import {ProcessConnectExistingNodeDialog} from './components/process-connect-existing-node-dialog';
@@ -1837,6 +1836,9 @@ export function ProcessDetailsPage(): ReactNode {
             case 'notes':
                 setShowProcessNotesOverviewDialog(true);
                 break;
+            case 'history':
+                setShowChangeHistoryDialog(true);
+                break;
             default:
                 notImplemented();
                 break;
@@ -2269,14 +2271,6 @@ export function ProcessDetailsPage(): ReactNode {
                 icon: <DataObject/>,
                 visible: canReadDataStructure,
                 onClick: () => setShowDataStructure(true),
-            },
-            {
-                tooltip: 'Änderungsverlauf',
-                ariaLabel: 'Änderungsverlauf',
-                icon: <History/>,
-                onClick: () => {
-                    setShowChangeHistoryDialog(true);
-                },
             },
             {
                 tooltip: 'Versionen',
@@ -3001,6 +2995,17 @@ export function ProcessDetailsPage(): ReactNode {
                 onRestored={(version) => {
                     setShowChangeHistoryDialog(false);
                     if (version.processVersion === processFlow.version.processVersion) {
+                        // The restore may have removed or changed the open process element, so close its editor.
+                        if (params.nodeId != null) {
+                            navigate(
+                                `/processes/${version.processId}/versions/${version.processVersion}`,
+                                {
+                                    state: {
+                                        [PROCESS_NODE_EDITOR_SKIP_CHANGE_BLOCKER_STATE_KEY]: true,
+                                    },
+                                },
+                            );
+                        }
                         setProcessFlowReloadKey((key) => key + 1);
                     } else {
                         navigate(`/processes/${version.processId}/versions/${version.processVersion}`);

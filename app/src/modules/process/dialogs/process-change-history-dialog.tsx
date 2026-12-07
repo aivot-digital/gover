@@ -16,6 +16,8 @@ import {
 } from '@mui/material';
 import {DialogTitleWithClose} from '../../../components/dialog-title-with-close/dialog-title-with-close';
 import {Loader} from '../../../components/loader/loader';
+import {ExpandableList} from '../../../components/expandable-list/expandable-list';
+import {useDelayedVisibility} from '../../../hooks/use-delayed-visibility';
 import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {useConfirm} from '../../../providers/confirm-provider';
@@ -28,6 +30,7 @@ import {
     type ProcessChange,
     type ProcessChangeDetail,
     type ProcessChangeSet,
+    ProcessChangeEntityType,
     ProcessChangeOperation,
 } from '../dtos/process-change-history';
 import {ProcessChangeApiService} from '../services/process-change-api-service';
@@ -41,6 +44,15 @@ import {
 } from '../utils/process-change-texts';
 
 const PAGE_SIZE = 20;
+// Fast responses show no loader, so the details do not flicker.
+const DETAILS_LOADER_DELAY_MS = 250;
+// Long change sets, e.g. a restore that removes many process elements, show their first changes only.
+const VISIBLE_CHANGES = 5;
+
+// The settings of the process itself are never restored, so a change set that only changed them has no state to restore.
+function isRestorable(changeSet: ProcessChangeSet): boolean {
+    return changeSet.changes.some((change) => change.entityType !== ProcessChangeEntityType.Process);
+}
 
 interface ProcessChangeHistoryDialogProps {
     open: boolean;
@@ -120,7 +132,8 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
             children: (
                 <Stack spacing={2}>
                     <Typography>
-                        Der Entwurf wird auf den Stand nach den Änderungen vom {time} zurückgesetzt.
+                        Der Entwurf wird auf den Stand zurückgesetzt, den er direkt nach den Änderungen
+                        vom {time} hatte. Diese Änderungen bleiben erhalten.
                     </Typography>
                     <Alert severity="warning">
                         Alle späteren Änderungen an Prozesselementen, Verbindungen, Testprofilen und Einstellungen
@@ -128,8 +141,7 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
                         verwaltende Organisationseinheit des Prozesses bleiben unverändert.
                     </Alert>
                     <Typography>
-                        Das Zurücksetzen erscheint als eigene Änderung im Änderungsverlauf. Sie können es auf demselben
-                        Weg rückgängig machen.
+                        Das Zurücksetzen erscheint als eigene Änderung im Änderungsverlauf.
                     </Typography>
                 </Stack>
             ),
@@ -139,8 +151,8 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
             children: (
                 <Stack spacing={2}>
                     <Typography>
-                        Aus dem Stand dieser Prozessversion nach den Änderungen vom {time} wird ein neuer Entwurf
-                        angelegt. Die Prozessversion selbst bleibt unverändert.
+                        Ein neuer Entwurf erhält den Stand, den diese Prozessversion direkt nach den
+                        Änderungen vom {time} hatte. Die Prozessversion selbst bleibt unverändert.
                     </Typography>
                     <Typography>
                         Wie beim Anlegen eines Entwurfs werden die Standardrechte für neue Vorgänge übernommen,
@@ -174,6 +186,9 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
         }
         return providerCache[getProcessNodeProviderKey(change.nodeDefinitionKey, change.nodeDefinitionVersion)]?.name ?? null;
     };
+
+    // The newest restorable change set holds the current state of a draft, so restoring it would change nothing.
+    const currentDraftChangeSetId = isDraft ? changeSets.find(isRestorable)?.changeSetId : undefined;
 
     return (
         <Dialog
@@ -253,7 +268,7 @@ export function ProcessChangeHistoryDialog(props: ProcessChangeHistoryDialogProp
                                     processVersion={processVersion}
                                     changeSet={changeSet}
                                     nodeTypeName={nodeTypeName}
-                                    restoreLabel={canRestore ?
+                                    restoreLabel={canRestore && isRestorable(changeSet) && changeSet.changeSetId !== currentDraftChangeSetId ?
                                         (isDraft ? 'Auf diesen Stand zurücksetzen' : 'Entwurf aus diesem Stand anlegen') :
                                         null}
                                     isRestoring={restoringChangeSetId != null}
@@ -295,7 +310,7 @@ interface ProcessChangeSetEntryProps {
     processVersion: number;
     changeSet: ProcessChangeSet;
     nodeTypeName: (change: ProcessChange) => string | null;
-    /** Label of the restore action, or null without the permission to restore. */
+    /** Label of the restore action, or null if this change set cannot be restored. */
     restoreLabel: string | null;
     isRestoring: boolean;
     onRestore: (time: string) => void;
@@ -313,6 +328,7 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
     } = props;
 
     const detailsId = useId();
+    const changesId = useId();
     const [showDetails, setShowDetails] = useState(false);
     const [details, setDetails] = useState<ProcessChangeDetail[] | null>(null);
     const [hasFailed, setHasFailed] = useState(false);
@@ -320,6 +336,7 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
     const formattedTime = formatInstantInApplicationTimeZone(changeSet.actor.recordedAt, 'dd.MM.yyyy – HH:mm');
     const time = formattedTime != null ? `${formattedTime} Uhr` : '—';
     const isBaseline = changeSet.changes.every((change) => change.operation === ProcessChangeOperation.Baseline);
+    const showDetailsLoader = useDelayedVisibility(showDetails && !hasFailed && details == null, DETAILS_LOADER_DELAY_MS);
 
     const toggleDetails = () => {
         const show = !showDetails;
@@ -395,19 +412,19 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
                     <Typography sx={{mt: 1}}>
                         Ausgangsstand bei Einführung des Änderungsverlaufs. Frühere Änderungen wurden nicht erfasst.
                     </Typography> :
-                    <Box
-                        component="ul"
-                        sx={{mt: 1, mb: 0, pl: 2.5}}
-                    >
-                        {
-                            changeSet.changes.map((change) => (
-                                <li key={change.id}>
-                                    <Typography>
-                                        {describeProcessChange(change, nodeTypeName(change))}
-                                    </Typography>
-                                </li>
-                            ))
-                        }
+                    <Box sx={{mt: 1}}>
+                        <ExpandableList
+                            items={changeSet.changes}
+                            initialVisible={VISIBLE_CHANGES}
+                            singularLabel="Änderung"
+                            pluralLabel="Änderungen"
+                            listId={changesId}
+                            renderItem={(change) => (
+                                <Typography>
+                                    {describeProcessChange(change, nodeTypeName(change))}
+                                </Typography>
+                            )}
+                        />
                     </Box>
             }
 
@@ -423,7 +440,7 @@ function ProcessChangeSetEntry(props: ProcessChangeSetEntryProps): ReactNode {
                     </Alert>
                 }
                 {
-                    showDetails && !hasFailed && details == null &&
+                    showDetailsLoader && !hasFailed && details == null &&
                     <Loader message="Die Details werden geladen …"/>
                 }
                 {

@@ -81,7 +81,7 @@ describe('ProcessChangeHistoryDialog', () => {
     });
 
     it('restores a draft after confirmation', async () => {
-        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([changeSet('a')]));
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([changeSet('a'), changeSet('bb')]));
         const restored = {processId: 12, processVersion: 2} as ProcessVersionEntity;
         const restore = vi.spyOn(ProcessChangeApiService.prototype, 'restoreChangeSet').mockResolvedValue(restored);
         mocks.confirm.mockResolvedValue(true);
@@ -91,8 +91,30 @@ describe('ProcessChangeHistoryDialog', () => {
         await userEvent.click(await screen.findByRole('button', {name: /^Auf diesen Stand zurücksetzen/}));
 
         expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({title: 'Auf diesen Stand zurücksetzen?'}));
-        expect(restore).toHaveBeenCalledWith(12, 2, 'a');
+        const {unmount} = render(<>{mocks.confirm.mock.calls[0][0].children}</>);
+        expect(screen.getByText(/direkt nach den Änderungen vom \S.* Uhr hatte\. Diese Änderungen bleiben erhalten\./))
+            .toBeInTheDocument();
+        unmount();
+        expect(restore).toHaveBeenCalledWith(12, 2, 'bb');
         expect(onRestored).toHaveBeenCalledWith(restored);
+    });
+
+    it('offers no restore of the current state of a draft or of changes to the process settings only', async () => {
+        const settingsOnly = changeSet('a');
+        settingsOnly.changes[0].entityType = ProcessChangeEntityType.Process;
+        // 'bb' holds the current state of the draft, because the newer 'a' only changed the process settings.
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets')
+            .mockResolvedValue(page([settingsOnly, changeSet('bb'), changeSet('ccc')]));
+        const restore = vi.spyOn(ProcessChangeApiService.prototype, 'restoreChangeSet')
+            .mockResolvedValue({processId: 12, processVersion: 2} as ProcessVersionEntity);
+        mocks.confirm.mockResolvedValue(true);
+
+        renderDialog();
+
+        const restoreButtons = await screen.findAllByRole('button', {name: /^Auf diesen Stand zurücksetzen/});
+        expect(restoreButtons).toHaveLength(1);
+        await userEvent.click(restoreButtons[0]);
+        expect(restore).toHaveBeenCalledWith(12, 2, 'ccc');
     });
 
     it('offers a new draft for a published version and keeps it unchanged without confirmation', async () => {
@@ -146,6 +168,24 @@ describe('ProcessChangeHistoryDialog', () => {
         expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Konfiguration › subject', '—', 'Antrag']);
         expect(screen.getByRole('button', {name: /^Details ausblenden/})).toHaveAttribute('aria-expanded', 'true');
         expect(retrieve).toHaveBeenCalledWith(12, 2, 'a');
+    });
+
+    it('shows the first changes of a long change set and the rest on request', async () => {
+        const longChangeSet = changeSet('a', {
+            changes: Array.from({length: 7}, (_, index) => ({
+                ...changeSet('a').changes[0],
+                id: index + 1,
+                label: `Schritt ${index + 1}`,
+            })),
+        });
+        vi.spyOn(ProcessChangeApiService.prototype, 'listChangeSets').mockResolvedValue(page([longChangeSet]));
+
+        renderDialog();
+
+        expect(await screen.findByText(/Schritt 5/)).toBeInTheDocument();
+        expect(screen.queryByText(/Schritt 6/)).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', {name: /^Alle anzeigen/}));
+        expect(screen.getByText(/Schritt 7/)).toBeInTheDocument();
     });
 
     it('marks the state recorded when the change history was introduced', async () => {
