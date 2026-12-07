@@ -8,6 +8,8 @@ export const AUTH_EXPIRATION_LOCAL_STORAGE_KEY = 'auth_expiration';
 const CSRF_HEADER_NAME = 'X-CSRF-TOKEN';
 // The reverse proxy answers with these while it cannot reach the backend, e.g. during a restart.
 const BACKEND_UNREACHABLE_STATUSES = [502, 503, 504];
+// The identity provider reports the remaining lifetime in whole seconds, so an unchanged session end can shift slightly.
+const UNCHANGED_SESSION_END_TOLERANCE_MS = 2_000;
 
 interface JWT {
     accessExpires: number;
@@ -15,6 +17,8 @@ interface JWT {
     csrfToken?: string;
     /** When this browser last renewed the session, shared by all tabs through the local storage. */
     refreshedAt?: number;
+    /** Whether the session reached its maximum lifespan, so a refresh no longer moves its end. */
+    sessionEndReached?: boolean;
 }
 
 const STORAGE_KEY_POST_LOGIN_REDIRECT = 'oidc-post-login-redirect';
@@ -84,10 +88,16 @@ class _AuthService {
             }
 
             const jwt = await response.json() as JWT;
+            const storedJwt = localStorage.getItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY);
+            const previousRefreshExpires = storedJwt == null ? null : (JSON.parse(storedJwt) as JWT).refreshExpires;
             localStorage.setItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY, JSON.stringify({
                 ...jwt,
                 csrfToken,
                 refreshedAt: Date.now(),
+                // Keycloak caps the refresh token at the SSO session max lifespan: once it is reached, every refresh
+                // returns the same end, while a refresh before that moves the end by the time since the last one.
+                sessionEndReached: previousRefreshExpires != null
+                    && Math.abs(jwt.refreshExpires - previousRefreshExpires) < UNCHANGED_SESSION_END_TOLERANCE_MS,
             }));
         })();
 
@@ -113,6 +123,16 @@ class _AuthService {
         }
 
         return (JSON.parse(storedJwt) as JWT).refreshedAt ?? null;
+    }
+
+    /** Whether the session reached its maximum lifespan, so it ends at its expiration timestamp despite any refresh. */
+    public isSessionEndReached(): boolean {
+        const storedJwt = localStorage.getItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY);
+        if (storedJwt == null) {
+            return false;
+        }
+
+        return (JSON.parse(storedJwt) as JWT).sessionEndReached === true;
     }
 
     public getCsrfToken(): string | null {
