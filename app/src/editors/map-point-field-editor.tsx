@@ -3,6 +3,7 @@ import {MapPointFieldElement} from '../models/elements/form/input/map-point-fiel
 import {Grid} from '@mui/material';
 import {NumberFieldComponent} from '../components/number-field/number-field-component';
 import {AlertComponent} from '../components/alert/alert-component';
+import {experimentalFeatureLabel} from '../data/element-type/element-names';
 
 export function MapPointFieldEditor(props: BaseEditorProps<MapPointFieldElement>) {
     const {
@@ -28,12 +29,11 @@ export function MapPointFieldEditor(props: BaseEditorProps<MapPointFieldElement>
                 <AlertComponent
                     color="warning"
                     sx={{my: 0}}
-                    title="Technische Preview"
+                    title={experimentalFeatureLabel}
                     text={
-                        'Das Kartenpunkt-Element befindet sich aktuell in einer technischen Preview.\n' +
-                        'Ein produktiver Einsatz wird derzeit nicht empfohlen.\n\n' +
-                        'Die aktuelle Implementierung nutzt öffentliche OpenStreetMap- und Nominatim-Dienste. ' +
-                        'Bitte beachten Sie insbesondere mögliche Auswirkungen auf Datenschutz, Verfügbarkeit und Rate Limits.'
+                        'Nutzen Sie den Kartenpunkt vorerst nur zum Testen.\n\n' +
+                        'Die Karte und die Adresssuche nutzen öffentliche Dienste von OpenStreetMap und Nominatim. ' +
+                        'Berücksichtigen Sie den Datenschutz, die Verfügbarkeit der Dienste und ihre Anfragelimits.'
                     }
                 />
             </Grid>

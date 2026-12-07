@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook;
 
-import com.beust.jcommander.Strings;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.elements.enums.OverrideFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
@@ -55,6 +54,8 @@ import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -732,16 +733,32 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
         var layout = new GroupLayoutElement();
         layout.setId("layout");
-        layout.setChildren(new LinkedList<>());
+        var instructions = new RichTextContentElement();
+        instructions.setId("text");
+        layout.addChild(instructions);
 
         var requestAllowsBody = requestMethodAllowsBody(config.requestMethod);
+        var requestBodyType = config.requestBodyConfig == null ? null : config.requestBodyConfig.requestBodyType;
+        var requestContentType = requestAllowsBody ? switch (requestBodyType) {
+            case WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON -> "application/json";
+            case WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM -> "multipart/form-data";
+            case WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML -> "application/xml";
+            case null, default -> null;
+        } : null;
+
+        if (requestAllowsBody && requestContentType == null) {
+            instructions.setContent("""
+                    Mit einer Testanfrage können Sie prüfen, wie der Webhook eingehende Daten verarbeitet. Für die Testadresse und den Beispielaufruf muss ein Datenformat gespeichert sein.
+                    """);
+            return layout;
+        }
 
         var triggerUrl = appendQueryParameter(
                 createWebhookUrl(
                         context.processDefinition(),
                         config.slug,
                         config.requestMethod,
-                        config.requestBodyConfig != null ? config.requestBodyConfig.requestBodyType : null
+                        requestBodyType
                 ),
                 WebhookTriggerControllerV1.TEST_CLAIM_QUERY_PARAM,
                 context.testClaim().getAccessKey()
@@ -751,31 +768,30 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             triggerUrl = appendQueryParameter(triggerUrl, WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM, config.authConfig.authToken);
         }
 
-        var requestContentType = requestAllowsBody ? (config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(config.requestBodyConfig.requestBodyType) ?
-                                                      "application/json" :
-                                                      config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(config.requestBodyConfig.requestBodyType) ?
-                                                      "multipart/form-data" :
-                                                      "application/xml") : null;
-
         var sb = new FormattedStringBuilder();
 
-        sb.appendLine("Mit diesem Aufruf können Sie einen Testvorgang starten. Verwenden Sie die HTTP-Methode `%s` und die folgende Testadresse:", config.requestMethod);
-        sb.appendLine("");
-        sb.appendLine("<%s>", triggerUrl);
-        sb.appendLine("");
-        sb.appendLine(
-                "Die Testadresse enthält den Parameter `%s`. Er ordnet den Aufruf Ihrer Testsitzung zu. " +
-                        "Eine für den Webhook eingerichtete Authentifizierung ist zusätzlich erforderlich.",
-                WebhookTriggerControllerV1.TEST_CLAIM_QUERY_PARAM
-        );
+        sb.append("""
+                Senden Sie eine HTTP-Anfrage an die Testadresse, um den Webhook für diese Prozessversion zu erproben. Nach einem erfolgreichen Aufruf können Sie den gestarteten Testvorgang in der Übersicht der Vorgänge öffnen und die empfangenen Daten prüfen.
 
-        if (requestAllowsBody) {
+                ##### Testadresse
+
+                Kopieren Sie die vollständige Adresse und verwenden Sie für Ihre Anfrage die HTTP-Methode `%s`.
+
+                ```text
+                %s
+                ```
+
+                Die Testadresse enthält den Parameter `%s`. Er ordnet den Aufruf Ihrer Testsitzung zu.
+                Eine für den Webhook eingerichtete Authentifizierung ist zusätzlich erforderlich.
+                """, config.requestMethod, triggerUrl, WebhookTriggerControllerV1.TEST_CLAIM_QUERY_PARAM);
+
+        if (requestContentType != null) {
             sb.appendLine("");
             sb.appendLine(
                     "Übertragen Sie die Daten im Anfrageinhalt mit dem Inhaltstyp `%s`.",
                     requestContentType
             );
-            if (config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(config.requestBodyConfig.requestBodyType)) {
+            if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(requestBodyType)) {
                 sb.appendLine("Für JSON ist ein Objekt erforderlich, zum Beispiel `{\"key\":\"value\"}`.");
             }
             if (config.requestBodyConfig != null && WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(config.requestBodyConfig.requestBodyType)) {
@@ -799,32 +815,38 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 );
             } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(config.authConfig.authMethod)) {
                 sb.appendLine("");
-                sb.appendLine(
-                        "Senden Sie zusätzlich die für diesen Webhook eingerichteten Zugangsdaten als Basic Auth mit. " +
-                                "Das folgende Beispiel enthält den passenden Authorization-Header."
-                );
+                sb.appendLine("Senden Sie zusätzlich die für diesen Webhook eingerichteten Zugangsdaten als Basic Auth mit.");
+                sb.appendLine("Das folgende Beispiel enthält den passenden Authorization-Header.");
             } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
                 sb.appendLine("");
-                sb.appendLine(
-                        "Senden Sie zusätzlich das für diesen Webhook eingerichtete Token im Header `Authorization: Bearer …` mit. " +
-                                "Das folgende Beispiel enthält den passenden Header."
-                );
+                sb.appendLine("Senden Sie zusätzlich das für diesen Webhook eingerichtete Token im Header `Authorization: Bearer …` mit.");
+                sb.appendLine("Das folgende Beispiel enthält den passenden Header.");
             }
         }
 
+        appendTestingExample(config, triggerUrl, requestBodyType, requestContentType, sb);
+        instructions.setContent(sb.toString());
+        return layout;
+    }
+
+    private void appendTestingExample(@Nonnull WebhookTriggerConfigV1 config,
+                                      @Nonnull String triggerUrl,
+                                      @Nullable String requestBodyType,
+                                      @Nullable String requestContentType,
+                                      @Nonnull FormattedStringBuilder sb) {
         var curlLines = new LinkedList<String>();
-        curlLines.add("--request " + config.requestMethod);
+        curlLines.add("--request '" + String.valueOf(config.requestMethod).replace("'", "'\\''") + "'");
         curlLines.add("--url '" + triggerUrl + "'");
 
-        if (requestAllowsBody) {
+        if (requestContentType != null) {
             curlLines.add("--header 'Content-Type: " + requestContentType + "'");
 
-            if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(config.requestBodyConfig.requestBodyType)) {
+            if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM.equals(requestBodyType)) {
                 curlLines.add("--form 'key=value'");
                 curlLines.add("--form '" + exampleFileField(config) + "=@/path/to/file'");
-            } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(config.requestBodyConfig.requestBodyType)) {
+            } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON.equals(requestBodyType)) {
                 curlLines.add("--data '{\"key\": \"value\"}'");
-            } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(config.requestBodyConfig.requestBodyType)) {
+            } else if (WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML.equals(requestBodyType)) {
                 curlLines.add("--data '<root><key>value</key></root>'");
             }
         }
@@ -838,20 +860,17 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         }
 
         sb.appendLine("");
-        sb.appendLine("Beispielaufruf mit curl:");
+        sb.appendLine("##### Beispielaufruf mit curl");
+        sb.appendLine("");
+        sb.appendLine(requestContentType == null
+                ? "Führen Sie den Beispielaufruf in einem Terminal mit curl aus, um einen Testvorgang zu starten."
+                : "Passen Sie die Beispieldaten an Ihre Konfiguration an und führen Sie den Aufruf in einem Terminal mit curl aus.");
         sb.appendLine("");
         sb.appendLine("```sh");
         sb.appendLine("curl \\");
-        sb.append("%s", Strings.join(" \\\n", curlLines.stream().map(l -> "  " + l).toList()));
+        sb.append("  %s", String.join(" \\\n  ", curlLines));
         sb.appendLine("");
         sb.append("```");
-
-        var rtx = new RichTextContentElement();
-        rtx.setId("text");
-        rtx.setContent(sb.toString());
-        layout.addChild(rtx);
-
-        return layout;
     }
 
     @Override
@@ -958,6 +977,6 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 (url.contains("?") ? "&" : "?") +
                 parameterName +
                 "=" +
-                (parameterValue == null ? "" : parameterValue);
+                (parameterValue == null ? "" : URLEncoder.encode(parameterValue.toString(), StandardCharsets.UTF_8));
     }
 }

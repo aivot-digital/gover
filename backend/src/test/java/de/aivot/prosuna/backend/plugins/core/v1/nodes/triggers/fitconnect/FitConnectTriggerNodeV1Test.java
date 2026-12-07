@@ -189,12 +189,13 @@ class FitConnectTriggerNodeV1Test {
         ));
 
         var content = layout.findChild("callback-url", RichTextContentElement.class).orElseThrow().getContent();
-        assertTrue(content.contains("https://example.test/api/public/fit-connect/example/eingang/?test-claim=test-session"), content);
+        assertTrue(content.startsWith("Mit einem Test-Zustellpunkt können Sie erproben"), content);
+        assertTrue(content.contains("```text\nhttps://example.test/api/public/fit-connect/example/eingang/?test-claim=test-session\n```"), content);
         assertTrue(content.contains("vollständige Callback-URL"), content);
         assertTrue(content.contains("denselben Callback-Secret-Wert wie in Prosuna"), content);
-        assertTrue(content.contains("Benachrichtigungen weiterhin damit absichern"), content);
+        assertTrue(content.contains("Mit dem Callback-Secret werden die Benachrichtigungen abgesichert"), content);
         assertTrue(content.contains("`test-claim` ordnet die Einreichung Ihrer Prosuna-Testsitzung zu"), content);
-        assertTrue(content.contains("FIT-Connect-Umgebung wird durch den Prosuna-Testmodus nicht geändert"), content);
+        assertTrue(content.contains("Der Prosuna-Testmodus verwendet die im Prozesselement ausgewählte FIT-Connect-Umgebung"), content);
     }
 
     @Test

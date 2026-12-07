@@ -447,9 +447,11 @@ function setSlotContent(slotNode: HTMLElement, value: string | null | undefined)
 }
 
 function renderRichTextMarkdown(markdown: string): string {
+    // The iframe receives static HTML, so use the plain renderer for code blocks.
     return renderToStaticMarkup(
         <MarkdownContent
             markdown={markdown}
+            components={{pre: 'pre'}}
         />,
     );
 }

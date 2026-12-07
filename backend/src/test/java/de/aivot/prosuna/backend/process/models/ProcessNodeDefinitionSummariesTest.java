@@ -748,18 +748,24 @@ class ProcessNodeDefinitionSummariesTest {
         var definition = instantiate(EMailActionNodeV1.class);
         var config = new EMailActionNodeV1.EMailActionNodeConfig();
         config.to = "later@example.test";
+        config.cc = "later-cc@example.test";
         config.bcc = "later-bcc@example.test";
+        config.replyToAddress = "later-reply@example.test";
         config.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
         config.messageConfig.automaticContent = new SemiAutomaticMessageConfig.AutomaticContent();
         config.messageConfig.automaticContent.subject = "Späterer Betreff";
         config.messageConfig.automaticContent.content = "Spätere Nachricht";
         task.getNodeData().put("to", new String[]{"\"Ada", " Lovelace\" <ada@example.test>", " team@example.test"});
+        task.getNodeData().put("cc", new String[]{"\"Team, Bau\" <bau@example.test>", "info@example.test"});
         task.getNodeData().put("bcc", new String[]{"archiv@example.test"});
+        task.getNodeData().put("replyTo", "reply@example.test");
         task.getNodeData().put("subject", "Hinweis [A] *prüfen*");
         task.getNodeData().put("content", "**Erster Absatz**\n\n- Geprüft\n- Zweiter Punkt");
         var expected = "Die E-Mail wurde am 01.10.2026 um 12:00:00 Uhr versendet."
-                + "\n\nE\\-Mail\\-Adressen\n:   \"Ada, Lovelace\" \\<ada@example\\.test\\>, team@example\\.test"
+                + "\n\nAn \\(To\\)\n:   \"Ada, Lovelace\" \\<ada@example\\.test\\>, team@example\\.test"
+                + "\n\nKopie \\(CC\\)\n:   \"Team, Bau\" \\<bau@example\\.test\\>, info@example\\.test"
                 + "\n\nBlindkopie \\(BCC\\)\n:   archiv@example\\.test"
+                + "\n\nAntwortadresse \\(Reply\\-To\\)\n:   reply@example\\.test"
                 + "\n\nBetreff der E\\-Mail\n:   Hinweis \\[A\\] \\*prüfen\\*"
                 + "\n\nNachricht\n:   **Erster Absatz**\n    \n    - Geprüft\n    - Zweiter Punkt";
         assertEquals(expected, summary(definition, config));
@@ -771,6 +777,7 @@ class ProcessNodeDefinitionSummariesTest {
         var mapper = JsonMapperTestUtils.createMapper();
         task.setNodeData(mapper.readValue(mapper.writeValueAsString(task.getNodeData()), Map.class));
         assertInstanceOf(List.class, task.getNodeData().get("to"));
+        assertInstanceOf(List.class, task.getNodeData().get("cc"));
         assertInstanceOf(List.class, task.getNodeData().get("bcc"));
         assertEquals(expected, summary(definition, config));
     }
@@ -784,14 +791,18 @@ class ProcessNodeDefinitionSummariesTest {
         assertEquals(expected, summary(definition, config));
 
         task.getNodeData().put("to", new String[0]);
+        task.getNodeData().put("cc", List.of());
         task.getNodeData().put("bcc", List.of());
+        task.getNodeData().put("replyTo", " ");
         task.getNodeData().put("subject", " \n\t");
         task.getNodeData().put("content", " \n\t");
         node.setDescription(" \n\t");
         assertEquals(expected, summary(definition, config));
 
         task.getNodeData().put("to", List.of());
+        task.getNodeData().put("cc", null);
         task.getNodeData().put("bcc", new String[0]);
+        task.getNodeData().put("replyTo", null);
         task.getNodeData().put("subject", null);
         task.getNodeData().put("content", null);
         node.setDescription(null);

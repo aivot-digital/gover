@@ -5,9 +5,11 @@ import {describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {SelectFieldPresentation} from '../../models/elements/form/input/select-field-presentation';
 import {ElementDisplayContext} from '../../data/element-type/element-child-options';
+import {StorageKey} from '../../data/storage-key';
 import {type GroupLayout} from '../../models/elements/form/layout/group-layout';
 import {type ProcessNodeEntity} from '../../modules/process/entities/process-node-entity';
 import {ProcessNodeDefinitionMetadataReusableUiDefinitionKind} from '../../modules/process/entities/process-node-definition-metadata';
+import {StorageScope, StorageService} from '../../services/storage-service';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {AddElementDialog} from './add-element-dialog';
 
@@ -30,6 +32,57 @@ vi.mock('../../modules/process/pages/details/components/process-node-editor/proc
 }));
 
 describe('AddElementDialog', () => {
+    it('hides the map point by default and exposes it after reopening with the browser flag set', async () => {
+        const user = userEvent.setup();
+        render(
+            <Harness
+                limitElementTypes={[ElementType.Text, ElementType.MapPoint]}
+                onAddElements={vi.fn()}
+            />,
+        );
+        const opener = screen.getByRole('button', {name: 'Formularelement hinzufügen'});
+        await user.click(opener);
+
+        const dialog = screen.getByRole('dialog', {name: 'Formularelement hinzufügen'});
+        expect(within(dialog).getByRole('button', {name: 'Texteingabe: Hinzufügen'})).toBeEnabled();
+        expect(within(dialog).queryByRole('button', {name: /Kartenpunkt/})).not.toBeInTheDocument();
+
+        await user.type(within(dialog).getByRole('searchbox', {name: 'Element suchen'}), 'Kartenpunkt');
+        expect(await within(dialog).findByText(
+            'Es wurden keine Formularelemente gefunden, die zu Ihrer Suche passen.',
+        )).toBeInTheDocument();
+
+        await user.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        localStorage.setItem('prosuna-show_experimental_features', JSON.stringify('true'));
+        await user.click(opener);
+
+        expect(screen.getByRole('button', {name: 'Kartenpunkt (Experimentelle Funktion): Hinzufügen'})).toBeEnabled();
+    });
+
+    it.each(Object.values(ElementDisplayContext))(
+        'allows adding the map point in %s when experimental features are enabled',
+        async (displayContext) => {
+            StorageService.storeObject(StorageKey.ShowExperimentalFeatures, 'true', StorageScope.Local);
+            const user = userEvent.setup();
+            const onAddElements = vi.fn();
+            render(
+                <AddElementDialog
+                    show
+                    parentType={ElementType.GroupLayout}
+                    allParents={[]}
+                    displayContext={displayContext}
+                    limitElementTypes={[ElementType.MapPoint]}
+                    onClose={vi.fn()}
+                    onAddElements={onAddElements}
+                />,
+            );
+
+            await user.click(screen.getByRole('button', {name: 'Kartenpunkt (Experimentelle Funktion): Hinzufügen'}));
+            expect(onAddElements).toHaveBeenCalledWith([expect.objectContaining({type: ElementType.MapPoint})]);
+        },
+    );
+
     it('offers one single-choice element and creates it with radio presentation', async () => {
         const user = userEvent.setup();
         const onAddElements = vi.fn();
@@ -288,7 +341,10 @@ describe('AddElementDialog', () => {
     });
 });
 
-function Harness({onAddElements}: Pick<ComponentProps<typeof AddElementDialog>, 'onAddElements'>) {
+function Harness({
+                     onAddElements,
+                     limitElementTypes = [ElementType.Text, ElementType.Number, ElementType.GroupLayout],
+                 }: Pick<ComponentProps<typeof AddElementDialog>, 'onAddElements' | 'limitElementTypes'>) {
     const [show, setShow] = useState(false);
 
     return <>
@@ -298,7 +354,7 @@ function Harness({onAddElements}: Pick<ComponentProps<typeof AddElementDialog>, 
             parentType={ElementType.GroupLayout}
             allParents={[]}
             displayContext={ElementDisplayContext.CustomerFacing}
-            limitElementTypes={[ElementType.Text, ElementType.Number, ElementType.GroupLayout]}
+            limitElementTypes={limitElementTypes}
             onClose={() => setShow(false)}
             onAddElements={onAddElements}
         />
