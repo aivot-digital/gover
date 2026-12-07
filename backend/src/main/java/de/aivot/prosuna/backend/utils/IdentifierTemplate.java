@@ -22,8 +22,10 @@ public record IdentifierTemplate(
     private static final Pattern DATA_OBJECT_LITERAL = Pattern.compile("[A-Za-z0-9._~-]");
 
     public enum Target {
-        CASE_NUMBER("Vorgangskennung", 96, 36),
-        DATA_OBJECT_ID("Datenobjekt-ID", 64, 64);
+        CASE_NUMBER("Die erzeugte Vorgangskennung", 96, 36),
+        DATA_OBJECT_ID("Die erzeugte Datenobjekt-ID", 64, 64),
+        // Matches the varchar(96) elements of process_instances.assigned_file_numbers.
+        FILE_NUMBER("Das erzeugte Aktenzeichen", 96, 96);
 
         private final String label;
         private final int templateLimit;
@@ -105,7 +107,7 @@ public record IdentifierTemplate(
     }
 
     private static ResponseException lengthExceeded(Target target) {
-        return ResponseException.badRequest("Die erzeugte %s darf höchstens %d Zeichen lang sein.", target.label, target.identifierLimit);
+        return ResponseException.badRequest("%s darf höchstens %d Zeichen lang sein.", target.label, target.identifierLimit);
     }
 
     @Nonnull

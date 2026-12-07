@@ -1202,7 +1202,15 @@ public class ProcessNodeExecutionResultHandler {
         deleteRemovedUploads(context);
 
         applyAdditionalIdentities(context.processInstance, context.additionalIdentities);
-        var updateInstance = !context.additionalIdentities.isEmpty()
+        var fileNumber = context.result.getAssignedFileNumber();
+        var addFileNumber = fileNumber != null && !context.processInstance.getAssignedFileNumbers().contains(fileNumber);
+        if (addFileNumber) {
+            var fileNumbers = new ArrayList<>(context.processInstance.getAssignedFileNumbers());
+            fileNumbers.add(fileNumber);
+            context.processInstance.setAssignedFileNumbers(fileNumbers);
+        }
+        var updateInstance = addFileNumber
+                || !context.additionalIdentities.isEmpty()
                 || context.processInstance.getStatus() != ProcessInstanceStatus.Running;
         context.processInstance.setStatus(ProcessInstanceStatus.Running);
         generateAndSaveExecutionSummary(context, context.result.getViaPort());

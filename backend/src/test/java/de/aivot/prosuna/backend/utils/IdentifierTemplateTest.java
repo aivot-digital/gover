@@ -11,6 +11,7 @@ import java.time.ZonedDateTime;
 
 import static de.aivot.prosuna.backend.utils.IdentifierTemplate.Target.CASE_NUMBER;
 import static de.aivot.prosuna.backend.utils.IdentifierTemplate.Target.DATA_OBJECT_ID;
+import static de.aivot.prosuna.backend.utils.IdentifierTemplate.Target.FILE_NUMBER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -30,6 +31,7 @@ class IdentifierTemplateTest {
     void rejectsInvalidNewTemplates(String template) {
         assertThrows(ResponseException.class, () -> IdentifierTemplate.parse(template, CASE_NUMBER));
         assertThrows(ResponseException.class, () -> IdentifierTemplate.parse(template, DATA_OBJECT_ID));
+        assertThrows(ResponseException.class, () -> IdentifierTemplate.parse(template, FILE_NUMBER));
     }
 
     @Test
@@ -39,6 +41,11 @@ class IdentifierTemplateTest {
         assertThrows(ResponseException.class, () -> IdentifierTemplate.parse(longTemplate, CASE_NUMBER));
         assertEquals("VG/0001", IdentifierTemplate.parse("VG/%I(4)", CASE_NUMBER).render(TIME).next(null));
         assertThrows(ResponseException.class, () -> IdentifierTemplate.parse("VG/%I(4)", DATA_OBJECT_ID));
+        assertEquals("32.1 – 0001/26", IdentifierTemplate.parse("32.1 – %I(4)/%YY", FILE_NUMBER).render(TIME).next(null));
+        assertEquals("A".repeat(84) + "000000000001",
+                IdentifierTemplate.parse("A".repeat(84) + "%I(12)", FILE_NUMBER).render(TIME).next(null));
+        assertEquals("Das erzeugte Aktenzeichen darf höchstens 96 Zeichen lang sein.", assertThrows(ResponseException.class,
+                () -> IdentifierTemplate.parse("A".repeat(85) + "%I(12)", FILE_NUMBER)).getMessage());
     }
 
     @Test

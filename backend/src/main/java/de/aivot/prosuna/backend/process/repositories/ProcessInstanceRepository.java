@@ -269,6 +269,40 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
                                       @Param("padding") int padding,
                                       @Param("expectedLength") int expectedLength);
 
+    /**
+     * Serializes file number generation until the current transaction ends. File numbers may be shared between
+     * instances and therefore have no unique constraint that could reject a concurrently generated duplicate.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtext('prosuna.file-numbers'))", nativeQuery = true)
+    Integer lockFileNumberGeneration();
+
+    /**
+     * Reads the highest counter among all assigned file numbers that match the rendered static parts of a file number
+     * template, analogous to {@link #getMaxCaseNumberIncrement}.
+     */
+    @Query(value = """
+            SELECT MAX(CAST(SUBSTRING(assigned.file_number FROM :prefixLength + 1 FOR :width) AS BIGINT))
+            FROM process_instances, UNNEST(assigned_file_numbers) AS assigned(file_number)
+            WHERE CHAR_LENGTH(assigned.file_number) = :expectedLength
+              AND LEFT(assigned.file_number, :prefixLength) = :prefix
+              AND RIGHT(assigned.file_number, :suffixLength) = :suffix
+              AND SUBSTRING(assigned.file_number FROM :prefixLength + 1 FOR :width) ~ '^[0-9]+$'
+            """, nativeQuery = true)
+    Long getMaxFileNumberIncrement(@Param("prefix") String prefix,
+                                   @Param("suffix") String suffix,
+                                   @Param("prefixLength") int prefixLength,
+                                   @Param("suffixLength") int suffixLength,
+                                   @Param("width") int width,
+                                   @Param("expectedLength") int expectedLength);
+
+    /** Reads the highest assigned file number that consists only of digits, the counter of serial file numbers. */
+    @Query(value = """
+            SELECT MAX(CAST(assigned.file_number AS BIGINT))
+            FROM process_instances, UNNEST(assigned_file_numbers) AS assigned(file_number)
+            WHERE assigned.file_number ~ '^[0-9]{1,18}$'
+            """, nativeQuery = true)
+    Long getMaxSerialFileNumber();
+
     @Nonnull
     @Query("""
             select instance.status as status, count(instance) as total
