@@ -803,12 +803,12 @@ public class FormTriggerControllerV1 {
             initialPayload.put(FormTriggerNodeV1.DATA_KEY_STARTED, startedAt);
 
             // Bind the submitting browser while the instance is still paused. If the binding fails, the instance is
-            // marked as failed instead of being processed without the submitter receiving its access key, so the
-            // submitter can submit again without creating a duplicate.
+            // removed instead of being processed without the submitter receiving its access key, so the submitter can
+            // submit again without creating a duplicate.
             submissionSecret = processSubmissionBindingService.bind(createdInstance.getId());
 
-            // Store the payload while the instance is still paused, so a payload the database rejects marks the instance
-            // as failed below while the identities stay in the session. update() copies only selected fields and would
+            // Store the payload while the instance is still paused, so a payload the database rejects removes the
+            // instance below while the identities stay in the session. update() copies only selected fields and would
             // drop the payload.
             processInstanceService.save(createdInstance.setInitialPayload(initialPayload));
 
@@ -819,36 +819,45 @@ public class FormTriggerControllerV1 {
 
             createdInstance.setStatus(ProcessInstanceStatus.Created);
         } catch (Exception e) {
-            // Drop a payload that was already stored when marking the instance as failed. The submitter did not receive
-            // the access key and submits again, so restarting this instance would duplicate the case; a restart refuses
-            // an instance without initial data. update() would keep the stored payload, so the full state is saved, and
-            // a payload the database rejected is not sent again.
-            createdInstance
-                    .setInitialPayload(new HashMap<>())
-                    .setStatus(ProcessInstanceStatus.Failed);
+            // The submitter did not receive the access key and submits again, so the instance and the files stored for
+            // it are removed instead of leaving an instance that lacks the data of the submission.
+            try {
+                processInstanceService.deleteEntity(createdInstance);
+            } catch (Exception deletionException) {
+                e.addSuppressed(deletionException);
+                markSubmissionFailed(createdInstance, e);
+            }
 
-            var logger = processNodeExecutionLoggerFactory
-                    .create(
-                            createdInstance.getId(),
-                            null,
-                            null,
-                            null
-                    );
-            logger.logException(e);
-
-            processInstanceService.save(createdInstance);
-
-            if (e instanceof ResponseException responseException) {
+            if (e instanceof ResponseException responseException && responseException.getStatus().is4xxClientError()) {
                 throw responseException;
             }
 
-            throw ResponseException.internalServerError(e);
+            throw ResponseException.internalServerError(
+                    "Ihre Angaben konnten nicht übermittelt werden und bleiben im Formular erhalten. " +
+                            "Bitte versuchen Sie es später erneut. Besteht das Problem weiterhin, wenden Sie sich an die verantwortliche Stelle.",
+                    e
+            );
         }
 
         return new StartedProcess(
                 processInstanceService.update(createdInstance.getId(), createdInstance),
                 submissionSecret
         );
+    }
+
+    private void markSubmissionFailed(@Nonnull ProcessInstanceEntity createdInstance, @Nonnull Exception failure) {
+        // Drop a payload that was already stored: restarting this instance would duplicate the case the submitter
+        // starts again, and a restart refuses an instance without initial data. update() would keep the stored payload,
+        // so the full state is saved, and a payload the database rejected is not sent again.
+        createdInstance
+                .setInitialPayload(new HashMap<>())
+                .setStatus(ProcessInstanceStatus.Failed);
+
+        processNodeExecutionLoggerFactory
+                .create(createdInstance.getId(), null, null, null)
+                .logException(failure);
+
+        processInstanceService.save(createdInstance);
     }
 
     @GetMapping("theme/")

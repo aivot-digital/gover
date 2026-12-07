@@ -57,8 +57,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -193,7 +196,7 @@ class WebhookTriggerControllerV1Test {
     }
 
     @Test
-    void handleJsonShouldFailTheInstanceWhenTheDatabaseRejectsThePayload() throws ResponseException {
+    void handleJsonShouldRemoveTheInstanceWhenTheDatabaseRejectsThePayload() throws ResponseException {
         var fixture = createControllerFixture(
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                 WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
@@ -206,6 +209,38 @@ class WebhookTriggerControllerV1Test {
         // PostgreSQL rejects e.g. a NUL character in a jsonb value.
         var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
         when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
+
+        var exception = assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
+                request,
+                PROCESS_SLUG,
+                "example-slug",
+                Map.<String, Object>of("key", "value\u0000"),
+                null,
+                null,
+                null
+        ));
+
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+        verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
+    }
+
+    @Test
+    void handleJsonShouldFailTheInstanceWhenItCannotBeRemoved() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
+        when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
+        doThrow(new IllegalStateException("Storage is unavailable"))
+                .when(fixture.processInstanceService())
+                .deleteEntity(any(ProcessInstanceEntity.class));
 
         var exception = assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
                 request,
@@ -332,9 +367,7 @@ class WebhookTriggerControllerV1Test {
         assertEquals("Die hochgeladene Datei konnte nicht gelesen werden.", exception.getTitle());
         assertNull(exception.getDetails());
         assertSame(cause, exception.getCause());
-        var failedInstance = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
-        verify(fixture.processInstanceService()).update(eq(1L), failedInstance.capture());
-        assertEquals(ProcessInstanceStatus.Failed, failedInstance.getValue().getStatus());
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
         verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
     }
 

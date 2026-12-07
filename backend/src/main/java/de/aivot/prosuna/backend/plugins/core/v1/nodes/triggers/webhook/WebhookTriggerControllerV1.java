@@ -368,9 +368,15 @@ public class WebhookTriggerControllerV1 {
             // failure path below keeps update(), so a payload the database rejects cannot block marking it as failed.
             processInstanceService.save(createdInstance);
         } catch (Exception e) {
-            // TODO: Log the exception
-            createdInstance.setStatus(ProcessInstanceStatus.Failed);
-            processInstanceService.update(createdInstance.getId(), createdInstance);
+            // The caller receives an error and has to call again, so the instance and the files stored for it are
+            // removed instead of leaving an instance that lacks the data of the call. The global handler reports e.
+            try {
+                processInstanceService.deleteEntity(createdInstance);
+            } catch (Exception deletionException) {
+                e.addSuppressed(deletionException);
+                createdInstance.setStatus(ProcessInstanceStatus.Failed);
+                processInstanceService.update(createdInstance.getId(), createdInstance);
+            }
             throw e;
         }
     }
