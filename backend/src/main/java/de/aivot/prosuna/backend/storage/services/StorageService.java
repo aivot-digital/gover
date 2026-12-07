@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +31,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -56,6 +58,7 @@ public class StorageService {
     private final AssetRepository assetRepository;
     private final KnownExtensionsService knownExtensionsService;
     private final AVService avService;
+    private final DataSize maxUploadTotalSize;
 
     @Autowired
     public StorageService(StorageProviderRepository storageProviderRepository,
@@ -64,7 +67,8 @@ public class StorageService {
                           StorageIndexItemRepository storageIndexItemRepository,
                           AssetRepository assetRepository,
                           KnownExtensionsService knownExtensionsService,
-                          AVService avService) {
+                          AVService avService,
+                          @Value("${spring.servlet.multipart.max-request-size}") DataSize maxUploadTotalSize) {
         this.storageProviderRepository = storageProviderRepository;
         this.storageProviderDefinitionService = storageProviderDefinitionService;
         this.storageProviderConfigurationService = storageProviderConfigurationService;
@@ -72,6 +76,39 @@ public class StorageService {
         this.assetRepository = assetRepository;
         this.knownExtensionsService = knownExtensionsService;
         this.avService = avService;
+        this.maxUploadTotalSize = maxUploadTotalSize;
+    }
+
+    /**
+     * Describes the upload limits for the person uploading files. Limits of zero or less are unlimited.
+     * The text must not name storage providers, because it also reaches people submitting forms.
+     */
+    @Nonnull
+    public static String describeUploadLimits(double maxFileSizeInMegabytes, double maxTotalSizeInMegabytes) {
+        var fileLimit = formatMegabytes(maxFileSizeInMegabytes);
+        var totalLimit = formatMegabytes(maxTotalSizeInMegabytes);
+        if (fileLimit != null && totalLimit != null) {
+            return "Jede Datei darf höchstens %s groß sein, alle Dateien zusammen höchstens %s.".formatted(fileLimit, totalLimit);
+        }
+        if (fileLimit != null) {
+            return "Jede Datei darf höchstens %s groß sein.".formatted(fileLimit);
+        }
+        if (totalLimit != null) {
+            return "Alle Dateien zusammen dürfen höchstens %s groß sein.".formatted(totalLimit);
+        }
+        return "";
+    }
+
+    /**
+     * Converts a Spring upload limit to megabytes. Spring reads "100MB" as 100 × 1024², so the configured number is shown.
+     */
+    public static double toMegabytes(@Nonnull DataSize dataSize) {
+        return dataSize.toBytes() / (1024.0 * 1024.0);
+    }
+
+    @Nullable
+    private static String formatMegabytes(double megabytes) {
+        return megabytes > 0 ? NumberUtils.formatGermanNumber(megabytes, 0, 2) + " MB" : null;
     }
 
     @Nonnull
@@ -395,14 +432,7 @@ public class StorageService {
             contentBytes = contentBuffer.toByteArray();
         } catch (IOException e) {
             if (isCausedByMaxFileSizeExceeded(e)) {
-
-                throw ResponseException
-                        .badRequest(
-                                "Der Speicheranbieter %s (ID %d) erlaubt Dateien mit einer maximalen Größe von %s MB. Die übermittelte Datei überschreitet dieses Limit.",
-                                StringUtils.quote(provider.getName()),
-                                provider.getId(),
-                                NumberUtils.formatGermanNumber(provider.getMaxFileSizeInMegabytes(), 2)
-                        );
+                throw createFileTooLargeException(provider);
             }
             throw ResponseException.internalServerError(e, "Der Inhalt der Datei %s konnte nicht gelesen werden.", StringUtils.quote(normalizedPath));
         }
@@ -423,13 +453,7 @@ public class StorageService {
                     .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata);
         } catch (StorageException e) {
             if (isCausedByMaxFileSizeExceeded(e)) {
-                throw ResponseException
-                        .badRequest(
-                                "Der Speicheranbieter %s (ID %d) erlaubt Dateien mit einer maximalen Größe von %s MB. Die übermittelte Datei überschreitet dieses Limit.",
-                                StringUtils.quote(provider.getName()),
-                                provider.getId(),
-                                NumberUtils.formatGermanNumber(provider.getMaxFileSizeInMegabytes(), 2)
-                        );
+                throw createFileTooLargeException(provider);
             }
             throw wrapStorageException(e);
         }
@@ -748,6 +772,15 @@ public class StorageService {
                         Sort.Order.asc("pathFromRoot")
                 )
         );
+    }
+
+    @Nonnull
+    private ResponseException createFileTooLargeException(@Nonnull StorageProviderEntity provider) {
+        // Provider limits are entered in decimal megabytes, so getMaxFileSizeInMegabytes() shows the configured number.
+        return ResponseException.badRequest("Eine Datei ist zu groß. " + describeUploadLimits(
+                provider.getMaxFileSizeInMegabytes(),
+                toMegabytes(maxUploadTotalSize)
+        ));
     }
 
     @Nonnull
