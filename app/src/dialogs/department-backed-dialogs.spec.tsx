@@ -110,6 +110,7 @@ describe('department-backed dialogs', () => {
 
         expect(await screen.findByText('technical-41@example.test')).toBeInTheDocument();
         expect(await screen.findByText('special-42@example.test')).toBeInTheDocument();
+        expect(screen.getByText(/oben gezeigten Möglichkeiten/)).toBeVisible();
         await waitFor(() => {
             expect(retrievePublic).toHaveBeenCalledWith(41);
             expect(retrievePublic).toHaveBeenCalledWith(42);

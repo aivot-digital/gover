@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.core.enums.ModuleFlags;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -426,6 +427,21 @@ class ProcessNodeServiceTest {
         assertEquals(List.of("approved", "processing_overdue"), response.ports().stream().map(ProcessNodePort::key).toList());
         assertTrue(response.portResolutionProblems().isEmpty());
         org.mockito.Mockito.verify(elementDerivationService).derive(any(), org.mockito.ArgumentMatchers.eq(InputModeEvaluationContext.Authoring));
+    }
+
+    @Test
+    void mismatchedConfigurationValueTypesFailPortResolutionAndValidationInsteadOfThrowing() throws Exception {
+        var provider = new HintingTestNodeDefinition();
+        service = createService(new ProcessNodeDefinitionService(List.of(provider)), prosunaConfig);
+        var derived = new DerivedRuntimeElementData();
+        // An imported configuration can hold any JSON, e.g. an object where the node expects text.
+        derived.getEffectiveValues().put("branch", Map.of("unexpected", "object"));
+        when(elementDerivationService.derive(any(), org.mockito.ArgumentMatchers.eq(InputModeEvaluationContext.Authoring))).thenReturn(derived);
+        var node = createNode(1, "a");
+
+        assertEquals(ProcessNodePortResolver.failed(), service.resolvePorts(node));
+        assertTrue(service.validate(node, provider, true).orElseThrow().problems()
+                .contains("Die Konfiguration des Prozesselements konnte nicht verarbeitet werden."));
     }
 
     @Test
@@ -1428,6 +1444,29 @@ class ProcessNodeServiceTest {
                 null,
                 UiDefinitionTestNodeDefinition.FIELD_ID,
                 new ConfigLayoutElement(),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions(),
+                new IdentityDataMap()
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        verify(elementDerivationService, never()).derive(any(), any(IdentityDataMap.class), any(ElementDerivationLogger.class));
+    }
+
+    @Test
+    void deriveUiDefinitionForAuthoring_ShouldRejectStoredUiDefinitionsWithMismatchedValueTypes() {
+        // An imported configuration can hold a value of the wrong type, e.g. a text weight.
+        Map<String, Object> storedUiDefinition = new HashMap<>(JsonMapperFactory.getInstance().convertValue(new GroupLayoutElement(), Map.class));
+        storedUiDefinition.put("weight", "invalid_weight");
+        var node = createNode(1, "a");
+        node.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, storedUiDefinition);
+
+        var exception = assertThrows(ResponseException.class, () -> service.deriveUiDefinitionForAuthoring(
+                node,
+                new UiDefinitionTestNodeDefinition(),
+                null,
+                UiDefinitionTestNodeDefinition.FIELD_ID,
+                null,
                 new AuthoredElementValues(),
                 new ElementDerivationOptions(),
                 new IdentityDataMap()

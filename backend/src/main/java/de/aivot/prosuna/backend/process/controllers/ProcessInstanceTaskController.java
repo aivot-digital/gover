@@ -14,8 +14,9 @@ import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionPro
 import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.process.services.ProcessListService;
+import de.aivot.prosuna.backend.process.services.ProcessTaskAssignmentOptionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceReassignRequestDTO;
-import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
+import de.aivot.prosuna.backend.process.dtos.ProcessTaskAssignmentOptionDTO;
 import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.utils.specification.SpecificationBuilderArrayContains;
 import io.swagger.v3.oas.annotations.Operation;
@@ -53,6 +54,7 @@ public class ProcessInstanceTaskController {
     private final ProcessAssignmentService assignmentService;
     private final ProcessListService listService;
     private final ProcessTaskExecutionService execution;
+    private final ProcessTaskAssignmentOptionService assignmentOptionService;
 
     @Autowired
     public ProcessInstanceTaskController(UserService userService,
@@ -60,8 +62,10 @@ public class ProcessInstanceTaskController {
                                          ProcessInstanceRestartService restartService,
                                          PermissionService permissionService, ProcessAssignmentService assignmentService,
                                          ProcessListService listService,
-                                         ProcessTaskExecutionService execution) {
+                                         ProcessTaskExecutionService execution,
+                                         ProcessTaskAssignmentOptionService assignmentOptionService) {
         this.execution = execution;
+        this.assignmentOptionService = assignmentOptionService;
         this.userService = userService;
         this.processInstanceTaskService = processInstanceTaskService;
         this.restartService = restartService;
@@ -154,12 +158,12 @@ public class ProcessInstanceTaskController {
     }
 
     @GetMapping("{id}/assignment-options/")
-    @Operation(summary = "List Task Assignees", description = "List active staff with read and task-edit access to the owning instance. Requires process_instance.edit_task.")
-    public List<ProcessAssignmentOptionDTO> assignmentOptions(
+    @Operation(summary = "List Task Assignees", description = "List active staff with read and task-edit access to the owning instance. Members of the Personenkreis that the task's process node currently configures come first and are marked with inAssignmentContext; the Personenkreis does not restrict the options. Requires process_instance.edit_task.")
+    public List<ProcessTaskAssignmentOptionDTO> assignmentOptions(
             @Nullable @AuthenticationPrincipal Jwt jwt, @Nonnull @PathVariable Long id
     ) throws ResponseException {
         var user = userService.fromJWT(jwt).orElseThrow(ResponseException::unauthorized);
-        return assignmentService.taskOptions(user.getId(), id);
+        return assignmentOptionService.taskOptions(user.getId(), id);
     }
 
     @PutMapping("{id}/reassign/")

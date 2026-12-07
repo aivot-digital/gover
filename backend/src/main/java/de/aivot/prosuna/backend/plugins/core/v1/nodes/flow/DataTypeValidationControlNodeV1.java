@@ -10,12 +10,14 @@ import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -41,6 +43,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -279,32 +282,52 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         var groupLayout = new GroupLayoutElement();
         groupLayout.setId("layout");
 
-        var contentBuilder = new StringBuilder();
-        contentBuilder.append("Beispiel für die Vorgangsdaten zu Ihren Prüfregeln:\n\n");
+        var introduction = new RichTextContentElement().setContent("""
+                Führen Sie einen Testvorgang bis zu diesem Prozesselement aus, um die gespeicherten Prüfregeln zu erproben. Im Vorgangsverlauf sehen Sie, ob die Regeln erfüllt wurden und an welchen Speicherorten Abweichungen aufgetreten sind.
+                """);
+        introduction.setId("test-introduction");
+        groupLayout.addChild(introduction);
 
         try {
             var rules = parseRules(context.configuration());
+            if (rules.isEmpty()) {
+                var hint = new AlertContentElement()
+                        .setAlertType(AlertType.Info)
+                        .setTitle("Prüfregeln fehlen")
+                        .setText("Für Beispieldaten benötigen Sie mindestens eine gespeicherte Prüfregel.");
+                hint.setId("example-data-hint");
+                groupLayout.addChild(hint);
+                return groupLayout;
+            }
+
             var examplePayload = createExamplePayloadFromRules(rules);
             var exampleJson = JsonMapperFactory
                     .getInstance()
                     .writerWithDefaultPrettyPrinter()
                     .writeValueAsString(examplePayload);
 
-            contentBuilder
-                    .append("```json\n")
-                    .append(exampleJson)
-                    .append("\n```\n");
-        } catch (Exception e) {
-            contentBuilder
-                    .append("Die Beispieldaten konnten nicht aus den aktuellen Prüfregeln erstellt werden.\n\n")
-                    .append("```text\n")
-                    .append(e.getMessage() != null ? e.getMessage() : "Zu diesem Fehler sind keine weiteren Angaben verfügbar.")
-                    .append("\n```\n");
-        }
+            var example = new RichTextContentElement().setContent("""
+                    ##### Beispieldaten
 
-        var contentRtx = new RichTextContentElement();
-        contentRtx.setContent(contentBuilder.toString());
-        groupLayout.addChild(contentRtx);
+                    Verwenden Sie das JSON als Vorlage. Stellen Sie die Beispielwerte in einem vorherigen Prozesselement in den Vorgangsdaten bereit. Ändern Sie für einen weiteren Testvorgang einen Wert so, dass er vom erwarteten Datentyp abweicht, und prüfen Sie den anschließenden Prozesspfad.
+
+                    ```json
+                    %s
+                    ```
+                    """.formatted(exampleJson));
+            example.setId("example-data");
+            groupLayout.addChild(example);
+        } catch (ProcessNodeExecutionExceptionInvalidConfiguration | JacksonException e) {
+            var message = e instanceof ProcessNodeExecutionExceptionInvalidConfiguration
+                    ? text(e.getMessage())
+                    : "Prüfen Sie die gespeicherten Prüfregeln.";
+            var warning = new AlertContentElement()
+                    .setAlertType(AlertType.Warning)
+                    .setTitle("Die Beispieldaten konnten nicht erstellt werden.")
+                    .setText(message);
+            warning.setId("example-data-warning");
+            groupLayout.addChild(warning);
+        }
 
         return groupLayout;
     }
@@ -411,8 +434,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             var pathParts = parsePath(rule.path(), rowIndex);
             // Preview generation must not allocate enormous sparse arrays merely to display a valid read path.
             if (pathParts.stream().anyMatch(part -> part instanceof IndexPathPart index && index.index() >= MAX_EXAMPLE_ARRAY_LENGTH)) {
-                throw new IllegalArgumentException(
-                        "Für das JSON-Beispiel sind höchstens 1000 Einträge pro Liste möglich. Die Prüfregel wird dadurch nicht geändert.");
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        "Für das JSON-Beispiel sind höchstens %d Einträge pro Liste möglich.", MAX_EXAMPLE_ARRAY_LENGTH);
             }
             var exampleValue = createExampleValueForType(rule.expectedType());
             // A wildcard needs one representative row; concrete indices keep their configured position.
@@ -423,7 +446,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             }).toList();
             var examplePath = ProcessDataValueUtils.formatDestinationKeySegments(segments);
             if (ProcessDataValueUtils.resolveDestinationKeyValue(root, examplePath) == null) {
-                ProcessDataValueUtils.writeDestinationKeyValue(root, examplePath, exampleValue);
+                try {
+                    ProcessDataValueUtils.writeDestinationKeyValue(root, examplePath, exampleValue);
+                } catch (IllegalStateException e) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            e, "Regel %d erwartet eine andere Datenstruktur als eine vorherige Regel. Prüfen Sie die konfigurierten Speicherorte.", rowIndex);
+                }
             }
         }
         return root;

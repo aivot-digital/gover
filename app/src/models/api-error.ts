@@ -40,6 +40,17 @@ export async function createApiError(response: Response, method?: string): Promi
         }
     }
 
+    // A reverse proxy can reject large uploads before Prosuna sees them, so its limits are unknown here.
+    if (response.status === 413) {
+        return {
+            status: response.status,
+            message: 'Die Dateien sind zu groß.',
+            details: details,
+            displayableToUser: true,
+            operation,
+        };
+    }
+
     return {
         status: response.status,
         message: 'Der Server hat die Anfrage mit einem Fehler beantwortet.',

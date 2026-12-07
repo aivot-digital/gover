@@ -506,7 +506,7 @@ public class MailCommunicationProviderV1 implements CommunicationProviderDefinit
         public String address;
 
         @InputElementPOJOBinding(id = REPLY_TO_ADDRESS_FIELD_ID, type = ElementType.Text, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Reply-To-Adresse"),
+                @ElementPOJOBindingProperty(key = "label", strValue = "Antwortadresse (Reply-To)"),
                 @ElementPOJOBindingProperty(
                         key = "hint",
                         strValue = "Optional. Bleibt das Feld leer, werden Antworten an die Absenderadresse gesendet."

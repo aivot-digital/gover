@@ -106,6 +106,10 @@ services:
 
   keycloak-setup:
     image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
+    # The image's dev realm configs require STARTTLS, which Mailpit doesn't offer. Root is
+    # needed only because the config files are read-only for the image's default user.
+    user: root
+    entrypoint: ["sh", "-c", "sed -i 's/starttls: \"true\"/starttls: \"false\"/' /configs/dev/*.yml && exec /opt/keycloak-config-cli/entrypoint.sh"]
     depends_on:
       - keycloak
     environment:
