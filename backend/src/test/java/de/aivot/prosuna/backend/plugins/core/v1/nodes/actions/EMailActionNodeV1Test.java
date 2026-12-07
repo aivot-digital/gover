@@ -429,7 +429,7 @@ class EMailActionNodeV1Test {
                 eq(PROCESS_INSTANCE_ID),
                 eq(NODE_ID),
                 eq(TASK_ID),
-                nullable(Integer.class),
+                nullable(Long.class),
                 nullable(String.class),
                 same(configuration.messageConfig.manualContent.assignmentContext),
                 eq(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))

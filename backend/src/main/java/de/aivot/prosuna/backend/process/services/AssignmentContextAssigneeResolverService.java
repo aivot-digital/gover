@@ -14,6 +14,7 @@ import java.sql.Array;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,14 +53,14 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId,
             @Nullable AssignmentContextInputElementValue assignmentContext,
             @Nullable List<String> requiredPermissions
     ) {
         return resolveAssignee(
                 processId, processVersion, processInstanceId, currentProcessNodeId,
-                currentProcessInstanceTaskId, previousProcessNodeId, processInstanceAssignedUserId,
+                currentProcessInstanceTaskId, previousProcessInstanceTaskId, processInstanceAssignedUserId,
                 assignmentContext, requiredPermissions, null, true
         );
     }
@@ -77,7 +78,7 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId,
             @Nullable AssignmentContextInputElementValue assignmentContext,
             @Nullable List<String> requiredPermissions,
@@ -108,7 +109,7 @@ public class AssignmentContextAssigneeResolverService {
                 processInstanceId,
                 currentProcessNodeId,
                 currentProcessInstanceTaskId,
-                previousProcessNodeId,
+                previousProcessInstanceTaskId,
                 processInstanceAssignedUserId
         );
 
@@ -240,7 +241,7 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId
     ) {
         if (assignmentContext == null || candidateUserIds.isEmpty()) {
@@ -277,7 +278,7 @@ public class AssignmentContextAssigneeResolverService {
         }
 
         if (assignmentContext.prefersPreviousProcessStepAssignee()) {
-            var preferredUserId = resolvePreviousTaskAssignee(processInstanceId, previousProcessNodeId);
+            var preferredUserId = resolvePreviousTaskAssignee(previousProcessInstanceTaskId);
             if (preferredUserId != null && candidateUserIds.contains(preferredUserId)) {
                 return new LinkedHashSet<>(List.of(preferredUserId));
             }
@@ -329,18 +330,26 @@ public class AssignmentContextAssigneeResolverService {
         return previousTask != null ? previousTask.getAssignedUserId() : null;
     }
 
+    /**
+     * The assignee of the closest preceding task that has one. Tasks of automated process elements and tasks handed over
+     * to participants have none, so the path of the instance is followed back past them to the last staff step.
+     */
     @Nullable
-    private String resolvePreviousTaskAssignee(@Nonnull Long processInstanceId,
-                                               @Nullable Integer previousProcessNodeId) {
-        if (previousProcessNodeId == null) {
-            return null;
+    private String resolvePreviousTaskAssignee(@Nullable Long previousProcessInstanceTaskId) {
+        // Guards against a cycle in inconsistent data; every task normally follows an earlier one.
+        var visitedTaskIds = new HashSet<Long>();
+        var taskId = previousProcessInstanceTaskId;
+        while (taskId != null && visitedTaskIds.add(taskId)) {
+            var task = processInstanceTaskRepository.findById(taskId).orElse(null);
+            if (task == null) {
+                return null;
+            }
+            if (task.getAssignedUserId() != null) {
+                return task.getAssignedUserId();
+            }
+            taskId = task.getPreviousProcessInstanceTaskId();
         }
-
-        var previousTask = processInstanceTaskRepository
-                .findFirstByProcessInstanceIdAndProcessNodeIdOrderByStartedDesc(processInstanceId, previousProcessNodeId)
-                .orElse(null);
-
-        return previousTask != null ? previousTask.getAssignedUserId() : null;
+        return null;
     }
 
     @Nonnull
