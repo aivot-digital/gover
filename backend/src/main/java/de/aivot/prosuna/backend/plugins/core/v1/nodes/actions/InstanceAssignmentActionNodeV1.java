@@ -345,6 +345,14 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull Config configuration) {
+        return MODE_MANUAL.equals(normalizeMode(configuration.mode))
+                ? Optional.ofNullable(configuration.manualAssignmentContext)
+                : Optional.empty();
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull Config configuration) {
         return List.of(new ProcessNodePort(
                 PORT_SUCCESS,
