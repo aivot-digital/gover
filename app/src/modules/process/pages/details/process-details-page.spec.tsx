@@ -17,6 +17,7 @@ import {ProcessDetailsPage} from './process-details-page';
 
 const mocks = vi.hoisted(() => ({
     onDeleteNode: undefined as ((node: ProcessNodeEntity) => Promise<void>) | undefined,
+    onDeleteEdge: undefined as ((edgeId: number) => void) | undefined,
     dispatch: vi.fn(),
     setClaim: vi.fn(),
     refreshPermissions: vi.fn(),
@@ -49,8 +50,9 @@ vi.mock('allotment', () => ({
     }),
 }));
 vi.mock('./components/process-flow-editor/process-flow-editor', () => ({
-    ProcessFlowEditor: (props: {onDeleteNode?: (node: ProcessNodeEntity) => Promise<void>}) => {
+    ProcessFlowEditor: (props: {onDeleteNode?: (node: ProcessNodeEntity) => Promise<void>, onDeleteEdge?: (edgeId: number) => void}) => {
         mocks.onDeleteNode = props.onDeleteNode;
+        mocks.onDeleteEdge = props.onDeleteEdge;
         return <p>Prozessfluss</p>;
     },
 }));
@@ -195,7 +197,7 @@ describe('ProcessDetailsPage loading', () => {
     });
 });
 
-describe('ProcessDetailsPage node deletion', () => {
+describe('ProcessDetailsPage deletions', () => {
     const port = {key: 'out', deadlineKey: null, label: 'Weiter', description: ''};
     const node = (id: number, ports = [port]): ProcessNodeEntity => ({
         ...ProcessNodeApiService.initialize(),
@@ -221,6 +223,7 @@ describe('ProcessDetailsPage node deletion', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.onDeleteNode = undefined;
+        mocks.onDeleteEdge = undefined;
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(ProcessDefinitionApiService.prototype, 'retrieve').mockImplementation(async (id) => ({
             ...ProcessDefinitionApiService.initialize(), id, internalTitle: 'Testprozess', draftedVersion: 1,
@@ -283,5 +286,35 @@ describe('ProcessDetailsPage node deletion', () => {
         }));
         await waitFor(() => expect(ProcessNodeApiService.prototype.listAll).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(ProcessDefinitionEdgeApiService.prototype.listAll).toHaveBeenCalledTimes(2));
+    });
+
+    async function deleteEdge(edgeId: number): Promise<void> {
+        renderPage();
+        expect(await screen.findByText('Prozessfluss')).toBeInTheDocument();
+        act(() => mocks.onDeleteEdge?.(edgeId));
+    }
+
+    it('reloads the connections when the deleted connection no longer exists', async () => {
+        vi.mocked(ProcessDefinitionEdgeApiService.prototype.destroy).mockRejectedValue(apiError(404));
+
+        await deleteEdge(10);
+
+        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Die Verbindung wurde zwischenzeitlich bereits entfernt. Die Verbindungen wurden neu geladen.'}),
+        })));
+        await waitFor(() => expect(ProcessDefinitionEdgeApiService.prototype.listAll).toHaveBeenCalledTimes(2));
+    });
+
+    it('reports any other failure to delete a connection', async () => {
+        vi.mocked(ProcessDefinitionEdgeApiService.prototype.destroy).mockRejectedValue({
+            status: 500, message: 'Internal Server Error', details: null, displayableToUser: false,
+        } satisfies ApiError);
+
+        await deleteEdge(10);
+
+        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Die Verbindung konnte nicht aufgehoben werden.'}),
+        })));
+        expect(ProcessDefinitionEdgeApiService.prototype.listAll).toHaveBeenCalledTimes(1);
     });
 });
