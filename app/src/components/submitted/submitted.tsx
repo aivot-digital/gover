@@ -17,7 +17,7 @@ import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-a
 import {resolveSubmittedSummaryPdfFilename} from '../../modules/forms/utils/printable-pdf-filename';
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
-import {CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
+import {buildCustomerTaskPath, CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {downloadBlobFile} from '../../utils/download-utils';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
@@ -138,12 +138,18 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey);
     const pdfPreparing = preparation.phase === 'preparing' && accessKey.length > 0;
     const showPdfCard = Boolean(pdfFormSlug) && (pdfAvailable || pdfPreparing || preparation.phase === 'failed');
-    const paymentTaskPath = paymentRequired && preparation.phase === 'awaiting-payment' && preparation.taskAccessKey
-        ? `/process/${encodeURIComponent(accessKey)}/tasks/${encodeURIComponent(preparation.taskAccessKey)}`
+    // The cost check guides the preparation text. The backend task determines whether payment is available.
+    const awaitingPayment = preparation.phase === 'awaiting-payment';
+    const paymentTaskPath = awaitingPayment && preparation.taskAccessKey
+        ? buildCustomerTaskPath(accessKey, preparation.taskAccessKey)
         : undefined;
     const preparationDelayed = preparation.phase === 'delayed';
     const statusUnavailable = preparation.phase === 'unavailable';
-    const paymentMessage = paymentRequired ? getPaymentPreparationMessage(preparation) : undefined;
+    const canRetryStatus = accessKey.length > 0;
+    const statusMessage = statusUnavailable
+        ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
+        : 'Die Vorbereitung ist noch nicht abgeschlossen.';
+    const paymentMessage = paymentRequired || awaitingPayment ? getPaymentPreparationMessage(preparation) : undefined;
 
     const downloadSubmittedPrint = (): void => {
         if (!pdfFormSlug || !taskAccessKey) {
@@ -219,12 +225,12 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                             <Box sx={{flex: '1 1 17rem', minWidth: 0}}>
                                 <AlertTitle>{statusUnavailable ? 'Status nicht verfügbar' : 'Die Vorbereitung dauert länger'}</AlertTitle>
                                 <Typography variant="body2">
-                                    {statusUnavailable
-                                        ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
-                                        : 'Die Vorbereitung ist noch nicht abgeschlossen.'}
+                                    {paymentRequired && canRetryStatus
+                                        ? 'Prüfen Sie den Status erneut, um zu sehen, ob Sie zur Zahlung wechseln können.'
+                                        : statusMessage}
                                 </Typography>
                             </Box>
-                            {accessKey.length > 0 && (
+                            {canRetryStatus && (
                                 <Button
                                     size="small"
                                     variant="outlined"

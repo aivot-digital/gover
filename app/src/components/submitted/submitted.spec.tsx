@@ -44,6 +44,7 @@ describe('Submitted', () => {
         render(<Submitted startedProcessAccessKey="  " caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement}
             processSlug="process" formSlug="form" processVersion={1}/>);
         expect(await screen.findByText('Status nicht verfügbar')).toBeVisible();
+        expect(screen.getByRole('alert')).toHaveTextContent('Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.');
         expect(screen.queryByRole('button', {name: 'Status erneut prüfen'})).not.toBeInTheDocument();
         expect(getInstanceStatus).not.toHaveBeenCalled();
     });
@@ -305,8 +306,10 @@ describe('Submitted', () => {
         const submit = vi.spyOn(FormTriggerApiService.prototype, 'submitForm');
         render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
         expect(await screen.findByText('Status nicht verfügbar')).toBeVisible();
+        const statusAlert = screen.getByRole('alert');
+        expect(statusAlert).toHaveTextContent('Prüfen Sie den Status erneut, um zu sehen, ob Sie zur Zahlung wechseln können.');
         expect(screen.queryByRole('progressbar', {hidden: true})).not.toBeInTheDocument();
-        fireEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Status erneut prüfen'}));
+        fireEvent.click(within(statusAlert).getByRole('button', {name: 'Status erneut prüfen'}));
         const paymentLink = await screen.findByRole('link', {name: 'Zur Zahlung'});
         expect(paymentLink).toHaveAttribute('href', '/process/process-key/tasks/task-access-key');
         expect(paymentLink.compareDocumentPosition(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})))
@@ -317,19 +320,32 @@ describe('Submitted', () => {
         expect(submit).not.toHaveBeenCalled();
     });
 
-    it('offers a status retry after a long preparation', async () => {
+    it.each([true, false])('offers the payment link after retrying a long preparation with paymentRequired=%s', async (paymentRequired) => {
         vi.useFakeTimers();
-        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+        const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Running));
-        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
-        expect(screen.getByText('Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.')).toBeVisible();
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired={paymentRequired} formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        const paymentPreparationText = screen.queryByText('Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.');
+        if (paymentRequired) {
+            expect(paymentPreparationText).toBeVisible();
+        } else {
+            expect(paymentPreparationText).not.toBeInTheDocument();
+        }
         expect(within(screen.getByRole('group', {name: 'Angaben als PDF'})).getByRole('progressbar', {hidden: true})).toBeVisible();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
         await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-        expect(screen.getByText('Die Vorbereitung dauert länger')).toBeVisible();
+        const statusAlert = screen.getByRole('alert');
+        expect(statusAlert).toHaveTextContent('Die Vorbereitung dauert länger');
+        expect(statusAlert).toHaveTextContent(paymentRequired
+            ? 'Prüfen Sie den Status erneut, um zu sehen, ob Sie zur Zahlung wechseln können.'
+            : 'Die Vorbereitung ist noch nicht abgeschlossen.');
         expect(screen.queryByRole('progressbar', {hidden: true})).not.toBeInTheDocument();
         expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
-        expect(screen.getByRole('button', {name: 'Status erneut prüfen'})).toBeEnabled();
+
+        getStatus.mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment));
+        await act(async () => fireEvent.click(within(statusAlert).getByRole('button', {name: 'Status erneut prüfen'})));
+
+        expect(screen.getByRole('link', {name: 'Zur Zahlung'})).toHaveAttribute('href', '/process/process-key/tasks/task-access-key');
     });
 
 });
