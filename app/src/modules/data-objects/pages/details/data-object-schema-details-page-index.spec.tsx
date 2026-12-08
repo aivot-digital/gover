@@ -157,7 +157,9 @@ describe('DataObjectSchemaDetailsPageIndex', () => {
         const {create} = renderPage(model(group(textField('name'))));
         const templateOption = screen.getByRole('radio', {name: 'Formatvorlage'});
         fireEvent.click(templateOption);
-        fireEvent.change(screen.getByRole('textbox', {name: 'ID-Formatvorlage'}), {target: {value: 'OBJ-%YYYY-%I(4)'}});
+        const template = screen.getByRole('textbox', {name: 'ID-Formatvorlage'});
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Mindestanzahl der Ziffern'));
+        fireEvent.change(template, {target: {value: 'OBJ-%YYYY-%I(4)'}});
         expect(templateOption).toBeChecked();
         fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
 

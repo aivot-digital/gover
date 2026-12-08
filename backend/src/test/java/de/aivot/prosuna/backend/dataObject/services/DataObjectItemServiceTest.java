@@ -25,8 +25,11 @@ import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpStatus;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,15 +99,16 @@ class DataObjectItemServiceTest {
         verify(items, never()).save(any());
     }
 
-    @Test
-    void generatesAnIdFromTheCounterForThisSchemaAndBothRenderedSegments() throws Exception {
-        schemas.findById("contacts").orElseThrow().setIdGen("C-%I(12)-REG");
-        when(items.getMaxTemplateCounter("contacts", "C-", "-REG", 2, 4, 12, 18))
-                .thenReturn(123456789012L);
+    @ParameterizedTest
+    @CsvSource({"19, C-0020-REG", "10000, C-10001-REG"})
+    void continuesTheCounterRegardlessOfPreviousPadding(int currentCounter, String expectedId) throws Exception {
+        schemas.findById("contacts").orElseThrow().setIdGen("C-%I(4)-REG");
+        when(items.getMaxTemplateCounter("contacts", "C-", "-REG", 2, 4))
+                .thenReturn(BigDecimal.valueOf(currentCounter));
 
         var created = service.create(entity(data("Initial")));
 
-        assertEquals("C-123456789013-REG", created.getId());
+        assertEquals(expectedId, created.getId());
     }
 
     @Test

@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 
+import java.math.BigInteger;
 import java.time.ZonedDateTime;
 
 import static de.aivot.prosuna.backend.utils.IdentifierTemplate.Target.CASE_NUMBER;
@@ -22,7 +23,7 @@ class IdentifierTemplateTest {
     void rendersTheSameTokensAndCounterInBothDomains(IdentifierTemplate.Target target) throws ResponseException {
         var rendered = IdentifierTemplate.parse("REG-%YYYY-%M-%I(12)-%YY-%D-%h-%m", target).render(TIME);
 
-        assertEquals("REG-2026-03-123456789013-26-05-07-09", rendered.next(123456789012L));
+        assertEquals("REG-2026-03-123456789013-26-05-07-09", rendered.next(BigInteger.valueOf(123456789012L)));
     }
 
     @ParameterizedTest
@@ -45,7 +46,17 @@ class IdentifierTemplateTest {
     void reportsWhenTheFixedCounterWidthIsExhausted() throws ResponseException {
         var rendered = IdentifierTemplate.parse("REG-%I(4)", CASE_NUMBER).render(TIME);
 
-        assertEquals("REG-9999", rendered.next(9998L));
-        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> rendered.next(9999L)).getStatus());
+        assertEquals("REG-9999", rendered.next(BigInteger.valueOf(9998)));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> rendered.next(BigInteger.valueOf(9999))).getStatus());
+    }
+
+    @Test
+    void growsTheDataObjectCounterUpToTheIdentifierLengthLimit() throws ResponseException {
+        var prefix = "A".repeat(59);
+        var rendered = IdentifierTemplate.parse(prefix + "%I(4)", DATA_OBJECT_ID).render(TIME);
+
+        assertEquals(prefix + "0001", rendered.next(null));
+        assertEquals(prefix + "10000", rendered.next(BigInteger.valueOf(9999)));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> rendered.next(BigInteger.valueOf(99999))).getStatus());
     }
 }

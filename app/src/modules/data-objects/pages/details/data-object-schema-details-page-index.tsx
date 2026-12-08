@@ -427,7 +427,7 @@ export function DataObjectSchemaDetailsPageIndex() {
                     error={errors.idGen}
                     minCharacters={3}
                     maxCharacters={identifierTemplateLimits.dataObjectId.templateLength}
-                    hint={`${identifierTemplateHint} Die Datenobjekt-ID darf höchstens ${identifierTemplateLimits.dataObjectId.identifierLength} Zeichen lang sein. Ein Beispiel ist OBJ-%YYYY-%I(4).`}
+                    hint={`${identifierTemplateHint} Bei %I(n) legt n die Mindestanzahl der Ziffern fest. Die Datenobjekt-ID darf höchstens ${identifierTemplateLimits.dataObjectId.identifierLength} Zeichen lang sein. Ein Beispiel ist OBJ-%YYYY-%I(4).`}
                     disabled={isBusy || !isEditable || !isNewItem}
                 />
             }
