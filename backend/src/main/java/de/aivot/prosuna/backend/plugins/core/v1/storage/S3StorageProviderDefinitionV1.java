@@ -34,7 +34,7 @@ import java.io.InputStream;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 
 @Component
 public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<S3StorageProviderDefinitionV1.Config> {
@@ -131,24 +131,40 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     @Override
     public void validateMetadataAttributes(List<StorageProviderMetadataAttribute> attributes) throws ResponseException {
         for (var attribute : attributes) {
-            if (attribute.getKey() == null) {
+            var key = attribute.getKey();
+            if (key == null || key.isBlank()) {
                 throw ResponseException.badRequest(
                         "Geben Sie einen Feldnamen für das Metadaten-Attribut an."
                 );
             }
 
-            if (!attribute.getKey().toLowerCase().equals(attribute.getKey())) {
+            if (!isHttpFieldName(key)) {
                 throw ResponseException.badRequest(
-                        "Der Feldname %s des Metadaten-Attributs kann nur Kleinbuchstaben enthalten.",
-                        StringUtils.quote(attribute.getKey())
+                        "Der Feldname %s des Metadaten-Attributs enthält ungültige Zeichen. " +
+                                "Verwenden Sie einen Feldnamen wie „x-amz-meta-vorgangs-id“.",
+                        StringUtils.quote(key)
                 );
             }
 
-            if (!attribute.getKey().startsWith(S3_AMZ_PREFIX)) {
+            if (!key.startsWith(S3_AMZ_PREFIX)) {
                 throw ResponseException.badRequest(
                         "Der Feldname %s des Metadaten-Attributs muss mit %s beginnen.",
-                        StringUtils.quote(attribute.getKey()),
+                        StringUtils.quote(key),
                         StringUtils.quote(S3_AMZ_PREFIX)
+                );
+            }
+
+            if (S3_AMZ_PREFIX.equals(key)) {
+                throw ResponseException.badRequest(
+                        "Geben Sie nach %s einen Feldnamen an.",
+                        StringUtils.quote(S3_AMZ_PREFIX)
+                );
+            }
+
+            if (!key.toLowerCase(Locale.ROOT).equals(key)) {
+                throw ResponseException.badRequest(
+                        "Der Feldname %s des Metadaten-Attributs darf keine Großbuchstaben enthalten.",
+                        StringUtils.quote(key)
                 );
             }
         }
@@ -504,6 +520,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     public StorageDocument updateDocumentMetadata(@Nonnull Config config,
                                                   @Nonnull String pathFromRoot,
                                                   @Nonnull StorageItemMetadata metadata) throws StorageException {
+        var userMetadata = toUserMetadata(metadata);
         var client = getClient(config);
         var statObjectArgs = StatObjectArgs
                 .builder()
@@ -535,7 +552,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                                 .build()
                 )
                 .metadataDirective(Directive.REPLACE)
-                .userMetadata(toUserMetadata(metadata));
+                .userMetadata(userMetadata);
 
         if (objectStats.contentType() != null && !objectStats.contentType().isBlank()) {
             copyObjectArgsBuilder.headers(Map.of("Content-Type", objectStats.contentType()));
@@ -780,17 +797,31 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     }
 
     @Nonnull
-    private static Map<String, String> toUserMetadata(@Nonnull StorageItemMetadata metadata) {
-        return metadata
-                .entrySet()
-                .stream()
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,
-                        entry -> entry.getValue().toString()
-                ));
+    private static Map<String, String> toUserMetadata(@Nonnull StorageItemMetadata metadata) throws StorageException {
+        var userMetadata = new HashMap<String, String>();
+        for (var entry : metadata.entrySet()) {
+            var key = entry.getKey();
+            // MinIO adds the prefix to bare names and recognizes an existing prefix regardless of case.
+            if (!isHttpFieldName(key) || S3_AMZ_PREFIX.equalsIgnoreCase(key)) {
+                throw new StorageException(
+                        "Der Feldname %s ist für S3-Metadaten ungültig. " +
+                                "Prüfen Sie die Metadaten-Attribute in der Konfiguration des Speicheranbieters.",
+                        StringUtils.quote(key)
+                );
+            }
+            userMetadata.put(key, entry.getValue().toString());
+        }
+        return userMetadata;
     }
 
     private static final String S3_AMZ_PREFIX = "x-amz-meta-";
+
+    // S3 sends metadata keys as HTTP field names, which must be tokens (RFC 9110, sections 5.1 and 5.6.2).
+    private static final Pattern HTTP_FIELD_NAME_PATTERN = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]+");
+
+    private static boolean isHttpFieldName(@Nullable String key) {
+        return key != null && HTTP_FIELD_NAME_PATTERN.matcher(key).matches();
+    }
 
     @Nonnull
     private static StorageItemMetadata fromUserMetadata(@Nullable Http.Headers userMetadata) {
