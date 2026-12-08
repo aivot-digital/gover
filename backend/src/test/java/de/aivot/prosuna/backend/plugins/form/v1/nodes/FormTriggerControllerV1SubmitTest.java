@@ -61,6 +61,7 @@ import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -327,6 +328,60 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
+    void submitShouldRemoveTheInstanceWhenItCannotBeReleased() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("Connection lost"));
+        var response = new MockHttpServletResponse();
+
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                response
+        ));
+
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failure.getStatus());
+        assertEquals("Ihre Angaben konnten nicht übermittelt werden und bleiben im Formular erhalten. " +
+                "Bitte versuchen Sie es später erneut. Besteht das Problem weiterhin, wenden Sie sich an die verantwortliche Stelle.",
+                failure.getTitle());
+        assertEquals(0, response.getCookies().length);
+    }
+
+    @Test
+    void submitShouldKeepAnInstanceWhoseFailedReleaseWasCommitted() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("Connection lost after commit"));
+        when(fixture.processInstanceService().retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Created)));
+        var writes = recordSavedInstances(fixture.processInstanceService(), null);
+
+        assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        // The process starter may already run the released instance.
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        assertEquals(1, writes.size());
+        assertEquals(ProcessInstanceStatus.Paused, writes.getFirst().status());
+    }
+
+    @Test
     void submitShouldNotClearIdentityCookieWhenDerivationFails() throws Exception {
         var identities = new IdentityDataMap();
         var fixture = createFixture(
@@ -552,6 +607,9 @@ class FormTriggerControllerV1SubmitTest {
         });
         when(processInstanceService.update(eq(1L), any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceEntity.class));
+        // The stored instance stays paused until the controller releases it.
+        when(processInstanceService.retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Paused)));
 
         var fileUploadMultipartInputService = mock(FileUploadMultipartInputService.class);
         // Without uploads, the normalized inputs are the submitted ones.

@@ -226,6 +226,36 @@ class WebhookTriggerControllerV1Test {
     }
 
     @Test
+    void handleFormDataShouldGiveServerErrorsWithoutCauseACauseToLogAndKeepTheirResponse() throws Exception {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var file = mock(MultipartFile.class);
+        when(file.getBytes()).thenReturn(new byte[]{1});
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", file);
+        when(request.getMultiFileMap()).thenReturn(files);
+        var failure = ResponseException.internalServerErrorWithDetails(
+                "Es wurde kein Standard-Speicheranbieter für Vorgangsanlagen konfiguriert.",
+                "Details für den Aufruf"
+        );
+        when(fixture.processInstanceAttachmentService().create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(failure);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        // The global handler logs server errors only with a cause, and the removed instance keeps no record.
+        assertSame(failure, exception.getCause());
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+        assertEquals(failure.getTitle(), exception.getTitle());
+        assertEquals("Details für den Aufruf", exception.getDetails());
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+    }
+
+    @Test
     void handleJsonShouldFailTheInstanceWhenItCannotBeRemoved() throws ResponseException {
         var fixture = createControllerFixture(
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
@@ -678,12 +708,13 @@ class WebhookTriggerControllerV1Test {
                 processNodeDefinitionService
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, createdAttachments, createdAttachmentSets);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, createdAttachments, createdAttachmentSets);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
                                          WebhookTriggerConfigV1 config,
                                          ProcessInstanceService processInstanceService,
+                                         ProcessInstanceAttachmentService processInstanceAttachmentService,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
                                          List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets) {
     }

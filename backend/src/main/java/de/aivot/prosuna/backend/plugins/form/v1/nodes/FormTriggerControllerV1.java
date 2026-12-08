@@ -747,6 +747,7 @@ public class FormTriggerControllerV1 {
         var createdInstance = processInstanceService
                 .create(instance);
 
+        ProcessInstanceEntity startedInstance;
         String submissionSecret;
         try {
             // Only upload fields whose value the derivation of the submission takes store their files.
@@ -818,11 +819,17 @@ public class FormTriggerControllerV1 {
             identityService.clearIdentitySession(identitySessionId, nodeEntity.getId());
 
             createdInstance.setStatus(ProcessInstanceStatus.Created);
+            startedInstance = processInstanceService.update(createdInstance.getId(), createdInstance);
         } catch (Exception e) {
             // The submitter did not receive the access key and submits again, so the instance and the files stored for
-            // it are removed instead of leaving an instance that lacks the data of the submission.
+            // it are removed instead of leaving an instance that lacks the data of the submission. A failed release can
+            // still have been committed, and the process starter may already run a released instance, so only a paused
+            // instance is removed.
             try {
-                processInstanceService.deleteEntity(createdInstance);
+                var storedInstance = processInstanceService.retrieve(createdInstance.getId()).orElse(null);
+                if (storedInstance != null && storedInstance.getStatus() == ProcessInstanceStatus.Paused) {
+                    processInstanceService.deleteEntity(createdInstance);
+                }
             } catch (Exception deletionException) {
                 e.addSuppressed(deletionException);
                 markSubmissionFailed(createdInstance, e);
@@ -839,10 +846,7 @@ public class FormTriggerControllerV1 {
             );
         }
 
-        return new StartedProcess(
-                processInstanceService.update(createdInstance.getId(), createdInstance),
-                submissionSecret
-        );
+        return new StartedProcess(startedInstance, submissionSecret);
     }
 
     private void markSubmissionFailed(@Nonnull ProcessInstanceEntity createdInstance, @Nonnull Exception failure) {

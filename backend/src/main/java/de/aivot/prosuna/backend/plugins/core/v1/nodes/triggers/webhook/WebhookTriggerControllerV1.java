@@ -377,6 +377,18 @@ public class WebhookTriggerControllerV1 {
                 createdInstance.setStatus(ProcessInstanceStatus.Failed);
                 processInstanceService.update(createdInstance.getId(), createdInstance);
             }
+            // The removed instance keeps no record of the failure, and the global handler logs server errors only with a
+            // cause. A copy with the failure as its cause gets logged and still gives the caller the same response.
+            if (e instanceof ResponseException responseException
+                    && responseException.getStatus().is5xxServerError()
+                    && responseException.getCause() == null) {
+                throw new ResponseException(
+                        responseException.getStatus(),
+                        responseException.getTitle(),
+                        responseException.getDetails() instanceof String details ? details : null,
+                        responseException
+                );
+            }
             throw e;
         }
     }
