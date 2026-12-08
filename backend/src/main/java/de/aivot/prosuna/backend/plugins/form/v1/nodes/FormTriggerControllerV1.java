@@ -615,6 +615,11 @@ public class FormTriggerControllerV1 {
             inputs = JsonMapperFactory
                     .getInstance()
                     .readValue(rawInputs, AuthoredElementValues.class);
+            // The database rejects NUL characters in the stored payload, which would only fail after the instance exists.
+            // The typed inputs hide the plain JSON values, so the check reads them untyped.
+            if (StringUtils.containsNulCharacter(JsonMapperFactory.getInstance().readValue(rawInputs, Object.class))) {
+                throw ResponseException.badRequest("Die Eingaben enthalten ein unzulässiges Steuerzeichen.");
+            }
         } catch (JacksonException e) {
             throw ResponseException.badRequest();
         }
