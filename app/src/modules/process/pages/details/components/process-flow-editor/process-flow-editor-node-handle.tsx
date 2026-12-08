@@ -113,7 +113,7 @@ export function ProcessFlowEditorNodeHandle(props: ProcessFlowEditorNodeHandlePr
     const portTitle = port.description ?
         `${port.label}: ${port.description}` :
         port.label;
-    const connectionStatus = editable && !unavailable && !isConnected ? 'Nicht verbunden' : undefined;
+    const connectionStatus = !unavailable && !isConnected ? 'Nicht verbunden' : undefined;
 
     const handleDeleteEdge = (): void => {
         void confirm({
