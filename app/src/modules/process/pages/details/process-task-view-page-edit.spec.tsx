@@ -421,20 +421,19 @@ describe('ProcessTaskViewPageEdit attachment preview', () => {
         'downloads %s attachments instead of opening them on the application origin',
         async (mediaType) => {
             const previewWindow = mockPreviewWindow();
-            const getBlob = vi.spyOn(BaseApiService.prototype, 'getBlob')
-                .mockResolvedValue(new Blob(['<script>alert(1)</script>'], {type: mediaType}));
+            const blob = new Blob(['<script>alert(1)</script>'], {type: mediaType});
+            const getBlob = vi.spyOn(BaseApiService.prototype, 'getBlob').mockResolvedValue(blob);
             await renderPage({});
 
             fireEvent.click(screen.getByRole('button', {name: 'Anhang ansehen'}));
 
-            await waitFor(() => expect(getBlob).toHaveBeenLastCalledWith(
-                '/api/process-instance-attachments/attachment-key/file/?download=true',
-            ));
+            await waitFor(() => expect(createObjectURL).toHaveBeenCalledWith(blob));
+            expect(getBlob).toHaveBeenCalledExactlyOnceWith('/api/process-instance-attachments/attachment-key/file/?download=false');
             expect(previewWindow.close).toHaveBeenCalledOnce();
             expect(previewWindow.location.replace).not.toHaveBeenCalled();
             expect(testState.dispatch).toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({
-                    message: 'Dieser Dateityp kann nicht in der Vorschau angezeigt werden. Die Anlage wird stattdessen heruntergeladen.',
+                    message: 'Für diesen Dateityp ist keine Vorschau verfügbar. Die Datei wird heruntergeladen.',
                     severity: SnackbarSeverity.Warning,
                 }),
             }));

@@ -134,3 +134,13 @@ This replaces the former single node deadline and absolute execution-result over
 Provider metadata no longer contains `ports`. Node list, detail, create, update and import responses contain computed `ports`, `portResolutionProblems` and `deadlineDefinitions`. These fields are read-only and are not persisted or exported. Use `POST /api/process-nodes/resolve-ports/` with `{node, forImport, useInitialConfiguration}` to inspect a prospective node without saving it; process read permission is required. Set `useInitialConfiguration` for new nodes and `forImport` for imported nodes. Replacements resolve their actual replacement configuration. The response contains `{ports, problems, deadlineDefinitions}`.
 
 The editor previews available deadlines from unsaved configuration and updates graph ports after saving. Edges referencing a removed port remain stored, are shown as unavailable connections, and prevent publication until corrected. A failed port resolution is an authoring problem, not a valid empty set. All backend connection checks and execution transitions use the shared authoring port resolution.
+
+# Customer Task Invitations and Hand-offs
+
+Use `ProcessNodeExecutionResultTaskAssignedCustomer.invite(identityId, message, taskLinkLabel)` to invite an existing process identity. To transfer an active customer task to a different existing identity, return `handOffTo(identityId, message, taskLinkLabel, receipt)` with the node and process data to keep. The runtime validates the assignment and builds the task link from the target it will persist. A hand-off installs a new access key after the invitation is sent. If dispatch fails, the customer submission can be retried using the current assignment and link.
+
+Dispatch uses the synchronous communication path. If delivery succeeds and saving the new assignment fails, retrying may send another invitation.
+
+The assigned identity governs access to the active task and its attachments. Hand-off supports tasks with no attachment records of their own, because upload fields manage attachments by task. A node can display attachments of earlier tasks as trusted read-only references. The runtime clears the previous recipient's draft and returns the node's receipt to that recipient with the submission response. Keep the sequence of recipients and any domain results in the node. Set a deadline phase explicitly only when the hand-off should change it.
+
+Use `ProcessNodeCustomerReceipt` for customer task completion confirmations. It renders a heading and text in the task page, following the payment confirmation pattern.

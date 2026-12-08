@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.controllers;
 
+import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
@@ -11,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertConte
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
@@ -63,6 +65,8 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSe
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
+import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerReceipt;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.*;
@@ -113,6 +117,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -321,6 +326,33 @@ class CustomerProcessInstanceTaskViewControllerTest {
         org.junit.jupiter.api.Assertions.assertNotNull(provider.configurationUsedForEvent);
         verify(handler).handleResult(any(), isNull(), same(provider), same(provider.configurationUsedForEvent),
                 same(fixture.node()), any(), same(fixture.task()), isNull(), same(result));
+    }
+
+    @Test
+    void handoffRespondsWithCompletionForThePreviousRecipient() throws Exception {
+        var assignment = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo("next", new CommunicationMessage.Builder()
+                .subject("Aufgabe bearbeiten").body("Bitte prüfen").markdownBody("Bitte prüfen").build(), "Aufgabe öffnen",
+                new ProcessNodeCustomerReceipt("Prüfung erfasst", "Ihre Prüfung wurde gespeichert."));
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null, assignment);
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var fixture = createFixture(provider, new AuthoredElementValues(), handler);
+        when(fixture.customerTaskIdentityService().getAdditionalIdentitiesForCompletion(any(), same(assignment)))
+                .thenReturn(Map.of());
+
+        var response = fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null,
+                "inline-submit", Map.of(), "previous-session", new MockHttpServletResponse());
+
+        assertTrue(response.handoffReceipt());
+        var heading = response.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Prüfung erfasst", heading.getContent());
+        var notice = response.layout().findChild("customer-task-receipt-content", RichTextContentElement.class).orElseThrow();
+        assertEquals("Ihre Prüfung wurde gespeichert.", notice.getContent());
+        assertTrue(response.events().isEmpty());
+        assertTrue(response.data().isEmpty());
+        assertNull(response.existingIdentitySlot());
+        verify(fixture.customerTaskIdentityService()).clearTaskIdentitySession("previous-session", fixture.node());
+        verify(handler).handleResult(any(), isNull(), same(provider), same(provider.configurationUsedForEvent),
+                same(fixture.node()), any(), same(fixture.task()), isNull(), same(assignment));
     }
 
     @ParameterizedTest
@@ -1206,6 +1238,55 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void attachmentDisplayAllowsOnlyTheTaskProvidersSelectedAttachments() throws Exception {
+        var display = new ProcessAttachmentDisplayContentElement().setTaskAttachments(List.of(
+                new ProcessAttachmentDisplayContentElement.Attachment(REFERENCED_ATTACHMENT_KEY, "antrag.pdf")));
+        display.setId("files");
+        var layout = new GroupLayoutElement();
+        layout.setId("customer-root");
+        layout.addChild(display);
+        var provider = new NoOpCustomerProcessNodeDefinition();
+        provider.customerView = new ProcessNodeCustomerView(layout, List.of(), new AuthoredElementValues(), "signer");
+        var fixture = createFixture(provider, new AuthoredElementValues());
+
+        var otherKey = UUID.randomUUID();
+        when(fixture.processInstanceAttachmentService().retrieve(REFERENCED_ATTACHMENT_KEY))
+                .thenReturn(Optional.of(storedAttachment(REFERENCED_ATTACHMENT_KEY, 42L)));
+        when(fixture.storageService().getDocumentContent(3, "attachments/antrag.pdf"))
+                .thenReturn(new ByteArrayInputStream("content".getBytes(StandardCharsets.UTF_8)));
+
+        var response = fixture.controller().downloadAttachment(fixture.procAccess(), fixture.taskAccess(),
+                REFERENCED_ATTACHMENT_KEY, false, null, "identity-session");
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertTrue(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION).startsWith("inline"));
+        verify(fixture.customerTaskIdentityService()).requireAuthenticatedIdentity(any(), any(), same(provider.customerView), eq("identity-session"));
+
+        var unavailable = assertThrows(ResponseException.class, () -> fixture.controller().downloadAttachment(
+                fixture.procAccess(), fixture.taskAccess(), otherKey, true, null, "identity-session"));
+        assertEquals(HttpStatus.NOT_FOUND, unavailable.getStatus());
+        verify(fixture.processInstanceAttachmentService(), never()).retrieve(otherKey);
+
+        when(fixture.processInstanceAttachmentService().retrieve(REFERENCED_ATTACHMENT_KEY))
+                .thenReturn(Optional.of(storedAttachment(REFERENCED_ATTACHMENT_KEY, 43L)));
+        var crossCase = assertThrows(ResponseException.class, () -> fixture.controller().downloadAttachment(
+                fixture.procAccess(), fixture.taskAccess(), REFERENCED_ATTACHMENT_KEY, true, null, "identity-session"));
+        assertEquals(HttpStatus.NOT_FOUND, crossCase.getStatus());
+    }
+
+    @Test
+    void attachmentDisplayDoesNotAcceptTaskAttachmentReferencesFromAuthoredLayouts() throws Exception {
+        var mapper = JsonMapperTestUtils.createMapper();
+        var provided = new ProcessAttachmentDisplayContentElement().setAttachmentSetKey("case-files").setTaskAttachments(List.of(
+                new ProcessAttachmentDisplayContentElement.Attachment(REFERENCED_ATTACHMENT_KEY, "antrag.pdf")));
+        var json = mapper.writeValueAsString(provided);
+        assertTrue(json.contains(REFERENCED_ATTACHMENT_KEY.toString()));
+        var authored = mapper.readValue(json, ProcessAttachmentDisplayContentElement.class);
+        assertEquals("case-files", authored.getAttachmentSetKey());
+        assertNull(authored.getTaskAttachments());
+    }
+
+    @Test
     void downloadAttachment_RejectsAnAttachmentThatTheTaskViewDoesNotReference() throws Exception {
         var fixture = createAttachmentDownloadFixture();
         // E.g. an attachment of another task or a document of the instance that this task view does not show.
@@ -1261,6 +1342,32 @@ class CustomerProcessInstanceTaskViewControllerTest {
         ));
 
         assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus());
+        verifyNoInteractions(fixture.processInstanceAttachmentService(), fixture.storageService());
+    }
+
+    @Test
+    void attachmentDownloadRequiresTheAssignedIdentityWhenTheProviderOmitsIt() throws ResponseException {
+        var fixture = createAttachmentDownloadFixture();
+        fixture.task().setAssignedCustomerIdentityId("current-recipient");
+        doThrow(ResponseException.unauthorized()).when(fixture.customerTaskIdentityService())
+                .requireAuthenticatedIdentity(any(), any(), argThat(view -> "current-recipient".equals(view.requiredExistingIdentityId())), any());
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().downloadAttachment(
+                fixture.procAccess(), fixture.taskAccess(), REFERENCED_ATTACHMENT_KEY, false, null, "previous-session"));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getStatus());
+        verifyNoInteractions(fixture.processInstanceAttachmentService(), fixture.storageService());
+    }
+
+    @Test
+    void attachmentDownloadFailsWhenTheProviderRequiresAnIdentityOtherThanTheAssignee() throws ResponseException {
+        var fixture = createAttachmentDownloadFixture(null, "other-recipient");
+        fixture.task().setAssignedCustomerIdentityId("current-recipient");
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().downloadAttachment(
+                fixture.procAccess(), fixture.taskAccess(), REFERENCED_ATTACHMENT_KEY, false, null, "previous-session"));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatus());
         verifyNoInteractions(fixture.processInstanceAttachmentService(), fixture.storageService());
     }
 
@@ -1353,6 +1460,10 @@ class CustomerProcessInstanceTaskViewControllerTest {
      * @param trustedData the data of the view without the values the customer saved, {@code null} for the same data
      */
     private static CustomerTaskControllerFixture createAttachmentDownloadFixture(AuthoredElementValues trustedData) {
+        return createAttachmentDownloadFixture(trustedData, null);
+    }
+
+    private static CustomerTaskControllerFixture createAttachmentDownloadFixture(AuthoredElementValues trustedData, String requiredIdentity) {
         var upload = new FileUploadInputElement();
         upload.setId("upload");
         var layout = new GroupLayoutElement();
@@ -1366,7 +1477,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         )));
 
         var provider = new NoOpCustomerProcessNodeDefinition();
-        provider.customerView = new ProcessNodeCustomerView(layout, List.of(), data, null, null, trustedData == null ? data : trustedData);
+        provider.customerView = new ProcessNodeCustomerView(layout, List.of(), data, requiredIdentity, null, trustedData == null ? data : trustedData);
         var fixture = createFixture(provider, new AuthoredElementValues());
         try {
             when(fixture.processInstanceAttachmentService().retrieve(REFERENCED_ATTACHMENT_KEY))
@@ -1946,7 +2057,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
     private static final class FailingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private FailingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override
@@ -1965,7 +2076,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
     private static final class ApplyingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private ApplyingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

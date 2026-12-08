@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -46,6 +47,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessInstanceAttachmentContentResponseUtils;
@@ -479,7 +481,7 @@ public class CustomerProcessInstanceTaskViewController {
     @GetMapping("attachments/{key}/file/")
     @Operation(
             summary = "Download a stored attachment of a customer task view",
-            description = "Streams a stored attachment that an upload field of the customer task view references. " +
+            description = "Streams a stored attachment referenced by an upload field or by the task provider's read-only attachment list. " +
                     "Only PDF documents, PNG, JPEG, GIF and WebP images and plain text can be displayed inline. " +
                     "All other files are always served as downloads with the media type `application/octet-stream`. " +
                     "Requires the identities that the task view requires."
@@ -503,11 +505,15 @@ public class CustomerProcessInstanceTaskViewController {
         );
 
         // The access keys only grant the attachments that the task view shows, never other documents of the instance.
+        var displayedByProvider = customerView.layout().findChild(element ->
+                element instanceof ProcessAttachmentDisplayContentElement display && display.getTaskAttachments() != null
+                        && display.getTaskAttachments().stream().anyMatch(attachment -> attachment.key().equals(key))
+        ).isPresent();
         // A reference that the customer saved in an upload field grants nothing by itself.
-        if (!fileUploadMultipartInputService
+        if (!displayedByProvider && (!fileUploadMultipartInputService
                 .findReferencedAttachmentKeys(customerView.layout(), customerView.data())
                 .contains(key)
-                || !findAuthorizedAttachmentKeys(taskViewData, customerView).contains(key)) {
+                || !findAuthorizedAttachmentKeys(taskViewData, customerView).contains(key))) {
             throw ResponseException.notFound();
         }
 
@@ -724,7 +730,9 @@ public class CustomerProcessInstanceTaskViewController {
             throw ResponseException.internalServerError(e);
         }
 
-        if (completingResult && identitySessionId != null) {
+        var handoffReceipt = executionResult instanceof ProcessNodeExecutionResultTaskAssignedCustomer assignment
+                ? assignment.getHandoffReceipt() : null;
+        if ((completingResult || handoffReceipt != null) && identitySessionId != null) {
             var identitiesRemain = customerTaskIdentityService.clearTaskIdentitySession(
                     identitySessionId,
                     taskViewData.node()
@@ -732,6 +740,11 @@ public class CustomerProcessInstanceTaskViewController {
             if (!identitiesRemain) {
                 response.addCookie(IdentityCookieUtils.createExpiredIdentityCookie());
             }
+        }
+
+        if (handoffReceipt != null) {
+            // Return the previous recipient's receipt without reading the task view of the new recipient.
+            return new TaskViewResponse(handoffReceipt.createLayout(), new AuthoredElementValues(), List.of(), List.of(), null, null, true);
         }
 
         var updatedView = completingResult
@@ -917,7 +930,8 @@ public class CustomerProcessInstanceTaskViewController {
                 identityState.isReady() ? events : null,
                 removableAttachmentKeys,
                 identityState.newIdentitySlot(),
-                existingIdentitySlot
+                existingIdentitySlot,
+                false
         );
     }
 
@@ -1002,7 +1016,17 @@ public class CustomerProcessInstanceTaskViewController {
         if (taskViewData.task().getStatus() == ProcessTaskStatus.Completed) {
             return resolveCompletedCustomerTaskView(taskViewData.provider(), context);
         }
-        return taskViewData.provider().getCustomerTaskView(context);
+        var view = taskViewData.provider().getCustomerTaskView(context);
+        var assignedIdentityId = taskViewData.task().getAssignedCustomerIdentityId();
+        if (assignedIdentityId == null || assignedIdentityId.equals(view.requiredExistingIdentityId())) {
+            return view;
+        }
+        if (view.requiredExistingIdentityId() != null) {
+            throw ResponseException.internalServerError("Die für den Zugang erforderliche Identität stimmt mit der Aufgabenzuweisung nicht überein.");
+        }
+        // Access follows the assignment even when the node omits the identity requirement in its layout.
+        return new ProcessNodeCustomerView(view.layout(), view.events(), view.data(), assignedIdentityId,
+                view.requiredNewIdentitySlot(), view.trustedData());
     }
 
     @Nonnull
@@ -1194,6 +1218,7 @@ public class CustomerProcessInstanceTaskViewController {
      *                                while an identity requirement blocks access. Other attachments stay protected.
      * @param newIdentitySlot      The new identity slot, or {@code null} if none is configured.
      * @param existingIdentitySlot The existing provider identity requirement, or {@code null} if none applies.
+     * @param handoffReceipt       Whether this response is the receipt for a recipient whose task link was replaced.
      */
     public record TaskViewResponse(
             @Nullable
@@ -1207,7 +1232,8 @@ public class CustomerProcessInstanceTaskViewController {
             @Nullable
             IdentitySlotResponseDTO newIdentitySlot,
             @Nullable
-            TaskViewExistingIdentitySlot existingIdentitySlot
+            TaskViewExistingIdentitySlot existingIdentitySlot,
+            boolean handoffReceipt
     ) {
 
     }

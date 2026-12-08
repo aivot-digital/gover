@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -74,7 +75,8 @@ class ProcessNodeExecutionSummaryTest {
             mock(ProcessAssignmentService.class), workRequests, null, instances, versions, tasks, edges, users,
             mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class),
             mock(ProcessNodeDefinitionService.class), null, null, mock(ProcessInstanceMailService.class), nodeService, null,
-            mock(ProcessInstanceAttachmentService.class), deputies);
+            mock(ProcessInstanceAttachmentService.class), deputies,
+            new ProsunaConfig());
 
     @BeforeEach
     void setup() throws Exception {

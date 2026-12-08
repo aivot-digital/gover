@@ -261,6 +261,11 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         attachments.forEach(attachment -> attachment.setSizeInBytes(sizes.get(attachment.getKey())));
     }
 
+    /** Includes removed attachments because their upload fields can still restore them. */
+    public boolean hasAttachmentsOfTask(@Nonnull Long taskId) {
+        return processInstanceAttachmentRepository.existsByProcessInstanceTaskId(taskId);
+    }
+
     /**
      * Returns the attachments that a task uploaded into the given attachment sets and that are not flagged as removed.
      */

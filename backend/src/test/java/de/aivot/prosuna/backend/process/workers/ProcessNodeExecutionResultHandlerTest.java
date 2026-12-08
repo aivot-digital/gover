@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -40,6 +41,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
+import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerReceipt;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -94,10 +96,12 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class ProcessNodeExecutionResultHandlerTest {
@@ -324,6 +328,181 @@ class ProcessNodeExecutionResultHandlerTest {
         assertTrue(event.auditable());
         assertEquals(byStaff ? "Aufgabe neu zugewiesen" : "Aufgabe „Angaben anfordern“ automatisch zugewiesen",
                 event.title());
+    }
+
+    @Test
+    void customerHandoffSendsAndInstallsANewKeyForTheNextAssignee() throws Exception {
+        var recipient = identity("next");
+        var instance = processInstance(identity("previous"), recipient);
+        var deadline = java.time.Instant.parse("2026-12-10T12:00:00Z");
+        var draftKey = ProcessNodeDefinition.CUSTOMER_TASK_VIEW_DATA_RUNTIME_KEY;
+        var draft = Map.<String, Object>of(draftKey, "private draft");
+        var task = waitingCustomerTask().setDeadline(deadline).setDeadlineKey("response").setRuntimeData(draft);
+        var logger = new RecordingProcessNodeExecutionLogger();
+        var communication = mock(CommunicationService.class);
+        when(communication.sendMessage(eq(recipient), any(CommunicationMessage.class))).thenAnswer(invocation -> {
+            assertEquals("previous-access", task.getAccessKey());
+            assertEquals("previous", task.getAssignedCustomerIdentityId());
+            return Map.of();
+        });
+        var attachments = mock(ProcessInstanceAttachmentService.class);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication,
+                new ArrayList<>(), new TestProcessService(Optional.of(process())), new TestDepartmentService(department()),
+                mock(ProcessVersionRepository.class), attachments);
+        var assignment = handoffTo(recipient.identityId());
+        assignment.setRuntimeData(draft);
+
+        handler.handleResult(logger, null, new TestProcessNodeDefinition("Aufgabe anfordern"), new AuthoredElementValues(),
+                processNode("Aufgabe anfordern"), instance, task, null, assignment);
+
+        var sent = ArgumentCaptor.forClass(CommunicationMessage.class);
+        var handoffOrder = inOrder(communication, attachments);
+        handoffOrder.verify(attachments).hasAttachmentsOfTask(task.getId());
+        handoffOrder.verify(communication).sendMessage(eq(recipient), sent.capture());
+        assertFalse("previous-access".equals(task.getAccessKey()));
+        assertEquals("https://example.test/process/" + instance.getAccessKey() + "/tasks/" + task.getAccessKey(),
+                sent.getValue().callToActions().getFirst().link());
+        assertEquals("Aufgabe öffnen", sent.getValue().callToActions().getFirst().title());
+        assertEquals("next", task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        assertEquals(deadline, task.getDeadline());
+        assertEquals("response", task.getDeadlineKey());
+        assertFalse(task.getRuntimeData().containsKey(draftKey));
+        var handoff = logger.events.stream().filter(event -> event.title().equals("Aufgabe weitergegeben")).findFirst().orElseThrow();
+        assertTrue(handoff.historyRelevant());
+        assertTrue(handoff.auditable());
+        assertEquals("previous", handoff.details().get("previousIdentityId"));
+        assertEquals("next", handoff.details().get("assignedIdentityId"));
+        assertFalse(handoff.details().containsValue(task.getAccessKey()));
+
+        applyCustomerAssignment(handler, instance, task, new ProcessNodeExecutionResultTaskUpdated()
+                .setRuntimeData(Map.of(draftKey, "new draft")));
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        assertEquals("new draft", task.getRuntimeData().get(draftKey));
+        verifyNoMoreInteractions(attachments);
+    }
+
+    @Test
+    void customerAutosaveKeepsAnOutstandingPaymentPending() throws Exception {
+        var task = waitingCustomerTask().setStatus(ProcessTaskStatus.AwaitingPayment);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), mock(CommunicationService.class));
+
+        applyCustomerAssignment(handler, processInstance(), task, new ProcessNodeExecutionResultTaskUpdated());
+
+        assertEquals(ProcessTaskStatus.AwaitingPayment, task.getStatus());
+    }
+
+    @Test
+    void initialCustomerInvitationUsesTheExistingTaskKey() throws Exception {
+        var recipient = identity("first");
+        var instance = processInstance(recipient);
+        var task = processInstanceTask(null).setAccessKey("initial-access");
+        var communication = mock(CommunicationService.class);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
+
+        applyCustomerAssignment(handler, instance, task,
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite(recipient.identityId(), invitationMessage(), "Aufgabe öffnen"));
+
+        var sent = ArgumentCaptor.forClass(CommunicationMessage.class);
+        verify(communication).sendMessage(eq(recipient), sent.capture());
+        assertEquals("https://example.test/process/" + instance.getAccessKey() + "/tasks/initial-access",
+                sent.getValue().callToActions().getFirst().link());
+        assertEquals("first", task.getAssignedCustomerIdentityId());
+        assertEquals("initial-access", task.getAccessKey());
+    }
+
+    @Test
+    void failedHandoffDispatchKeepsThePreviousAssignmentAndData() throws Exception {
+        var recipient = identity("next");
+        var task = waitingCustomerTask().setNodeData(Map.of("result", "previous"));
+        var communication = mock(CommunicationService.class);
+        when(communication.sendMessage(eq(recipient), any(CommunicationMessage.class)))
+                .thenThrow(new CommunicationException("Versand fehlgeschlagen"));
+        var saved = new ArrayList<ProcessInstanceTaskEntity>();
+        var attachments = mock(ProcessInstanceAttachmentService.class);
+        var handler = createHandler(saved, Map.of(), new RecordingProcessTaskMailService(), communication,
+                new ArrayList<>(), new TestProcessService(Optional.of(process())), new TestDepartmentService(department()),
+                mock(ProcessVersionRepository.class), attachments);
+        var invitation = handoffTo(recipient.identityId());
+        invitation.setNodeData(Map.of("result", "new"));
+
+        assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                () -> applyCustomerAssignment(handler, processInstance(recipient), task, invitation));
+
+        assertEquals("previous-access", task.getAccessKey());
+        assertEquals("previous", task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        verify(attachments).hasAttachmentsOfTask(task.getId());
+        assertEquals(Map.of("result", "previous"), task.getNodeData());
+        assertTrue(saved.isEmpty());
+    }
+
+    @Test
+    void rejectsHandoffOfATaskWithItsOwnAttachmentsBeforeDispatch() {
+        var task = waitingCustomerTask();
+        var communication = mock(CommunicationService.class);
+        var attachments = mock(ProcessInstanceAttachmentService.class);
+        when(attachments.hasAttachmentsOfTask(task.getId())).thenReturn(true);
+        var saved = new ArrayList<ProcessInstanceTaskEntity>();
+        var handler = createHandler(saved, Map.of(), new RecordingProcessTaskMailService(), communication,
+                new ArrayList<>(), new TestProcessService(Optional.of(process())), new TestDepartmentService(department()),
+                mock(ProcessVersionRepository.class), attachments);
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class,
+                () -> applyCustomerAssignment(handler, processInstance(identity("next")), task, handoffTo("next")));
+
+        verifyNoInteractions(communication);
+        assertTrue(saved.isEmpty());
+        assertEquals("previous-access", task.getAccessKey());
+        assertEquals("previous", task.getAssignedCustomerIdentityId());
+    }
+
+    @Test
+    void rejectsReplacingTheActiveRecipientWithoutAValidHandoffBeforeDispatch() {
+        var previous = identity("previous");
+        var next = identity("next");
+        var instance = processInstance(previous, next);
+        var task = waitingCustomerTask();
+        var communication = mock(CommunicationService.class);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
+        var wrongRecipient = handoffTo("next");
+        wrongRecipient.setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest("previous", invitationMessage()));
+
+        for (var invalid : List.of(
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite("next", invitationMessage(), "Aufgabe öffnen"),
+                handoffTo("previous"),
+                handoffTo("missing"),
+                wrongRecipient
+        )) {
+            assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> applyCustomerAssignment(handler, instance, task, invalid));
+        }
+        var premature = handoffTo("next");
+        assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class,
+                () -> applyCustomerAssignment(handler, instance, processInstanceTask(null), premature));
+        verifyNoInteractions(communication);
+        assertEquals("previous-access", task.getAccessKey());
+        assertEquals("previous", task.getAssignedCustomerIdentityId());
+    }
+
+    private static ProcessInstanceTaskEntity waitingCustomerTask() {
+        return processInstanceTask(null).setId(9L).setAccessKey("previous-access").setAssignedCustomerIdentityId("previous")
+                .setStatus(ProcessTaskStatus.AwaitingCustomer);
+    }
+
+    private static CommunicationMessage invitationMessage() {
+        return new CommunicationMessage.Builder().subject("Aufgabe bearbeiten").body("Bitte prüfen").markdownBody("Bitte prüfen").build();
+    }
+
+    private static ProcessNodeExecutionResultTaskAssignedCustomer handoffTo(String recipientId) {
+        return ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(recipientId, invitationMessage(), "Aufgabe öffnen",
+                new ProcessNodeCustomerReceipt("Prüfung erfasst", "Ihre Prüfung wurde gespeichert."));
+    }
+
+    private static void applyCustomerAssignment(ProcessNodeExecutionResultHandler handler, ProcessInstanceEntity instance,
+                                                ProcessInstanceTaskEntity task, ProcessNodeExecutionResult result) throws ProcessNodeExecutionException {
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Aufgabe anfordern"), new AuthoredElementValues(),
+                processNode("Aufgabe anfordern"), instance, task, null, result);
     }
 
     @ParameterizedTest
@@ -1509,6 +1688,8 @@ class ProcessNodeExecutionResultHandlerTest {
         } catch (ResponseException exception) {
             throw new AssertionError(exception);
         }
+        var prosunaConfig = new ProsunaConfig();
+        prosunaConfig.setProsunaHostname("https://example.test");
         return new ProcessNodeExecutionResultHandler(assignments,
                 null,
                 communicationService,
@@ -1526,7 +1707,8 @@ class ProcessNodeExecutionResultHandlerTest {
                 null,
                 null,
                 attachmentService,
-                mock(UserDeputyService.class)
+                mock(UserDeputyService.class),
+                prosunaConfig
         );
     }
 
