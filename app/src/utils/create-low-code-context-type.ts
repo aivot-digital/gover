@@ -136,8 +136,9 @@ export function elementToValueType(element: AnyElement): string {
             if ((element.optionsSource ?? OptionsSourceType.Manual) === OptionsSourceType.CodeList) {
                 return 'string';
             }
+            // Authored values may contain quotes or backslashes, so each one is serialized as a string literal.
             return element.options
-                ?.map((option) => `'${typeof option === 'string' ? option : option.value}'`)
+                ?.map((option) => JSON.stringify(typeof option === 'string' ? option : option.value))
                 .join(' | ') ?? 'string';
         case ElementType.Number:
         case ElementType.Duration:
@@ -170,7 +171,7 @@ export function elementToValueType(element: AnyElement): string {
         case ElementType.SubmitStep:
             return 'object';
         case ElementType.Table:
-            return `{${element.fields?.map((field) => `${field.key}: string | number | null | undefined`).join('; ')}}[]`;
+            return `{${element.fields?.map((field) => `${JSON.stringify(field.key)}: string | number | null | undefined`).join('; ')}}[]`;
         case ElementType.ReplicatingContainer:
             return '{id: string | null | undefined; values: Record<string, unknown> | null | undefined}[]';
         default:

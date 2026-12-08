@@ -6,6 +6,7 @@ import {type ProcessNodeWrite} from '../modules/process/entities/process-node-en
 import {ElementType} from '../data/element-type/element-type';
 import {generateElementWithDefaultValues} from './generate-element-with-default-values';
 import {type AnyElement} from '../models/elements/any-element';
+import {OptionsSourceType} from '../models/elements/form/input/options-source-type';
 
 // The editor reads the declarations with the TypeScript that Monaco ships, so the tests compile them with it, too.
 // The modules have no type declarations; a non-literal specifier keeps the type checker from resolving them.
@@ -184,6 +185,37 @@ describe('createProcessDataContextType', () => {
 
         expect(errors).toEqual([]);
         expect(types).toEqual({identity: 'any'});
+    });
+
+    it('serializes authored select values and table column keys as string literals', () => {
+        const select = {
+            ...generateElementWithDefaultValues(ElementType.Select),
+            id: 'nachname',
+            destinationKey: 'nachname',
+            optionsSource: OptionsSourceType.Manual,
+            options: ["d'Angelo", {value: 'Back\\slash', label: 'Backslash'}],
+        };
+        const table = {
+            ...generateElementWithDefaultValues(ElementType.Table),
+            id: 'kinder',
+            destinationKey: 'kinder',
+            fields: [{key: 'vor-name', label: 'Vorname'}],
+        };
+        const form = {...generateElementWithDefaultValues(ElementType.GroupLayout), children: [select, table]} as AnyElement;
+
+        const {errors, types} = compile([
+            createLowCodeContextType(form),
+            createProcessDataContextType(null, form),
+        ].join('\n'), {
+            select: '$.nachname',
+            context: 'ctx.effectiveValues.nachname',
+            column: '$.kinder?.[0]?.["vor-name"]',
+        });
+
+        expect(errors).toEqual([]);
+        expect(types.select).toBe(types.context);
+        expect(types.select.split(' | ').sort()).toEqual(['"Back\\\\slash"', '"d\'Angelo"', 'null', 'undefined']);
+        expect(types.column).toBe('string | number | null | undefined');
     });
 });
 
