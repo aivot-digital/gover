@@ -24,6 +24,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
@@ -118,6 +120,8 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
+                Arguments.of(SimpleSignatureActionNodeV1.class, "Die Dokumente wurden am 01.10.2026 um 12:00:00 Uhr durch „Ada Beispiel“ einfach elektronisch unterzeichnet."),
+                Arguments.of(SimpleSignatureRequestActionNodeV1.class, "Die Dokumente wurden von den angefragten Beteiligten einfach elektronisch unterzeichnet."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),
                 Arguments.of(CommunicationMessageActionNodeV1.class, "Die Nachricht wurde am 01.10.2026 um 09:00:00 Uhr versendet."),
                 Arguments.of(EMailActionNodeV1.class, "Die E-Mail wurde am 01.10.2026 um 12:00:00 Uhr versendet."),
