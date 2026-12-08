@@ -111,10 +111,26 @@ class AssignmentContextAssigneeResolverServiceTest {
                 null,
                 assignmentContext(List.of(new DomainAndUserSelectInputElementValue("user", "globally-authorized"))),
                 List.of("process_instance.read"),
-                Set.of("globally-authorized")
+                Set.of("globally-authorized"),
+                false
         );
 
         assertEquals(Optional.of("globally-authorized"), result);
+    }
+
+    @Test
+    void resolveAssignee_RequiresTaskPermissionsOnlyWhenAssigningATask() {
+        when(permissions.hasProcessInstancePermissionWithoutDeputies("reader", PROCESS_INSTANCE_ID, REQUIRED_PERMISSION))
+                .thenReturn(false);
+        var selection = assignmentContext(List.of(user("reader")));
+
+        var instanceAssignee = service.resolveAssignee(PROCESS_ID, PROCESS_VERSION, PROCESS_INSTANCE_ID, CURRENT_NODE_ID,
+                CURRENT_TASK_ID, null, null, selection, List.of(PROCESS_INSTANCE_READ), Set.of("reader"), false);
+        var taskAssignee = service.resolveAssignee(PROCESS_ID, PROCESS_VERSION, PROCESS_INSTANCE_ID, CURRENT_NODE_ID,
+                CURRENT_TASK_ID, null, null, selection, List.of(PROCESS_INSTANCE_READ), Set.of("reader"), true);
+
+        assertEquals(Optional.of("reader"), instanceAssignee);
+        assertEquals(Optional.empty(), taskAssignee);
     }
 
     @Test
@@ -550,6 +566,27 @@ class AssignmentContextAssigneeResolverServiceTest {
         );
 
         assertEquals(Optional.of("user-2"), result);
+    }
+
+    @Test
+    void filterToAssignmentContext_KeepsEligibleMembersOfTheSelection() {
+        accessRows = List.of(
+                userRow("team-member", null, 20, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("deputy", null, 20, false, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("read-only-member", null, 20, true, List.of(PROCESS_INSTANCE_READ), List.of(REQUIRED_PERMISSION)),
+                userRow("not-eligible", null, 20, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("other-team", null, 30, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
+        );
+
+        var result = service.filterToAssignmentContext(
+                PROCESS_ID, PROCESS_VERSION,
+                assignmentContext(List.of(team("20"), user("explicit"), user("explicit-not-eligible"))),
+                List.of(REQUIRED_PERMISSION),
+                Set.of("team-member", "deputy", "read-only-member", "other-team", "explicit")
+        );
+
+        assertEquals(Set.of("team-member", "explicit"), result);
+        verifyNoInteractions(permissions);
     }
 
     private static AssignmentContextInputElementValue assignmentContext(List<DomainAndUserSelectInputElementValue> selection) {

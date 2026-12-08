@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.utils.ReflectionUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import tools.jackson.core.JacksonException;
 
 import java.lang.reflect.*;
 import java.util.Arrays;
@@ -194,6 +195,21 @@ public class ElementPOJOMapper {
      */
     private static Object extractInputFieldValue(@Nonnull EffectiveElementValues elementValues,
                                                  @Nonnull Field field) throws ElementDataConversionException {
+        // Stored values come from users and imports, so a type mismatch must surface as a handled conversion error instead of an unchecked Jackson exception.
+        try {
+            return convertInputFieldValue(elementValues, field);
+        } catch (JacksonException e) {
+            throw new ElementDataConversionException(
+                    "Invalid value for field %s of class %s: %s",
+                    StringUtils.quote(field.getName()),
+                    StringUtils.quote(field.getDeclaringClass().getCanonicalName()),
+                    e.getOriginalMessage()
+            );
+        }
+    }
+
+    private static Object convertInputFieldValue(@Nonnull EffectiveElementValues elementValues,
+                                                 @Nonnull Field field) {
         var annotation = field
                 .getAnnotation(InputElementPOJOBinding.class);
 

@@ -59,6 +59,7 @@ Object.defineProperty(globalThis, 'AppConfig', {
         applicationTimeZone: 'Europe/Berlin',
         departmentLevelLabels: [],
         sentryDsn: '',
+        environment: '',
         oidc: {
             hostname: 'http://localhost',
             realm: 'test',

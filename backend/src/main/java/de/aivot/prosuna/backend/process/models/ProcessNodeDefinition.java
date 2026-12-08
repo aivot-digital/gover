@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.enums.AlertType;
@@ -86,6 +87,18 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Get the Personenkreis responsible for this node's staff task. Staff see its members first when reassigning
+     * the task; it groups the options but never restricts them. Return empty if the node creates no staff task.
+     *
+     * @param configuration The configuration derived without process data. Values of dynamic input modes are empty,
+     *                      so the Personenkreis must be read from literal-only fields.
+     */
+    @Nonnull
+    default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
+        return Optional.empty();
+    }
+
+    /**
      * Get the outputs of the process node. The outputs are data produced by this node that can be mapped in the node configuration. This list must be equivalent to the data stored
      * in the process node element data. Every output must provide a non-blank, standalone TypeScript type expression that describes its runtime value. Use {@code unknown} when a
      * more precise type cannot be guaranteed.
@@ -150,8 +163,9 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Get the testing layout for nodes of this provider type. This layout is used to be displayed in the testing tab of the node during an active test claim. <br/> Use this to
-     * display additional information for the user which is usefull for the testing.
+     * Provide the content of the node's testing tab during an active test claim.
+     * Start the layout with a paragraph that explains how to test the node.
+     * Use fenced Markdown code blocks in rich-text elements for values that should have a copy action.
      *
      * @param context The testing context.
      * @return The testing layout, or null if not provided.

@@ -31,6 +31,7 @@ declare var AppConfig: {
     applicationTimeZone: string;
     departmentLevelLabels: string[];
     sentryDsn: string;
+    environment: string;
     oidc: {
         hostname: string;
         realm: string;

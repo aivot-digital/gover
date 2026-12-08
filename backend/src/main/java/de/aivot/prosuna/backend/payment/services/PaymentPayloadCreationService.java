@@ -475,6 +475,14 @@ public class PaymentPayloadCreationService {
         if (number == null) {
             throw new PaymentException("%s muss eine Zahl ergeben.", fieldName);
         }
+        // Security: amounts and quantities are rounded later, which never finishes for text such as "1e300000000".
+        if (NumberUtils.exceedsDigitLimit(number)) {
+            throw new PaymentException(
+                    "Der Wert für %s darf vor und nach dem Komma jeweils höchstens %d Stellen haben.",
+                    fieldName,
+                    NumberUtils.MAX_NUMBER_DIGITS
+            );
+        }
         return number;
     }
 
@@ -492,7 +500,9 @@ public class PaymentPayloadCreationService {
                 try {
                     yield new BigDecimal(trimmedString);
                 } catch (NumberFormatException ignored) {
-                    yield NumberUtils.parseGermanNumber(trimmedString, MONEY_SCALE);
+                    // Unrounded, so the digit limit and the later rounding of amounts and quantities treat a decimal
+                    // comma like a decimal point.
+                    yield NumberUtils.parseGermanNumberExactly(trimmedString);
                 }
             }
             default -> null;

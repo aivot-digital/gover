@@ -26,7 +26,7 @@ import static org.mockito.Mockito.when;
 class AppConfigControllerTest {
     @Test
     void getAppConfigJsExposesMissingSystemThemeMediaAsNull() throws Exception {
-        var body = createController(0L, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
+        var body = createController(mock(ProsunaConfig.class), 0L, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         assertTrue(body.contains("\"faviconUrl\":null"));
@@ -49,7 +49,7 @@ class AppConfigControllerTest {
     void getAppConfigJsExposesTheLargestFileThatUploadFieldsAccept(long providerLimit,
                                                                   long systemLimit,
                                                                   long expected) throws Exception {
-        var body = createController(providerLimit, DataSize.ofBytes(systemLimit)).getAppConfigJs(null).getBody();
+        var body = createController(mock(ProsunaConfig.class), providerLimit, DataSize.ofBytes(systemLimit)).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         var limit = Pattern.compile("\"maxAttachmentFileSizeInBytes\":(-?\\d+)").matcher(body);
@@ -57,7 +57,20 @@ class AppConfigControllerTest {
         assertEquals(expected, Long.parseLong(limit.group(1)));
     }
 
-    private static AppConfigController createController(long providerLimit, DataSize systemLimit) throws Exception {
+    @Test
+    void getAppConfigJsExposesTheEnvironmentForErrorReporting() throws Exception {
+        var prosunaConfig = mock(ProsunaConfig.class);
+        when(prosunaConfig.getEnvironment()).thenReturn("staging");
+
+        var body = createController(prosunaConfig, 0L, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
+
+        assertNotNull(body);
+        assertTrue(body.contains("\"environment\":\"staging\""));
+    }
+
+    private static AppConfigController createController(ProsunaConfig prosunaConfig,
+                                                        long providerLimit,
+                                                        DataSize systemLimit) throws Exception {
         var systemService = mock(SystemService.class);
         when(systemService.retrieveDefaultTheme()).thenReturn(new ThemeEntity(
                 1,
@@ -81,7 +94,7 @@ class AppConfigControllerTest {
         when(processInstanceAttachmentService.getMaxFileSizeInBytes()).thenReturn(providerLimit);
 
         var controller = new AppConfigController(
-                mock(ProsunaConfig.class),
+                prosunaConfig,
                 systemConfigService,
                 mock(AssetService.class),
                 systemService,

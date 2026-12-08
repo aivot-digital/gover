@@ -1,5 +1,5 @@
 import React from 'react';
-import {Box, IconButton, SxProps, Theme, Tooltip, Zoom} from '@mui/material';
+import {Box, IconButton, SxProps, Theme, Tooltip, type TooltipProps, Zoom} from '@mui/material';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showErrorSnackbar, showSuccessSnackbar} from '../../slices/snackbar-slice';
 import {copyToClipboardText} from '../../utils/copy-to-clipboard';
@@ -10,6 +10,7 @@ interface CopyToClipboardButtonProps {
     text: string;
     tooltip?: string;
     copiedTooltip?: string;
+    tooltipProps?: Pick<TooltipProps, 'placement' | 'slotProps'>;
     ariaLabel?: string;
     sx?: SxProps<Theme>;
     size?: 'small' | 'medium' | 'large';
@@ -26,6 +27,7 @@ export function CopyToClipboardButton(props: CopyToClipboardButtonProps): React.
         text,
         tooltip = 'Kopieren',
         copiedTooltip = 'Kopiert!',
+        tooltipProps,
         ariaLabel,
         sx,
         size = 'small',
@@ -76,6 +78,7 @@ export function CopyToClipboardButton(props: CopyToClipboardButtonProps): React.
         <Tooltip
             title={hasCopied ? copiedTooltip : tooltip}
             arrow
+            {...tooltipProps}
         >
             <span>
                 <IconButton
