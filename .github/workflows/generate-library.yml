@@ -40,7 +40,8 @@ jobs:
 
       - name: Publish the package to the GitHub package registry
         working-directory: backend
-        run: mvn --batch-mode deploy
+        # The calling workflows run the backend tests, with PostgreSQL, in testBackend before this job.
+        run: mvn --batch-mode deploy -DskipTests
         env:
           BUILD_VERSION: ${{ inputs.build_version }}-SNAPSHOT
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
