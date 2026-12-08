@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValidationFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
@@ -433,13 +434,30 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         var layout = new GroupLayoutElement();
         layout.setId("testing");
 
-        var rtx = new RichTextContentElement();
-        rtx.setId("rtx");
-        rtx.setContent(String.format("""
-                Über diesen Testlink können Sie das Formular ausfüllen und einen Testvorgang starten: [%s](%s).
-                """, link, link));
+        var introduction = new RichTextContentElement().setContent("""
+                Erproben Sie mit dem Testformular, wie Angaben für diese Prozessversion übermittelt werden. Öffnen Sie das Formular, füllen Sie es mit Beispieldaten aus und senden Sie es ab. Nach erfolgreicher Übermittlung finden Sie den gestarteten Testvorgang in der Übersicht der Vorgänge.
+                """);
+        introduction.setId("test-introduction");
+        layout.addChild(introduction);
 
-        layout.addChild(rtx);
+        var openForm = new LinkButtonContentElement()
+                .setLabel("Testformular öffnen")
+                .setHref(link)
+                .setOpenInNewTab(true);
+        openForm.setId("open-test-form");
+        layout.addChild(openForm);
+
+        var testAddress = new RichTextContentElement().setContent("""
+                ##### Testadresse
+
+                Kopieren Sie diese Adresse, wenn Sie das Testformular in einem anderen Browser öffnen möchten. Die Adresse gilt für diese Testsitzung.
+
+                ```text
+                %s
+                ```
+                """.formatted(link));
+        testAddress.setId("test-address");
+        layout.addChild(testAddress);
 
         return layout;
     }
@@ -600,6 +618,8 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                 )
                         .setNewDeadlineKey(PAYMENT_DEADLINE.key())
                         .setNodeData(nodeData)
+                        // The payment view and the payment deadline use the same process data as a completed form.
+                        .setProcessData(readFormPayload(processInstanceInitialPayload))
                         .setRuntimeData(Map.of(
                                 DATA_KEY_PAYMENT_PAYLOAD, paymentRequest.get(),
                                 DATA_KEY_PAYMENT_TRANSACTION_KEY, transaction.getKey()
@@ -642,19 +662,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
     private ProcessNodeExecutionResult complete(@Nonnull ProcessNodeExecutionInitContext<FormTriggerConfigV1> context,
                                                 @Nonnull Map<String, Object> nodeData,
                                                 @Nonnull Map<String, Object> runtimeData) throws ProcessNodeExecutionException {
-        var processInstanceInitialPayload = context
-                .getThisProcessInstance()
-                .getInitialPayload();
-
-        var nodeInitialPayloadRaw = processInstanceInitialPayload
-                .get(DATA_KEY_PAYLOAD);
-
-        var nodeInitialPayload = new HashMap<String, Object>();
-        if (nodeInitialPayloadRaw instanceof Map<?, ?> mInitialPayload) {
-            for (var key : mInitialPayload.keySet()) {
-                nodeInitialPayload.put(String.valueOf(key), mInitialPayload.get(key));
-            }
-        }
+        var nodeInitialPayload = readFormPayload(context.getThisProcessInstance().getInitialPayload());
 
         if (runtimeData.containsKey(DATA_KEY_PAYMENT_TRANSACTION_KEY)) {
             var txKey = runtimeData
@@ -710,6 +718,21 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                 .setRuntimeData(runtimeData)
                 .setNodeData(nodeData)
                 .setProcessData(nodeInitialPayload);
+    }
+
+    /**
+     * The mapped form data of the submission, which becomes the process data. The other entries of the initial payload
+     * remain node data.
+     */
+    @Nonnull
+    private static Map<String, Object> readFormPayload(@Nonnull Map<String, Object> processInstanceInitialPayload) {
+        var formPayload = new HashMap<String, Object>();
+        if (processInstanceInitialPayload.get(DATA_KEY_PAYLOAD) instanceof Map<?, ?> payload) {
+            for (var key : payload.keySet()) {
+                formPayload.put(String.valueOf(key), payload.get(key));
+            }
+        }
+        return formPayload;
     }
 
     @Nonnull

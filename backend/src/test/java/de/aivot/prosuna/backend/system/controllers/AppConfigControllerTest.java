@@ -19,6 +19,26 @@ import static org.mockito.Mockito.when;
 class AppConfigControllerTest {
     @Test
     void getAppConfigJsExposesMissingSystemThemeMediaAsNull() throws Exception {
+        var body = createController(mock(ProsunaConfig.class)).getAppConfigJs(null).getBody();
+
+        assertNotNull(body);
+        assertTrue(body.contains("\"faviconUrl\":null"));
+        assertTrue(body.contains("\"logoUrl\":null"));
+        assertTrue(body.contains("\"logoUrlDark\":null"));
+    }
+
+    @Test
+    void getAppConfigJsExposesTheEnvironmentForErrorReporting() throws Exception {
+        var prosunaConfig = mock(ProsunaConfig.class);
+        when(prosunaConfig.getEnvironment()).thenReturn("staging");
+
+        var body = createController(prosunaConfig).getAppConfigJs(null).getBody();
+
+        assertNotNull(body);
+        assertTrue(body.contains("\"environment\":\"staging\""));
+    }
+
+    private static AppConfigController createController(ProsunaConfig prosunaConfig) throws Exception {
         var systemService = mock(SystemService.class);
         when(systemService.retrieveDefaultTheme()).thenReturn(new ThemeEntity(
                 1,
@@ -40,7 +60,7 @@ class AppConfigControllerTest {
         );
 
         var controller = new AppConfigController(
-                mock(ProsunaConfig.class),
+                prosunaConfig,
                 systemConfigService,
                 mock(AssetService.class),
                 systemService,
@@ -50,11 +70,6 @@ class AppConfigControllerTest {
         ReflectionTestUtils.setField(controller, "oidcClientId", "prosuna");
         ReflectionTestUtils.setField(controller, "oidcRealm", "example");
 
-        var body = controller.getAppConfigJs(null).getBody();
-
-        assertNotNull(body);
-        assertTrue(body.contains("\"faviconUrl\":null"));
-        assertTrue(body.contains("\"logoUrl\":null"));
-        assertTrue(body.contains("\"logoUrlDark\":null"));
+        return controller;
     }
 }

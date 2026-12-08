@@ -331,6 +331,25 @@ describe('CustomerFormPage', () => {
         expectActionTypeDispatched('shell/clearLoadingMessage');
     });
 
+    it('scrolls the shell back to the top when the confirmation replaces the form', async () => {
+        const scrollContainerRef = React.createRef<HTMLDivElement>();
+        render(<MemoryRouter>
+            <Routes>
+                <Route element={<div ref={scrollContainerRef}><Outlet context={{scrollContainerRef}}/></div>}>
+                    <Route index element={<CustomerFormPage/>}/>
+                </Route>
+            </Routes>
+        </MemoryRouter>);
+        const submit = await screen.findByRole('button', {name: 'Formular absenden'});
+        const scrollTo = vi.fn();
+        scrollContainerRef.current!.scrollTo = scrollTo;
+
+        fireEvent.click(submit);
+
+        expect(await screen.findByText('Übermittelt: started-process')).toBeVisible();
+        expect(scrollTo).toHaveBeenCalledExactlyOnceWith({top: 0});
+    });
+
     it('keeps a successful submission successful when local draft cleanup fails', async () => {
         const cleanupError = new Error('storage unavailable');
         vi.mocked(CustomerInputService.cleanCustomerInput).mockImplementation(() => {

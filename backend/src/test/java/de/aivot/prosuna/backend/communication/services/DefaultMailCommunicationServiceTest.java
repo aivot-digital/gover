@@ -341,12 +341,13 @@ class DefaultMailCommunicationServiceTest {
 
     @Test
     void rejectsInvalidReplyToBeforeSending() {
-        assertThrows(CommunicationException.class, () -> service.sendMessage(
+        var exception = assertThrows(CommunicationException.class, () -> service.sendMessage(
                 "customer@example.test",
                 message(),
                 MailCommunicationSendOptions.defaultSender("first@example.test,second@example.test")
         ));
 
+        assertEquals("Die konfigurierte Antwortadresse (Reply-To) ist ungültig.", exception.getMessage());
         verify(mailService, never()).isSendingConfigured();
     }
 

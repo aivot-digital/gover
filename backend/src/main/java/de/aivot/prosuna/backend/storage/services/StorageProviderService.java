@@ -274,7 +274,8 @@ public class StorageProviderService implements EntityService<StorageProviderEnti
     }
 
     private void validateMaxFileSize(@Nonnull StorageProviderEntity entity) throws ResponseException {
-        if (entity.getMaxFileSizeInBytes() > maxFileSize.toBytes()) {
+        // Spring treats a negative multipart limit (-1) as unlimited.
+        if (!maxFileSize.isNegative() && entity.getMaxFileSizeInBytes() > maxFileSize.toBytes()) {
             var message = "Die maximale Dateigröße des Speicheranbieters darf die systemweite Grenze für Uploads nicht überschreiten. Systemweit gelten %d Megabyte."
                     .formatted(maxFileSize.toMegabytes());
             var derivedRuntimeData = new DerivedRuntimeElementData();

@@ -27,12 +27,14 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.util.unit.DataSize;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +52,7 @@ class GlobalExceptionHandlerTest {
     @Test
     @ExtendWith(OutputCaptureExtension.class)
     void logsTheCauseOfServerErrorsWhilePreservingPublicDetails(CapturedOutput output) {
-        var handler = new GlobalExceptionHandler(mock(ExceptionMailService.class), mock(ProsunaConfig.class));
+        var handler = createHandler(mock(ExceptionMailService.class));
         var cause = new IllegalStateException("diagnostic for operations");
         var failure = ResponseException.internalServerErrorWithDetails(cause, "Öffentliche Meldung", null);
 
@@ -157,10 +159,7 @@ class GlobalExceptionHandlerTest {
                 "Die Kosten für das Formular konnten nicht berechnet werden: " + reason,
                 cause
         );
-        var handler = new GlobalExceptionHandler(
-                mock(ExceptionMailService.class),
-                mock(ProsunaConfig.class)
-        );
+        var handler = createHandler(mock(ExceptionMailService.class));
 
         var response = handler.handleBaseResponseException(exception);
 
@@ -177,7 +176,7 @@ class GlobalExceptionHandlerTest {
     private ApiErrorDto validationErrorBody(BeanPropertyBindingResult errors) throws Exception {
         var parameter = new MethodParameter(TestMailRequestDTO.class.getDeclaredConstructor(String.class), 0);
         var exception = new MethodArgumentNotValidException(parameter, errors);
-        var handler = new GlobalExceptionHandler(mock(ExceptionMailService.class), mock(ProsunaConfig.class));
+        var handler = createHandler(mock(ExceptionMailService.class));
 
         var response = handler.handleMethodArgumentNotValid(
                 exception,
@@ -208,7 +207,7 @@ class GlobalExceptionHandlerTest {
     @Test
     void handleOptimisticLockingFailureShouldReturnDisplayableConflictWithoutReporting() {
         var mailService = mock(ExceptionMailService.class);
-        var handler = new GlobalExceptionHandler(mailService, mock(ProsunaConfig.class));
+        var handler = createHandler(mailService);
 
         var response = handler.handleOptimisticLockingFailure();
 
@@ -224,10 +223,7 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void handleUserFriendlyResponseExceptionShouldShowTheReasonAsText() {
-        var handler = new GlobalExceptionHandler(
-                mock(ExceptionMailService.class),
-                mock(ProsunaConfig.class)
-        );
+        var handler = createHandler(mock(ExceptionMailService.class));
         var exception = new UserFriendlyResponseStatusException(
                 HttpStatus.NOT_FOUND,
                 "Der Antrag mit der ID <img src=x onerror=alert(1)> wurde nicht gefunden & ist gelöscht."
@@ -240,5 +236,28 @@ class GlobalExceptionHandlerTest {
         var body = assertInstanceOf(String.class, response.getBody());
         assertTrue(body.contains("Der Antrag mit der ID &lt;img src=x onerror=alert(1)&gt; wurde nicht gefunden &amp; ist gelöscht."));
         assertFalse(body.contains("<img"));
+    }
+
+    @Test
+    void uploadsAboveTheSystemLimitReturnADisplayableMessageWithTheLimitsWithoutReporting() throws Exception {
+        var mailService = mock(ExceptionMailService.class);
+        var handler = createHandler(mailService);
+        var exception = new MaxUploadSizeExceededException(-1);
+
+        assertEquals("handleException", new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class).resolveMethod(exception).getName());
+        var response = handler.handleException(exception, new ServletWebRequest(new MockHttpServletRequest()));
+
+        assertEquals(HttpStatus.CONTENT_TOO_LARGE, response.getStatusCode());
+        var body = assertInstanceOf(ApiErrorDto.class, response.getBody());
+        assertEquals(
+                "Die Dateien sind zu groß. Jede Datei darf höchstens 100 MB groß sein, alle Dateien zusammen höchstens 500 MB.",
+                body.getMessage()
+        );
+        assertTrue(body.getDisplayableToUser());
+        verifyNoInteractions(mailService);
+    }
+
+    private static GlobalExceptionHandler createHandler(ExceptionMailService mailService) {
+        return new GlobalExceptionHandler(mailService, mock(ProsunaConfig.class), DataSize.ofMegabytes(100), DataSize.ofMegabytes(500));
     }
 }
