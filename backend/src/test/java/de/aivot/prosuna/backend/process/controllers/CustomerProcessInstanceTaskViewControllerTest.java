@@ -8,6 +8,8 @@ import de.aivot.prosuna.backend.elements.models.*;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
@@ -137,12 +139,10 @@ class CustomerProcessInstanceTaskViewControllerTest {
         );
 
         assertEquals("test.citizen-noop-completed-customer-task-view", response.layout().getId());
-        var alert = response.layout()
-                .findChild("test.citizen-noop-completed-customer-task-alert", AlertContentElement.class)
-                .orElseThrow();
-        assertEquals("Aufgabe abgeschlossen", alert.getTitle());
-        assertEquals("Sie haben diese Aufgabe erfolgreich abgeschlossen.", alert.getText());
-        assertEquals(AlertType.Success, alert.getAlertType());
+        var heading = response.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Aufgabe abgeschlossen", heading.getContent());
+        var receipt = response.layout().findChild("customer-task-receipt-content", RichTextContentElement.class).orElseThrow();
+        assertEquals("Sie haben diese Aufgabe erfolgreich abgeschlossen.", receipt.getContent());
         assertEquals(List.of(), response.events());
         assertEquals(Map.of(), response.data());
         assertNull(response.existingIdentitySlot());
@@ -161,10 +161,11 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
         var response = fixture.controller().retrieve(fixture.procAccess(), fixture.taskAccess(), null, null);
 
-        var confirmation = response.layout().findChild("form-request-completed-9", AlertContentElement.class).orElseThrow();
-        assertEquals("Angaben übermittelt", confirmation.getTitle());
-        assertEquals(AlertType.Success, confirmation.getAlertType());
-        assertEquals(1, response.layout().getChildren().size());
+        var heading = response.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Angaben übermittelt", heading.getContent());
+        var confirmation = response.layout().findChild("customer-task-receipt-content", RichTextContentElement.class).orElseThrow();
+        assertEquals("Die angeforderten Angaben wurden erfolgreich übermittelt.", confirmation.getContent());
+        assertEquals(2, response.layout().getChildren().size());
         assertTrue(response.data().isEmpty());
         assertTrue(response.events().isEmpty());
         assertNull(response.existingIdentitySlot());

@@ -5,6 +5,7 @@ import com.google.zxing.WriterException;
 import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ImageContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
@@ -105,20 +106,21 @@ public class PaymentGroupPreset extends GroupLayoutElement {
                                         + "Öffnen Sie „Hilfe“ am Ende der Seite. Dort finden Sie die Kontaktinformationen."
                         );
             }
-            case XBezahldienstStatus.PAYED -> {
-                yield """
-                        # Zahlung bestätigt
-                        %s
-                        """.formatted(
-                        StringUtils.isNotNullOrEmpty(successMessage) ? successMessage : "Die Zahlung wurde bestätigt."
-                );
-            }
+            case XBezahldienstStatus.PAYED ->
+                    StringUtils.isNotNullOrEmpty(successMessage) ? successMessage : "Die Zahlung wurde bestätigt.";
         };
 
         var leftGroup = new GroupLayoutElement();
         leftGroup.setId("left");
         leftGroup.setWeight(8.0);
         addChild(leftGroup);
+
+        if (transaction.getStatus() == XBezahldienstStatus.PAYED) {
+            var heading = new HeadlineContentElement().setContent("Zahlung bestätigt");
+            heading.setId("payment-confirmation-heading");
+            heading.setWeight(12.0);
+            leftGroup.addChild(heading);
+        }
 
         var richtext = new RichTextContentElement();
         richtext.setId("rtx");

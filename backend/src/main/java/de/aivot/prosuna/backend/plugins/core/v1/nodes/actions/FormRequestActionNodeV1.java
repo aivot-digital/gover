@@ -14,7 +14,6 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
@@ -34,7 +33,6 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.enums.ElementType;
-import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -755,15 +753,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     @Override
     public ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) {
         // Completed views are available without another identity check, so only expose a receipt, not submitted data.
-        var confirmation = new AlertContentElement()
-                .setTitle("Angaben übermittelt")
-                .setText("Die angeforderten Angaben wurden erfolgreich übermittelt.")
-                .setAlertType(AlertType.Success);
-        confirmation.setId("form-request-completed-" + context.getThisTask().getId());
-        var layout = new GroupLayoutElement();
-        layout.setId("form-request-completed-view-" + context.getThisTask().getId());
-        layout.addChild(confirmation);
-        return new ProcessNodeCustomerView(layout, List.of(), new AuthoredElementValues(), null);
+        var view = new ProcessNodeCustomerReceipt(
+                "Angaben übermittelt",
+                "Die angeforderten Angaben wurden erfolgreich übermittelt."
+        ).createView();
+        view.layout().setId("form-request-completed-view-" + context.getThisTask().getId());
+        return view;
     }
 
     @Nonnull

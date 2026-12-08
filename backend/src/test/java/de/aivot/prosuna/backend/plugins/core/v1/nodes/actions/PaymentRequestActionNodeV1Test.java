@@ -6,7 +6,7 @@ import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
@@ -1015,6 +1015,10 @@ class PaymentRequestActionNodeV1Test {
                 null
         )).layout();
 
+        var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        var confirmation = layout.findChild("rtx", RichTextContentElement.class).orElseThrow();
+        assertTrue(confirmation.getContent().contains("Danke **Ada**"));
         var downloadButton = layout.findChild("download", LinkButtonContentElement.class).orElseThrow();
         assertEquals(
                 "https://example.test/api/public/processes/instance-access/tasks/task-access/payment-confirmation/",
@@ -1037,13 +1041,8 @@ class PaymentRequestActionNodeV1Test {
                 null
         ));
 
-        var alert = view.layout()
-                .findChild(
-                        node.getKey() + "-completed-customer-task-alert",
-                        AlertContentElement.class
-                )
-                .orElseThrow();
-        assertEquals("Aufgabe abgeschlossen", alert.getTitle());
+        var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Aufgabe abgeschlossen", heading.getContent());
         assertTrue(view.events().isEmpty());
     }
 
