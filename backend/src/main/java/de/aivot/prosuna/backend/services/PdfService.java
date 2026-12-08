@@ -433,10 +433,11 @@ public class PdfService {
                 if (document.fonts.status !== 'loaded') return false;
                 const address = document.querySelector('[data-prosuna-letter-address]');
                 const sender = document.querySelector('[data-prosuna-letter-return]');
-                // Empty values in the default must not leave a blank line at the start or end.
-                const defaultAddress = address?.querySelector('[data-prosuna-letter-default-address]');
-                if (defaultAddress != null) {
-                    defaultAddress.textContent = defaultAddress.textContent.trim();
+                // Trim outer blank lines in the default and in text slot overrides without flattening custom HTML.
+                const addressText = address?.querySelector('[data-prosuna-letter-default-address]')
+                    ?? (address?.childElementCount === 0 ? address : null);
+                if (addressText != null) {
+                    addressText.textContent = addressText.textContent.trim();
                 }
                 const lines = address?.textContent.split('\\n') ?? [];
                 const fits = (element) => element != null

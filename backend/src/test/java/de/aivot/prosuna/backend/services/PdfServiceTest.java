@@ -37,13 +37,17 @@ import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.MultiValueMap;
 
 import java.io.IOException;
@@ -54,6 +58,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -165,6 +170,42 @@ class PdfServiceTest {
         assertTrue(letterParts.containsKey("waitForExpression"));
         assertFalse(genericParts.containsKey("emulatedMediaType"));
         assertFalse(genericParts.containsKey("waitForExpression"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("customizedLetterAddresses")
+    void checksCustomizedLetterAddressesAfterRemovingOuterBlankLines(String input, String expectedAddress, Object expectedResult) {
+        var expression = (String) ReflectionTestUtils.getField(PdfService.class, "CHECK_LETTER_LAYOUT");
+        try (var js = Context.create("js")) {
+            js.getBindings("js").putMember("input", input);
+            js.eval("js", """
+                    const box = {scrollWidth: 100, clientWidth: 100, scrollHeight: 50, clientHeight: 50};
+                    const address = {...box, textContent: input, childElementCount: 0, querySelector: () => null};
+                    const sender = {...box, textContent: 'Beispielverwaltung'};
+                    const document = {
+                        fonts: {status: 'loaded'},
+                        querySelector: selector => {
+                            if (selector === '[data-prosuna-letter-address]') return address;
+                            if (selector === '[data-prosuna-letter-return]') return sender;
+                            return box;
+                        },
+                    };
+                    """);
+
+            var result = js.eval("js", "try { " + expression + " } catch (error) { error.message }");
+            assertEquals(expectedResult, result.as(Object.class));
+            assertEquals(expectedAddress, js.eval("js", "address.textContent").asString());
+        }
+    }
+
+    private static Stream<Arguments> customizedLetterAddresses() {
+        var address = "Beispielweg 12\n12345 Musterstadt";
+        var withInnerBlankLine = "Beispielweg 12\n \n12345 Musterstadt";
+        return Stream.of(
+                Arguments.of(" \n" + address, address, true),
+                Arguments.of(address + "\n ", address, true),
+                Arguments.of(withInnerBlankLine, withInnerBlankLine, "Invalid letter layout")
+        );
     }
 
     @Test

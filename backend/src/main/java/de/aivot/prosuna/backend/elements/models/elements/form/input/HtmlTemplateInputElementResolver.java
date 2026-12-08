@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -154,11 +155,12 @@ public class HtmlTemplateInputElementResolver {
         try (InputStream docStream = storageService.getDocumentContent(asset.getStorageProviderId(), asset.getStoragePathFromRoot())) {
             templateHtml = new String(docStream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (ResponseException | IOException e) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    e,
-                    "Der Inhalt der HTML-Dokumentvorlage %s konnte nicht geladen werden.",
-                    StringUtils.quote(htmlTemplateAssetKeyStr)
-            );
+            var message = "Der Inhalt der HTML-Dokumentvorlage %s konnte nicht geladen werden.";
+            var templateKey = StringUtils.quote(htmlTemplateAssetKeyStr);
+            if (e instanceof ResponseException response && response.getStatus().is4xxClientError()) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, message, templateKey);
+            }
+            throw new ProcessNodeExecutionExceptionIO(e, message, templateKey);
         }
 
         var slotTemplates = value.getSlots() == null ? Map.<String, String>of() : value.getSlots();

@@ -11,6 +11,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessNodePdfPreviewRequest;
 import de.aivot.prosuna.backend.process.dtos.ProcessNodePdfPreviewTestValues;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -26,6 +28,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -102,8 +105,36 @@ class ProcessNodePdfPreviewServiceTest {
         stubPdfNodeAndTemplate();
         when(resolver.resolvePreview(any(), any())).thenReturn(" \n\t");
 
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class,
-                () -> preview.render(USER_ID, NODE_ID, request)).getStatus());
+        var error = assertThrows(ResponseException.class, () -> preview.render(USER_ID, NODE_ID, request));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("Die Dokumentvorlage enthält keinen HTML-Abschnitt für den Dokumentinhalt.", error.getTitle());
+        verifyNoInteractions(pdf);
+    }
+
+    @Test
+    void reportsTheMissingValueMessageInThePreview() throws Exception {
+        stubPdfNodeAndTemplate();
+        var failure = new ProcessNodeExecutionExceptionMissingValue("Die ausgewählte HTML-Dokumentvorlage wurde nicht gefunden.");
+        when(resolver.resolvePreview(any(), any())).thenThrow(failure);
+
+        var error = assertThrows(ResponseException.class, () -> preview.render(USER_ID, NODE_ID, request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals(failure.getMessage(), error.getTitle());
+        verifyNoInteractions(pdf);
+    }
+
+    @Test
+    void reportsAnUnexpectedFailureAsAPreviewServerError() throws Exception {
+        stubPdfNodeAndTemplate();
+        var failure = new ProcessNodeExecutionExceptionUnknown("Internal diagnostic");
+        when(resolver.resolvePreview(any(), any())).thenThrow(failure);
+
+        var error = assertThrows(ResponseException.class, () -> preview.render(USER_ID, NODE_ID, request));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, error.getStatus());
+        assertEquals("Die Druckvorschau konnte nicht erstellt werden.", error.getTitle());
+        assertSame(failure, error.getCause());
         verifyNoInteractions(pdf);
     }
 

@@ -10,6 +10,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessNodePdfPreviewRequest;
 import de.aivot.prosuna.backend.process.dtos.ProcessNodePdfPreviewTestValues;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -64,14 +66,13 @@ public class ProcessNodePdfPreviewService {
         try {
             var sections = PdfHtmlSections.parse(templateResolver.resolvePreview(value, request.testData().toExecutionData()));
             return pdfService.generatePdfFromHtml(sections.content(), sections.header(), sections.footer());
-        } catch (PdfService.InvalidLetterLayoutException e) {
+        } catch (PdfService.InvalidLetterLayoutException | ProcessNodeExecutionExceptionInvalidConfiguration
+                 | ProcessNodeExecutionExceptionMissingValue e) {
             throw ResponseException.badRequest(e.getMessage(), e);
-        } catch (ProcessNodeExecutionException e) {
-            throw ResponseException.badRequest("Die Druckvorschau konnte nicht erstellt werden. Prüfen Sie die Vorlage und die Testdaten.", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw ResponseException.internalServerError("Die Erstellung der Druckvorschau wurde unterbrochen.", e);
-        } catch (IOException | URISyntaxException e) {
+        } catch (IOException | URISyntaxException | ProcessNodeExecutionException e) {
             throw ResponseException.internalServerError("Die Druckvorschau konnte nicht erstellt werden.", e);
         }
     }

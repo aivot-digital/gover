@@ -8,10 +8,12 @@ import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.DateJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.NumberJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.OrgJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.SecretJavascriptV1;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -51,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -196,6 +199,19 @@ class HtmlTemplateInputElementResolverTest {
                 () -> resolver.resolve(new HtmlTemplateInputElementValue().setAssetKey(key.toString()), new ProcessExecutionData()));
 
         assertEquals("Die ausgewählte HTML-Dokumentvorlage wurde nicht gefunden.", exception.getMessage());
+    }
+
+    @Test
+    void resolveReportsTechnicalStorageFailuresAsIoErrors() throws Exception {
+        var value = template("<p>Brief</p>");
+        var failure = ResponseException.internalServerError("Storage diagnostic");
+        doThrow(failure).when(storageService).getDocumentContent(11, "templates/test.html");
+
+        var error = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                () -> resolver.resolvePreview(value, new ProcessExecutionData()));
+
+        assertEquals("Der Inhalt der HTML-Dokumentvorlage „" + value.getAssetKey() + "“ konnte nicht geladen werden.", error.getMessage());
+        assertSame(failure, error.getCause());
     }
 
     @Test
