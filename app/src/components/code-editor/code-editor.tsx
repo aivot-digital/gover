@@ -23,6 +23,33 @@ function loadGlobalTypeHints(): Promise<string> {
     return globalTypeHintsPromise;
 }
 
+let activeTypeHints: {owner: string; key: string; disposables: Array<IDisposable | undefined>} | undefined;
+
+// Monaco's JavaScript worker resolves every extra lib for every model, so separate paths do not keep the globals of two
+// editors apart. Only the editor that was focused or mounted last keeps its script context registered.
+function activateTypeHints(monaco: Monaco, owner: string, key: string) {
+    if (activeTypeHints?.owner === owner && activeTypeHints.key === key) {
+        return;
+    }
+
+    activeTypeHints?.disposables.forEach((disposable) => disposable?.dispose());
+    const hints = JSON.parse(key) as NonNullable<CodeEditorProps['typeHints']>;
+    activeTypeHints = {
+        owner,
+        key,
+        disposables: hints.map((hint) => monacoAddExtraLib(monaco, hint.content, `@types/${owner}/${hint.name}.d.ts`)),
+    };
+}
+
+function deactivateTypeHints(owner: string) {
+    if (activeTypeHints?.owner !== owner) {
+        return;
+    }
+
+    activeTypeHints.disposables.forEach((disposable) => disposable?.dispose());
+    activeTypeHints = undefined;
+}
+
 export function CodeEditor(props: CodeEditorProps & ActionsProps) {
     const theme = useTheme();
     const {
@@ -38,6 +65,7 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
     const typeHintsDirectory = useNormalizedReactId();
     // Callers may pass a new array on every render. Register the declarations again only when their content changes.
     const typeHintsKey = JSON.stringify(typeHints ?? []);
+    const typeHintsKeyRef = useRef(typeHintsKey);
 
     useEffect(() => {
         onBlurRef.current = props.onBlur;
@@ -56,19 +84,22 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
     }, [monaco]);
 
     useEffect(() => {
+        typeHintsKeyRef.current = typeHintsKey;
+        // Other editors pick up their changed declarations when they gain focus.
+        if (monaco != null && activeTypeHints?.owner === typeHintsDirectory) {
+            activateTypeHints(monaco, typeHintsDirectory, typeHintsKey);
+        }
+    }, [monaco, typeHintsDirectory, typeHintsKey]);
+
+    useEffect(() => {
         if (monaco == null) {
             return;
         }
 
-        // Monaco shares declarations between all editors. Each editor registers its own under a separate path and
-        // removes them when it unmounts, so the globals of one script context do not appear in another editor.
-        const hints = JSON.parse(typeHintsKey) as NonNullable<CodeEditorProps['typeHints']>;
-        const disposables = hints.map((hint) => monacoAddExtraLib(monaco, hint.content, `@types/${typeHintsDirectory}/${hint.name}.d.ts`));
-
-        return () => {
-            disposables.forEach((disposable) => disposable?.dispose());
-        };
-    }, [monaco, typeHintsDirectory, typeHintsKey]);
+        // A newly shown editor takes over the script context, so a single editor has it without being focused first.
+        activateTypeHints(monaco, typeHintsDirectory, typeHintsKeyRef.current);
+        return () => deactivateTypeHints(typeHintsDirectory);
+    }, [monaco, typeHintsDirectory]);
 
     const hasInlineActions = props.toolbarContainer == null && props.actions.length > 0;
     const hasTopContent = props.label != null || hasInlineActions;
@@ -84,11 +115,15 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
         const blurDisposable = editor.onDidBlurEditorText(() => {
             onBlurRef.current?.(editor.getValue());
         });
+        const focusDisposable = editor.onDidFocusEditorText(() => {
+            activateTypeHints(monaco, typeHintsDirectory, typeHintsKeyRef.current);
+        });
 
         return () => {
             blurDisposable.dispose();
+            focusDisposable.dispose();
         };
-    }, [onEditorMount]);
+    }, [onEditorMount, typeHintsDirectory]);
 
     useEffect(() => {
         const activeEditor = editorRef.current;

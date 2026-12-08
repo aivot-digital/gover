@@ -5,11 +5,14 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 const mocks = vi.hoisted(() => ({
     addExtraLib: vi.fn(),
     disposedPaths: [] as string[],
+    // The declarations that Monaco currently knows, by path.
+    libs: new Map<string, string>(),
     getTypes: vi.fn(),
     editor: {
         getValue: vi.fn(() => ''),
         setValue: vi.fn(),
         onDidBlurEditorText: vi.fn(() => ({dispose: vi.fn()})),
+        onDidFocusEditorText: vi.fn((_listener: () => void) => ({dispose: vi.fn()})),
     },
 }));
 
@@ -50,9 +53,16 @@ describe('CodeEditor', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         mocks.disposedPaths = [];
-        mocks.addExtraLib.mockImplementation((_content: string, path: string) => ({
-            dispose: () => mocks.disposedPaths.push(path),
-        }));
+        mocks.libs.clear();
+        mocks.addExtraLib.mockImplementation((content: string, path: string) => {
+            mocks.libs.set(path, content);
+            return {
+                dispose: () => {
+                    mocks.disposedPaths.push(path);
+                    mocks.libs.delete(path);
+                },
+            };
+        });
         mocks.getTypes.mockResolvedValue('declare const $: Record<string, unknown>;');
         // The editor caches the function provider declarations for the session.
         vi.resetModules();
@@ -137,6 +147,35 @@ describe('CodeEditor', () => {
         rerender(editor('declare var ctx: string;'));
         expect(contextCalls().map(([content]) => content)).toEqual(['declare var ctx: unknown;', 'declare var ctx: string;']);
         expect(mocks.disposedPaths).toHaveLength(1);
+    });
+
+    it('keeps the script context of each editor out of the other editors', () => {
+        const contextLibs = () => [...mocks.libs].filter(([path]) => path !== '@types/global.d.ts').map(([, content]) => content);
+        const editor = (content: string) => <CodeEditor value=""
+                                                        onChange={vi.fn()}
+                                                        actions={[]}
+                                                        typeHints={[{name: 'ProcessData', content}]}/>;
+        const {rerender} = render(<>
+            {editor('declare var $: {antrag: string};')}
+            {editor('declare var $: {bescheid: string};')}
+        </>);
+        // The mock reports the mounts in render order, and with them the focus listeners of the two editors.
+        const [focusFirst, focusSecond] = mocks.editor.onDidFocusEditorText.mock.calls.map(([listener]) => listener);
+
+        expect(contextLibs()).toEqual(['declare var $: {bescheid: string};']);
+
+        focusFirst();
+        expect(contextLibs()).toEqual(['declare var $: {antrag: string};']);
+
+        // A change in an editor that is not active waits until it gains focus.
+        rerender(<>
+            {editor('declare var $: {antrag: string};')}
+            {editor('declare var $: {bescheid: number};')}
+        </>);
+        expect(contextLibs()).toEqual(['declare var $: {antrag: string};']);
+
+        focusSecond();
+        expect(contextLibs()).toEqual(['declare var $: {bescheid: number};']);
     });
 
     it('loads the function provider declarations once for all editors', async () => {

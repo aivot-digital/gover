@@ -20,7 +20,7 @@ export interface CodeEditorProps {
     height?: string;
     sx?: SxProps;
     language?: string;
-    /** TypeScript declarations of the globals that this editor's script receives, registered only for this editor. */
+    /** TypeScript declarations of the globals that this editor's script receives, registered while this editor is active. */
     typeHints?: {
         name: string;
         content: string;
