@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessSlugHistoryEntity;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessSlugHistoryRepository;
 import de.aivot.prosuna.backend.utils.DatabaseConstraintUtils;
@@ -41,15 +42,21 @@ public class ProcessService implements EntityService<ProcessEntity, Integer> {
     private final ProcessSlugHistoryRepository processSlugHistoryRepository;
     private final PermissionService permissionService;
     private final TransactionTemplate creationTransaction;
+    private final ProcessInstanceRepository processInstanceRepository;
+    private final ProcessInstanceService processInstanceService;
 
     @Autowired
     public ProcessService(ProcessRepository processDefinitionRepository,
                           ProcessSlugHistoryRepository processSlugHistoryRepository,
                           PermissionService permissionService,
-                          @Nonnull PlatformTransactionManager transactionManager) {
+                          @Nonnull PlatformTransactionManager transactionManager,
+                          @Nonnull ProcessInstanceRepository processInstanceRepository,
+                          @Nonnull ProcessInstanceService processInstanceService) {
         this.processDefinitionRepository = processDefinitionRepository;
         this.processSlugHistoryRepository = processSlugHistoryRepository;
         this.permissionService = permissionService;
+        this.processInstanceRepository = processInstanceRepository;
+        this.processInstanceService = processInstanceService;
         this.creationTransaction = new TransactionTemplate(transactionManager);
         // Roll back each failed insert independently before trying another generated key.
         this.creationTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -191,6 +198,11 @@ public class ProcessService implements EntityService<ProcessEntity, Integer> {
 
     @Override
     public void performDelete(@Nonnull ProcessEntity entity) throws ResponseException {
+        // Attachments restrict the cascade from processes to process instances, so each instance is deleted with its
+        // attachments and their stored files first.
+        for (var instance : processInstanceRepository.findAllByProcessId(entity.getId())) {
+            processInstanceService.deleteEntity(instance);
+        }
         processDefinitionRepository.delete(entity);
     }
 

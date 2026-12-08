@@ -1750,7 +1750,7 @@ class ProcessNodeExecutionResultHandlerTest {
         private final Optional<ProcessEntity> process;
 
         private TestProcessService(Optional<ProcessEntity> process) {
-            super(null, null, null, mock(PlatformTransactionManager.class));
+            super(null, null, null, mock(PlatformTransactionManager.class), null, null);
             this.process = process;
         }
 
