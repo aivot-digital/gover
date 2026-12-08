@@ -17,6 +17,9 @@ import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvai
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
@@ -29,6 +32,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -1790,6 +1794,44 @@ class ProcessNodeServiceTest {
     }
 
     @Test
+    void validateChecksEachRecipientRowAgainstIncomingIdentities() throws Exception {
+        var provider = new IdentityIdValidationTestNodeDefinition(false, true, true);
+        var source = createNode(1, "source");
+        var target = createNode(2, "target");
+        var derived = DerivedRuntimeElementData.empty();
+        var fieldId = IdentityIdValidationTestNodeDefinition.FIELD_ID;
+        var validRow = new EffectiveElementValues();
+        validRow.put(fieldId, "source-identity");
+        var invalidRow = new EffectiveElementValues();
+        invalidRow.put(fieldId, "missing-identity");
+        var validStates = new ComputedElementStates();
+        var invalidStates = new ComputedElementStates();
+        derived.getEffectiveValues().put("recipients", List.of(
+                new EffectiveReplicatingContainerLayoutElementValue().setId("first").setValues(validRow),
+                new EffectiveReplicatingContainerLayoutElementValue().setId("second").setValues(invalidRow)
+        ));
+        derived.getElementStates().put("recipients", new ComputedElementState().setSubStates(List.of(
+                ComputedElementSubState.of("first", validStates), ComputedElementSubState.of("second", invalidStates)
+        )));
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(source, target));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(createEdge(1, source.getId(), target.getId())));
+        when(elementDerivationService.derive(any(), any(InputModeEvaluationContext.class)))
+                .thenReturn(derived, DerivedRuntimeElementData.empty());
+        when(identityCommunicationAvailabilityService.validate(any()))
+                .thenReturn(new IdentityCommunicationAvailabilityService.ValidationResult(true, List.of()));
+
+        var problems = service.validate(target, provider, false).orElseThrow();
+
+        var expectedError = "Die ausgewählte Identität „missing-identity“ ist nicht mehr verfügbar.";
+        assertEquals(List.of("Identity: " + expectedError), problems.problems());
+        assertNull(validStates.get(fieldId).getError());
+        assertEquals(expectedError, invalidStates.get(fieldId).getError());
+        verify(identityCommunicationAvailabilityService).validate(List.of(
+                new IdentityCommunicationAvailabilityService.IdentityProviderUsage(IDENTITY_PROVIDER_KEY, "source identity")));
+    }
+
+    @Test
     void validate_ShouldRejectProcessIdentityIdWhenIncomingMetadataCannotBeResolved() throws Exception {
         var provider = new IdentityIdValidationTestNodeDefinition();
         var sourceNode = createNode(1, "source")
@@ -1905,6 +1947,7 @@ class ProcessNodeServiceTest {
 
         private final boolean includeProviderError;
         private final boolean requiresCommunication;
+        private final boolean repeatable;
 
         private IdentityIdValidationTestNodeDefinition() {
             this(false, false);
@@ -1916,8 +1959,13 @@ class ProcessNodeServiceTest {
 
         private IdentityIdValidationTestNodeDefinition(boolean includeProviderError,
                                                        boolean requiresCommunication) {
+            this(includeProviderError, requiresCommunication, false);
+        }
+
+        private IdentityIdValidationTestNodeDefinition(boolean includeProviderError, boolean requiresCommunication, boolean repeatable) {
             this.includeProviderError = includeProviderError;
             this.requiresCommunication = requiresCommunication;
+            this.repeatable = repeatable;
         }
 
         @Nonnull
@@ -1984,7 +2032,14 @@ class ProcessNodeServiceTest {
             field.setId(FIELD_ID);
             field.setLabel("Identity");
             field.setRequiresCommunication(requiresCommunication);
-            layout.addChild(field);
+            if (repeatable) {
+                var recipients = new ReplicatingContainerLayoutElement();
+                recipients.setId("recipients");
+                recipients.addChild(field);
+                layout.addChild(recipients);
+            } else {
+                layout.addChild(field);
+            }
 
             return layout;
         }
