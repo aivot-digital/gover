@@ -86,11 +86,18 @@ public class UserService implements EntityService<UserEntity, String> {
 
         var stored = retrieve(id);
         if (stored.isPresent()) {
-            // An access token stays valid until it expires, even after the account was deleted or disabled.
-            return stored.filter(user -> Boolean.TRUE.equals(user.getEnabled()) && !Boolean.TRUE.equals(user.getDeletedInIdp()));
+            return stored.filter(UserService::isActiveAccount);
         }
 
-        return importUserFromKeycloak(id);
+        return importUserFromKeycloak(id).filter(UserService::isActiveAccount);
+    }
+
+    /**
+     * Whether the account may still act. An access token stays valid until it expires, even after its account was
+     * deleted or disabled, so requests must check the account itself.
+     */
+    public static boolean isActiveAccount(@Nonnull UserEntity user) {
+        return Boolean.TRUE.equals(user.getEnabled()) && !Boolean.TRUE.equals(user.getDeletedInIdp());
     }
 
     public UserEntity fromJWTOrThrow(
@@ -248,8 +255,7 @@ public class UserService implements EntityService<UserEntity, String> {
 
         // Without an active account in this role nobody can manage the instance anymore.
         var mostPrivilegedSystemRoleId = importedUserSystemRoleService.getMostPrivilegedSystemRoleId();
-        var isActive = Boolean.TRUE.equals(entity.getEnabled()) && !Boolean.TRUE.equals(entity.getDeletedInIdp());
-        if (isActive &&
+        if (isActiveAccount(entity) &&
             mostPrivilegedSystemRoleId.equals(entity.getSystemRoleId()) &&
             !userRepository.existsBySystemRoleIdAndIdNotAndEnabledTrueAndDeletedInIdpFalse(mostPrivilegedSystemRoleId, entity.getId())) {
             throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da es das letzte aktive Konto mit der Systemrolle mit der höchsten Berechtigungsstufe ist.");

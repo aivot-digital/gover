@@ -19,7 +19,9 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -155,5 +157,62 @@ class UserSyncServiceTest {
         var syncedUsers = (List<?>) metadata.getValue().get("syncedUsers");
         assertEquals(1, syncedUsers.size());
         assertEquals("u******@example.org", ((Map<?, ?>) syncedUsers.getFirst()).get("email"));
+    }
+
+    @Test
+    void syncUsersShouldRestoreDeletedAccountsOnlyIfKeycloakStillHasThem() throws ResponseException {
+        var auditService = mock(AuditService.class);
+        var scopedAuditService = mock(ScopedAuditService.class);
+        when(auditService.createScopedAuditService(UserSyncService.class, "Mitarbeiter:innen")).thenReturn(scopedAuditService);
+        when(scopedAuditService.create()).thenReturn(mock(AuditLogPayload.class, RETURNS_SELF));
+
+        var userRepository = mock(UserRepository.class);
+        var keycloakApiService = mock(KeyCloakApiService.class);
+        var importedUserSystemRoleService = mock(ImportedUserSystemRoleService.class);
+        var userPurgeService = mock(UserPurgeService.class);
+
+        // Deleted after the sync loaded the Keycloak list, which still contains it.
+        var deletedUser = new UserEntity()
+                .setId("user-1")
+                .setEmail("u******@example.org")
+                .setEnabled(false)
+                .setDeletedInIdp(true);
+        // Marked as deleted earlier, but still present in Keycloak.
+        var returnedUser = new UserEntity()
+                .setId("user-2")
+                .setEmail("r******@example.org")
+                .setEnabled(false)
+                .setDeletedInIdp(true);
+
+        when(userRepository.findAll()).thenReturn(List.of());
+        when(userRepository.findById("user-1")).thenReturn(Optional.of(deletedUser));
+        when(userRepository.findById("user-2")).thenReturn(Optional.of(returnedUser));
+        when(keycloakApiService.listUsers()).thenReturn(List.of(
+                new KeycloakUser().setId("user-1").setEmail("user@example.org").setEnabled(true).setEmailVerified(true),
+                new KeycloakUser().setId("user-2").setEmail("returned@example.org").setEnabled(true).setEmailVerified(true)
+        ));
+        when(keycloakApiService.retrieveUser("user-1")).thenReturn(Optional.empty());
+        when(keycloakApiService.retrieveUser("user-2")).thenReturn(Optional.of(new KeycloakUser().setId("user-2")));
+        when(importedUserSystemRoleService.resolveSystemRoleId(any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new ImportedUserSystemRoleService.ImportedUserSystemRoleResolution(3, false));
+        when(userRepository.save(any(UserEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        new UserSyncService(
+                auditService,
+                userRepository,
+                keycloakApiService,
+                importedUserSystemRoleService,
+                userPurgeService,
+                new SimpleMeterRegistry()
+        ).syncUsers();
+
+        verify(userRepository, never()).save(deletedUser);
+        assertEquals(true, deletedUser.getDeletedInIdp());
+        assertEquals("u******@example.org", deletedUser.getEmail());
+        assertNull(deletedUser.getSystemRoleId());
+        verify(userRepository).save(returnedUser);
+        assertEquals(false, returnedUser.getDeletedInIdp());
+        assertEquals("returned@example.org", returnedUser.getEmail());
+        verify(userPurgeService, never()).purge(any());
     }
 }

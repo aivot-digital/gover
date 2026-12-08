@@ -191,6 +191,27 @@ class UserServiceTest {
         verifyNoInteractions(fixture.keycloakApiService());
     }
 
+    @Test
+    void fromJwtImportsButRejectsAccountsDisabledInKeycloak() throws ResponseException {
+        var fixture = createDeleteFixture(activeUser("user-1", 2));
+        var jwt = new Jwt("token-value", Instant.now(), Instant.now().plusSeconds(60), Map.of("alg", "none"), Map.of("sub", "user-1"));
+        var keycloakUser = new KeycloakUser()
+                .setId("user-1")
+                .setEmail("user@example.org")
+                .setEmailVerified(true);
+
+        when(fixture.userRepository().findById("user-1")).thenReturn(Optional.empty());
+        when(fixture.importedUserSystemRoleService().resolveSystemRoleId("user@example.org", null))
+                .thenReturn(new ImportedUserSystemRoleService.ImportedUserSystemRoleResolution(3, false));
+
+        when(fixture.keycloakApiService().retrieveUser("user-1")).thenReturn(Optional.of(keycloakUser.setEnabled(false)));
+        assertTrue(fixture.service().fromJWT(jwt).isEmpty());
+        verify(fixture.userRepository()).save(any(UserEntity.class));
+
+        when(fixture.keycloakApiService().retrieveUser("user-1")).thenReturn(Optional.of(keycloakUser.setEnabled(true)));
+        assertTrue(fixture.service().fromJWT(jwt).isPresent());
+    }
+
     private static void assertNothingDeleted(DeleteFixture fixture, String expectedMessage) throws ResponseException {
         var exception = assertThrows(ResponseException.class, () -> fixture.service().performDelete(fixture.user()));
 
@@ -237,7 +258,8 @@ class UserServiceTest {
                 processInstanceRepository,
                 processInstanceTaskRepository,
                 userPurgeService,
-                userRepository
+                userRepository,
+                importedUserSystemRoleService
         );
     }
 
@@ -248,7 +270,8 @@ class UserServiceTest {
             ProcessInstanceRepository processInstanceRepository,
             ProcessInstanceTaskRepository processInstanceTaskRepository,
             UserPurgeService userPurgeService,
-            UserRepository userRepository
+            UserRepository userRepository,
+            ImportedUserSystemRoleService importedUserSystemRoleService
     ) {
     }
 

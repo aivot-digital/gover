@@ -84,6 +84,13 @@ public class UserSyncService {
                         .findById(keycloakUser.getId())
                         .orElse(null);
 
+                // The list can predate a deletion that committed since, and restoring the account would undo its purge.
+                if (existingUser != null && Boolean.TRUE.equals(existingUser.getDeletedInIdp())
+                        && keycloakApiService.retrieveUser(existingUser.getId()).isEmpty()) {
+                    seenUserIds.add(existingUser.getId());
+                    continue;
+                }
+
                 var isCreate = existingUser == null;
                 var userEntity = existingUser != null
                         ? existingUser
