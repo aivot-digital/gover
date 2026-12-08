@@ -153,6 +153,30 @@ describe('DataObjectSchemaDetailsPageIndex', () => {
         expect(create).not.toHaveBeenCalled();
     });
 
+    it('sends the entered ID template when creating a data model', () => {
+        const {create} = renderPage(model(group(textField('name'))));
+        const templateOption = screen.getByRole('radio', {name: 'Formatvorlage'});
+        fireEvent.click(templateOption);
+        fireEvent.change(screen.getByRole('textbox', {name: 'ID-Formatvorlage'}), {target: {value: 'OBJ-%YYYY-%I(4)'}});
+        expect(templateOption).toBeChecked();
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({idGen: 'OBJ-%YYYY-%I(4)'}));
+    });
+
+    it('shows the saved template as the selected ID type and retains it on update', () => {
+        const idGen = 'OBJ-%YYYY-%I(4)';
+        const {update} = renderPage({...model(group(textField('name'))), idGen}, false);
+
+        expect(screen.getByRole('combobox', {name: /ID-Typ/})).toHaveTextContent('Formatvorlage');
+        expect(screen.getByRole('textbox', {name: /ID-Formatvorlage/})).toHaveValue(idGen);
+
+        fireEvent.change(screen.getByRole('textbox', {name: 'Name'}), {target: {value: 'Geänderter Name'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(update).toHaveBeenCalledWith('test', expect.objectContaining({name: 'Geänderter Name', idGen}));
+    });
+
     it('preserves a generated field after customization across repeated ID type changes', () => {
         const {create} = renderPage();
         fireEvent.click(screen.getByRole('radio', {name: 'Manuell festgelegt'}));

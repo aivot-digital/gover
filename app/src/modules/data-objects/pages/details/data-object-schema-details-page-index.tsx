@@ -96,6 +96,9 @@ export const YupSchema: ObjectSchema<Omit<DataObjectSchema, 'created' | 'updated
         )),
 }).nonNullable('Die Angaben haben ein ungültiges Format.').typeError('Die Angaben haben ein ungültiges Format.');
 
+// SelectFieldComponent treats an empty value as unselected. Save the actual template in idGen.
+const ID_GEN_TEMPLATE_OPTION = '__TEMPLATE__';
+
 const IdGenOptions = [
     {
         label: 'UUID',
@@ -115,7 +118,7 @@ const IdGenOptions = [
     {
         label: 'Formatvorlage',
         subLabel: 'Erzeugt fortlaufende IDs aus einer Formatvorlage, z. B. OBJ-%YYYY-%I(4) → OBJ-2026-0001.',
-        value: '',
+        value: ID_GEN_TEMPLATE_OPTION,
     },
 ];
 
@@ -190,6 +193,8 @@ export function DataObjectSchemaDetailsPageIndex() {
             <GenericDetailsSkeleton/>
         );
     }
+
+    const idGenOption = IdGenOptions.find(option => option.value === currentDataObject.idGen)?.value ?? ID_GEN_TEMPLATE_OPTION;
 
     const isUnchangedGeneratedIdField = (field: GroupLayout['children'][number] | undefined) => (
         generatedIdFieldRef.current != null && field != null &&
@@ -351,9 +356,8 @@ export function DataObjectSchemaDetailsPageIndex() {
                 <SelectFieldComponent
                     label="ID-Typ"
                     required
-                    value={(currentDataObject.idGen !== ID_GEN_UUID && currentDataObject.idGen !== ID_GEN_SERIAL && currentDataObject.idGen !== ID_GEN_CUSTOM) ? '' : currentDataObject.idGen}
-                    onChange={(val) => {
-                    }}
+                    value={idGenOption}
+                    onChange={() => {}}
                     options={IdGenOptions}
                     disabled={true}
                 />
@@ -363,7 +367,7 @@ export function DataObjectSchemaDetailsPageIndex() {
                 <RadioFieldComponent
                     label="ID-Typ"
                     required
-                    value={(currentDataObject.idGen !== ID_GEN_UUID && currentDataObject.idGen !== ID_GEN_SERIAL && currentDataObject.idGen !== ID_GEN_CUSTOM) ? '' : currentDataObject.idGen}
+                    value={idGenOption}
                     onChange={(val) => {
                         if (val === ID_GEN_CUSTOM) {
                             const schema = currentDataObject.schema ?? generateElementWithDefaultValues(ElementType.GroupLayout) as GroupLayout;
@@ -393,15 +397,16 @@ export function DataObjectSchemaDetailsPageIndex() {
                                 },
                             });
                         } else {
+                            const idGen = val === ID_GEN_TEMPLATE_OPTION ? '' : (val ?? '');
                             const schema = currentDataObject.schema;
                             const idField = schema?.children?.find(c => c.id === ID_FIELD_ID);
                             if (schema != null && isUnchangedGeneratedIdField(idField)) {
                                 handleInputPatch({
-                                    idGen: val ?? '',
+                                    idGen,
                                     schema: {...schema, children: schema.children.filter(c => c !== idField)},
                                 });
                             } else {
-                                handleInputChange('idGen')(val ?? '');
+                                handleInputChange('idGen')(idGen);
                             }
                             generatedIdFieldRef.current = null;
                         }
@@ -412,9 +417,7 @@ export function DataObjectSchemaDetailsPageIndex() {
             }
 
             {
-                currentDataObject.idGen !== ID_GEN_UUID &&
-                currentDataObject.idGen !== ID_GEN_SERIAL &&
-                currentDataObject.idGen !== ID_GEN_CUSTOM &&
+                idGenOption === ID_GEN_TEMPLATE_OPTION &&
                 <TextFieldComponent
                     label="ID-Formatvorlage"
                     required
