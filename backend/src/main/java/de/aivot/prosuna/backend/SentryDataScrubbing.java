@@ -1,12 +1,15 @@
 package de.aivot.prosuna.backend;
 
+import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
 import io.sentry.SentryEvent;
 import io.sentry.SentryOptions;
 import io.sentry.protocol.Request;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.mail.MessagingException;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.mail.MailException;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.servlet.HandlerMapping;
@@ -30,6 +33,7 @@ public class SentryDataScrubbing {
                 event.setTransaction(resolveRouteTransactionName());
             }
             scrubMessage(event);
+            scrubMailFailure(event);
             return event;
         };
     }
@@ -73,5 +77,23 @@ public class SentryDataScrubbing {
             message.setFormatted(message.getMessage());
             message.setParams(null);
         }
+    }
+
+    // Mail failures name the recipient address in their messages, our own and the SMTP server's replies alike, at any
+    // depth of the cause chain. Types and stack traces still identify the failure.
+    private static void scrubMailFailure(@Nonnull SentryEvent event) {
+        if (event.getExceptions() == null || !isMailFailure(event.getThrowable())) {
+            return;
+        }
+        event.getExceptions().forEach(exception -> exception.setValue(null));
+    }
+
+    private static boolean isMailFailure(@Nullable Throwable throwable) {
+        for (var cause = throwable; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CommunicationException || cause instanceof MessagingException || cause instanceof MailException) {
+                return true;
+            }
+        }
+        return false;
     }
 }

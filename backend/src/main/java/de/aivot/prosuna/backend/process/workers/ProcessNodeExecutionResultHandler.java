@@ -473,14 +473,17 @@ public class ProcessNodeExecutionResultHandler {
                     : communicationService.sendMessageToEmail(communicationRequest.recipientEmailAddress(), message);
         } catch (CommunicationException e) {
             markTaskFailed(context.processInstanceTask);
+            // Callers report the exception to Sentry, so only the history message names the recipient.
             if (recipientIdentity != null) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Beim Versand der Nachricht an die Identität %s ist ein Fehler aufgetreten.",
-                        StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientIdentity.identityId(), recipientIdentity.title()))
+                        "Beim Versand der Nachricht an eine Identität ist ein Fehler aufgetreten."
+                ).setHistoryMessage(
+                        "Beim Versand der Nachricht an die Identität %s ist ein Fehler aufgetreten.".formatted(
+                                StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientIdentity.identityId(), recipientIdentity.title()))
+                        )
                 );
             }
-            // Callers report the exception to Sentry, so only the history message names the address.
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die Nachricht an eine E-Mail-Adresse konnte nicht versendet werden."

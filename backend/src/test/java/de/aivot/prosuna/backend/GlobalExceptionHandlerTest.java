@@ -87,7 +87,7 @@ class GlobalExceptionHandlerTest {
         appender.start();
         rootLogger.addAppender(appender);
         try {
-            var handler = new GlobalExceptionHandler(mock(ExceptionMailService.class), mock(ProsunaConfig.class));
+            var handler = createHandler(mock(ExceptionMailService.class));
             var withoutCause = ResponseException.internalServerError("Server error without cause");
             var withCause = ResponseException.internalServerError("Server error with cause", new IllegalStateException());
 

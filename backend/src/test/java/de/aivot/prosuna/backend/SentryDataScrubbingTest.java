@@ -1,11 +1,15 @@
 package de.aivot.prosuna.backend;
 
+import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
 import io.sentry.Hint;
+import io.sentry.Sentry;
 import io.sentry.SentryEvent;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.Request;
+import io.sentry.protocol.SentryException;
 import io.sentry.protocol.SentryTransaction;
 import io.sentry.protocol.TransactionInfo;
+import jakarta.mail.SendFailedException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -15,9 +19,13 @@ import org.springframework.web.servlet.HandlerMapping;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SentryDataScrubbingTest {
     private static final String ROUTE = "/api/public/forms/submit/{instanceAccessKey}/{taskAccessKey}/print/";
@@ -73,6 +81,29 @@ class SentryDataScrubbingTest {
     }
 
     @Test
+    void mailFailuresShouldKeepTheirTypesAndStackTracesButNotTheirMessages() {
+        var smtpRejection = new SendFailedException("550 5.1.1 <max.mustermann@example.org>: Recipient address rejected");
+        var mailFailure = new IllegalStateException("Neutral description", new CommunicationException(
+                "Die E-Mail an max.mustermann@example.org konnte nicht versendet werden.", smtpRejection));
+
+        var exceptions = captureScrubbed(mailFailure).getExceptions();
+
+        assertEquals(
+                Set.of("SendFailedException", "CommunicationException", "IllegalStateException"),
+                exceptions.stream().map(SentryException::getType).collect(Collectors.toSet())
+        );
+        assertTrue(exceptions.stream().allMatch(exception -> exception.getValue() == null));
+        assertTrue(exceptions.stream().allMatch(exception -> exception.getStacktrace() != null));
+    }
+
+    @Test
+    void otherFailuresShouldKeepTheirExceptionMessages() {
+        var exceptions = captureScrubbed(new IllegalStateException("Diagnostic detail")).getExceptions();
+
+        assertEquals(List.of("Diagnostic detail"), exceptions.stream().map(SentryException::getValue).toList());
+    }
+
+    @Test
     void transactionsShouldNotContainTheRequestUrl() {
         var transaction = new SentryTransaction("GET " + ROUTE, 0d, 1d, List.of(), Map.of(), new TransactionInfo("route"));
         transaction.setRequest(capturedRequest());
@@ -81,6 +112,27 @@ class SentryDataScrubbingTest {
 
         assertEquals("GET " + ROUTE, scrubbed.getTransaction());
         assertScrubbed(scrubbed.getRequest());
+    }
+
+    // The SDK builds the exception list from the throwable before the callbacks run, so capture through the real client.
+    private SentryEvent captureScrubbed(Throwable throwable) {
+        var events = new CopyOnWriteArrayList<SentryEvent>();
+        var scrubber = scrubbing.sentryEventScrubber();
+        Sentry.init(options -> {
+            options.setDsn("https://key@sentry.invalid/1");
+            // Record the scrubbed event and drop it, so the test never sends anything.
+            options.setBeforeSend((event, hint) -> {
+                events.add(scrubber.execute(event, hint));
+                return null;
+            });
+        });
+        try {
+            Sentry.captureException(throwable);
+        } finally {
+            Sentry.close();
+        }
+        assertEquals(1, events.size());
+        return events.getFirst();
     }
 
     private static Request capturedRequest() {

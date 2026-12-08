@@ -878,12 +878,14 @@ class ProcessNodeExecutionResultHandlerTest {
                         ))
         ));
 
+        // Callers report the exception to Sentry, only the process history may name the identity.
+        assertEquals("Beim Versand der Nachricht an eine Identität ist ein Fehler aufgetreten.", error.getMessage());
         assertEquals("Beim Versand der Nachricht an die Identität „" + expected + "“ ist ein Fehler aufgetreten.",
-                error.getMessage());
+                error.getHistoryMessage());
         assertSame(cause, error.getCause());
         var history = mock(ProcessInstanceHistoryEventRepository.class);
         new ProcessNodeExecutionLogger(42L, 9L, null, null, history).logException(error);
-        verify(history).save(argThat(event -> event.getTechnical() && error.getMessage().equals(event.getMessage())
+        verify(history).save(argThat(event -> event.getTechnical() && error.getHistoryMessage().equals(event.getMessage())
                 && cause.getMessage().equals(event.getDetails().get("causeMessage"))));
         assertEquals("assigned-user", task.getAssignedUserId());
         assertEquals(Map.of("meta", true), task.getNodeData());
