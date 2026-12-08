@@ -9,10 +9,19 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
-import java.util.function.Consumer;
+import java.util.List;
+import java.util.Map;
 
 public class GiroPayCallbackResponse {
     public static final String RESULT_PAYMENT_SUCCESS = "4000";
+
+    // The parameters of a result in the order in which GiroCheckout builds its hash. Payment pages also report the
+    // payment method, transaction type and project used, and may report masked card or account details.
+    private static final List<String> HASHED_PARAMETERS = List.of(
+            "gcPaymethod", "gcType", "gcProjectId",
+            "gcReference", "gcMerchantTxId", "gcBackendTxId", "gcAmount", "gcCurrency", "gcResultPayment",
+            "gcPkn", "gcCardnumber", "gcCardExpDate", "gcAccountHolder", "gcIban"
+    );
 
     private String gcReference;
     private String gcMerchantTxId;
@@ -35,7 +44,8 @@ public class GiroPayCallbackResponse {
         xInfo.setTransactionId(gcReference);
         xInfo.setTransactionReference(gcReference);
         xInfo.setTransactionRedirectUrl(null);
-        // GiroCheckout 2.0 no longer offers giropay, and transaction/start does not report the payment method used.
+        // GiroCheckout 2.0 no longer offers giropay. transaction/start does not report the payment method used, and the
+        // number a payment page reports is not mapped.
         xInfo.setPaymentMethod(XBezahldienstPaymentMethod.OTHER);
         xInfo.setPaymentMethodDetail(null);
         xInfo.setTransactionTimestamp(xInfoEx.getTransactionTimestamp());
@@ -44,21 +54,17 @@ public class GiroPayCallbackResponse {
         return xInfo;
     }
 
-    public static String generateHash(GiroPayCallbackResponse gReponse, String projectPassword) throws NoSuchAlgorithmException, InvalidKeyException {
+    /**
+     * Builds the hash that GiroCheckout appends to a result, from the values of the parameters it reported.
+     */
+    public static String generateHash(Map<String, Object> callbackData, String projectPassword) throws NoSuchAlgorithmException, InvalidKeyException {
         StringBuilder sb = new StringBuilder();
-
-        Consumer<Object> append = (Object o) -> {
-            if (o != null) {
-                sb.append(o);
+        for (var parameter : HASHED_PARAMETERS) {
+            var value = callbackData.get(parameter);
+            if (value != null) {
+                sb.append(value);
             }
-        };
-
-        append.accept(gReponse.getGcReference());
-        append.accept(gReponse.getGcMerchantTxId());
-        append.accept(gReponse.getGcBackendTxId());
-        append.accept(gReponse.getGcAmount());
-        append.accept(gReponse.getGcCurrency());
-        append.accept(gReponse.getGcResultPayment());
+        }
 
         Mac mac = Mac.getInstance("HmacMD5");
         SecretKeySpec secretKeySpec = new SecretKeySpec(projectPassword.getBytes(StandardCharsets.UTF_8), "HmacMD5");

@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
+import de.aivot.prosuna.backend.payment.exceptions.PaymentMissingDataException;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
@@ -35,6 +36,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
@@ -107,12 +110,18 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
 
     @ParameterizedTest
     @CsvSource(value = {
-            "NULL,    " + LEGACY_URL,
-            "legacy,  " + LEGACY_URL,
-            "v2,      https://payment.girocheckout.de/girocheckout/v2/transaction/start",
-            "v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/transaction/start"
+            "NULL,          NULL,    " + LEGACY_URL,
+            "paymentMethod, legacy,  " + LEGACY_URL,
+            "paymentMethod, v2,      https://payment.girocheckout.de/girocheckout/v2/transaction/start",
+            "paymentMethod, v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/transaction/start",
+            "paymentPage,   NULL,    https://payment.girosolution.de/girocheckout/api/v2/paypage/init",
+            "paymentPage,   v2,      https://payment.girocheckout.de/girocheckout/v2/paypage/init",
+            "paymentPage,   v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/paypage/init"
     }, nullValues = "NULL")
-    void startsThePaymentAtTheSelectedSystem(String system, String expectedUrl) throws Exception {
+    void startsThePaymentAtTheSelectedSystem(String connectionType, String system, String expectedUrl) throws Exception {
+        if (connectionType != null) {
+            effectiveValues.put("connectionType", connectionType);
+        }
         if (system != null) {
             effectiveValues.put("system", system);
         }
@@ -122,7 +131,72 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
 
         verify(httpService).post(eq(URI.create(expectedUrl)), any(), any());
         assertEquals(URI.create(expectedUrl), transaction.getPaymentInformation().getTransactionUrl());
+        assertEquals(URI.create("https://payment.example/pay"), transaction.getPaymentInformation().getTransactionRedirectUrl());
         assertEquals(XBezahldienstPaymentMethod.OTHER, transaction.getPaymentInformation().getPaymentMethod());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "v2,      0",
+            "v2-test, 1"
+    })
+    void sendsThePaymentPageRequestSignedInTheDocumentedOrder(String system, String test) throws Exception {
+        effectiveValues.put("connectionType", "paymentPage");
+        effectiveValues.put("system", system);
+        respondWithStartedTransaction();
+
+        definition.initiatePayment(createProvider(), config, createStartRequest());
+
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(httpService).post(any(), body.capture(), any());
+        var values = parseForm(body.getValue());
+        var notifyUrl = REDIRECT_URL.replace("redirect", "notify");
+        assertEquals(
+                List.of("merchantId", "projectId", "merchantTxId", "amount", "currency", "purpose", "single", "test",
+                        "successUrl", "backUrl", "failUrl", "notifyUrl", "hash"),
+                List.copyOf(values.keySet())
+        );
+        assertEquals("5678", values.get("projectId"));
+        assertEquals(test, values.get("test"));
+        assertEquals(REDIRECT_URL, values.get("successUrl"));
+        assertEquals(REDIRECT_URL, values.get("backUrl"));
+        assertEquals(REDIRECT_URL, values.get("failUrl"));
+        assertEquals(notifyUrl, values.get("notifyUrl"));
+        assertEquals(
+                hmacMd5("1234567" + "5678" + MERCHANT_TX_ID + "1250" + "EUR" + "Antrag 123" + "1" + test
+                        + REDIRECT_URL + REDIRECT_URL + REDIRECT_URL + notifyUrl),
+                values.get("hash")
+        );
+    }
+
+    @Test
+    void doesNotStartAPaymentPageWithThePaymentMethodId() throws Exception {
+        effectiveValues.put("connectionType", "paymentPage");
+        respondWithStartedTransaction();
+        effectiveValues.remove("paymentPageId");
+
+        assertThrows(PaymentMissingDataException.class,
+                () -> definition.initiatePayment(createProvider(), config, createStartRequest()));
+    }
+
+    @Test
+    void acceptsTheSignedResultOfAPaymentPage() throws Exception {
+        var callback = new HashMap<String, Object>();
+        callback.put("gcPaymethod", "11");
+        callback.put("gcType", "SALE");
+        callback.put("gcProjectId", "4321");
+        callback.put("gcReference", REFERENCE);
+        callback.put("gcMerchantTxId", MERCHANT_TX_ID);
+        callback.put("gcBackendTxId", "backend-1");
+        callback.put("gcAmount", "1250");
+        callback.put("gcCurrency", "EUR");
+        callback.put("gcResultPayment", GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS);
+        callback.put("gcHash", hmacMd5("11" + "SALE" + "4321" + REFERENCE + MERCHANT_TX_ID + "backend-1" + "1250" + "EUR"
+                + GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS));
+
+        var result = definition.onPaymentResultPush(new PaymentProviderEntity(), config, createTransaction(), callback);
+
+        assertEquals(XBezahldienstStatus.PAYED, result.getPaymentInformation().getStatus());
     }
 
     @Test
@@ -136,9 +210,7 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         assertTrue(body.getValue().contains("purpose=Antrag+123"), body.getValue());
         assertTrue(body.getValue().contains("urlRedirect=https%3A%2F%2Fprosuna.example%2F"), body.getValue());
 
-        var values = Arrays.stream(body.getValue().split("&"))
-                .map(pair -> pair.split("=", 2))
-                .collect(Collectors.toMap(pair -> pair[0], pair -> URLDecoder.decode(pair[1], StandardCharsets.UTF_8)));
+        var values = parseForm(body.getValue());
         var notifyUrl = REDIRECT_URL.replace("redirect", "notify");
         assertEquals(REDIRECT_URL, values.get("urlRedirect"));
         assertEquals(notifyUrl, values.get("urlNotify"));
@@ -215,11 +287,25 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
     private void respondWithStartedTransaction() throws Exception {
         effectiveValues.put("sellerId", "1234567");
         effectiveValues.put("projectId", "1234");
+        effectiveValues.put("paymentPageId", "5678");
 
+        // transaction/start returns the address to send the payer to as redirect, paypage/init as url.
+        var redirectKey = "paymentPage".equals(effectiveValues.get("connectionType")) ? "url" : "redirect";
         HttpResponse<String> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
-        when(response.body()).thenReturn("{\"rc\":0,\"msg\":\"\",\"reference\":\"" + REFERENCE + "\",\"redirect\":\"https://payment.example/pay\"}");
+        when(response.body()).thenReturn("{\"rc\":0,\"msg\":\"\",\"reference\":\"" + REFERENCE + "\",\"" + redirectKey + "\":\"https://payment.example/pay\"}");
         when(httpService.post(any(), any(), any())).thenReturn(response);
+    }
+
+    private static Map<String, String> parseForm(String body) {
+        return Arrays.stream(body.split("&"))
+                .map(pair -> pair.split("=", 2))
+                .collect(Collectors.toMap(
+                        pair -> pair[0],
+                        pair -> URLDecoder.decode(pair[1], StandardCharsets.UTF_8),
+                        (first, second) -> second,
+                        LinkedHashMap::new
+                ));
     }
 
     private static PaymentProviderEntity createProvider() {
@@ -282,7 +368,8 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         callback.put("gcAmount", response.getGcAmount());
         callback.put("gcCurrency", response.getGcCurrency());
         callback.put("gcResultPayment", response.getGcResultPayment());
-        callback.put("gcHash", GiroPayCallbackResponse.generateHash(response, PROJECT_PASSWORD));
+        callback.put("gcHash", hmacMd5(response.getGcReference() + response.getGcMerchantTxId() + response.getGcBackendTxId()
+                + response.getGcAmount() + response.getGcCurrency() + response.getGcResultPayment()));
         return callback;
     }
 }
