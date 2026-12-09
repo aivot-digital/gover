@@ -19,7 +19,11 @@ import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryServi
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperator;
+import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.providers.NoCodeOperatorsProvider;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeAndOperator;
@@ -269,6 +273,25 @@ class FileNumberAssignmentActionNodeV1Test {
     }
 
     @Test
+    void uiDefinitionEventEvaluatesVisibilityWithTheProcessDataInsteadOfFallingBackToTheStoredNumber() throws Exception {
+        var processData = Map.<String, Object>of("zeigen", "ja", "antrag", Map.of("az", "AZ OLD"));
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.onEventFromStaffTaskView(
+                staffContext(fieldShownByProcessData(), processData),
+                new AuthoredElementValues().putLiteral("az-field", "AZ NEW"), "assign").orElseThrow());
+
+        assertEquals("AZ NEW", result.getAssignedFileNumber());
+        assertEquals(Map.of("az", "AZ NEW"), result.getProcessData().get("antrag"));
+    }
+
+    @Test
+    void uiDefinitionEventDoesNotTakeTheFileNumberOfAHiddenFieldFromTheProcessData() {
+        var processData = Map.<String, Object>of("zeigen", "nein", "antrag", Map.of("az", "AZ OLD"));
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(
+                staffContext(fieldShownByProcessData(), processData),
+                new AuthoredElementValues().putLiteral("az-field", "AZ NEW"), "assign"));
+    }
+
+    @Test
     void uiDefinitionEventRejectsAMissingFileNumber() {
         assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(
                 staffContext(uiDefinitionConfig(), Map.of()), new AuthoredElementValues(), "assign"));
@@ -404,6 +427,14 @@ class FileNumberAssignmentActionNodeV1Test {
         config.taskView = "uiDefinition";
         config.uiDefinition = uiDefinition;
         config.fileNumberDataKey = "antrag.az";
+        return config;
+    }
+
+    /** The file number field is only shown when the process data contains {@code zeigen = "ja"}. */
+    private static FileNumberAssignmentActionNodeV1Config fieldShownByProcessData() {
+        var config = uiDefinitionConfig();
+        config.uiDefinition.getChildren().getFirst().setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of(
+                NoCodeEqualsOperator.OPERATOR_ID, new NoCodeProcessDataReference("zeigen"), new NoCodeStaticValue("ja"))));
         return config;
     }
 

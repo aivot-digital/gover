@@ -40,7 +40,6 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
-import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
@@ -72,7 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 
@@ -357,7 +356,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
                 return Map.of(FileNumberAssignmentActionNodeV1Config.TASK_VIEW_FIELD_ID, List.of(INVALID_TASK_VIEW_MESSAGE));
             }
             if (TASK_VIEW_UI_DEFINITION.equals(taskView) && config.uiDefinition != null && config.fileNumberDataKey != null
-                    && !hasInputWithDataKey(config.uiDefinition, config.fileNumberDataKey)) {
+                    && findFileNumberInput(config.uiDefinition, config.fileNumberDataKey).isEmpty()) {
                 return Map.of(FileNumberAssignmentActionNodeV1Config.FILE_NUMBER_DATA_KEY_FIELD_ID, List.of(
                         "Die UI-Definition der Aufgabe enthält außerhalb von Wiederholungsgruppen kein Eingabeelement mit dem Datenschlüssel "
                                 + StringUtils.quote(config.fileNumberDataKey) + "."));
@@ -490,9 +489,14 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
             return Optional.of(completed(fileNumber, context.getThisTask().getProcessData(), context.getCallingUser().getId()));
         }
 
-        var derived = elementDerivationService.derive(new ElementDerivationRequest(uiDefinition, update, new ElementDerivationOptions()));
+        // Derive like the task view controller did, so visibility conditions on process data agree with its validation.
+        var derived = elementDerivationService.derive(new ElementDerivationRequest(uiDefinition, update,
+                new ElementDerivationOptions(), context.getCurrentProcessExecutionData()));
         var processData = elementDataTransformService.buildUpdatedProcessData(uiDefinition, derived, context.getThisTask().getProcessData());
-        var fileNumber = requireEnteredFileNumber(ProcessDataValueUtils.resolveDestinationKeyValue(processData, config.fileNumberDataKey));
+        // Read the derived field value: a hidden field must not fall back to a file number stored in the process data.
+        var fileNumber = requireEnteredFileNumber(findFileNumberInput(uiDefinition, config.fileNumberDataKey)
+                .map(input -> derived.getEffectiveValues().get(input.getId()))
+                .orElse(null));
         return Optional.of(completed(fileNumber, processData, context.getCallingUser().getId()));
     }
 
@@ -590,15 +594,18 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
         return List.of(otherValues).contains(value) ? value : null;
     }
 
-    private static boolean hasInputWithDataKey(@Nonnull GroupLayoutElement uiDefinition, @Nonnull String dataKey) {
-        var found = new AtomicBoolean();
+    /** Finds the input that takes the file number, ignoring inputs in repeating groups. */
+    @Nonnull
+    private static Optional<BaseInputElement<?>> findFileNumberInput(@Nonnull GroupLayoutElement uiDefinition, @Nullable String dataKey) {
+        var found = new AtomicReference<BaseInputElement<?>>();
         ElementStreamUtils.applyActionWithParents(uiDefinition, (parents, element) -> {
-            if (element instanceof BaseInputElement<?> input && dataKey.equals(input.getDestinationKey())
+            if (found.get() == null && element instanceof BaseInputElement<?> input && input.getDestinationKey() != null
+                    && input.getDestinationKey().equals(dataKey)
                     && parents.stream().noneMatch(ReplicatingContainerLayoutElement.class::isInstance)) {
-                found.set(true);
+                found.set(input);
             }
         });
-        return found.get();
+        return Optional.ofNullable(found.get());
     }
 
     @Nonnull
