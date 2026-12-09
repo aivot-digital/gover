@@ -96,10 +96,11 @@
         <th:block
                 th:case="Image"
                 th:if="${ base.isNotStaffPrint }"
+                th:with="imageSource=${ child.element.resolveImageSource(base.createUrl('/')) }"
         >
-            <div style="margin-top: 1rem; margin-bottom: 1rem;">
+            <div th:if="${ imageSource != null }" style="margin-top: 1rem; margin-bottom: 1rem;">
                 <img
-                        th:src="${ child.element.src }"
+                        th:src="${ imageSource }"
                         th:alt="${ child.element.alt }"
                 />
                 <div

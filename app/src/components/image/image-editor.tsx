@@ -1,38 +1,36 @@
-import React, {useState} from 'react';
 import {type ImageElement} from '../../models/elements/form/content/image-element';
 import {type BaseEditorProps} from '../../editors/base-editor';
 import {TextFieldComponent} from '../text-field/text-field-component';
 import {isStringNotNullOrEmpty, isStringNullOrEmpty} from '../../utils/string-utils';
 import {Alert, AlertTitle, Grid, Typography} from '@mui/material';
 import AccessibilityNewIcon from '@aivot/mui-material-symbols-400-n25-outlined/AccessibilityNew';
-import ImageSearchOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ImageSearch';
-import {SelectAssetDialog} from '../../dialogs/select-asset-dialog/select-asset-dialog';
+import {AssetSelector} from '../../modules/assets/components/asset-selector';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
 import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
+import {getImageAssetKey} from './image-source';
 
 export function ImageEditor(props: BaseEditorProps<ImageElement>) {
-    const [showImageSearch, setShowImageSearch] = useState(false);
+    const imageAssetKey = getImageAssetKey(props.element.src);
+    const imageError = imageAssetKey == null && isStringNotNullOrEmpty(props.element.src)
+        ? 'Wählen Sie eine öffentliche Bilddatei aus „Dateien und Medien“ aus, um die Verknüpfung zu aktualisieren.'
+        : props.configurationErrors?.src?.join(' ');
 
     return (
         <>
-            <TextFieldComponent
-                value={props.element.src ?? ''}
-                label="URL (Link zur Grafikdatei)"
-                hint="Wählen Sie ein Bild aus Dateien und Medien oder geben Sie eine erreichbare Bild-URL an."
-                error={props.configurationErrors?.src?.join(' ')}
-                onChange={(val) => {
-                    props.onPatch({
-                        src: val,
-                    });
-                }}
+            <AssetSelector
+                value={imageAssetKey}
+                label="Bilddatei"
+                selectLabel="Bild auswählen"
+                hint="Wählen Sie ein öffentliches Bild aus „Dateien und Medien“ aus."
+                error={imageError}
+                onChange={(key) => props.onPatch({
+                    src: key == null ? null : AssetsApiService.getPublicAssetPath(key),
+                })}
                 disabled={!props.editable}
-                endAction={{
-                    icon: <ImageSearchOutlinedIcon />,
-                    tooltip: 'Bild aus Dateien und Medien auswählen',
-                    onClick: () => {
-                        setShowImageSearch(true);
-                    },
-                }}
+                required={props.element.override?.type == null}
+                mimetype="image"
+                visibility={AssetVisibility.Public}
+                placeholder="Kein Bild ausgewählt"
             />
             <Grid
                 container
@@ -71,7 +69,7 @@ export function ImageEditor(props: BaseEditorProps<ImageElement>) {
                             });
                         }}
                         hint="Beschreiben Sie den relevanten Bildinhalt kurz und aussagekräftig. Der Alternativtext unterstützt die Nutzung mit Screenreadern."
-                        error={isStringNullOrEmpty(props.element.alt) && isStringNotNullOrEmpty(props.element.src) ? 'Bitte geben Sie einen aussagekräftigen Alternativtext für das Bild an.' : undefined}
+                        error={isStringNullOrEmpty(props.element.alt) && imageAssetKey != null ? 'Bitte geben Sie einen aussagekräftigen Alternativtext für das Bild an.' : undefined}
                         disabled={!props.editable}
                     />
                 </Grid>
@@ -111,22 +109,6 @@ export function ImageEditor(props: BaseEditorProps<ImageElement>) {
                     Alternativtext.
                 </Typography>
             </Alert>
-
-            <SelectAssetDialog
-                title="Bild auswählen"
-                show={showImageSearch}
-                mimetype="image/"
-                onSelect={(assetKey) => {
-                    props.onPatch({
-                        src: AssetsApiService.useAssetLink(assetKey),
-                    });
-                    setShowImageSearch(false);
-                }}
-                onCancel={() => {
-                    setShowImageSearch(false);
-                }}
-                visibility={AssetVisibility.Public}
-            />
         </>
     );
 }

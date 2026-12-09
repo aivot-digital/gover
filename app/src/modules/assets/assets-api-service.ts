@@ -139,7 +139,11 @@ export class AssetsApiService extends BaseApiService {
     }
 
     public static useAssetLink(key: string) {
-        return createApiPath(`/api/public/assets/${key}/`);
+        return createApiPath(AssetsApiService.getPublicAssetPath(key));
+    }
+
+    public static getPublicAssetPath(key: string) {
+        return `/api/public/assets/${key}/`;
     }
 
     public static useAssetLinkOfAsset(asset: Asset) {

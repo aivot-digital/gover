@@ -29,7 +29,6 @@ import {TimeFieldComponentModelMode, TimeFieldElement} from '../models/elements/
 import {ImageElement} from '../models/elements/form/content/image-element';
 import {SubmittedStepElement} from '../models/elements/steps/submitted-step-element';
 import {FileUploadElement} from '../models/elements/form/input/file-upload-element';
-import {AppInfo} from '../app-info';
 import {ChipInputFieldElement} from '../models/elements/form/input/chip-input-field-element';
 import {DateTimeFieldElement} from '../models/elements/form/input/date-time-field-element';
 import {DateRangeFieldElement} from '../models/elements/form/input/date-range-field-element';
@@ -372,8 +371,8 @@ const elementConstructors: {
     }),
     [ElementType.Image]: (id) => ({
         ...makeFormBase(ElementType.Image, id),
-        alt: 'Beispiel-Grafik mit weißem Prosuna Logo auf blauem Hintergrund (bitte ersetzen)',
-        src: `${AppInfo.mode == 'staff' ? '/staff' : ''}/assets/images/prosuna-beispiel-grafik.jpg`,
+        alt: undefined,
+        src: undefined,
         height: undefined,
         width: undefined,
         caption: undefined,
