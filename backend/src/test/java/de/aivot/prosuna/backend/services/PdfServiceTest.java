@@ -209,7 +209,7 @@ class PdfServiceTest {
                 null
         );
 
-        var indexHtml = captureSubmittedIndexHtml();
+        var indexHtml = captureSubmittedHtml("index.html");
         assertTrue(indexHtml.contains("<h1 data-custom-template>Antrag auf Beispielleistung</h1>"));
         // The bundled fragments remain available to custom templates that are based on the bundled form template.
         assertFalse(indexHtml.contains("<style></style>"));
@@ -231,12 +231,50 @@ class PdfServiceTest {
                 null
         );
 
-        var indexHtml = captureSubmittedIndexHtml();
+        var indexHtml = captureSubmittedHtml("index.html");
         assertTrue(indexHtml.contains("<title>Antrag auf Beispielleistung</title>"));
         assertFalse(indexHtml.contains("Nicht auswertbar"));
         // Keep a single <style> block so Chromium loads the regular font instead of rendering normal text in bold.
         assertEquals(1, indexHtml.split("<style\\b", -1).length - 1);
         assertEquals(1, indexHtml.split("</style>", -1).length - 1);
+    }
+
+    @Test
+    void generatePrintableForm_LeavesTheCaseNumberOutOfTheFooter() throws Exception {
+        mockPrintableFormDependencies();
+
+        pdfService.generatePrintableForm(createPrintableForm(null), new ThemeEntity(),
+                new VDepartmentShadowedEntity().setName("Example Department"), null, null);
+
+        assertFalse(captureSubmittedHtml("footer.html").contains("Vorgangskennung"));
+    }
+
+    @Test
+    void generateCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
+        mockPrintableFormDependencies();
+        var templateKey = UUID.randomUUID();
+        when(pdfTemplateAssetService.loadTemplateContent(templateKey))
+                .thenReturn(Optional.of("<html><body>Eigene Vorlage</body></html>"));
+        var form = new FormLayoutElement().setPublicTitle("Citizen Form").setPdfTemplateKey(templateKey);
+        var version = new ProcessVersionEntity().setProcessId(42).setProcessVersion(7);
+        var node = new ProcessNodeEntity().setProcessId(42).setProcessVersion(7).setName("Form");
+        var instance = new ProcessInstanceEntity().setInitialProcessVersion(7)
+                .setStarted(Instant.parse("2026-01-02T10:00:00Z"))
+                .setCaseNumber("2026-A&0042").setAccessKey("instance-access-key");
+        var config = new FormTriggerConfigV1();
+        config.formSlug = "citizen-form";
+        when(processVersionRepository.findById(ProcessVersionEntityId.of(42, 7))).thenReturn(Optional.of(version));
+        when(processRepository.findById(42)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(20)));
+        when(themeService.resolveFormTheme(version, form, 20)).thenReturn(new ThemeEntity());
+        when(vDepartmentShadowedRepository.findById(20))
+                .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
+
+        pdfService.generateCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
+
+        assertTrue(captureSubmittedHtml("index.html").contains("Eigene Vorlage"));
+        var footerHtml = captureSubmittedHtml("footer.html");
+        assertTrue(footerHtml.contains(">Vorgangskennung: 2026-A&amp;0042</span>"));
+        assertFalse(footerHtml.contains("instance-access-key"));
     }
 
     @Test
@@ -253,6 +291,7 @@ class PdfServiceTest {
         var processInstance = new ProcessInstanceEntity()
                 .setProcessId(42)
                 .setInitialProcessVersion(7)
+                .setCaseNumber("2026-0042")
                 .setStarted(Instant.now());
         var config = new FormTriggerConfigV1();
         config.formSlug = "citizen-form";
@@ -366,7 +405,7 @@ class PdfServiceTest {
                 .setPdfTemplateKey(pdfTemplateKey);
     }
 
-    private String captureSubmittedIndexHtml() throws Exception {
+    private String captureSubmittedHtml(String filename) throws Exception {
         var multipartCaptor = ArgumentCaptor.forClass(MultipartUtils.MultipartBodyPublisher.class);
         verify(httpService).postMultipart(any(), multipartCaptor.capture());
         @SuppressWarnings("unchecked")
@@ -375,7 +414,7 @@ class PdfServiceTest {
                 .stream()
                 .filter(ByteArrayResource.class::isInstance)
                 .map(ByteArrayResource.class::cast)
-                .filter(part -> "index.html".equals(part.getFilename()))
+                .filter(part -> filename.equals(part.getFilename()))
                 .findFirst()
                 .map(part -> new String(part.getByteArray(), StandardCharsets.UTF_8))
                 .orElseThrow();

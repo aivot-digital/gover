@@ -1,10 +1,11 @@
 const FallbackFilenameBase = 'Formulareingang';
 const FilenameBaseMaxLength = 120;
+const ReservedFilenameCharacters = /[<>:"/\\|?*]/g;
 
 function sanitizeFilenameBase(value: string): string {
     return value
         .replace(/\.pdf$/i, '')
-        .replace(/[<>:"/\\|?*]/g, '')
+        .replace(ReservedFilenameCharacters, '')
         .split('')
         .filter((char) => char.charCodeAt(0) >= 32)
         .join('')
@@ -28,4 +29,16 @@ export function resolvePrintablePdfFilename(...candidates: Array<string | null |
     }
 
     return `${FallbackFilenameBase}.pdf`;
+}
+
+export function resolveSubmittedSummaryPdfFilename(caseNumber: string | null | undefined): string {
+    if (!caseNumber?.trim()) {
+        return 'Angaben.pdf';
+    }
+
+    const filenameCaseNumber = caseNumber
+        .replace(ReservedFilenameCharacters, '-')
+        .replace(/[\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, '-');
+
+    return `Angaben_${filenameCaseNumber}.pdf`;
 }

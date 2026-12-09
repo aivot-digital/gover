@@ -200,7 +200,8 @@ public class PdfService {
                 .setPdfTemplateKey(formLayoutElement.getPdfTemplateKey())
         );
         dto.put("submission", Map.of(
-                "created", processInstance.getStarted()
+                "created", processInstance.getStarted(),
+                "caseNumber", processInstance.getCaseNumber()
         ));
 
         /* TODO: Resolve Identity
