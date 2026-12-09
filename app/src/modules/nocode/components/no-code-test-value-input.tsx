@@ -10,6 +10,7 @@ import {SelectFieldComponent} from '../../../components/select-field/select-fiel
 import {TextFieldComponent} from '../../../components/text-field/text-field-component';
 import {AutocompleteTextField} from '../../../components/text-field/autocomplete-text-field';
 import {MultiCheckboxComponent} from '../../../components/multi-checkbox-field/multi-checkbox-component';
+import {RichTextInputComponent} from '../../../components/rich-text-input-component/rich-text-input-component';
 import {NO_CODE_BOOLEAN_OPTIONS} from '../utils/no-code-options';
 import {
     NoCodeTestField,
@@ -63,6 +64,9 @@ export function NoCodeTestValueInput({
     });
     const parsed = parseTestDraft(value);
     const json = value.mode === 'json';
+    const markdown = value.mode === 'markdown';
+    const isText = value.type === T.String;
+    const canEditMarkdown = isText && (field.type === T.String || field.type === T.Runtime);
     const multiple = value.type === T.List && field.options.length > 0 && !json;
     const usesJson = json || value.mode === 'value' && (value.type === T.Object || value.type === T.List && !multiple);
     const options = [...field.options];
@@ -84,13 +88,14 @@ export function NoCodeTestValueInput({
         showOptionalIndicator: false,
         hint: [field.hint, json ? undefined : HINTS[value.type]].filter(Boolean).join(' '),
         error: showError ? parsed.error : undefined,
-        onBlur,
         onChange: (text: string | null) => onChange({
             ...value,
             text: text ?? '',
         }),
     };
     const switchMode = (mode: NoCodeTestValueMode) => {
+        if (value.mode === mode) return;
+
         if (mode === 'json') {
             onChange({
                 ...value,
@@ -98,15 +103,16 @@ export function NoCodeTestValueInput({
                 type: field.type === T.Runtime ? T.Runtime : value.type,
                 text: parsed.error ? value.text : parsed.value === undefined ? '' : JSON.stringify(parsed.value, null, 2),
             });
-        } else if (value.mode === 'json' && mode === 'value' && !parsed.error) {
+        } else if (value.mode === 'json' && (mode === 'value' || mode === 'markdown')) {
+            if (parsed.error) {
+                onBlur();
+                return;
+            }
             const next = testDraftFromValue(parsed.value, field.type);
             onChange({
                 ...next,
-                mode: next.mode === 'json' ? 'value' : next.mode,
+                mode: mode === 'markdown' ? 'markdown' : next.mode === 'json' ? 'value' : next.mode,
             });
-        } else if (value.mode === 'json' && mode === 'value' && parsed.error) {
-            onBlur();
-            return;
         } else if (mode === 'missing' || mode === 'null' || mode === 'empty') {
             onChange({
                 text: '',
@@ -131,8 +137,13 @@ export function NoCodeTestValueInput({
     const modes: { value: NoCodeTestValueMode; label: string }[] = [
         {
             value: 'value',
-            label: 'Wert eingeben',
-        }, {
+            label: isText ? 'Text eingeben' : 'Wert eingeben',
+        },
+        ...(canEditMarkdown ? [{
+            value: 'markdown' as const,
+            label: 'Formatierten Text eingeben',
+        }] : []),
+        {
             value: 'missing',
             label: 'Kein Wert (nicht vorhanden)',
         },
@@ -187,7 +198,7 @@ export function NoCodeTestValueInput({
                                                                                        overflowWrap: 'anywhere',
                                                                                    }}>{field.reference}</Typography>}
             </Box>
-            {value.mode === 'value' && (field.type === T.Runtime
+            {(value.mode === 'value' || markdown) && (field.type === T.Runtime
                 ? <Tooltip arrow
                            title="Der Datentyp ist nicht vorgegeben. Wählen Sie den Typ Ihres Testwerts.">
                     <span><Button size="small"
@@ -229,7 +240,7 @@ export function NoCodeTestValueInput({
               onClose={closeMenu}
               slotProps={{
                   list: {'aria-label': `${menu?.kind === 'type' ? 'Datentyp' : 'Wertoptionen'} für „${field.label}“`},
-                  transition: {onExited: () => setMenu(null)},
+                  transition: {onExited: () => setMenu(current => current?.open ? current : null)},
               }}>
             {menu?.kind === 'type'
                 ? Object.values(T).filter(type => type !== T.Runtime).map(type => <MenuItem key={type}
@@ -240,6 +251,7 @@ export function NoCodeTestValueInput({
                                                                                                 onChange({
                                                                                                     ...value,
                                                                                                     type,
+                                                                                                    mode: type === T.String ? value.mode : 'value',
                                                                                                 });
                                                                                                 closeMenu();
                                                                                             }}>{NoCodeDataTypeLabels[type]}</MenuItem>)
@@ -261,7 +273,9 @@ export function NoCodeTestValueInput({
         {value.mode === 'empty' && <Typography variant="body2"
                                                color="text.secondary">Es wird ein Text ohne Zeichen
                                                                       bereitgestellt.</Typography>}
-        {usesJson
+        {markdown
+            ? <RichTextInputComponent {...common} customerMode={false}/>
+            : usesJson
             ? <NoCodeTestJsonInput toolbarContainer={toolbarContainer}
                                    id={inputId}
                                    ariaDescribedBy={common.ariaDescribedBy}
@@ -302,15 +316,14 @@ export function NoCodeTestValueInput({
                     ? <SelectFieldComponent {...common} value={value.text}
                                             options={NO_CODE_BOOLEAN_OPTIONS}
                                             emptyOptionLabel="Kein Wert"/>
-                    : value.type === T.String && options.length > 0 && !json
-                        ? <AutocompleteTextField {...common} suggestions={options.map(option => ({
+                    : isText && options.length > 0 && !value.text.includes('\n')
+                        ? <AutocompleteTextField {...common} onBlur={onBlur} suggestions={options.map(option => ({
                             id: option.value,
                             label: option.label,
                             subLabel: option.value,
                         }))}/>
                         :
-                        <TextFieldComponent {...common} multiline={json || value.type === T.List || value.type === T.Object}
-                                            rows={json || value.type === T.List || value.type === T.Object ? 3 : undefined}
+                        <TextFieldComponent {...common} multiline={isText} minRows={1} preserveWhitespace={isText} onBlur={onBlur}
                                             muiPassTroughProps={{slotProps: {htmlInput: {inputMode: value.type === T.Number && !json ? 'decimal' : 'text'}}}}/>
         )}
     </Box>;

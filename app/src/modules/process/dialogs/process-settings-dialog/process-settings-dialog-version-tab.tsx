@@ -62,10 +62,14 @@ const caseNumberTypeOptions = [
     {
         label: 'Eigene Formatvorlage',
         subLabel:
-            'Kennung mit selbst festgelegtem Aufbau, beispielsweise aus einem Präfix, dem Jahr und einer fortlaufenden Nummer.',
+            'Kennung mit selbst festgelegtem Aufbau, beispielsweise aus einem Präfix, dem Jahr und einem Zähler.',
         value: CaseNumberType.Template,
     },
 ];
+
+const caseNumberCounterHint = 'Vorgänge mit demselben ausgewerteten Text vor und nach dem Zähler und derselben Stellenbreite ' +
+    'zählen über Prozesse und Prozessversionen hinweg gemeinsam. Gibt es für eine Kombination noch keine Kennung, beginnt ihr Zähler bei 1. ' +
+    'Das kann bei einem Minutenwechsel passieren, wenn die Vorlage %m enthält. Vorhandene Testvorgänge zählen mit.';
 
 const PROCESS_VERSION_NOTES_MAX_LENGTH = 2048;
 // Matches the backend bounds, which equal those of task deadlines.
@@ -104,6 +108,7 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
     const [draft, setDraft] = useState<ProcessVersionEntity>(version);
     const [isSaving, setIsSaving] = useState(false);
     const [numberInputRevision, setNumberInputRevision] = useState(0);
+    const [caseNumberTemplateHasBlurred, setCaseNumberTemplateHasBlurred] = useState(false);
 
     const isEditable = version.status === ProcessStatus.Drafted && !readOnly;
     const caseNumberType = draft.caseNumberType;
@@ -129,6 +134,7 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
         if (open) {
             setDraft(version);
             setNumberInputRevision((revision) => revision + 1);
+            setCaseNumberTemplateHasBlurred(false);
         }
     }, [open, version]);
 
@@ -379,6 +385,7 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
         setDraft(version);
         // NumberFieldComponent buffers its displayed text independently of the draft value.
         setNumberInputRevision((revision) => revision + 1);
+        setCaseNumberTemplateHasBlurred(false);
     }, [version]);
 
     useImperativeHandle(
@@ -766,6 +773,7 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
                 value={caseNumberType}
                 onChange={(val) => {
                     if (val == null) return;
+                    setCaseNumberTemplateHasBlurred(false);
                     setDraft({
                         ...draft,
                         caseNumberType: val as CaseNumberType,
@@ -787,12 +795,14 @@ export const ProcessSettingsDialogVersionTab = forwardRef<
                             caseNumberTemplate: val ?? '',
                         });
                     }}
+                    onBlur={() => setCaseNumberTemplateHasBlurred(true)}
                     required
                     disabled={!isEditable || isSaving}
-                    error={caseNumberTemplateError}
-                    minCharacters={3}
+                    error={caseNumberTemplateHasBlurred || draft.caseNumberTemplate?.trim()
+                        ? caseNumberTemplateError
+                        : undefined}
                     maxCharacters={identifierTemplateLimits.caseNumber.templateLength}
-                    hint={`${identifierTemplateHint} Die Vorgangskennung darf höchstens ${identifierTemplateLimits.caseNumber.identifierLength} Zeichen lang sein. Ein Beispiel ist VG-%YYYY-%I(6).`}
+                    hint={`${identifierTemplateHint} Die Vorgangskennung darf höchstens ${identifierTemplateLimits.caseNumber.identifierLength} Zeichen lang sein. Ein Beispiel ist VG-%YYYY-%I(6). ${caseNumberCounterHint}`}
                 />
             )}
         </Stack>

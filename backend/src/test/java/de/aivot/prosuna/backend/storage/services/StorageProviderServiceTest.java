@@ -249,6 +249,34 @@ class StorageProviderServiceTest {
         verifyNoInteractions(storageProviderRepository, storageSyncWorker, storageProviderDefinitionService, storageProviderConfigurationService);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void performUpdate_UnlimitedSystemUploadSize_AcceptsAnyProviderLimit() throws ResponseException {
+        var unlimitedService = new StorageProviderService(
+                storageProviderRepository,
+                storageProviderDefinitionService,
+                storageProviderConfigurationService,
+                storageSyncWorker,
+                DataSize.ofBytes(-1),
+                systemConfigService
+        );
+        var existingEntity = createProvider().setId(7);
+        var updatedEntity = createProvider()
+                .setId(7)
+                .setName("Renamed Provider")
+                .setMaxFileSizeInBytes(100L * 1000 * 1000);
+        var definition = (StorageProviderDefinition<Object>) mock(StorageProviderDefinition.class);
+        when(storageProviderDefinitionService.retrieveProviderDefinition("local-disk", 1)).thenReturn(Optional.of(definition));
+        when(storageProviderRepository.save(any(StorageProviderEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        var result = unlimitedService.performUpdate(existingEntity.getId(), updatedEntity, existingEntity);
+
+        assertEquals("Renamed Provider", result.getName());
+        assertEquals(100L * 1000 * 1000, result.getMaxFileSizeInBytes());
+        verify(storageProviderRepository).save(existingEntity);
+    }
+
     private static StorageProviderEntity createProvider() {
         return new StorageProviderEntity()
                 .setStorageProviderDefinitionKey("local-disk")

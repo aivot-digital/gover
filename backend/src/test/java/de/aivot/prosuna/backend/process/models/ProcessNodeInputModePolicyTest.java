@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
@@ -185,6 +186,17 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
         assertDynamicTextFields(PdfActionNodeV1.PdfActionNodeConfig.class, "file_name");
         assertDynamicTextFields(WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class, "file_name");
+    }
+
+    @Test
+    void pdfHtmlOffersVariableInsertionAndKeepsRenderingInThePdfAction() throws Exception {
+        var layout = configurationLayout(PdfActionNodeV1.PdfActionNodeConfig.class);
+        var html = assertInstanceOf(
+                CodeInputElement.class,
+                layout.findChild(PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_CODE_FIELD_ID).orElseThrow()
+        );
+        assertEquals(Boolean.TRUE, html.getTemplateVariables());
+        assertNull(html.getInputModePolicy());
     }
 
     private static de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement configurationLayout(Class<?> configurationClass) throws Exception {

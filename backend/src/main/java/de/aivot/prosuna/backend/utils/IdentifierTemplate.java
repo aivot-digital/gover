@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.math.BigInteger;
 import java.time.ZonedDateTime;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -147,14 +148,18 @@ public record IdentifierTemplate(
         }
 
         @Nonnull
-        public String next(@Nullable Long currentCounter) throws ResponseException {
-            var counter = currentCounter == null ? 1 : currentCounter + 1;
-            var number = String.format(Locale.ROOT, "%0" + width + "d", counter);
-            if (number.length() > width) {
-                throw ResponseException.conflict("Der Zähler für dieses Kennungsmuster ist ausgeschöpft.");
-            }
+        public String next(@Nullable BigInteger currentCounter) throws ResponseException {
             if (expectedLength() > target.identifierLimit) {
                 throw lengthExceeded(target);
+            }
+            var counter = currentCounter == null ? BigInteger.ONE : currentCounter.add(BigInteger.ONE);
+            var number = String.format(Locale.ROOT, "%0" + width + "d", counter);
+            // Data object templates use the width as padding. Case number lookup matches exactly that width.
+            int maximumWidth = target == Target.DATA_OBJECT_ID
+                    ? target.identifierLimit - prefixLength() - suffixLength()
+                    : width;
+            if (number.length() > maximumWidth) {
+                throw ResponseException.conflict("Der Zähler für dieses Kennungsmuster ist ausgeschöpft.");
             }
             return prefix + number + suffix;
         }

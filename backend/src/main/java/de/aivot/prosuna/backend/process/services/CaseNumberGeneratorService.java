@@ -11,6 +11,7 @@ import jakarta.annotation.Nullable;
 import org.hibernate.id.uuid.UuidVersion7Strategy;
 import org.springframework.stereotype.Service;
 
+import java.math.BigInteger;
 import java.time.ZonedDateTime;
 import java.util.UUID;
 
@@ -77,6 +78,6 @@ public class CaseNumberGeneratorService {
                 rendered.width(),
                 rendered.expectedLength()
         );
-        return rendered.next(currentCounter);
+        return rendered.next(currentCounter == null ? null : BigInteger.valueOf(currentCounter));
     }
 }

@@ -363,7 +363,7 @@ it('keeps an old result stale even when the inputs return to their previous valu
 async function choose(label: string, option: string) {
     if (label.startsWith('Eingabeformat für „')) {
         fireEvent.click(screen.getByRole('button', {name: label.replace('Eingabeformat', 'Wertoptionen')}));
-        fireEvent.click(await screen.findByRole('menuitemradio', {name: option === 'Wert' ? 'Wert eingeben' : option}));
+        fireEvent.click(await screen.findByRole('menuitemradio', {name: option === 'Wert' ? /^(Wert|Text) eingeben$/ : option}));
         await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
     } else if (label.startsWith('Datentyp')) {
         fireEvent.click(screen.getByRole('button', {name: name => name.startsWith(label)}));
@@ -376,6 +376,37 @@ async function choose(label: string, option: string) {
         fireEvent.click(await screen.findByRole('option', {name: option}));
     }
 }
+
+it('keeps multiline Markdown as a single text value when switching editors', async () => {
+    setup({type: 'NoCodeReference', elementId: 'name'}, false);
+    const markdown = '__Wichtig__\n\nZweiter Absatz';
+    const inputName = 'Testwert für „Name“';
+    fireEvent.change(screen.getByRole('textbox', {name: inputName}), {target: {value: markdown}});
+    await choose('Eingabeformat für „Name“', 'Formatierten Text eingeben');
+    const formatted = await screen.findByRole('textbox', {name: inputName});
+    expect(formatted.querySelector('strong')).toHaveTextContent('Wichtig');
+    expect(formatted).toHaveTextContent('Zweiter Absatz');
+
+    api.post.mockResolvedValue({...evaluated(markdown), valueType: NoCodeDataType.String});
+    fireEvent.click(screen.getByRole('button', {name: 'Test ausführen'}));
+    const result = await screen.findByRole('region', {name: 'Gesamtergebnis'});
+    expect(result).toHaveTextContent('Datentyp: Textwert');
+    expect(api.post.mock.lastCall![1].elementData.effectiveValues).toEqual({name: markdown});
+
+    await choose('Eingabeformat für „Name“', 'Text eingeben');
+    expect(screen.getByRole('textbox', {name: inputName})).toHaveValue(markdown);
+    expect(result).not.toHaveTextContent('Nicht mehr aktuell');
+    expect(api.post).toHaveBeenCalledOnce();
+});
+
+it('offers formatted input only when the variable test value has the text type', async () => {
+    setup({type: 'NoCodeProcessDataReference', path: 'betrag'}, false);
+    await choose('Datentyp für „$.betrag“', 'Zahlenwert');
+    fireEvent.click(screen.getByRole('button', {name: 'Wertoptionen für „$.betrag“'}));
+    const options = await screen.findByRole('menu', {name: 'Wertoptionen für „$.betrag“'});
+    expect(within(options).queryByRole('menuitemradio', {name: 'Formatierten Text eingeben'})).not.toBeInTheDocument();
+    expect(within(options).getByRole('menuitemradio', {name: 'Wert eingeben'})).toHaveAttribute('aria-checked', 'true');
+});
 
 it('collects referenced values without JSON and keeps data sources separate', async () => {
     setup({
@@ -643,7 +674,7 @@ it('groups labels and references, exposes value options by keyboard and mounts J
     const options = screen.getByRole('button', {name: 'Wertoptionen für „Vorname“'});
     options.focus();
     await user.keyboard('{Enter}');
-    expect(screen.getByRole('menuitemradio', {name: 'Wert eingeben'})).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('menuitemradio', {name: 'Text eingeben'})).toHaveAttribute('aria-checked', 'true');
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
     expect(options).toHaveFocus();

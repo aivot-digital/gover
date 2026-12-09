@@ -93,11 +93,9 @@ public class DataObjectItemService implements EntityService<DataObjectItemEntity
                         rendered.prefix(),
                         rendered.suffix(),
                         rendered.prefixLength(),
-                        rendered.suffixLength(),
-                        rendered.width(),
-                        rendered.expectedLength()
+                        rendered.suffixLength()
                 );
-                id = rendered.next(currentCounter);
+                id = rendered.next(currentCounter == null ? null : currentCounter.toBigIntegerExact());
             }
         }
 

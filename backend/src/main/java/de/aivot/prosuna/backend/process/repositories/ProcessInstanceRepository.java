@@ -47,6 +47,8 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
 
     long countAllByStatusIn(Collection<ProcessInstanceStatus> statuses);
 
+    long countByAssignedUserIdAndStatusIn(String assignedUserId, Collection<ProcessInstanceStatus> statuses);
+
     boolean existsByCaseNumber(String caseNumber);
 
     @Query(
