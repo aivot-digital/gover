@@ -35,4 +35,16 @@ describe('BaseApiService writes', () => {
 
         await expect(save).resolves.toEqual({lockVersion: 3});
     });
+
+    it('limits the waiting time of ordinary requests but not of uploads', async () => {
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(true);
+        vi.spyOn(AuthService, 'getCsrfToken').mockReturnValue('csrf-token');
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+
+        await new BaseApiService().put('/api/test', {});
+        await new BaseApiService().postFormData('/api/upload', new FormData());
+        await new BaseApiService().putFormData('/api/upload', new FormData());
+
+        expect(fetch.mock.calls.map(([, init]) => init?.signal != null)).toEqual([true, false, false]);
+    });
 });

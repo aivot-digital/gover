@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.process.services.ProcessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.data.jpa.domain.Specification;
@@ -59,6 +60,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -196,7 +199,7 @@ class WebhookTriggerControllerV1Test {
     }
 
     @Test
-    void handleJsonShouldFailTheInstanceWhenTheDatabaseRejectsThePayload() throws ResponseException {
+    void handleJsonShouldRemoveTheInstanceWhenTheDatabaseRejectsThePayload() throws ResponseException {
         var fixture = createControllerFixture(
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                 WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
@@ -220,6 +223,68 @@ class WebhookTriggerControllerV1Test {
                 null
         ));
 
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+        verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
+    }
+
+    @Test
+    void handleFormDataShouldGiveServerErrorsWithoutCauseACauseToLogAndKeepTheirResponse() throws Exception {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var file = mock(MultipartFile.class);
+        when(file.getBytes()).thenReturn(new byte[]{1});
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", file);
+        when(request.getMultiFileMap()).thenReturn(files);
+        var failure = ResponseException.internalServerErrorWithDetails(
+                "Es wurde kein Standard-Speicheranbieter für Vorgangsanlagen konfiguriert.",
+                "Details für den Aufruf"
+        );
+        when(fixture.processInstanceAttachmentService().create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(failure);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        // The global handler logs server errors only with a cause, and the removed instance keeps no record.
+        assertSame(failure, exception.getCause());
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+        assertEquals(failure.getTitle(), exception.getTitle());
+        assertEquals("Details für den Aufruf", exception.getDetails());
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+    }
+
+    @Test
+    void handleJsonShouldFailTheInstanceWhenItCannotBeRemoved() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
+        when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
+        doThrow(new IllegalStateException("Storage is unavailable"))
+                .when(fixture.processInstanceService())
+                .deleteEntity(any(ProcessInstanceEntity.class));
+
+        var exception = assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
+                request,
+                PROCESS_SLUG,
+                "example-slug",
+                Map.<String, Object>of("key", "value\u0000"),
+                null,
+                null,
+                null
+        ));
+
         // Only the status is written, so the rejected payload cannot keep the instance paused.
         assertSame(rejection, exception);
         var failedInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
@@ -227,6 +292,38 @@ class WebhookTriggerControllerV1Test {
         assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
         // Staff only learn the cause of the failed instance from its log.
         verify(fixture.logger()).logException(rejection);
+    }
+
+    @Test
+    void handleJsonShouldKeepAnInstanceWhoseFailedSaveWasCommitted() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        var lostAcknowledgement = new DataAccessResourceFailureException("Connection lost after commit");
+        when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(lostAcknowledgement);
+        when(fixture.processInstanceService().retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Created)));
+
+        var exception = assertThrows(DataAccessResourceFailureException.class, () -> fixture.controller().handleJson(
+                request,
+                PROCESS_SLUG,
+                "example-slug",
+                Map.<String, Object>of("key", "value"),
+                null,
+                null,
+                null
+        ));
+
+        // The process starter may already run the released instance and read its attachments.
+        assertSame(lostAcknowledgement, exception);
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
     }
 
     @Test
@@ -361,11 +458,10 @@ class WebhookTriggerControllerV1Test {
         assertEquals("Die hochgeladene Datei konnte nicht gelesen werden.", exception.getTitle());
         assertNull(exception.getDetails());
         assertSame(cause, exception.getCause());
-        var failedInstance = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
-        verify(fixture.processInstanceService()).update(eq(1L), failedInstance.capture());
-        assertEquals(ProcessInstanceStatus.Failed, failedInstance.getValue().getStatus());
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
         verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
-        verify(fixture.logger()).logException(exception);
+        // A removed instance has no log to write to; the global handler reports the cause instead.
+        verify(fixture.logger(), never()).logException(any(Exception.class));
     }
 
     @Test
@@ -624,6 +720,8 @@ class WebhookTriggerControllerV1Test {
             entity.setId(1L);
             return entity;
         });
+        when(processInstanceService.retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Paused)));
 
         ProcessNodeDefinition<WebhookTriggerConfigV1> processNodeDefinition = mock(ProcessNodeDefinition.class);
         var processNodeService = mock(ProcessNodeService.class);

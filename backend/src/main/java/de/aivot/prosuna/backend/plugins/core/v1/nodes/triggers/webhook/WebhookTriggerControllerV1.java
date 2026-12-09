@@ -379,12 +379,41 @@ public class WebhookTriggerControllerV1 {
             // failure path below keeps update(), so a payload the database rejects cannot block marking it as failed.
             processInstanceService.save(createdInstance);
         } catch (Exception e) {
-            // Logged before marking the instance as failed, so staff see the cause even if that write fails as well.
-            processNodeExecutionLoggerFactory
-                    .create(createdInstance.getId(), null, null, null)
-                    .logException(e);
-            createdInstance.setStatus(ProcessInstanceStatus.Failed);
-            processInstanceService.update(createdInstance.getId(), createdInstance);
+            // The caller receives an error and has to call again, so the instance and the files stored for it are
+            // removed instead of leaving an instance that lacks the data of the call. The global handler reports e.
+            // A failed save can still have been committed, and the process starter may already run the released
+            // instance, so only an instance confirmed to be paused is removed or failed.
+            try {
+                var storedInstance = processInstanceService.retrieve(createdInstance.getId()).orElse(null);
+                if (storedInstance != null && storedInstance.getStatus() == ProcessInstanceStatus.Paused) {
+                    try {
+                        processInstanceService.deleteEntity(createdInstance);
+                    } catch (Exception deletionException) {
+                        e.addSuppressed(deletionException);
+                        // The kept instance records the cause, logged before marking it as failed, so staff see the cause
+                        // even if that write fails as well.
+                        processNodeExecutionLoggerFactory
+                                .create(createdInstance.getId(), null, null, null)
+                                .logException(e);
+                        createdInstance.setStatus(ProcessInstanceStatus.Failed);
+                        processInstanceService.update(createdInstance.getId(), createdInstance);
+                    }
+                }
+            } catch (Exception cleanupException) {
+                e.addSuppressed(cleanupException);
+            }
+            // The removed instance keeps no record of the failure, and the global handler logs server errors only with a
+            // cause. A copy with the failure as its cause gets logged and still gives the caller the same response.
+            if (e instanceof ResponseException responseException
+                    && responseException.getStatus().is5xxServerError()
+                    && responseException.getCause() == null) {
+                throw new ResponseException(
+                        responseException.getStatus(),
+                        responseException.getTitle(),
+                        responseException.getDetails() instanceof String details ? details : null,
+                        responseException
+                );
+            }
             throw e;
         }
     }

@@ -59,6 +59,7 @@ import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -231,7 +232,7 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
-    void submitShouldFailTheInstanceWhenTheSubmittingBrowserCannotBeBound() throws Exception {
+    void submitShouldRemoveTheInstanceWhenTheSubmittingBrowserCannotBeBound() throws Exception {
         var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
         doThrow(new IllegalStateException("Redis is unavailable"))
                 .when(fixture.processSubmissionBindingService())
@@ -239,7 +240,7 @@ class FormTriggerControllerV1SubmitTest {
         var writes = recordSavedInstances(fixture.processInstanceService(), null);
         var response = new MockHttpServletResponse();
 
-        assertThrows(ResponseException.class, () -> fixture.controller().submit(
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
                 null,
                 fixture.processSlug(),
                 fixture.formSlug(),
@@ -252,15 +253,20 @@ class FormTriggerControllerV1SubmitTest {
         ));
 
         // The instance must never be released to the process worker, so submitting again cannot create a duplicate.
-        assertEquals(List.of(new InstanceWrite(ProcessInstanceStatus.Failed, Map.of())), writes);
+        assertEquals(List.of(), writes);
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
         verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failure.getStatus());
+        assertEquals("Ihre Angaben konnten nicht übermittelt werden und bleiben im Formular erhalten. " +
+                "Bitte versuchen Sie es später erneut. Besteht das Problem weiterhin, wenden Sie sich an die verantwortliche Stelle.",
+                failure.getTitle());
         assertEquals(0, response.getCookies().length);
         // The identities stay in the session, so the customer can submit again without identifying again.
         verify(fixture.identityService(), never()).clearIdentitySession(any(), any());
     }
 
     @Test
-    void submitShouldFailTheInstanceWhenTheDatabaseRejectsThePayload() throws Exception {
+    void submitShouldRemoveTheInstanceWhenTheDatabaseRejectsThePayload() throws Exception {
         var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
         // PostgreSQL rejects e.g. a NUL character in a jsonb value.
         var writes = recordSavedInstances(
@@ -281,8 +287,8 @@ class FormTriggerControllerV1SubmitTest {
                 response
         ));
 
-        // The failure write carries no payload, so the rejected payload cannot keep the instance paused.
-        assertEquals(List.of(new InstanceWrite(ProcessInstanceStatus.Failed, Map.of())), writes);
+        assertEquals(List.of(), writes);
+        verify(fixture.processInstanceService()).deleteEntity(any(ProcessInstanceEntity.class));
         verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
         assertEquals(0, response.getCookies().length);
         // The identities stay in the session, so the customer can submit again without identifying again.
@@ -290,7 +296,7 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
-    void submitShouldFailTheInstanceWhenTheIdentitySessionCannotBeCleared() throws Exception {
+    void submitShouldRemoveTheInstanceWhenTheIdentitySessionCannotBeCleared() throws Exception {
         var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
         doThrow(new IllegalStateException("Redis is unavailable"))
                 .when(fixture.identityService())
@@ -310,14 +316,127 @@ class FormTriggerControllerV1SubmitTest {
                 response
         ));
 
-        // The payload was already stored when clearing the identities failed. The failure write drops it, so a staff
-        // restart cannot run this instance next to the one the customer starts by submitting again.
-        assertEquals(2, writes.size());
+        // The payload was already stored when clearing the identities failed. Removing the instance takes it along, so
+        // it cannot run next to the instance the customer starts by submitting again.
+        assertEquals(1, writes.size());
         assertEquals(ProcessInstanceStatus.Paused, writes.getFirst().status());
         assertFalse(writes.getFirst().initialPayload().isEmpty());
-        assertEquals(new InstanceWrite(ProcessInstanceStatus.Failed, Map.of()), writes.getLast());
+        verify(fixture.processInstanceService()).deleteEntity(any(ProcessInstanceEntity.class));
         verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
         assertEquals(0, response.getCookies().length);
+    }
+
+    @Test
+    void submitShouldFailTheInstanceWithoutItsPayloadWhenItCannotBeRemoved() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        doThrow(new IllegalStateException("Redis is unavailable"))
+                .when(fixture.identityService())
+                .clearIdentitySession("identity-session-id", fixture.processNodeId());
+        doThrow(new IllegalStateException("Storage is unavailable"))
+                .when(fixture.processInstanceService())
+                .deleteEntity(any(ProcessInstanceEntity.class));
+        var writes = recordSavedInstances(fixture.processInstanceService(), null);
+
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        // A restart refuses an instance without initial data, so it cannot duplicate the case submitted again.
+        assertEquals(new InstanceWrite(ProcessInstanceStatus.Failed, Map.of()), writes.getLast());
+        verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failure.getStatus());
+    }
+
+    @Test
+    void submitShouldRemoveTheInstanceWhenItCannotBeReleased() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("Connection lost"));
+        var response = new MockHttpServletResponse();
+
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                response
+        ));
+
+        verify(fixture.processInstanceService()).deleteEntity(argThat(instance -> instance.getId() == 1L));
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failure.getStatus());
+        assertEquals("Ihre Angaben konnten nicht übermittelt werden und bleiben im Formular erhalten. " +
+                "Bitte versuchen Sie es später erneut. Besteht das Problem weiterhin, wenden Sie sich an die verantwortliche Stelle.",
+                failure.getTitle());
+        assertEquals(0, response.getCookies().length);
+    }
+
+    @Test
+    void submitShouldKeepAnInstanceWhoseFailedReleaseWasCommitted() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("Connection lost after commit"));
+        when(fixture.processInstanceService().retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Created)));
+        var writes = recordSavedInstances(fixture.processInstanceService(), null);
+
+        assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        // The process starter may already run the released instance.
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        assertEquals(1, writes.size());
+        assertEquals(ProcessInstanceStatus.Paused, writes.getFirst().status());
+    }
+
+    @Test
+    void submitShouldKeepTheInstanceWhenItsStatusCannotBeReadAfterAFailedRelease() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        var releaseFailure = new DataAccessResourceFailureException("Connection lost");
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(releaseFailure);
+        var readFailure = new DataAccessResourceFailureException("Connection still lost");
+        when(fixture.processInstanceService().retrieve(1L)).thenThrow(readFailure);
+        var writes = recordSavedInstances(fixture.processInstanceService(), null);
+
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        // The release may have been committed, so neither the deletion nor the Failed fallback may apply.
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        assertEquals(1, writes.size());
+        assertEquals(ProcessInstanceStatus.Paused, writes.getFirst().status());
+        assertSame(releaseFailure, failure.getCause());
+        assertArrayEquals(new Throwable[]{readFailure}, releaseFailure.getSuppressed());
     }
 
     @Test
@@ -546,6 +665,9 @@ class FormTriggerControllerV1SubmitTest {
         });
         when(processInstanceService.update(eq(1L), any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceEntity.class));
+        // The stored instance stays paused until the controller releases it.
+        when(processInstanceService.retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Paused)));
 
         var fileUploadMultipartInputService = mock(FileUploadMultipartInputService.class);
         // Without uploads, the normalized inputs are the submitted ones.
