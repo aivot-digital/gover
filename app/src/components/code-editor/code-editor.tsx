@@ -1,8 +1,8 @@
 import {type Monaco} from '@monaco-editor/react';
 import {MonacoEditor} from './monaco-editor';
-import {type editor} from 'monaco-editor';
+import {type editor, type IDisposable} from 'monaco-editor';
 import {Box, useTheme} from '@mui/material';
-import React, {useCallback, useEffect, useRef} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CodeEditorProps} from './code-editor-props';
 import {ActionsProps} from '../actions/actions-props';
@@ -10,6 +10,45 @@ import {Actions} from '../actions/actions';
 import {AlertComponent} from '../alert/alert-component';
 import {JavascriptApiService} from '../../modules/javascript/javascript-api-service';
 import {getDisabledFieldBackground} from '../../theming/field-state-colors';
+import {useNormalizedReactId} from '../../hooks/use-normalized-react-id';
+
+let globalTypeHintsPromise: Promise<string> | undefined;
+
+// The function provider declarations are the same for every editor, so they are loaded once and never removed.
+function loadGlobalTypeHints(): Promise<string> {
+    globalTypeHintsPromise ??= new JavascriptApiService().getTypes().catch((error: unknown) => {
+        globalTypeHintsPromise = undefined;
+        throw error;
+    });
+    return globalTypeHintsPromise;
+}
+
+let activeTypeHints: {owner: string; key: string; disposables: Array<IDisposable | undefined>} | undefined;
+
+// Monaco's JavaScript worker resolves every extra lib for every model, so separate paths do not keep the globals of two
+// editors apart. Only the editor that was focused or mounted last keeps its script context registered.
+function activateTypeHints(monaco: Monaco, owner: string, key: string) {
+    if (activeTypeHints?.owner === owner && activeTypeHints.key === key) {
+        return;
+    }
+
+    activeTypeHints?.disposables.forEach((disposable) => disposable?.dispose());
+    const hints = JSON.parse(key) as NonNullable<CodeEditorProps['typeHints']>;
+    activeTypeHints = {
+        owner,
+        key,
+        disposables: hints.map((hint) => monacoAddExtraLib(monaco, hint.content, `@types/${owner}/${hint.name}.d.ts`)),
+    };
+}
+
+function deactivateTypeHints(owner: string) {
+    if (activeTypeHints?.owner !== owner) {
+        return;
+    }
+
+    activeTypeHints.disposables.forEach((disposable) => disposable?.dispose());
+    activeTypeHints = undefined;
+}
 
 export function CodeEditor(props: CodeEditorProps & ActionsProps) {
     const theme = useTheme();
@@ -20,42 +59,53 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
         onEditorMount,
     } = props;
 
-    const monacoRef = useRef<Monaco>(undefined);
+    const [monaco, setMonaco] = useState<Monaco>();
     const editorRef = useRef<editor.IStandaloneCodeEditor>(undefined);
     const onBlurRef = useRef<CodeEditorProps['onBlur']>(props.onBlur);
-    const globalTypeHintsRef = useRef<string>(undefined);
+    const typeHintsDirectory = useNormalizedReactId();
+    // Callers may pass a new array on every render. Register the declarations again only when their content changes.
+    const typeHintsKey = JSON.stringify(typeHints ?? []);
+    const typeHintsKeyRef = useRef(typeHintsKey);
 
     useEffect(() => {
         onBlurRef.current = props.onBlur;
     }, [props.onBlur]);
 
     useEffect(() => {
-        let isActive = true;
+        if (monaco == null) {
+            return;
+        }
 
-        new JavascriptApiService()
-            .getTypes()
-            .then((globalTypeHints) => {
-                if (!isActive) {
-                    return;
-                }
-
-                globalTypeHintsRef.current = globalTypeHints;
-                monacoAddExtraLib(monacoRef.current, globalTypeHints, '@types/global.d.ts');
-            })
+        loadGlobalTypeHints()
+            .then((globalTypeHints) => monacoAddExtraLib(monaco, globalTypeHints, '@types/global.d.ts'))
             .catch(() => {
                 // Type declarations improve IntelliSense but must not make the editor unusable.
             });
+    }, [monaco]);
 
-        return () => {
-            isActive = false;
-        };
-    }, []);
+    useEffect(() => {
+        typeHintsKeyRef.current = typeHintsKey;
+        // Other editors pick up their changed declarations when they gain focus.
+        if (monaco != null && activeTypeHints?.owner === typeHintsDirectory) {
+            activateTypeHints(monaco, typeHintsDirectory, typeHintsKey);
+        }
+    }, [monaco, typeHintsDirectory, typeHintsKey]);
+
+    useEffect(() => {
+        if (monaco == null) {
+            return;
+        }
+
+        // A newly shown editor takes over the script context, so a single editor has it without being focused first.
+        activateTypeHints(monaco, typeHintsDirectory, typeHintsKeyRef.current);
+        return () => deactivateTypeHints(typeHintsDirectory);
+    }, [monaco, typeHintsDirectory]);
 
     const hasInlineActions = props.toolbarContainer == null && props.actions.length > 0;
     const hasTopContent = props.label != null || hasInlineActions;
 
     const handleEditorMount = useCallback((editor: editor.IStandaloneCodeEditor, monaco: Monaco) => {
-        monacoRef.current = monaco;
+        setMonaco(monaco);
         editorRef.current = editor;
 
         if (onEditorMount) {
@@ -65,18 +115,15 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
         const blurDisposable = editor.onDidBlurEditorText(() => {
             onBlurRef.current?.(editor.getValue());
         });
-
-        monacoAddExtraLib(monaco, globalTypeHintsRef.current, '@types/global.d.ts');
-        monacoApplyTypeHints(monaco, typeHints);
+        const focusDisposable = editor.onDidFocusEditorText(() => {
+            activateTypeHints(monaco, typeHintsDirectory, typeHintsKeyRef.current);
+        });
 
         return () => {
             blurDisposable.dispose();
+            focusDisposable.dispose();
         };
-    }, [onEditorMount, typeHints]);
-
-    useEffect(() => {
-        monacoApplyTypeHints(monacoRef.current, typeHints);
-    }, [typeHints]);
+    }, [onEditorMount, typeHintsDirectory]);
 
     useEffect(() => {
         const activeEditor = editorRef.current;
@@ -186,20 +233,6 @@ export function CodeEditor(props: CodeEditorProps & ActionsProps) {
     );
 }
 
-function monacoApplyTypeHints(monaco: Monaco | undefined, typeHints: CodeEditorProps['typeHints']) {
-    if (monaco == null || typeHints == null || typeHints.length === 0) {
-        return;
-    }
-
-    for (const typeHint of typeHints) {
-        monacoAddExtraLib(monaco, typeHint.content, `@types/${typeHint.name}.d.ts`);
-    }
-}
-
-function monacoAddExtraLib(monaco: Monaco | undefined, content: string | undefined, path: string) {
-    if (monaco?.typescript?.javascriptDefaults == null || content == null) {
-        return;
-    }
-
-    monaco.typescript.javascriptDefaults.addExtraLib(content, path);
+function monacoAddExtraLib(monaco: Monaco, content: string, path: string): IDisposable | undefined {
+    return monaco.typescript?.javascriptDefaults?.addExtraLib(content, path);
 }

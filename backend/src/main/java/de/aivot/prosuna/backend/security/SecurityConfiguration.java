@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.security;
 
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
+import de.aivot.prosuna.backend.user.services.UserService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
@@ -14,12 +16,19 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthenticatedAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManagers;
+import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.AndRequestMatcher;
@@ -28,6 +37,7 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 @Configuration
@@ -69,6 +79,7 @@ public class SecurityConfiguration {
     private final CsrfResponseHeaderFilter csrfResponseHeaderFilter;
     private final JwtDecoder jwtDecoder;
     private final UserApiKeyRepository userApiKeyRepository;
+    private final UserRepository userRepository;
     private final ObjectProvider<MeterRegistry> meterRegistry;
 
     @Autowired
@@ -78,6 +89,7 @@ public class SecurityConfiguration {
             JwtDecoder jwtDecoder,
             // Lazy, so slice tests that import this configuration without JPA repositories still start
             @Lazy UserApiKeyRepository userApiKeyRepository,
+            @Lazy UserRepository userRepository,
             // Not lazy like the repository: a proxy of the concrete MeterRegistry class would break its internal calls.
             // Slice tests without metrics fall back to a local registry.
             ObjectProvider<MeterRegistry> meterRegistry
@@ -86,6 +98,7 @@ public class SecurityConfiguration {
         this.csrfResponseHeaderFilter = csrfResponseHeaderFilter;
         this.jwtDecoder = jwtDecoder;
         this.userApiKeyRepository = userApiKeyRepository;
+        this.userRepository = userRepository;
         this.meterRegistry = meterRegistry;
     }
 
@@ -119,7 +132,10 @@ public class SecurityConfiguration {
                                 // Unhandled exceptions are forwarded to the error page, which renders the error of the original
                                 // request. Requiring a login there turned server errors of public endpoints into an empty 401.
                                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                                .anyRequest().authenticated()
+                                .anyRequest().access(AuthorizationManagers.allOf(
+                                        AuthenticatedAuthorizationManager.authenticated(),
+                                        this::authorizeActiveAccount
+                                ))
                 )
 
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt
@@ -129,6 +145,25 @@ public class SecurityConfiguration {
                 .addFilterAfter(csrfResponseHeaderFilter, CsrfFilter.class);
 
         return http.build();
+    }
+
+    /**
+     * Rejects requests of disabled or deleted accounts, whose access tokens stay valid until they expire. Permission
+     * checks read the user ID from the token, so this cannot rely on {@link UserService#fromJWT}. The check lives here
+     * rather than in the token decoder, so such an access cookie still reaches the public and sign-in endpoints. Accounts
+     * that were not imported yet pass: they hold no permissions, and their import in {@code fromJWT} checks them.
+     */
+    @Nonnull
+    private AuthorizationResult authorizeActiveAccount(@Nonnull Supplier<? extends Authentication> authentication,
+                                                       @Nonnull RequestAuthorizationContext context) {
+        if (!(authentication.get() instanceof JwtAuthenticationToken token)) {
+            return new AuthorizationDecision(true);
+        }
+        var userId = UserService.getIdFromJWT(token.getToken());
+        return new AuthorizationDecision(userId == null || userRepository
+                .findById(userId)
+                .map(UserService::isActiveAccount)
+                .orElse(true));
     }
 
     @Bean

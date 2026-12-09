@@ -67,6 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -230,6 +231,8 @@ class WebhookTriggerControllerV1Test {
         var failedInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
         verify(fixture.processInstanceService()).update(eq(1L), failedInstanceCaptor.capture());
         assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
+        // Staff only learn the cause of the failed instance from its log.
+        verifyStorageFailureEvent(fixture);
     }
 
     @Test
@@ -319,6 +322,30 @@ class WebhookTriggerControllerV1Test {
     }
 
     @Test
+    void handleFormDataShouldNotCreateAnInstanceWhenAFileExceedsTheStorageLimit() throws Exception {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var file = new MockMultipartFile("documents", "large.pdf", "application/pdf", new byte[]{1});
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", file);
+        when(request.getMultiFileMap()).thenReturn(files);
+        var rejection = ResponseException.badRequest("Eine Datei ist zu groß.");
+        doThrow(rejection).when(fixture.processInstanceAttachmentService()).requireWithinMaxFileSize(List.of(file));
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        // The caller corrects the file and calls again, so no failed instance may be left behind.
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceAttachmentService(), never()).create(any(ProcessInstanceAttachmentEntity.class));
+    }
+
+    @Test
     void handleFormDataShouldKeepItsReadFailureCauseWithoutExposingInternalDetails() throws Exception {
         var fixture = createControllerFixture(
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
@@ -344,6 +371,7 @@ class WebhookTriggerControllerV1Test {
         verify(fixture.processInstanceService()).update(eq(1L), failedInstance.capture());
         assertEquals(ProcessInstanceStatus.Failed, failedInstance.getValue().getStatus());
         verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
+        verifyStorageFailureEvent(fixture);
     }
 
     @Test

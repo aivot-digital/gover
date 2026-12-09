@@ -2,12 +2,16 @@ package de.aivot.prosuna.backend.security;
 
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.entities.UserApiKeyEntity;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerAutoConfiguration;
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.web.OAuth2ResourceServerWebSecurityAutoConfiguration;
@@ -84,6 +88,9 @@ class SecurityConfigurationCsrfWebMvcTest {
 
     @MockitoBean
     private UserApiKeyRepository userApiKeyRepository;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
@@ -253,6 +260,43 @@ class SecurityConfigurationCsrfWebMvcTest {
         mockMvc
                 .perform(get("/error"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, false, 200", "false, false, 403", "true, true, 403"})
+    void acceptsAccessTokensOnlyOfActiveAccounts(boolean enabled, boolean deletedInIdp, int expectedStatus) throws Exception {
+        when(userRepository.findById("staff-user")).thenReturn(Optional.of(new UserEntity()
+                .setId("staff-user")
+                .setEnabled(enabled)
+                .setDeletedInIdp(deletedInIdp)));
+
+        mockMvc
+                .perform(get("/api/csrf-test/")
+                        .cookie(accessCookie(), csrfCookie()))
+                .andExpect(status().is(expectedStatus));
+    }
+
+    @Test
+    void acceptsAccessTokensOfAccountsNotImportedYet() throws Exception {
+        when(userRepository.findById("staff-user")).thenReturn(Optional.empty());
+
+        mockMvc
+                .perform(get("/api/csrf-test/")
+                        .cookie(accessCookie(), csrfCookie()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void keepsPublicEndpointsReachableWithAccessCookieOfDisabledAccount() throws Exception {
+        when(userRepository.findById("staff-user")).thenReturn(Optional.of(new UserEntity()
+                .setId("staff-user")
+                .setEnabled(false)
+                .setDeletedInIdp(false)));
+
+        mockMvc
+                .perform(post("/api/public/csrf-test/")
+                        .cookie(accessCookie()))
+                .andExpect(status().isOk());
     }
 
     /**

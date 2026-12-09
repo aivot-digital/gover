@@ -304,6 +304,14 @@ public class WebhookTriggerControllerV1 {
         // Check if authentication is required and valid
         checkAuthentication(config, authToken, authorizationHeader);
 
+        // A file above the storage limit is the caller's to correct, so it must not leave a failed instance behind.
+        processInstanceAttachmentService.requireWithinMaxFileSize(files
+                .values()
+                .stream()
+                .filter(Objects::nonNull)
+                .flatMap(List::stream)
+                .toList());
+
         // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call
         // are left out. Form data payloads are built from the request parameters, which include the token parameter.
         var usesTokenParameter = usesTokenParameter(config);

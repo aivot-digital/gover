@@ -59,6 +59,7 @@ Object.defineProperty(globalThis, 'AppConfig', {
         applicationTimeZone: 'Europe/Berlin',
         departmentLevelLabels: [],
         sentryDsn: '',
+        environment: '',
         oidc: {
             hostname: 'http://localhost',
             realm: 'test',
@@ -66,6 +67,7 @@ Object.defineProperty(globalThis, 'AppConfig', {
         },
         moduleFlags: [],
         processNodeLimits: {},
+        maxAttachmentFileSizeInBytes: 0,
     },
     configurable: true,
 });
