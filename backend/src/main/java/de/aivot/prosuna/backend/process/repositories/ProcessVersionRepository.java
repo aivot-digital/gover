@@ -19,6 +19,12 @@ public interface ProcessVersionRepository extends JpaRepository<ProcessVersionEn
             """, nativeQuery = true)
     Optional<Integer> maxVersionForProcessDefinition(@Param("processDefinitionId") Integer processDefinitionId);
 
+    /**
+     * The number for a new version of the process, which never reuses the number of a deleted version.
+     */
+    @Query(value = "SELECT fun_next_process_version(:processId)", nativeQuery = true)
+    int nextVersionForProcess(@Param("processId") Integer processId);
+
     long countAllByStatusIs(ProcessVersionStatus status);
 
     boolean existsByProcessIdAndStatus(Integer processId, ProcessVersionStatus status);

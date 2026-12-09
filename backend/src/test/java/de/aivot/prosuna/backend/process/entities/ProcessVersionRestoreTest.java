@@ -104,6 +104,8 @@ class ProcessVersionRestoreTest {
         assertEquals(1, sql.queryInt("select count(*) from process_test_configs where process_id = " + processId));
         // Editors that still show the later state must reload.
         assertTrue(sql.queryInt("select lock_version from process_nodes where id = " + startNode) > lockVersionBefore);
+        // So must editors that still show a deleted element: its lock version continues after the recorded ones.
+        assertEquals(1, sql.queryInt("select lock_version from process_nodes where id = " + endNode));
         // Settings of the process itself are never restored.
         assertEquals("Umbenannt", sql.queryString("select internal_title from processes where id = " + processId));
 
@@ -182,6 +184,49 @@ class ProcessVersionRestoreTest {
         assertEquals(2, restore(UUID.randomUUID(), 1, themed));
         assertNull(sql.queryString("select theme_id from process_versions where process_id = " + processId + " and process_version = 2"));
         assertNull(sql.queryString("select privacy_department_id from process_versions where process_id = " + processId + " and process_version = 2"));
+        assertNoIntegrityProblems();
+    }
+
+    @Test
+    void restoresDataKeysThatElementsHaveExchanged() throws SQLException {
+        var laterNode = sql.queryInt("select id from process_nodes where data_key = 'later' and process_id = " + processId);
+        var beforeExchange = UUID.fromString(sql.queryString("select change_set_id::text from process_changes where process_id = " +
+                processId + " order by id desc limit 1"));
+        inChangeSet(UUID.randomUUID(), () -> {
+            sql.execute("update process_nodes set data_key = 'swap' where id = " + startNode);
+            sql.execute("update process_nodes set data_key = 'start' where id = " + laterNode);
+            sql.execute("update process_nodes set data_key = 'later' where id = " + startNode);
+            return null;
+        });
+
+        restore(UUID.randomUUID(), 1, beforeExchange);
+
+        assertEquals("start", sql.queryString("select data_key from process_nodes where id = " + startNode));
+        assertEquals("later", sql.queryString("select data_key from process_nodes where id = " + laterNode));
+        assertNoIntegrityProblems();
+    }
+
+    @Test
+    void neverReusesTheNumberOfADeletedDraft() throws SQLException {
+        var discarded = UUID.randomUUID();
+        inChangeSet(UUID.randomUUID(), () -> {
+            sql.publish(processId, 1);
+            return null;
+        });
+        inChangeSet(discarded, () -> {
+            sql.createDraft(processId, sql.queryInt("select fun_next_process_version(" + processId + ")"));
+            sql.createNode(processId, 2, "verworfen");
+            return null;
+        });
+        inChangeSet(UUID.randomUUID(), () -> {
+            sql.execute("delete from process_versions where process_id = " + processId + " and process_version = 2");
+            return null;
+        });
+
+        assertEquals(3, sql.queryInt("select fun_next_process_version(" + processId + ")"));
+        assertEquals(3, restore(UUID.randomUUID(), 1, configured));
+        // The history of the deleted draft does not pass to the new one.
+        assertEquals("PC001", restoreFailure(3, discarded));
         assertNoIntegrityProblems();
     }
 

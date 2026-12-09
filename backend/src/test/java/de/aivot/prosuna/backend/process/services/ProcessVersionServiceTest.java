@@ -64,7 +64,7 @@ class ProcessVersionServiceTest {
     @Test
     void create_ValidatesCaseNumberTemplateBeforeSaving() throws ResponseException {
         var repository = mock(ProcessVersionRepository.class);
-        when(repository.maxVersionForProcessDefinition(12)).thenReturn(Optional.of(4));
+        when(repository.nextVersionForProcess(12)).thenReturn(5);
         when(repository.save(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         var caseNumberGeneratorService = mock(CaseNumberGeneratorService.class);

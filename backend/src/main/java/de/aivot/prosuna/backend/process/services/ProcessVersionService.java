@@ -69,13 +69,7 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
         validateRetentionConfiguration(entity);
         validateInstanceDeadlineConfiguration(entity);
 
-        // Fetch the latest version number for the given process definition
-        Integer latestVersionNumber = processDefinitionVersionRepository
-                .maxVersionForProcessDefinition(entity.getProcessId())
-                .orElse(0);
-
-        // Set the new version number to be one greater than the latest version number
-        entity.setProcessVersion(latestVersionNumber + 1);
+        entity.setProcessVersion(processDefinitionVersionRepository.nextVersionForProcess(entity.getProcessId()));
         // Imported and copied versions carry the lock version of their source, which would make Spring Data
         // look for a row that does not exist yet.
         entity.setLockVersion(null);

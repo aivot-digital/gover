@@ -89,6 +89,29 @@ begin
 end;
 $$;
 
+-- The number for a new version of a process. The history of a deleted version is kept, so its number is never given
+-- out again: a new version with the same number would take over that history.
+create function fun_next_process_version(p_process_id integer) returns integer
+    language sql
+    stable
+as
+$$
+select greatest((select max(process_version) from process_versions where process_id = p_process_id),
+                (select max(process_version) from process_changes where process_id = p_process_id),
+                0) + 1;
+$$;
+
+-- A restore can give data keys and ports back to elements that have exchanged them since. It checks these unique
+-- constraints only for the final state; everywhere else they stay checked per statement.
+alter table process_nodes
+    drop constraint process_nodes_process_id_process_version_data_key_key,
+    add constraint process_nodes_process_id_process_version_data_key_key
+        unique (process_id, process_version, data_key) deferrable initially immediate;
+alter table process_edges
+    drop constraint process_edges_from_node_id_via_port_key,
+    add constraint process_edges_from_node_id_via_port_key
+        unique (from_node_id, via_port) deferrable initially immediate;
+
 -- The state of a process version after the history entry p_cut: per object its latest snapshot, without deleted
 -- objects. Per row, the order of the entries is exact, because row locks serialize the writes to a row.
 create function fun_process_version_state(p_process_id integer, p_process_version integer, p_cut bigint)
@@ -196,6 +219,7 @@ declare
     v_live           jsonb;
     v_row            jsonb;
     v_new_id         integer;
+    v_lock_version   bigint;
     v_node_ids       jsonb  := '{}'::jsonb;
 begin
     select max(id)
@@ -251,6 +275,8 @@ begin
                          where s.entity_type = 'TEST_CONFIG'
                            and s.entity_key = config.id::varchar);
 
+        set constraints process_nodes_process_id_process_version_data_key_key, process_edges_from_node_id_via_port_key deferred;
+
         -- Update the remaining objects and bring back deleted ones with their original IDs. Process elements come
         -- before the connections that reference them.
         for v_state in select *
@@ -278,10 +304,18 @@ begin
                 end if;
 
                 if v_live is null then
+                    -- Above every lock version the row had, so an editor that still shows it from before its
+                    -- deletion reloads before saving.
+                    select coalesce(max((change.row_data ->> 'lock_version')::bigint), 0) + 1
+                    into v_lock_version
+                    from process_changes change
+                    where change.process_id = p_process_id
+                      and change.entity_type = v_state.entity_type
+                      and change.entity_key = v_state.entity_key;
                     v_columns := fun_restorable_process_columns(v_table, v_row, v_kept);
-                    execute format('insert into %s (%s) select %s from jsonb_populate_record(null::%s, $1)',
+                    execute format('insert into %s (%s, lock_version) select %s, $2 from jsonb_populate_record(null::%s, $1)',
                                    v_table, v_columns, v_columns, v_table)
-                        using v_row;
+                        using v_row, v_lock_version;
                 elsif fun_comparable_process_change_state(v_state.entity_type, v_live, v_row)
                     is distinct from fun_comparable_process_change_state(v_state.entity_type, v_row, v_row) then
                     v_columns := fun_restorable_process_columns(v_table, v_row,
@@ -298,16 +332,16 @@ begin
                     end if;
                 end if;
             end loop;
+
+        -- Checks the deferred constraints against the restored state now instead of at commit.
+        set constraints process_nodes_process_id_process_version_data_key_key, process_edges_from_node_id_via_port_key immediate;
     else
         -- Published and revoked versions stay as they are; a new draft receives the earlier state.
         if exists(select 1 from process_versions where process_id = p_process_id and status = 0) then
             raise exception 'Process % already has a draft.', p_process_id using errcode = 'PC003';
         end if;
 
-        select coalesce(max(process_version), 0) + 1
-        into v_target_version
-        from process_versions
-        where process_id = p_process_id;
+        v_target_version := fun_next_process_version(p_process_id);
 
         select fun_without_deleted_references('process_versions'::regclass, row_data)
         into v_row
