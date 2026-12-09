@@ -1,6 +1,7 @@
 import {Dialog, DialogContent, IconButton, Stack, type SxProps, type Theme, Tooltip} from '@mui/material';
 import {useState} from 'react';
 import OpenInFull from '@aivot/mui-material-symbols-400-n25-outlined/OpenInFull';
+import {type Action} from '../actions/actions-props';
 import {CodeEditor} from '../code-editor/code-editor';
 import {type CodeEditorProps} from '../code-editor/code-editor-props';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
@@ -25,6 +26,8 @@ export interface CodeInputFieldComponentProps extends FormFieldLayoutProps {
     language?: string | null | undefined;
     height?: string | null | undefined;
     controlSx?: SxProps<Theme> | null | undefined;
+    editorActions?: Action[];
+    onEditorMount?: CodeEditorProps['onEditorMount'];
     typeHints?: CodeEditorProps['typeHints'];
 }
 
@@ -86,7 +89,8 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
             error={hasError}
             language={language ?? undefined}
             height={editorHeight ?? DEFAULT_EDITOR_HEIGHT}
-            actions={[]}
+            actions={props.editorActions ?? []}
+            onEditorMount={props.onEditorMount}
             sx={controlSx ?? undefined}
             typeHints={typeHints}
         />

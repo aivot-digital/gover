@@ -14,4 +14,5 @@ export interface CodeInputElement extends BaseInputElement<ElementType.CodeInput
     language: CodeInputFieldLanguage | null | undefined;
     editorHeight: number | null | undefined;
     wordWrap: boolean | null | undefined;
+    templateVariables?: boolean | null;
 }
