@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigInteger;
 import java.time.ZonedDateTime;
 import java.util.Objects;
 
@@ -75,7 +76,7 @@ public class FileNumberGeneratorService {
                 rendered.expectedLength()
         ));
         // Render first: an exhausted counter or a too long number must not advance the series.
-        var fileNumber = rendered.next(counter);
+        var fileNumber = rendered.next(BigInteger.valueOf(counter));
         issue(series, counter);
         return fileNumber;
     }
