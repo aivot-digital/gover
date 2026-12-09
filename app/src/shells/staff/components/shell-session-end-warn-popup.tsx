@@ -82,7 +82,7 @@ export function ShellSessionEndWarnPopup() {
                     fontVariantNumeric: 'tabular-nums',
                 }}
             >{secondsToMinutesAndSeconds(secondsUntilExpiration)}</span>
-                {isSessionEndReached && ' und kann nicht mehr verlängert werden, da die maximale Sitzungsdauer erreicht ist.'}
+                {isSessionEndReached && ' und kann nicht mehr verlängert werden, da die maximale Sitzungsdauer erreicht ist. Melden Sie sich nach Ablauf der Sitzung erneut an.'}
             </Typography>
             {!isSessionEndReached && <Tooltip title="Sitzung erneuern und angemeldet bleiben" arrow>
                 <span>
