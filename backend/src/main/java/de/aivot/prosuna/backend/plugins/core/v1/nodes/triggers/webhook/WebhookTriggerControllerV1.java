@@ -311,6 +311,7 @@ public class WebhookTriggerControllerV1 {
                 .filter(Objects::nonNull)
                 .flatMap(List::stream)
                 .toList());
+        var fileNames = resolveFileNames(files);
 
         // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call
         // are left out. Form data payloads are built from the request parameters, which include the token parameter.
@@ -335,9 +336,8 @@ public class WebhookTriggerControllerV1 {
 
         // Checks and the transformation run before the instance exists, so a rejected call leaves no instance behind.
         validateReceivedData(config, receivedPayload, xmlBody);
-        var storedPayload = listRepeatedXmlElements(config, receivedPayload, xmlBody);
+        var storedPayload = applyXmlSchemaShape(config, receivedPayload, xmlBody);
         var transformedPayload = transformReceivedData(config, storedPayload, requestData);
-        var fileNames = resolveFileNames(files);
 
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
@@ -441,8 +441,8 @@ public class WebhookTriggerControllerV1 {
 
     /**
      * The names under which the uploaded files are stored, per multipart field and in the order of its files. The
-     * names are checked before the instance exists, so a name that attachments cannot store rejects the call instead
-     * of leaving a failed instance behind.
+     * names and the field names are checked before the transformation runs and the instance exists, so a name that
+     * attachments cannot store rejects the call instead of leaving a failed instance behind.
      * <p>
      * Storage exports save attachments under their file name and overwrite an existing file, so the files of one
      * attachment set get distinct names. Like in the export, a repeated name is numbered: "nachweis-2.pdf".
@@ -457,8 +457,12 @@ public class WebhookTriggerControllerV1 {
                     Objects.requireNonNullElse(toAttachmentSetDataKey(fileEntry.getKey()), ""),
                     ignored -> new HashSet<>()
             );
+            var fieldFiles = Objects.requireNonNullElse(fileEntry.getValue(), List.<MultipartFile>of());
+            if (!fieldFiles.isEmpty()) {
+                resolveAttachmentSetDataKey(fileEntry.getKey());
+            }
             var fieldFileNames = new ArrayList<String>();
-            for (var file : Objects.requireNonNullElse(fileEntry.getValue(), List.<MultipartFile>of())) {
+            for (var file : fieldFiles) {
                 var fileName = numberRepeatedFileName(originalFileName(file), usedFileNames);
                 if (fileName.length() > MAX_FILE_NAME_LENGTH) {
                     throw ResponseException.badRequest(
@@ -569,20 +573,21 @@ public class WebhookTriggerControllerV1 {
     }
 
     /**
-     * The XML mapping turns a repeated element that occurs once into an object. With an XSD the element is known to be
-     * repeatable, so it becomes a list, and the {@code [*]} paths offered as process data keys also find a single item.
+     * The XML mapping derives the shape of a value from the document: a repeated element that occurs once becomes an
+     * object or text, and an element whose optional attributes are missing becomes plain text. With an XSD the shape is
+     * known, so the process data keys offered for the schema find their values in every valid document.
      */
     @Nonnull
-    private static Map<String, Object> listRepeatedXmlElements(@Nonnull WebhookTriggerConfigV1 config,
-                                                               @Nonnull Map<String, Object> payload,
-                                                               @Nullable XmlBody xmlBody) throws ResponseException {
+    private static Map<String, Object> applyXmlSchemaShape(@Nonnull WebhookTriggerConfigV1 config,
+                                                           @Nonnull Map<String, Object> payload,
+                                                           @Nullable XmlBody xmlBody) throws ResponseException {
         var bodyConfig = config.requestBodyConfig;
         if (xmlBody == null || !requestAllowsBody(config) || bodyConfig == null || !bodyConfig.checksXmlSchema()) {
             return payload;
         }
 
         try {
-            return WebhookXmlSchemaSupport.listRepeatedElements(payload, WebhookXmlSchemaSupport.deriveProcessDataKeys(bodyConfig.xmlSchema));
+            return WebhookXmlSchemaSupport.applySchemaShape(payload, bodyConfig.xmlSchema);
         } catch (SAXException | IOException | ParserConfigurationException e) {
             throw ResponseException.internalServerErrorWithDetails(e, "Das XSD-Schema dieses Webhooks kann nicht verwendet werden.", null);
         }
@@ -621,13 +626,16 @@ public class WebhookTriggerControllerV1 {
             throw ResponseException.internalServerError("Für die Umwandlung der Webhook-Daten ist kein JavaScript-Code hinterlegt.");
         }
 
-        Object result;
+        Map<String, Object> transformed;
+        String rejectedResult;
         try (var engine = javascriptEngineFactoryService.getEngine()) {
-            result = engine
+            var result = engine
                     .registerGlobalObject("payload", payload)
                     .registerGlobalObject("request", requestData)
-                    .evaluateCode(new JavascriptCode().setCode(bodyConfig.transformCode))
-                    .asObject();
+                    .evaluateCode(new JavascriptCode().setCode(bodyConfig.transformCode));
+            // Converted to a map, a Promise of an async function or an array would pass as an empty or index-keyed object.
+            transformed = result.isPlainObject() ? result.asMap() : null;
+            rejectedResult = transformed == null ? result.describeType() : null;
         } catch (JavascriptException e) {
             // The script error usually names the missing or unexpected field, which the calling system needs to know.
             throw new ResponseException(HttpStatus.UNPROCESSABLE_CONTENT, "Die empfangenen Daten konnten nicht umgewandelt werden.", e.getMessage(), e);
@@ -635,16 +643,14 @@ public class WebhookTriggerControllerV1 {
             throw ResponseException.internalServerErrorWithDetails(e, "Die Umwandlung der Webhook-Daten konnte nicht ausgeführt werden.", null);
         }
 
-        if (!(result instanceof Map<?, ?> map)) {
+        if (transformed == null) {
             throw new ResponseException(
                     HttpStatus.UNPROCESSABLE_CONTENT,
                     "Die empfangenen Daten konnten nicht umgewandelt werden.",
-                    "Der JavaScript-Code des Webhooks muss ein Objekt mit Feldnamen und Werten ergeben."
+                    "Der JavaScript-Code des Webhooks muss ein Objekt mit Feldnamen und Werten ergeben. Erhaltenes Ergebnis: %s.".formatted(rejectedResult)
             );
         }
 
-        var transformed = new LinkedHashMap<String, Object>();
-        map.forEach((key, value) -> transformed.put(String.valueOf(key), value));
         return transformed;
     }
 
@@ -723,7 +729,7 @@ public class WebhookTriggerControllerV1 {
     }
 
     @Nonnull
-    private String resolveAttachmentSetDataKey(@Nonnull String fieldName) throws ResponseException {
+    private static String resolveAttachmentSetDataKey(@Nonnull String fieldName) throws ResponseException {
         var dataKey = toAttachmentSetDataKey(fieldName);
         if (dataKey == null) {
             throw ResponseException.badRequest("Für jede hochgeladene Datei muss ein Multipart-Feldname angegeben werden.");
@@ -958,7 +964,7 @@ public class WebhookTriggerControllerV1 {
 
     /**
      * An XML body as received. Kept as bytes, the XML parser honors the encoding the document declares; a charset in
-     * the Content-Type takes precedence over it (RFC 7303).
+     * the Content-Type takes precedence over it, and a byte order mark over both (RFC 7303).
      */
     private record XmlBody(@Nonnull byte[] content, @Nullable Charset charset) {
         /**
@@ -967,7 +973,26 @@ public class WebhookTriggerControllerV1 {
         @Nonnull
         InputSource inputSource() {
             var stream = new ByteArrayInputStream(content);
-            return charset == null ? new InputSource(stream) : new InputSource(new InputStreamReader(stream, charset));
+            // A Reader would pass the byte order mark on as a character before the prolog; the parsers detect it in bytes.
+            return charset == null || startsWithByteOrderMark()
+                    ? new InputSource(stream)
+                    : new InputSource(new InputStreamReader(stream, charset));
+        }
+
+        private boolean startsWithByteOrderMark() {
+            return startsWith(0xEF, 0xBB, 0xBF) || startsWith(0xFE, 0xFF) || startsWith(0xFF, 0xFE);
+        }
+
+        private boolean startsWith(int... bytes) {
+            if (content.length < bytes.length) {
+                return false;
+            }
+            for (var i = 0; i < bytes.length; i++) {
+                if ((content[i] & 0xFF) != bytes[i]) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 

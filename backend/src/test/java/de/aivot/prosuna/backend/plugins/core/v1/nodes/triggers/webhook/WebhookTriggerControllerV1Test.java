@@ -1008,6 +1008,117 @@ class WebhookTriggerControllerV1Test {
         }
     }
 
+    // A byte order mark takes precedence over the charset parameter (RFC 7303) and must not reach the parsers as a character.
+    @Test
+    void handleXmlShouldAcceptAUtf8DocumentWithByteOrderMarkAndMatchingCharset() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+        );
+        fixture.config().requestBodyConfig.schemaCheck = true;
+        fixture.config().requestBodyConfig.xmlSchema = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                    <xs:element name="antrag">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="name" type="xs:string"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:schema>
+                """;
+        var request = xmlRequest();
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_XML_VALUE + ";charset=UTF-8");
+
+        fixture.controller().handleXml(request, PROCESS_SLUG, "example-slug", "\uFEFF<antrag><name>Müller</name></antrag>".getBytes(StandardCharsets.UTF_8), null, null, null);
+
+        var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+        assertEquals("Müller", payload.get("name"));
+    }
+
+    // The values must have the shape of the keys offered for the XSD, whatever valid variant the document uses.
+    @Test
+    void handleXmlShouldStoreValuesInTheShapeTheXsdDescribes() throws ResponseException {
+        var minimal = "<antrag><tag>a</tag><kind><name>Ida</name></kind><betrag>12.50</betrag></antrag>";
+        var full = "<antrag><tag>a</tag><tag>b</tag><kind><name>Ida</name></kind><kind><name>Ole</name></kind><betrag waehrung=\"EUR\">12.50</betrag></antrag>";
+        var calls = Map.of(
+                minimal, List.<Object>of(List.of("a"), List.of("Ida"), Arrays.asList((Object) null)),
+                full, List.<Object>of(List.of("a", "b"), List.of("Ida", "Ole"), List.of("EUR"))
+        );
+        for (var call : calls.entrySet()) {
+            var fixture = createControllerFixture(
+                    WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                    WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+            );
+            fixture.config().requestBodyConfig.schemaCheck = true;
+            fixture.config().requestBodyConfig.xmlSchema = """
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                        <xs:element name="antrag">
+                            <xs:complexType>
+                                <xs:sequence>
+                                    <xs:element name="tag" type="xs:string" maxOccurs="unbounded"/>
+                                    <xs:sequence maxOccurs="unbounded">
+                                        <xs:element name="kind">
+                                            <xs:complexType>
+                                                <xs:sequence>
+                                                    <xs:element name="name" type="xs:string"/>
+                                                </xs:sequence>
+                                            </xs:complexType>
+                                        </xs:element>
+                                    </xs:sequence>
+                                    <xs:element name="betrag">
+                                        <xs:complexType>
+                                            <xs:simpleContent>
+                                                <xs:extension base="xs:decimal">
+                                                    <xs:attribute name="waehrung" type="xs:string"/>
+                                                </xs:extension>
+                                            </xs:simpleContent>
+                                        </xs:complexType>
+                                    </xs:element>
+                                </xs:sequence>
+                            </xs:complexType>
+                        </xs:element>
+                    </xs:schema>
+                    """;
+
+            fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug", call.getKey().getBytes(StandardCharsets.UTF_8), null, null, null);
+
+            var payload = storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+            assertEquals(call.getValue().get(0), ((Map<?, ?>) payload).get("tag"));
+            assertEquals(call.getValue().get(1), resolvedValues(payload, "kind[*].name"));
+            assertEquals(List.of("12.50"), resolvedValues(payload, "betrag.$text"));
+            assertEquals(call.getValue().get(2), resolvedValues(payload, "betrag.waehrung"));
+        }
+    }
+
+    // The caller corrects a field or file name and calls again, so neither the transformation nor the instance may run before.
+    @Test
+    void handleFormDataShouldCheckFieldAndFileNamesBeforeTransformingOrCreatingAnInstance() throws ResponseException {
+        var calls = Map.of(
+                "a".repeat(256), "plain.txt",
+                "documents", "a".repeat(252) + ".txt"
+        );
+        for (var call : calls.entrySet()) {
+            var fixture = createControllerFixture(
+                    WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                    WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+            );
+            fixture.config().requestBodyConfig.dataTransfer = WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE;
+            fixture.config().requestBodyConfig.transformCode = "throw new Error('Die Umwandlung darf nicht laufen.')";
+            var request = formDataRequest(Map.of());
+            var files = new LinkedMultiValueMap<String, MultipartFile>();
+            files.add(call.getKey(), new MockMultipartFile(call.getKey(), call.getValue(), "text/plain", "1".getBytes(StandardCharsets.UTF_8)));
+            when(request.getMultiFileMap()).thenReturn(files);
+
+            var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                    request, PROCESS_SLUG, "example-slug", null, null, null
+            ));
+
+            assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus(), exception.getTitle());
+            verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        }
+    }
+
     // OP#1548
     @Test
     void handleJsonShouldStoreTheResultOfTheLowCodeTransformation() throws ResponseException {
@@ -1028,7 +1139,7 @@ class WebhookTriggerControllerV1Test {
     // OP#1548
     @Test
     void handleJsonShouldRejectAFailedLowCodeTransformationWithoutCreatingAnInstance() throws ResponseException {
-        for (var code : List.of("[1, 2]", "42", "payload.missing.value")) {
+        for (var code : List.of("[1, 2]", "42", "payload.missing.value", "(async () => ({ name: payload.vorname }))()")) {
             var fixture = createControllerFixture(
                     WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
                     WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON

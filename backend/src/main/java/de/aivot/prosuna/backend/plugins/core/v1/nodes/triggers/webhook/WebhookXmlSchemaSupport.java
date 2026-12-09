@@ -95,6 +95,11 @@ final class WebhookXmlSchemaSupport {
      */
     @Nonnull
     static List<WebhookProcessDataKey> deriveProcessDataKeys(@Nonnull String xsd) throws SAXException, IOException, ParserConfigurationException {
+        return List.copyOf(derive(xsd).keys.values());
+    }
+
+    @Nonnull
+    private static Derivation derive(@Nonnull String xsd) throws SAXException, IOException, ParserConfigurationException {
         var schema = parseSchema(xsd).getDocumentElement();
         var definitions = new Definitions(schema);
 
@@ -111,52 +116,50 @@ final class WebhookXmlSchemaSupport {
                 .filter(element -> !referencedElements.contains(element.getAttribute("name")))
                 .toList();
 
-        var keys = new LinkedHashMap<String, WebhookProcessDataKey>();
+        var derivation = new Derivation();
         for (var root : roots.isEmpty() ? definitions.elements.values() : roots) {
-            collectElementContent(definitions, root, "", keys, 0);
+            collectElementContent(definitions, root, "", derivation, 0);
         }
-        return List.copyOf(keys.values());
+        return derivation;
     }
 
     /**
-     * Turns every repeated element that occurs only once into a list with that one item, so that the {@code [*]} paths
-     * of the keys resolve the same way for one and for several items. The payload itself is not changed.
+     * Brings the mapped document into the shape the schema describes, so that the derived keys resolve the same way
+     * for every valid document: a repeatable element that occurs once becomes a list with that one item, and an element
+     * with simple content whose optional attributes are missing keeps its text under {@code $text}. The payload itself
+     * is not changed.
      */
     @Nonnull
-    static Map<String, Object> listRepeatedElements(@Nonnull Map<String, Object> payload,
-                                                    @Nonnull List<WebhookProcessDataKey> keys) {
-        var repeatedPaths = new HashSet<String>();
-        for (var key : keys) {
-            for (var end = key.path().indexOf("[*]"); end >= 0; end = key.path().indexOf("[*]", end + 1)) {
-                repeatedPaths.add(key.path().substring(0, end + 3));
-            }
-        }
-
+    static Map<String, Object> applySchemaShape(@Nonnull Map<String, Object> payload,
+                                                @Nonnull String xsd) throws SAXException, IOException, ParserConfigurationException {
         @SuppressWarnings("unchecked")
-        var listed = (Map<String, Object>) listRepeatedElements(payload, "", repeatedPaths);
-        return listed;
+        var shaped = (Map<String, Object>) applySchemaShape(payload, "", derive(xsd));
+        return shaped;
     }
 
     @Nullable
-    private static Object listRepeatedElements(@Nullable Object value,
-                                               @Nonnull String path,
-                                               @Nonnull Set<String> repeatedPaths) {
+    private static Object applySchemaShape(@Nullable Object value,
+                                           @Nonnull String path,
+                                           @Nonnull Derivation derivation) {
         if (!(value instanceof Map<?, ?> map)) {
-            return value;
+            // The mapping turns an element without attributes into its plain text.
+            return value instanceof String text && derivation.textPaths.contains(path)
+                    ? new LinkedHashMap<String, Object>(Map.of(TEXT_KEY, text))
+                    : value;
         }
 
         var listed = new LinkedHashMap<String, Object>();
         map.forEach((key, child) -> {
             var childPath = join(path, String.valueOf(key));
             var itemPath = childPath + "[*]";
-            if (!repeatedPaths.contains(itemPath)) {
-                listed.put(String.valueOf(key), listRepeatedElements(child, childPath, repeatedPaths));
+            if (!derivation.repeatedPaths.contains(itemPath)) {
+                listed.put(String.valueOf(key), applySchemaShape(child, childPath, derivation));
             } else if (child == null) {
                 listed.put(String.valueOf(key), null);
             } else {
                 var items = new ArrayList<>();
                 for (var item : child instanceof List<?> list ? list : List.of(child)) {
-                    items.add(listRepeatedElements(item, itemPath, repeatedPaths));
+                    items.add(applySchemaShape(item, itemPath, derivation));
                 }
                 listed.put(String.valueOf(key), items);
             }
@@ -167,7 +170,8 @@ final class WebhookXmlSchemaSupport {
     private static void collectElement(@Nonnull Definitions definitions,
                                        @Nonnull Element declaration,
                                        @Nonnull String parentPath,
-                                       @Nonnull Map<String, WebhookProcessDataKey> keys,
+                                       @Nonnull Derivation derivation,
+                                       boolean inRepeatedGroup,
                                        int depth) {
         var element = declaration.hasAttribute("ref")
                 ? definitions.elements.get(localName(declaration.getAttribute("ref")))
@@ -178,34 +182,42 @@ final class WebhookXmlSchemaSupport {
 
         var name = element.getAttribute("name");
         var path = join(parentPath, name);
-        var maxOccurs = declaration.getAttribute("maxOccurs");
-        var repeated = "unbounded".equals(maxOccurs) || (!maxOccurs.isEmpty() && !"0".equals(maxOccurs) && !"1".equals(maxOccurs));
-
-        var keyCount = keys.size();
-        collectElementContent(definitions, element, repeated ? path + "[*]" : path, keys, depth + 1);
-        if (keys.size() == keyCount) {
-            keys.putIfAbsent(path, new WebhookProcessDataKey(path, name, documentation(element)));
+        var repeated = inRepeatedGroup || isRepeated(declaration);
+        if (repeated) {
+            derivation.repeatedPaths.add(path + "[*]");
         }
+
+        var keyCount = derivation.keys.size();
+        collectElementContent(definitions, element, repeated ? path + "[*]" : path, derivation, depth + 1);
+        // A repeatable element with plain content is a single key whose value is the list, like an array of plain values in JSON.
+        if (derivation.keys.size() == keyCount) {
+            derivation.keys.putIfAbsent(path, new WebhookProcessDataKey(path, name, documentation(element)));
+        }
+    }
+
+    private static boolean isRepeated(@Nonnull Element particle) {
+        var maxOccurs = particle.getAttribute("maxOccurs");
+        return "unbounded".equals(maxOccurs) || (!maxOccurs.isEmpty() && !"0".equals(maxOccurs) && !"1".equals(maxOccurs));
     }
 
     private static void collectElementContent(@Nonnull Definitions definitions,
                                               @Nonnull Element element,
                                               @Nonnull String path,
-                                              @Nonnull Map<String, WebhookProcessDataKey> keys,
+                                              @Nonnull Derivation derivation,
                                               int depth) {
         var complexType = firstChild(element, "complexType");
         if (complexType == null && element.hasAttribute("type")) {
             complexType = definitions.complexTypes.get(localName(element.getAttribute("type")));
         }
         if (complexType != null) {
-            collectComplexType(definitions, complexType, path, keys, depth);
+            collectComplexType(definitions, complexType, path, derivation, depth);
         }
     }
 
     private static void collectComplexType(@Nonnull Definitions definitions,
                                            @Nonnull Element complexType,
                                            @Nonnull String path,
-                                           @Nonnull Map<String, WebhookProcessDataKey> keys,
+                                           @Nonnull Derivation derivation,
                                            int depth) {
         if (depth > MAX_DEPTH) {
             return;
@@ -213,38 +225,43 @@ final class WebhookXmlSchemaSupport {
 
         var simpleContent = firstChild(complexType, "simpleContent");
         if (simpleContent != null) {
-            var keyCount = keys.size();
-            for (var derivation : children(simpleContent)) {
-                collectAttributes(definitions, derivation, path, keys);
+            var keyCount = derivation.keys.size();
+            for (var extension : children(simpleContent)) {
+                collectAttributes(definitions, extension, path, derivation.keys);
             }
             // Without attributes the element converts to its plain text, which the caller records as the element.
-            if (keys.size() > keyCount) {
-                keys.putIfAbsent(join(path, TEXT_KEY), new WebhookProcessDataKey(join(path, TEXT_KEY), TEXT_KEY, null));
+            if (derivation.keys.size() > keyCount) {
+                derivation.keys.putIfAbsent(join(path, TEXT_KEY), new WebhookProcessDataKey(join(path, TEXT_KEY), TEXT_KEY, null));
+                derivation.textPaths.add(path);
             }
             return;
         }
 
         var complexContent = firstChild(complexType, "complexContent");
         if (complexContent != null) {
-            for (var derivation : children(complexContent)) {
-                var base = definitions.complexTypes.get(localName(derivation.getAttribute("base")));
-                if ("extension".equals(derivation.getLocalName()) && base != null) {
-                    collectComplexType(definitions, base, path, keys, depth + 1);
+            for (var extension : children(complexContent)) {
+                var base = definitions.complexTypes.get(localName(extension.getAttribute("base")));
+                if ("extension".equals(extension.getLocalName()) && base != null) {
+                    collectComplexType(definitions, base, path, derivation, depth + 1);
                 }
-                collectParticles(definitions, derivation, path, keys, depth + 1);
-                collectAttributes(definitions, derivation, path, keys);
+                collectParticles(definitions, extension, path, derivation, false, depth + 1);
+                collectAttributes(definitions, extension, path, derivation.keys);
             }
             return;
         }
 
-        collectParticles(definitions, complexType, path, keys, depth + 1);
-        collectAttributes(definitions, complexType, path, keys);
+        collectParticles(definitions, complexType, path, derivation, false, depth + 1);
+        collectAttributes(definitions, complexType, path, derivation.keys);
     }
 
+    /**
+     * @param repeated whether an enclosing group may occur more than once, which repeats every element in it
+     */
     private static void collectParticles(@Nonnull Definitions definitions,
                                          @Nonnull Element parent,
                                          @Nonnull String path,
-                                         @Nonnull Map<String, WebhookProcessDataKey> keys,
+                                         @Nonnull Derivation derivation,
+                                         boolean repeated,
                                          int depth) {
         if (depth > MAX_DEPTH) {
             return;
@@ -252,12 +269,12 @@ final class WebhookXmlSchemaSupport {
 
         for (var child : children(parent)) {
             switch (child.getLocalName()) {
-                case "element" -> collectElement(definitions, child, path, keys, depth + 1);
-                case "sequence", "choice", "all" -> collectParticles(definitions, child, path, keys, depth + 1);
+                case "element" -> collectElement(definitions, child, path, derivation, repeated, depth + 1);
+                case "sequence", "choice", "all" -> collectParticles(definitions, child, path, derivation, repeated || isRepeated(child), depth + 1);
                 case "group" -> {
                     var group = child.hasAttribute("ref") ? definitions.groups.get(localName(child.getAttribute("ref"))) : child;
                     if (group != null) {
-                        collectParticles(definitions, group, path, keys, depth + 1);
+                        collectParticles(definitions, group, path, derivation, repeated || isRepeated(child), depth + 1);
                     }
                 }
                 default -> {
@@ -343,6 +360,18 @@ final class WebhookXmlSchemaSupport {
         factory.setFeature(DISALLOW_DOCTYPE_FEATURE, true);
         factory.setExpandEntityReferences(false);
         return factory.newDocumentBuilder().parse(new InputSource(new StringReader(xsd)));
+    }
+
+    /**
+     * What a schema tells about the mapped documents: the process data keys, and where the shape of the mapping depends
+     * on the document instead of the schema.
+     */
+    private static final class Derivation {
+        private final Map<String, WebhookProcessDataKey> keys = new LinkedHashMap<>();
+        // Item paths ({@code kind[*]}) of repeatable elements: one occurrence maps to an object or text, several to a list.
+        private final Set<String> repeatedPaths = new HashSet<>();
+        // Paths of elements with simple content and attributes: without their optional attributes they map to plain text.
+        private final Set<String> textPaths = new HashSet<>();
     }
 
     /**
