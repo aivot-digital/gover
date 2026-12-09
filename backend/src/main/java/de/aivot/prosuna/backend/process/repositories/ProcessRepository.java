@@ -2,8 +2,10 @@ package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import jakarta.annotation.Nonnull;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.data.domain.Pageable;
@@ -13,6 +15,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ProcessRepository extends JpaRepository<ProcessEntity, Integer>, JpaSpecificationExecutor<ProcessEntity> {
+    /** Locks the process; new process instances wait for the lock in their foreign key check until the transaction ends. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select process from ProcessEntity process where process.id = :id")
+    Optional<ProcessEntity> findByIdForUpdate(@Param("id") Integer id);
+
     /**
      * Limits recent dashboard processes in the database for both system-wide and effective domain-scoped access.
      */

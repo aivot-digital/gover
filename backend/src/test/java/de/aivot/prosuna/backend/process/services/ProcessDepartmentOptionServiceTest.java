@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
@@ -51,7 +52,7 @@ class ProcessDepartmentOptionServiceTest {
     void setUp() {
         permissions = mock(PermissionService.class);
         processes = mock(ProcessRepository.class);
-        processService = new ProcessService(processes, mock(ProcessSlugHistoryRepository.class), permissions, mock(PlatformTransactionManager.class), mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class));
+        processService = new ProcessService(processes, mock(ProcessSlugHistoryRepository.class), permissions, mock(PlatformTransactionManager.class), mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         options = new ProcessDepartmentOptionService(processService, entityManager);
         // Only the projected columns are needed; no process or department configuration is loaded.
         entityManager.createNativeQuery("create table if not exists departments (id integer primary key, name varchar(255))").executeUpdate();
