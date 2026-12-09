@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
@@ -160,7 +161,7 @@ class WebhookTriggerControllerV1Test {
                         request,
                         PROCESS_SLUG,
                         "example-slug",
-                        "<root><key>value</key></root>",
+                        "<root><key>value</key></root>".getBytes(StandardCharsets.UTF_8),
                         null,
                         null,
                         null
@@ -858,19 +859,19 @@ class WebhookTriggerControllerV1Test {
                 """;
 
         var invalid = assertThrows(ResponseException.class, () -> fixture.controller().handleXml(
-                xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>zwölf</alter></antrag>", null, null, null
+                xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>zwölf</alter></antrag>".getBytes(StandardCharsets.UTF_8), null, null, null
         ));
         assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatus());
         assertEquals("Die empfangenen Daten entsprechen nicht dem XSD-Schema dieses Webhooks.", invalid.getTitle());
 
         // A DTD is refused before it can declare entities, even though the document itself would match.
         var withDoctype = assertThrows(ResponseException.class, () -> fixture.controller().handleXml(
-                xmlRequest(), PROCESS_SLUG, "example-slug", "<!DOCTYPE antrag [<!ENTITY x \"Ada\">]><antrag><name>&x;</name><alter>36</alter></antrag>", null, null, null
+                xmlRequest(), PROCESS_SLUG, "example-slug", "<!DOCTYPE antrag [<!ENTITY x \"Ada\">]><antrag><name>&x;</name><alter>36</alter></antrag>".getBytes(StandardCharsets.UTF_8), null, null, null
         ));
         assertEquals(HttpStatus.BAD_REQUEST, withDoctype.getStatus());
         verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
 
-        fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>36</alter></antrag>", null, null, null);
+        fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug", "<antrag><name>Ada</name><alter>36</alter></antrag>".getBytes(StandardCharsets.UTF_8), null, null, null);
 
         var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
         assertEquals("Ada", payload.get("name"));
@@ -886,13 +887,97 @@ class WebhookTriggerControllerV1Test {
         );
 
         fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug",
-                "<antrag version=\"1\"><kind><alter>3</alter></kind><kind><alter>5</alter></kind><betrag waehrung=\"EUR\">12.50</betrag></antrag>",
+                "<antrag version=\"1\"><kind><alter>3</alter></kind><kind><alter>5</alter></kind><betrag waehrung=\"EUR\">12.50</betrag></antrag>".getBytes(StandardCharsets.UTF_8),
                 null, null, null);
 
         var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
         assertEquals("1", payload.get("version"));
         assertEquals(List.of(Map.of("alter", "3"), Map.of("alter", "5")), payload.get("kind"));
         assertEquals(Map.of("waehrung", "EUR", "$text", "12.50"), payload.get("betrag"));
+    }
+
+    // A charset in the Content-Type takes precedence over the encoding the document declares (RFC 7303).
+    @Test
+    void handleXmlShouldReadTheEncodingOfTheDocumentOrTheContentType() throws ResponseException {
+        var declared = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><antrag><name>Müller</name></antrag>";
+        var undeclared = "<antrag><name>Müller</name></antrag>";
+        var calls = Map.of(
+                MediaType.APPLICATION_XML_VALUE, declared,
+                MediaType.APPLICATION_XML_VALUE + ";charset=ISO-8859-1", undeclared
+        );
+        for (var call : calls.entrySet()) {
+            var fixture = createControllerFixture(
+                    WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                    WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+            );
+            fixture.config().requestBodyConfig.schemaCheck = true;
+            fixture.config().requestBodyConfig.xmlSchema = """
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                        <xs:element name="antrag">
+                            <xs:complexType>
+                                <xs:sequence>
+                                    <xs:element name="name" type="xs:string"/>
+                                </xs:sequence>
+                            </xs:complexType>
+                        </xs:element>
+                    </xs:schema>
+                    """;
+            var request = xmlRequest();
+            when(request.getContentType()).thenReturn(call.getKey());
+
+            fixture.controller().handleXml(request, PROCESS_SLUG, "example-slug", call.getValue().getBytes(StandardCharsets.ISO_8859_1), null, null, null);
+
+            var payload = (Map<?, ?>) storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+            assertEquals("Müller", payload.get("name"), call.getKey());
+        }
+    }
+
+    // The [*] paths offered as process data keys must also find a repeated element that occurs only once.
+    @Test
+    void handleXmlShouldListRepeatedElementsOfTheXsdEvenForOneItem() throws ResponseException {
+        var oneItem = "<antrag><kind><alter>3</alter><hobby><name>Lesen</name></hobby></kind></antrag>";
+        var twoItems = "<antrag><kind><alter>3</alter><hobby><name>Lesen</name></hobby></kind><kind><alter>5</alter><hobby><name>Malen</name></hobby><hobby><name>Turnen</name></hobby></kind></antrag>";
+        var calls = Map.of(
+                oneItem, List.of(List.of("3"), List.of("Lesen")),
+                twoItems, List.of(List.of("3", "5"), List.of("Lesen", "Malen", "Turnen"))
+        );
+        for (var call : calls.entrySet()) {
+            var fixture = createControllerFixture(
+                    WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                    WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML
+            );
+            fixture.config().requestBodyConfig.schemaCheck = true;
+            fixture.config().requestBodyConfig.xmlSchema = """
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                        <xs:element name="antrag">
+                            <xs:complexType>
+                                <xs:sequence>
+                                    <xs:element name="kind" maxOccurs="unbounded">
+                                        <xs:complexType>
+                                            <xs:sequence>
+                                                <xs:element name="alter" type="xs:integer"/>
+                                                <xs:element name="hobby" minOccurs="0" maxOccurs="unbounded">
+                                                    <xs:complexType>
+                                                        <xs:sequence>
+                                                            <xs:element name="name" type="xs:string"/>
+                                                        </xs:sequence>
+                                                    </xs:complexType>
+                                                </xs:element>
+                                            </xs:sequence>
+                                        </xs:complexType>
+                                    </xs:element>
+                                </xs:sequence>
+                            </xs:complexType>
+                        </xs:element>
+                    </xs:schema>
+                    """;
+
+            fixture.controller().handleXml(xmlRequest(), PROCESS_SLUG, "example-slug", call.getKey().getBytes(StandardCharsets.UTF_8), null, null, null);
+
+            var payload = storedInitialPayload(fixture).get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD);
+            assertEquals(call.getValue().get(0), resolvedValues(payload, "kind[*].alter"));
+            assertEquals(call.getValue().get(1), resolvedValues(payload, "kind[*].hobby[*].name"));
+        }
     }
 
     // OP#1548
@@ -1130,6 +1215,12 @@ class WebhookTriggerControllerV1Test {
         when(request.getMultiFileMap()).thenReturn(new LinkedMultiValueMap<>());
         when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
         return request;
+    }
+
+    private static List<Object> resolvedValues(Object root, String path) {
+        return ProcessDataValueUtils.resolveMatchingDestinationKeyValues(root, path).stream()
+                .map(ProcessDataValueUtils.ResolvedDestinationKeyValue::value)
+                .toList();
     }
 
     private static Map<String, Object> storedInitialPayload(TestControllerFixture fixture) throws ResponseException {

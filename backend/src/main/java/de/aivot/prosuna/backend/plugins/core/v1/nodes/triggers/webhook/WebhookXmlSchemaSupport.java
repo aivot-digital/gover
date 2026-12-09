@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Validates XML webhook bodies against the XSD of a webhook trigger and derives the process data keys it describes.
@@ -56,7 +57,7 @@ final class WebhookXmlSchemaSupport {
      * @throws SAXParseException if the document is not well-formed or declares a DTD
      */
     @Nonnull
-    static List<String> validate(@Nonnull Schema schema, @Nonnull String xml) throws SAXException, IOException {
+    static List<String> validate(@Nonnull Schema schema, @Nonnull InputSource xml) throws SAXException, IOException {
         var validator = schema.newValidator();
         validator.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
         validator.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
@@ -77,7 +78,7 @@ final class WebhookXmlSchemaSupport {
                 throw exception;
             }
         });
-        validator.validate(new SAXSource(createReader(), new InputSource(new StringReader(xml))));
+        validator.validate(new SAXSource(createReader(), xml));
         return errors;
     }
 
@@ -115,6 +116,52 @@ final class WebhookXmlSchemaSupport {
             collectElementContent(definitions, root, "", keys, 0);
         }
         return List.copyOf(keys.values());
+    }
+
+    /**
+     * Turns every repeated element that occurs only once into a list with that one item, so that the {@code [*]} paths
+     * of the keys resolve the same way for one and for several items. The payload itself is not changed.
+     */
+    @Nonnull
+    static Map<String, Object> listRepeatedElements(@Nonnull Map<String, Object> payload,
+                                                    @Nonnull List<WebhookProcessDataKey> keys) {
+        var repeatedPaths = new HashSet<String>();
+        for (var key : keys) {
+            for (var end = key.path().indexOf("[*]"); end >= 0; end = key.path().indexOf("[*]", end + 1)) {
+                repeatedPaths.add(key.path().substring(0, end + 3));
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        var listed = (Map<String, Object>) listRepeatedElements(payload, "", repeatedPaths);
+        return listed;
+    }
+
+    @Nullable
+    private static Object listRepeatedElements(@Nullable Object value,
+                                               @Nonnull String path,
+                                               @Nonnull Set<String> repeatedPaths) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return value;
+        }
+
+        var listed = new LinkedHashMap<String, Object>();
+        map.forEach((key, child) -> {
+            var childPath = join(path, String.valueOf(key));
+            var itemPath = childPath + "[*]";
+            if (!repeatedPaths.contains(itemPath)) {
+                listed.put(String.valueOf(key), listRepeatedElements(child, childPath, repeatedPaths));
+            } else if (child == null) {
+                listed.put(String.valueOf(key), null);
+            } else {
+                var items = new ArrayList<>();
+                for (var item : child instanceof List<?> list ? list : List.of(child)) {
+                    items.add(listRepeatedElements(item, itemPath, repeatedPaths));
+                }
+                listed.put(String.valueOf(key), items);
+            }
+        });
+        return listed;
     }
 
     private static void collectElement(@Nonnull Definitions definitions,

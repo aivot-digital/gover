@@ -32,12 +32,17 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.support.StandardMultipartHttpServletRequest;
+import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.dataformat.xml.XmlMapper;
 
+import javax.xml.parsers.ParserConfigurationException;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -118,13 +123,14 @@ public class WebhookTriggerControllerV1 {
             @Nonnull HttpServletRequest request,
             @Nonnull @PathVariable String processSlug,
             @Nonnull @PathVariable String slug,
-            @Nonnull @RequestBody String body,
+            @Nonnull @RequestBody byte[] body,
             @Nullable @RequestParam(value = TEST_CLAIM_QUERY_PARAM, required = false) String testClaimAccessKey,
             @Nullable @RequestParam(value = AUTH_TOKEN_QUERY_PARAM, required = false) String authToken,
             @Nullable @RequestHeader(name = AUTH_HEADER_NAME, required = false) String authorizationHeader
     ) throws ResponseException {
         // The raw body is kept for the optional XSD check, which needs the document rather than its mapped values.
-        return handleRequest(request, processSlug, slug, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML, parseXml(body), body, Map.of(), testClaimAccessKey, authToken, authorizationHeader);
+        var xmlBody = new XmlBody(body, contentTypeCharset(request));
+        return handleRequest(request, processSlug, slug, WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_XML, parseXml(xmlBody), xmlBody, Map.of(), testClaimAccessKey, authToken, authorizationHeader);
     }
 
     @RequestMapping(value = "/api/public/webhook/{processSlug}/{slug}/json/", method = {
@@ -187,7 +193,7 @@ public class WebhookTriggerControllerV1 {
                                    @Nonnull String slug,
                                    @Nullable String requestBody,
                                    @Nonnull Map<String, Object> payload,
-                                   @Nullable String rawXmlBody,
+                                   @Nullable XmlBody xmlBody,
                                    @Nonnull Map<String, List<MultipartFile>> files,
                                    @Nullable String testClaimAccessKey,
                                    @Nullable String authToken,
@@ -199,7 +205,7 @@ public class WebhookTriggerControllerV1 {
         for (var nodeEntity : nodeEntities) {
             var config = getWebhookConfig(nodeEntity);
 
-            startProcess(testClaim, nodeEntity, config, request, payload, rawXmlBody, files, authToken, authorizationHeader);
+            startProcess(testClaim, nodeEntity, config, request, payload, xmlBody, files, authToken, authorizationHeader);
         }
 
         return new Response("Der Webhook-Aufruf wurde angenommen.");
@@ -281,7 +287,7 @@ public class WebhookTriggerControllerV1 {
                               @Nonnull WebhookTriggerConfigV1 config,
                               @Nonnull HttpServletRequest request,
                               @Nonnull Map<String, Object> payload,
-                              @Nullable String rawXmlBody,
+                              @Nullable XmlBody xmlBody,
                               @Nonnull Map<String, List<MultipartFile>> files,
                               @Nullable String authToken,
                               @Nullable String authorizationHeader) throws ResponseException {
@@ -301,7 +307,7 @@ public class WebhookTriggerControllerV1 {
         // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call
         // are left out. Form data payloads are built from the request parameters, which include the token parameter.
         var usesTokenParameter = usesTokenParameter(config);
-        var storedPayload = usesTokenParameter && isFormDataWebhook(config)
+        var receivedPayload = usesTokenParameter && isFormDataWebhook(config)
                 ? withoutKey(payload, AUTH_TOKEN_QUERY_PARAM)
                 : payload;
 
@@ -320,7 +326,8 @@ public class WebhookTriggerControllerV1 {
                 : request.getParameterMap());
 
         // Checks and the transformation run before the instance exists, so a rejected call leaves no instance behind.
-        validateReceivedData(config, storedPayload, rawXmlBody);
+        validateReceivedData(config, receivedPayload, xmlBody);
+        var storedPayload = listRepeatedXmlElements(config, receivedPayload, xmlBody);
         var transformedPayload = transformReceivedData(config, storedPayload, requestData);
         var fileNames = resolveFileNames(files);
 
@@ -519,7 +526,7 @@ public class WebhookTriggerControllerV1 {
 
     private static void validateReceivedData(@Nonnull WebhookTriggerConfigV1 config,
                                              @Nonnull Map<String, Object> payload,
-                                             @Nullable String rawXmlBody) throws ResponseException {
+                                             @Nullable XmlBody xmlBody) throws ResponseException {
         var bodyConfig = config.requestBodyConfig;
         if (!requestAllowsBody(config) || bodyConfig == null) {
             return;
@@ -535,7 +542,7 @@ public class WebhookTriggerControllerV1 {
             rejectViolations("JSON-Schema", WebhookJsonSchemaSupport.validate(schema, payload));
         }
 
-        if (bodyConfig.checksXmlSchema() && rawXmlBody != null) {
+        if (bodyConfig.checksXmlSchema() && xmlBody != null) {
             javax.xml.validation.Schema schema;
             try {
                 schema = WebhookXmlSchemaSupport.compile(bodyConfig.xmlSchema);
@@ -545,11 +552,31 @@ public class WebhookTriggerControllerV1 {
 
             List<String> violations;
             try {
-                violations = WebhookXmlSchemaSupport.validate(schema, rawXmlBody);
+                violations = WebhookXmlSchemaSupport.validate(schema, xmlBody.inputSource());
             } catch (SAXException | IOException e) {
                 throw ResponseException.badRequestWithDetails("Der XML-Inhalt kann nicht gelesen werden.", e.getMessage());
             }
             rejectViolations("XSD-Schema", violations);
+        }
+    }
+
+    /**
+     * The XML mapping turns a repeated element that occurs once into an object. With an XSD the element is known to be
+     * repeatable, so it becomes a list, and the {@code [*]} paths offered as process data keys also find a single item.
+     */
+    @Nonnull
+    private static Map<String, Object> listRepeatedXmlElements(@Nonnull WebhookTriggerConfigV1 config,
+                                                               @Nonnull Map<String, Object> payload,
+                                                               @Nullable XmlBody xmlBody) throws ResponseException {
+        var bodyConfig = config.requestBodyConfig;
+        if (xmlBody == null || !requestAllowsBody(config) || bodyConfig == null || !bodyConfig.checksXmlSchema()) {
+            return payload;
+        }
+
+        try {
+            return WebhookXmlSchemaSupport.listRepeatedElements(payload, WebhookXmlSchemaSupport.deriveProcessDataKeys(bodyConfig.xmlSchema));
+        } catch (SAXException | IOException | ParserConfigurationException e) {
+            throw ResponseException.internalServerErrorWithDetails(e, "Das XSD-Schema dieses Webhooks kann nicht verwendet werden.", null);
         }
     }
 
@@ -614,13 +641,28 @@ public class WebhookTriggerControllerV1 {
     }
 
     @Nonnull
-    private static Map<String, Object> parseXml(@Nonnull String body) throws ResponseException {
+    private static Map<String, Object> parseXml(@Nonnull XmlBody body) throws ResponseException {
         try {
-            Map<String, Object> payload = XML_MAPPER.readValue(body, new TypeReference<>() {
-            });
+            var source = body.inputSource();
+            Map<String, Object> payload = source.getCharacterStream() != null
+                    ? XML_MAPPER.readValue(source.getCharacterStream(), new TypeReference<>() {
+                    })
+                    : XML_MAPPER.readValue(source.getByteStream(), new TypeReference<>() {
+                    });
             return payload == null ? new HashMap<>() : payload;
         } catch (JacksonException e) {
             throw ResponseException.badRequestWithDetails("Der XML-Inhalt kann nicht gelesen werden.", e.getOriginalMessage());
+        }
+    }
+
+    @Nullable
+    private static Charset contentTypeCharset(@Nonnull HttpServletRequest request) {
+        try {
+            var contentType = request.getContentType();
+            return StringUtils.isNullOrEmpty(contentType) ? null : MediaType.parseMediaType(contentType).getCharset();
+        } catch (InvalidMediaTypeException e) {
+            // The content type check rejects the call before the body is used.
+            return null;
         }
     }
 
@@ -904,6 +946,21 @@ public class WebhookTriggerControllerV1 {
 
     public record Response(String message) {
 
+    }
+
+    /**
+     * An XML body as received. Kept as bytes, the XML parser honors the encoding the document declares; a charset in
+     * the Content-Type takes precedence over it (RFC 7303).
+     */
+    private record XmlBody(@Nonnull byte[] content, @Nullable Charset charset) {
+        /**
+         * @return a new source for every read of the body
+         */
+        @Nonnull
+        InputSource inputSource() {
+            var stream = new ByteArrayInputStream(content);
+            return charset == null ? new InputSource(stream) : new InputSource(new InputStreamReader(stream, charset));
+        }
     }
 
     private ProcessEntity getProcess(String processSlug) throws ResponseException {
