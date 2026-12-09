@@ -58,6 +58,8 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
     private static final String PROJECT_PASSWORD = "project-password";
     private static final String MERCHANT_TX_ID = "request-1";
     private static final String REFERENCE = "giro-reference-1";
+    // paypage/init returns the ID of the payment page; the result of the payment made on it carries another ID.
+    private static final String PAYMENT_REFERENCE = "giro-payment-1";
     private static final String REDIRECT_URL = "https://prosuna.example/api/public/payment-transaction-callback/key-1/redirect/";
     private static final String LEGACY_URL = "https://payment.girosolution.de/girocheckout/api/v2/transaction/start";
 
@@ -181,22 +183,23 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
 
     @Test
     void acceptsTheSignedResultOfAPaymentPage() throws Exception {
-        var callback = new HashMap<String, Object>();
-        callback.put("gcPaymethod", "11");
-        callback.put("gcType", "SALE");
-        callback.put("gcProjectId", "4321");
-        callback.put("gcReference", REFERENCE);
-        callback.put("gcMerchantTxId", MERCHANT_TX_ID);
-        callback.put("gcBackendTxId", "backend-1");
-        callback.put("gcAmount", "1250");
-        callback.put("gcCurrency", "EUR");
-        callback.put("gcResultPayment", GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS);
-        callback.put("gcHash", hmacMd5("11" + "SALE" + "4321" + REFERENCE + MERCHANT_TX_ID + "backend-1" + "1250" + "EUR"
-                + GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS));
-
-        var result = definition.onPaymentResultPush(new PaymentProviderEntity(), config, createTransaction(), callback);
+        var result = definition.onPaymentResultPush(new PaymentProviderEntity(), config, createPaymentPageTransaction(),
+                createSignedPaymentPageCallback(MERCHANT_TX_ID));
 
         assertEquals(XBezahldienstStatus.PAYED, result.getPaymentInformation().getStatus());
+        assertEquals(PAYMENT_REFERENCE, result.getPaymentInformation().getTransactionId());
+    }
+
+    @Test
+    void rejectsTheSignedPaymentPageResultOfAnotherMerchantTransaction() throws Exception {
+        var callback = createSignedPaymentPageCallback("request-2");
+
+        assertThrows(PaymentException.class, () -> definition.onPaymentResultPush(
+                new PaymentProviderEntity(),
+                config,
+                createPaymentPageTransaction(),
+                callback
+        ));
     }
 
     @Test
@@ -345,6 +348,32 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         transaction.setPaymentRequest(paymentRequest);
         transaction.setPaymentInformation(paymentInformation);
         return transaction;
+    }
+
+    private static XBezahldienstePaymentTransaction createPaymentPageTransaction() {
+        var transaction = createTransaction();
+        transaction.getPaymentInformation().setTransactionUrl(URI.create("https://payment.girocheckout.de/girocheckout/v2/paypage/init"));
+        return transaction;
+    }
+
+    /**
+     * Creates a successful payment result of a payment page, which also reports the payment method, transaction type
+     * and project used, and signs it like GiroCheckout does.
+     */
+    private static Map<String, Object> createSignedPaymentPageCallback(String merchantTxId) throws Exception {
+        var callback = new HashMap<String, Object>();
+        callback.put("gcPaymethod", "11");
+        callback.put("gcType", "SALE");
+        callback.put("gcProjectId", "4321");
+        callback.put("gcReference", PAYMENT_REFERENCE);
+        callback.put("gcMerchantTxId", merchantTxId);
+        callback.put("gcBackendTxId", "backend-1");
+        callback.put("gcAmount", "1250");
+        callback.put("gcCurrency", "EUR");
+        callback.put("gcResultPayment", GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS);
+        callback.put("gcHash", hmacMd5("11" + "SALE" + "4321" + PAYMENT_REFERENCE + merchantTxId + "backend-1" + "1250" + "EUR"
+                + GiroPayCallbackResponse.RESULT_PAYMENT_SUCCESS));
+        return callback;
     }
 
     /**

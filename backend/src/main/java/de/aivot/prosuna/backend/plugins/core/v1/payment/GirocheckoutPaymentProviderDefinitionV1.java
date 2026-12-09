@@ -56,6 +56,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
     private final static String CONNECTION_TYPE_FIELD = "connectionType";
     private final static String PAYMENT_METHOD_CONNECTION = "paymentMethod";
     private final static String PAYMENT_PAGE_CONNECTION = "paymentPage";
+    private final static String PAYMENT_PAGE_PATH = "paypage/init";
     // Keeps its key from before payment pages were supported, so saved connections keep their payment method.
     private final static String PROJECT_ID_FIELD = "projectId";
     private final static String PAYMENT_PAGE_ID_FIELD = "paymentPageId";
@@ -239,7 +240,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         // Map.of rejects null keys, so a missing value must not reach the lookup.
         var system = Objects.requireNonNullElse(effectiveValues.get(SYSTEM_FIELD), LEGACY_SYSTEM);
         var apiUrl = API_URLS.getOrDefault(system, API_URLS.get(LEGACY_SYSTEM));
-        var paymentUrl = apiUrl + (paymentPage ? "paypage/init" : "transaction/start");
+        var paymentUrl = apiUrl + (paymentPage ? PAYMENT_PAGE_PATH : "transaction/start");
 
         var notifyUrl = paymentRequest
                 .getRedirectUrl()
@@ -383,8 +384,14 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
             return false;
         }
 
+        // A payment page reports the ID of the payment made on it, not the ID of the page that paypage/init returned.
+        // The page allows a single payment attempt, so the merchant transaction ID, which is random for every payment
+        // request, identifies the payment.
+        var transactionUrl = paymentInformation.getTransactionUrl();
+        var startedOnPaymentPage = transactionUrl != null && transactionUrl.getPath().endsWith(PAYMENT_PAGE_PATH);
+
         return callbackResponse.getGcMerchantTxId().equals(paymentRequest.getRequestId())
-                && callbackResponse.getGcReference().equals(paymentInformation.getTransactionId())
+                && (startedOnPaymentPage || callbackResponse.getGcReference().equals(paymentInformation.getTransactionId()))
                 && callbackResponse.getGcAmount() == GiroPayPaymentRequest.toCents(paymentRequest.getGrosAmount())
                 && Objects.equals(callbackResponse.getGcCurrency(), paymentRequest.getCurrency());
     }
