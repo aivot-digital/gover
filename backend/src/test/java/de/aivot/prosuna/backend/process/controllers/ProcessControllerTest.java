@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineConfiguration;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
@@ -13,6 +14,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAccessControlPresetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
+import de.aivot.prosuna.backend.process.enums.CaseNumberType;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessRetentionTimeUnit;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceAccessControlPresetFilter;
@@ -52,6 +54,31 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ProcessControllerTest {
+    @Test
+    void rejectsInvalidImportedVersionSettingsBeforeCreatingTheProcess() throws Exception {
+        var userService = mock(UserService.class);
+        when(userService.fromJWT(null)).thenReturn(Optional.of(new UserEntity().setId("user-1")));
+        var departmentService = mock(DepartmentService.class);
+        when(departmentService.retrieve(10)).thenReturn(Optional.of(new DepartmentEntity().setId(10)));
+        var processService = mock(ProcessService.class);
+        var versionService = mock(ProcessVersionService.class);
+        var version = new ProcessVersionEntity().setCaseNumberType(CaseNumberType.TEMPLATE)
+                .setCaseNumberTemplate("VG-%YYY-%I(4)");
+        var rejection = ResponseException.badRequest("Ungültige Formatvorlage");
+        doThrow(rejection).when(versionService).validateConfiguration(version);
+        var controller = new ProcessController(
+                mock(AuditService.class), userService, processService, departmentService, mock(PermissionService.class),
+                mock(ProcessExportService.class), mock(ProcessVersionRepository.class), versionService,
+                mock(ProcessNodeService.class), mock(ProcessEdgeService.class), mock(ProcessInstanceAccessControlPresetService.class),
+                mock(ProcessNodeDefinitionService.class), new JsonMapper(), mock(ProcessDefinitionCountService.class)
+        );
+        var export = new ProcessExportService.ProcessExport("5.0.0", "1", Instant.EPOCH, "Test",
+                new ProcessEntity().setDepartmentId(10), version, List.of(), List.of());
+
+        assertEquals(rejection, assertThrows(ResponseException.class, () -> controller.importProc(null, export)));
+        verify(processService, never()).create(any());
+    }
+
     @Test
     void newVersionFromExistingShouldCopyProcessInstanceAccessControlPresetsToDraftVersion() throws Exception {
         var auditService = mock(AuditService.class);
