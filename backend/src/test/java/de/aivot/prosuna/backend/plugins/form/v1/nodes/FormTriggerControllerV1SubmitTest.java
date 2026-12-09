@@ -382,6 +382,36 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
+    void submitShouldKeepTheInstanceWhenItsStatusCannotBeReadAfterAFailedRelease() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        var releaseFailure = new DataAccessResourceFailureException("Connection lost");
+        when(fixture.processInstanceService().update(eq(1L), any(ProcessInstanceEntity.class)))
+                .thenThrow(releaseFailure);
+        var readFailure = new DataAccessResourceFailureException("Connection still lost");
+        when(fixture.processInstanceService().retrieve(1L)).thenThrow(readFailure);
+        var writes = recordSavedInstances(fixture.processInstanceService(), null);
+
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        // The release may have been committed, so neither the deletion nor the Failed fallback may apply.
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        assertEquals(1, writes.size());
+        assertEquals(ProcessInstanceStatus.Paused, writes.getFirst().status());
+        assertSame(releaseFailure, failure.getCause());
+        assertArrayEquals(new Throwable[]{readFailure}, releaseFailure.getSuppressed());
+    }
+
+    @Test
     void submitShouldNotClearIdentityCookieWhenDerivationFails() throws Exception {
         var identities = new IdentityDataMap();
         var fixture = createFixture(

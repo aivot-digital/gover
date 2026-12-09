@@ -370,12 +370,21 @@ public class WebhookTriggerControllerV1 {
         } catch (Exception e) {
             // The caller receives an error and has to call again, so the instance and the files stored for it are
             // removed instead of leaving an instance that lacks the data of the call. The global handler reports e.
+            // A failed save can still have been committed, and the process starter may already run the released
+            // instance, so only an instance confirmed to be paused is removed or failed.
             try {
-                processInstanceService.deleteEntity(createdInstance);
-            } catch (Exception deletionException) {
-                e.addSuppressed(deletionException);
-                createdInstance.setStatus(ProcessInstanceStatus.Failed);
-                processInstanceService.update(createdInstance.getId(), createdInstance);
+                var storedInstance = processInstanceService.retrieve(createdInstance.getId()).orElse(null);
+                if (storedInstance != null && storedInstance.getStatus() == ProcessInstanceStatus.Paused) {
+                    try {
+                        processInstanceService.deleteEntity(createdInstance);
+                    } catch (Exception deletionException) {
+                        e.addSuppressed(deletionException);
+                        createdInstance.setStatus(ProcessInstanceStatus.Failed);
+                        processInstanceService.update(createdInstance.getId(), createdInstance);
+                    }
+                }
+            } catch (Exception cleanupException) {
+                e.addSuppressed(cleanupException);
             }
             // The removed instance keeps no record of the failure, and the global handler logs server errors only with a
             // cause. A copy with the failure as its cause gets logged and still gives the caller the same response.

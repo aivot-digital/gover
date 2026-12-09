@@ -823,16 +823,20 @@ public class FormTriggerControllerV1 {
         } catch (Exception e) {
             // The submitter did not receive the access key and submits again, so the instance and the files stored for
             // it are removed instead of leaving an instance that lacks the data of the submission. A failed release can
-            // still have been committed, and the process starter may already run a released instance, so only a paused
-            // instance is removed.
+            // still have been committed, and the process starter may already run a released instance, so only an
+            // instance confirmed to be paused is removed or failed. If its status cannot be read, it is left as it is.
             try {
                 var storedInstance = processInstanceService.retrieve(createdInstance.getId()).orElse(null);
                 if (storedInstance != null && storedInstance.getStatus() == ProcessInstanceStatus.Paused) {
-                    processInstanceService.deleteEntity(createdInstance);
+                    try {
+                        processInstanceService.deleteEntity(createdInstance);
+                    } catch (Exception deletionException) {
+                        e.addSuppressed(deletionException);
+                        markSubmissionFailed(createdInstance, e);
+                    }
                 }
-            } catch (Exception deletionException) {
-                e.addSuppressed(deletionException);
-                markSubmissionFailed(createdInstance, e);
+            } catch (Exception cleanupException) {
+                e.addSuppressed(cleanupException);
             }
 
             if (e instanceof ResponseException responseException && responseException.getStatus().is4xxClientError()) {

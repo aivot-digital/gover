@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.process.services.ProcessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.data.jpa.domain.Specification;
@@ -287,6 +288,38 @@ class WebhookTriggerControllerV1Test {
         var failedInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
         verify(fixture.processInstanceService()).update(eq(1L), failedInstanceCaptor.capture());
         assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
+    }
+
+    @Test
+    void handleJsonShouldKeepAnInstanceWhoseFailedSaveWasCommitted() throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+        when(request.getParameterMap()).thenReturn(Map.of());
+        var lostAcknowledgement = new DataAccessResourceFailureException("Connection lost after commit");
+        when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(lostAcknowledgement);
+        when(fixture.processInstanceService().retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Created)));
+
+        var exception = assertThrows(DataAccessResourceFailureException.class, () -> fixture.controller().handleJson(
+                request,
+                PROCESS_SLUG,
+                "example-slug",
+                Map.<String, Object>of("key", "value"),
+                null,
+                null,
+                null
+        ));
+
+        // The process starter may already run the released instance and read its attachments.
+        assertSame(lostAcknowledgement, exception);
+        verify(fixture.processInstanceService(), never()).deleteEntity(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
     }
 
     @Test
@@ -657,6 +690,8 @@ class WebhookTriggerControllerV1Test {
             entity.setId(1L);
             return entity;
         });
+        when(processInstanceService.retrieve(1L))
+                .thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Paused)));
 
         ProcessNodeDefinition<WebhookTriggerConfigV1> processNodeDefinition = mock(ProcessNodeDefinition.class);
         var processNodeService = mock(ProcessNodeService.class);
