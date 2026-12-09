@@ -405,6 +405,34 @@ public class StorageService {
         }
     }
 
+    /**
+     * The size limit of the storage provider for each file in bytes, or 0 if it sets none or does not exist.
+     */
+    public long getMaxFileSizeInBytes(@Nonnull Integer providerId) {
+        return storageProviderRepository
+                .findById(providerId)
+                .map(StorageProviderEntity::getMaxFileSizeInBytes)
+                .filter(maxFileSize -> maxFileSize > 0)
+                .orElse(0L);
+    }
+
+    /**
+     * Rejects a file above the size limit of the storage provider with the message that storing it would show, so
+     * callers can check uploads before they create anything a rejected file would leave behind. An unknown provider
+     * is not rejected here, because storing the file reports it.
+     */
+    public void requireWithinMaxFileSize(@Nonnull Integer providerId, long fileSizeInBytes) throws ResponseException {
+        var provider = storageProviderRepository.findById(providerId).orElse(null);
+        if (provider == null) {
+            return;
+        }
+
+        var maxFileSize = provider.getMaxFileSizeInBytes() != null ? provider.getMaxFileSizeInBytes() : 0L;
+        if (maxFileSize > 0 && fileSizeInBytes > maxFileSize) {
+            throw createFileTooLargeException(provider);
+        }
+    }
+
     @Transactional
     public StorageDocument storeDocument(@Nonnull Integer providerId,
                                          @Nonnull String path,

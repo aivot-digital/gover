@@ -254,6 +254,7 @@ public class StaffProcessInstanceTaskViewController {
             throw ResponseException.badRequest(derivedElementData);
         }
 
+        fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
                 rootLayout,
                 inputs,
