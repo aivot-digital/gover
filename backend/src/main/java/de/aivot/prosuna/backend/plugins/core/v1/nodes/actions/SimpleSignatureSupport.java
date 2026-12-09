@@ -145,6 +145,7 @@ class SimpleSignatureSupport {
     @Nonnull
     private static String declarationFor(@Nullable Map<String, Object> nodeData) {
         // A person may submit an already open task view after a deployment changes the product copy.
+        // The staff controller rebuilds the view after completion, when the declaration is stored in the signature record.
         return nodeData != null && nodeData.get(DECLARATION_KEY) instanceof String saved ? saved : LEGACY_DECLARATION;
     }
 

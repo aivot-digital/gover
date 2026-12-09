@@ -353,7 +353,7 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
     public ProcessNodeCustomerView getCompletedCustomerTaskView(
             @Nonnull ProcessNodeExecutionContextUICustomer<SimpleSignatureRequestActionNodeV1Config> context
     ) {
-        return signatureReceipt(context.getConfigurationOfExecutingNode()).createView();
+        return signatureReceipt(context.getConfigurationOfExecutingNode(), false).createView();
     }
 
     @Nonnull
@@ -402,7 +402,7 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
             var invitation = requireInvitation(task.getRuntimeData().get(SUBJECT_FIELD_ID), task.getRuntimeData().get(BODY_FIELD_ID));
             result = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
                     recipients.get(signaturesSoFar + 1), invitationMessage(configuration, invitation), TASK_LINK_LABEL,
-                    signatureReceipt(configuration)).setRuntimeData(invitation.runtimeData());
+                    signatureReceipt(configuration, true)).setRuntimeData(invitation.runtimeData());
             context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null, currentIdentity,
                     identity.title(), "Einfache elektronische Signatur erfasst", Map.of(),
                     "Eine beteiligte Person hat die Dokumente einfach elektronisch unterzeichnet.");
@@ -435,10 +435,15 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
     }
 
     @Nonnull
-    private static ProcessNodeCustomerReceipt signatureReceipt(@Nonnull SimpleSignatureRequestActionNodeV1Config configuration) {
+    private static ProcessNodeCustomerReceipt signatureReceipt(@Nonnull SimpleSignatureRequestActionNodeV1Config configuration,
+                                                               boolean awaitingMoreSignatures) {
+        var text = "Ihre elektronische Signatur ist für die angezeigten Dokumente im Vorgang gespeichert.";
+        if (awaitingMoreSignatures) {
+            text += " Sobald alle erforderlichen Signaturen vorliegen, wird der Vorgang fortgesetzt.";
+        }
         return new ProcessNodeCustomerReceipt(
                 "Ihre Signatur wurde erfasst",
-                "Ihre elektronische Signatur ist für die angezeigten Dokumente im Vorgang gespeichert. Sobald alle erforderlichen Signaturen vorliegen, wird der Vorgang fortgesetzt.",
+                text,
                 configuration.successHint
         );
     }

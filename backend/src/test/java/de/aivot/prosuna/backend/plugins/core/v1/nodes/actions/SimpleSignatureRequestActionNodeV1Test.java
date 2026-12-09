@@ -111,6 +111,8 @@ class SimpleSignatureRequestActionNodeV1Test {
         assertEquals(first.getTaskLinkLabel(), second.getTaskLinkLabel());
         assertTrue(second.getCommunicationRequest().message().callToActions().isEmpty());
         assertNull(second.getNewDeadlineKey());
+        var handoffReceipt = second.getHandoffReceipt();
+        assertNotNull(handoffReceipt);
 
         applyAssignment(second);
         assertEquals("second", node.getCustomerTaskView(customerContext()).requiredExistingIdentityId());
@@ -124,11 +126,12 @@ class SimpleSignatureRequestActionNodeV1Test {
         assertEquals(List.of("Ada Beispiel", "Ida Beispiel"), signatureData.stream().map(entry -> entry.get("name")).toList());
         assertTrue(signatureData.stream().allMatch(entry -> PREPARED.get("signingDeclaration").equals(entry.get("declaration"))));
         var completedView = node.getCompletedCustomerTaskView(customerContext());
-        assertEquals(second.getHandoffReceipt().createLayout(), completedView.layout());
         var heading = completedView.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
-        assertEquals("Ihre Signatur wurde erfasst", heading.getContent());
+        assertEquals(handoffReceipt.title(), heading.getContent());
         var notice = completedView.layout().findChild("customer-task-receipt-content", RichTextContentElement.class).orElseThrow();
-        assertTrue(notice.getContent().contains("Sobald alle erforderlichen Signaturen vorliegen"));
+        assertEquals("Ihre elektronische Signatur ist für die angezeigten Dokumente im Vorgang gespeichert.", notice.getContent());
+        assertEquals(notice.getContent() + " Sobald alle erforderlichen Signaturen vorliegen, wird der Vorgang fortgesetzt.",
+                handoffReceipt.text());
         assertTrue(completedView.layout().findChild("customer-task-receipt-hint").isEmpty());
         assertTrue(completedView.data().isEmpty());
         assertTrue(completedView.events().isEmpty());
@@ -150,7 +153,9 @@ class SimpleSignatureRequestActionNodeV1Test {
 
         applyAssignment(second);
         assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, sign("Ida Beispiel"));
-        assertEquals(firstReceipt, node.getCompletedCustomerTaskView(customerContext()).layout());
+        var completedReceipt = node.getCompletedCustomerTaskView(customerContext()).layout();
+        assertEquals(heading, completedReceipt.getChildren().getFirst());
+        assertEquals(hint, completedReceipt.getChildren().getLast());
     }
 
     @Test
