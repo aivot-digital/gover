@@ -358,7 +358,7 @@ class ProcessServiceTest {
         order.verify(deletion.instanceService).deleteEntity(first);
         order.verify(deletion.auditLogRepository).save(any(AuditLogEntity.class));
         order.verify(deletion.instanceService).deleteEntity(second);
-        order.verify(deletion.repository).findByIdForUpdate(7);
+        order.verify(deletion.repository).lockById(7);
         order.verify(deletion.instanceRepository).existsByProcessId(7);
         order.verify(deletion.repository).delete(deletion.process);
 
@@ -407,7 +407,7 @@ class ProcessServiceTest {
         var exception = assertThrows(ResponseException.class, () -> deletion.service.delete(7, deletion.user));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatus());
-        verify(deletion.repository).findByIdForUpdate(7);
+        verify(deletion.repository).lockById(7);
         verify(deletion.repository, never()).delete(any(ProcessEntity.class));
         verify(deletion.transactionManager).rollback(any(TransactionStatus.class));
     }
@@ -430,7 +430,7 @@ class ProcessServiceTest {
             });
             when(auditLogRepository.save(any(AuditLogEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
             when(repository.findById(7)).thenReturn(Optional.of(process));
-            when(repository.findByIdForUpdate(7)).thenReturn(Optional.of(process));
+            when(repository.lockById(7)).thenReturn(Optional.of(7));
             var auditService = new AuditService(new AuditLogService(auditLogRepository, mock(UserRepository.class)));
             service = new ProcessService(repository, mock(ProcessSlugHistoryRepository.class), mock(PermissionService.class),
                     transactionManager, instanceRepository, instanceService, auditService);

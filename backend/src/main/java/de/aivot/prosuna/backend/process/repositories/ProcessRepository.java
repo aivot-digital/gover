@@ -2,10 +2,8 @@ package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import jakarta.annotation.Nonnull;
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.data.domain.Pageable;
@@ -15,10 +13,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ProcessRepository extends JpaRepository<ProcessEntity, Integer>, JpaSpecificationExecutor<ProcessEntity> {
-    /** Locks the process; new process instances wait for the lock in their foreign key check until the transaction ends. */
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select process from ProcessEntity process where process.id = :id")
-    Optional<ProcessEntity> findByIdForUpdate(@Param("id") Integer id);
+    // Native FOR UPDATE: PESSIMISTIC_WRITE renders FOR NO KEY UPDATE on PostgreSQL, which lets the foreign-key check of
+    // a new process instance (FOR KEY SHARE) through. FOR UPDATE makes that insert wait until the transaction ends.
+    // Return only the ID so acquiring the lock does not cache a potentially stale entity.
+    @Query(value = "SELECT id FROM processes WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<Integer> lockById(@Param("id") Integer id);
 
     /**
      * Limits recent dashboard processes in the database for both system-wide and effective domain-scoped access.

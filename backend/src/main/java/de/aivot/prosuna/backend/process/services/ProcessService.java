@@ -247,7 +247,7 @@ public class ProcessService implements EntityService<ProcessEntity, Integer> {
         // In a transaction, the lock keeps new process instances out until the process is deleted. Instances that
         // arrived before, for example during the deletion of the others, are refused instead of being removed
         // unaudited by the cascade or failing on their attachments.
-        processDefinitionRepository.findByIdForUpdate(entity.getId());
+        processDefinitionRepository.lockById(entity.getId());
         if (processInstanceRepository.existsByProcessId(entity.getId())) {
             throw ResponseException.conflict("Der Prozess wurde nicht gelöscht, weil noch Vorgänge für ihn vorhanden sind. " +
                     "Diese können während des Löschens eingegangen sein. Löschen Sie den Prozess erneut, um auch diese Vorgänge zu löschen.");
