@@ -27,6 +27,7 @@ jobs:
         with:
           java-version: 25
           distribution: temurin
+          cache: maven
 
       - uses: actions/setup-node@v6
         with:

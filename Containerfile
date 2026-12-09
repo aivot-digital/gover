@@ -45,16 +45,20 @@ RUN npm run build:customer
 # shortcut: maven:3.10.2-eclipse-temurin-25-alpine has no arm64 image yet; move to it once Docker Hub publishes one.
 FROM  docker.io/library/maven:3.10.0-eclipse-temurin-25-alpine AS build_server
 
-# Set build version and date
-ARG BUILD_VERSION=0.0.0
-ARG BUILD_NUMBER=0
-ARG BUILD_DATE=2025-05-24T10:15:00Z
-
 # Prepare backend working directoy
 WORKDIR /app
 
 # Copy backend project files
 COPY backend/pom.xml pom.xml
+
+# Download the dependencies in their own layer, so only a pom.xml change downloads them again. This step must stay
+# before the ARGs below: BUILD_NUMBER and BUILD_DATE change with every build and would invalidate every later RUN.
+RUN mvn dependency:go-offline
+
+# Set build version and date
+ARG BUILD_VERSION=0.0.0
+ARG BUILD_NUMBER=0
+ARG BUILD_DATE=2025-05-24T10:15:00Z
 
 # Copy backend source files
 COPY backend/src/main src/main

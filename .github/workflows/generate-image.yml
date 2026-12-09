@@ -81,6 +81,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false # Disable provenance to avoid unknown/unknown
           sbom: false       # Disable sbom to avoid unknown/unknown
+          # Reuse the layers of earlier runs, above all the Maven dependency layer of the build_server stage. mode=max
+          # also exports the build stages that are not part of the image. Each architecture keeps its own cache, and a
+          # failed cache export must not fail the build.
+          cache-from: type=gha,scope=image-arm64
+          cache-to: type=gha,mode=max,scope=image-arm64,ignore-error=true
           build-args: |
             BUILD_VERSION=${{ env.BUILD_VERSION }}
             BUILD_NUMBER=${{ env.BUILD_NUMBER }}
@@ -146,6 +151,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false # Disable provenance to avoid unknown/unknown
           sbom: false       # Disable sbom to avoid unknown/unknown
+          # Reuse the layers of earlier runs, above all the Maven dependency layer of the build_server stage. mode=max
+          # also exports the build stages that are not part of the image. Each architecture keeps its own cache, and a
+          # failed cache export must not fail the build.
+          cache-from: type=gha,scope=image-amd64
+          cache-to: type=gha,mode=max,scope=image-amd64,ignore-error=true
           build-args: |
             BUILD_VERSION=${{ env.BUILD_VERSION }}
             BUILD_NUMBER=${{ env.BUILD_NUMBER }}
