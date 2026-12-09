@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend;
 
 import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
+import de.aivot.prosuna.backend.process.exceptions.ExternalServiceResponseException;
 import io.sentry.SentryEvent;
 import io.sentry.SentryOptions;
 import io.sentry.protocol.Request;
@@ -34,6 +35,7 @@ public class SentryDataScrubbing {
             }
             scrubMessage(event);
             scrubMailFailure(event);
+            scrubExternalServiceResponse(event);
             return event;
         };
     }
@@ -86,6 +88,17 @@ public class SentryDataScrubbing {
             return;
         }
         event.getExceptions().forEach(exception -> exception.setValue(null));
+    }
+
+    // The excerpt of an external response can echo personal values from the request. Type and stack trace remain.
+    private static void scrubExternalServiceResponse(@Nonnull SentryEvent event) {
+        if (event.getExceptions() == null) {
+            return;
+        }
+        event.getExceptions().stream()
+                .filter(exception -> ExternalServiceResponseException.class.getSimpleName().equals(exception.getType())
+                        && ExternalServiceResponseException.class.getPackageName().equals(exception.getModule()))
+                .forEach(exception -> exception.setValue(null));
     }
 
     private static boolean isMailFailure(@Nullable Throwable throwable) {

@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend;
 
 import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
+import de.aivot.prosuna.backend.process.exceptions.ExternalServiceResponseException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import io.sentry.Hint;
 import io.sentry.Sentry;
 import io.sentry.SentryEvent;
@@ -24,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +100,24 @@ class SentryDataScrubbingTest {
     }
 
     @Test
+    void externalServiceResponsesShouldKeepTheirTypeAndStackTraceButNotTheResponseExcerpt() {
+        var failure = new ProcessNodeExecutionExceptionIO(
+                new ExternalServiceResponseException("{\"error\":\"Invalid e-mail address max.mustermann@example.org\"}"),
+                "Die HTTP-Schnittstelle hat mit dem Statuscode %d geantwortet.",
+                400
+        );
+
+        var exceptions = captureScrubbed(failure).getExceptions();
+
+        var response = findByType(exceptions, "ExternalServiceResponseException");
+        assertNull(response.getValue());
+        assertNotNull(response.getStacktrace());
+        var outer = findByType(exceptions, "ProcessNodeExecutionExceptionIO");
+        assertEquals("Die HTTP-Schnittstelle hat mit dem Statuscode 400 geantwortet.", outer.getValue());
+        assertNotNull(outer.getStacktrace());
+    }
+
+    @Test
     void otherFailuresShouldKeepTheirExceptionMessages() {
         var exceptions = captureScrubbed(new IllegalStateException("Diagnostic detail")).getExceptions();
 
@@ -133,6 +154,10 @@ class SentryDataScrubbingTest {
         }
         assertEquals(1, events.size());
         return events.getFirst();
+    }
+
+    private static SentryException findByType(List<SentryException> exceptions, String type) {
+        return exceptions.stream().filter(exception -> type.equals(exception.getType())).findFirst().orElseThrow();
     }
 
     private static Request capturedRequest() {
