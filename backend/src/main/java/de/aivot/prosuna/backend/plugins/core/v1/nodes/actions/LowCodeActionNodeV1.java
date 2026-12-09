@@ -30,7 +30,6 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
-import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Component;
 
@@ -257,7 +256,7 @@ public class LowCodeActionNodeV1 implements ProcessNodeDefinition<LowCodeActionN
                         .evaluateCode(jsCode);
 
                 scriptProcessData = result.isPlainObject() ? result.asMap() : null;
-                rejectedResult = scriptProcessData == null && !result.isNull() ? result.toString() : null;
+                rejectedResult = scriptProcessData == null && !result.isNull() ? result.describeType() : null;
                 stdOutput = result.getStdOutput();
                 errOutput = result.getErrOutput();
             } catch (Exception e) {
@@ -279,7 +278,7 @@ public class LowCodeActionNodeV1 implements ProcessNodeDefinition<LowCodeActionN
         if (rejectedResult != null) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                     "Das Low-Code-Skript muss ein Objekt mit den neuen Vorgangsdaten ergeben, zum Beispiel ({ ...$ }), oder null, um die bisherigen Vorgangsdaten beizubehalten. Erhaltenes Ergebnis: %s. Endet das Skript mit einer Zuweisung, ist der zugewiesene Wert das Ergebnis. Die Vorgangsdaten bleiben unverändert.",
-                    StringUtils.quote(rejectedResult)
+                    rejectedResult
             );
         }
 

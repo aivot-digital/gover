@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinit
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
@@ -128,17 +129,17 @@ class LowCodeActionNodeV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "42",
-            "true",
-            "$.person = { name: \"Erika\" }; $.person.name = \"Erika\"",
-            "[1, 2]",
-            "new Date(0)",
-            "new Map([[\"anzahl\", 1]])",
-            "(async () => ({ ...$ }))()",
-            "() => ({ ...$ })",
+    @CsvSource(delimiter = '|', value = {
+            "42 | Zahl",
+            "true | Wahrheitswert",
+            "$.person = { name: \"Erika\" }; $.person.name = \"Erika\" | Text",
+            "[1, 2] | Liste",
+            "new Date(0) | Date",
+            "new Map([[\"anzahl\", 1]]) | Map",
+            "(async () => ({ ...$ }))() | Promise",
+            "() => ({ ...$ }) | Funktion",
     })
-    void init_ShouldRejectResultsThatAreNoPlainObject(String code) {
+    void init_ShouldRejectResultsThatAreNoPlainObject(String code, String expectedType) {
         var execData = execData();
 
         var exception = assertThrows(
@@ -146,18 +147,21 @@ class LowCodeActionNodeV1Test {
                 () -> execute(execData, code)
         );
 
-        assertTrue(exception.getMessage().contains("Erhaltenes Ergebnis:"));
+        assertTrue(exception.getMessage().contains("Erhaltenes Ergebnis: " + expectedType + "."));
         assertEquals(Map.of("anzahl", 3, "einzelpreis", 10), execData.getProcessData());
     }
 
     @Test
-    void init_ShouldNameAssignedValueWhenScriptEndsWithAssignment() {
+    void init_ShouldNameOnlyTheTypeOfAnAssignedValue() {
         var exception = assertThrows(
                 ProcessNodeExecutionExceptionInvalidConfiguration.class,
-                () -> execute(execData(), "$.name = \"Erika\"")
+                () -> execute(execData(), "$.email = \"erika.mustermann@example.org\"")
         );
 
-        assertTrue(exception.getMessage().contains("Erhaltenes Ergebnis: „Erika“."));
+        // The assigned value can be process data, so the message must not repeat it.
+        assertTrue(exception.getMessage().contains("Erhaltenes Ergebnis: Text."));
+        assertTrue(exception.getMessage().contains("Endet das Skript mit einer Zuweisung"));
+        assertFalse(exception.getMessage().contains("erika.mustermann"));
     }
 
     @Test

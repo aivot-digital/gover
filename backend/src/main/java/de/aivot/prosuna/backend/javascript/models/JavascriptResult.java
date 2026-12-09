@@ -48,6 +48,35 @@ public class JavascriptResult {
         return metaObject == null ? value.hasMembers() : "Object".equals(metaObject.getMetaSimpleName());
     }
 
+    /**
+     * Names the kind of the result for messages shown to process authors, such as Text or Liste. It never contains the value
+     * itself, because the value can be process data.
+     */
+    @Nonnull
+    public String describeType() {
+        if (isNull()) {
+            return "null";
+        }
+        if (value.isString()) {
+            return "Text";
+        }
+        if (value.isNumber()) {
+            return "Zahl";
+        }
+        if (value.isBoolean()) {
+            return "Wahrheitswert";
+        }
+        if (value.hasArrayElements()) {
+            return "Liste";
+        }
+        if (value.canExecute()) {
+            return "Funktion";
+        }
+        // Built-in objects keep their JavaScript name, such as Date, Map or Promise.
+        var metaObject = value.getMetaObject();
+        return metaObject == null ? "Objekt" : metaObject.getMetaSimpleName();
+    }
+
     @Nullable
     public Number asNumber() {
         if (value == null || isNull()) {
