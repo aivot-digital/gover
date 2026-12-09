@@ -213,7 +213,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
 
                 Bei einem bestehenden oder automatisch vergebenen Aktenzeichen weist Prosuna das Aktenzeichen sofort zu und setzt den Vorgang über „Aktenzeichen zugewiesen“ fort.
 
-                Bei „Seriell fortlaufend“ ermittelt Prosuna die höchste Zahl unter den Aktenzeichen aller Vorgänge, die nur aus Ziffern bestehen, und erhöht sie um eins. Bei einer Formatvorlage ermittelt Prosuna den höchsten bisherigen Zählerstand unter den Aktenzeichen aller Vorgänge, die vor und nach dem Zähler dieselben Bestandteile haben, und erhöht ihn um eins. Ändert sich beispielsweise das Jahr, beginnt der Zähler für das neue Jahr wieder bei 1.
+                Bei „Seriell fortlaufend“ ermittelt Prosuna die höchste Zahl unter den Aktenzeichen aller Vorgänge, die nur aus Ziffern bestehen, und erhöht sie um eins. Bei einer Formatvorlage ermittelt Prosuna den höchsten bisherigen Zählerstand unter den Aktenzeichen aller Vorgänge, die vor und nach dem Zähler dieselben Bestandteile haben, und erhöht ihn um eins. Ändert sich beispielsweise das Jahr, beginnt der Zähler für das neue Jahr wieder bei 1. Ein automatisch erzeugtes Aktenzeichen vergibt Prosuna auch dann nicht erneut, wenn der Vorgang, dem es zugewiesen war, inzwischen gelöscht wurde.
 
                 Bei der manuellen Vergabe wartet der Vorgang auf die Mitarbeitendenaufgabe. Die zugewiesene Person gibt das Aktenzeichen ein und bestätigt mit „Aktenzeichen vergeben“. Danach wird der Vorgang über „Aktenzeichen zugewiesen“ fortgesetzt.
 
