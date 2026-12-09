@@ -27,10 +27,18 @@ describe('AuthService.refresh', () => {
     });
 
     it.each([
-        ['does not move the session end', 1_000, true],
-        ['extends the session', 60_000, false],
-    ])('marks whether the session end is reached when the refresh %s', async (_, extensionMs, expected) => {
-        const previousRefreshExpires = (JSON.parse(STORED_AUTH) as {refreshExpires: number}).refreshExpires;
+        {refresh: 'does not move the session end', sinceLastRefreshMs: 60_000, extensionMs: 1_000, reachedBefore: false, expected: true},
+        {refresh: 'extends the session', sinceLastRefreshMs: 60_000, extensionMs: 60_000, reachedBefore: false, expected: false},
+        {refresh: 'closely follows a renewing one', sinceLastRefreshMs: 1_000, extensionMs: 1_000, reachedBefore: false, expected: false},
+        {refresh: 'closely follows one at the session end', sinceLastRefreshMs: 1_000, extensionMs: 0, reachedBefore: true, expected: true},
+    ])('marks whether the session end is reached when the refresh $refresh', async ({sinceLastRefreshMs, extensionMs, reachedBefore, expected}) => {
+        const previousRefreshExpires = Date.now() + 60_000;
+        localStorage.setItem('auth_expiration', JSON.stringify({
+            ...JSON.parse(STORED_AUTH),
+            refreshExpires: previousRefreshExpires,
+            refreshedAt: Date.now() - sinceLastRefreshMs,
+            sessionEndReached: reachedBefore,
+        }));
         vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
             accessExpires: Date.now() + 30_000,
             refreshExpires: previousRefreshExpires + extensionMs,

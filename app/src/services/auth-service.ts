@@ -10,6 +10,8 @@ const CSRF_HEADER_NAME = 'X-CSRF-TOKEN';
 const BACKEND_UNREACHABLE_STATUSES = [502, 503, 504];
 // The identity provider reports the remaining lifetime in whole seconds, so an unchanged session end can shift slightly.
 const UNCHANGED_SESSION_END_TOLERANCE_MS = 2_000;
+// Refreshes in quick succession move a renewable session end only slightly, so only a longer gap tells both cases apart.
+const MIN_CONCLUSIVE_REFRESH_GAP_MS = 10_000;
 
 interface JWT {
     accessExpires: number;
@@ -89,15 +91,20 @@ class _AuthService {
 
             const jwt = await response.json() as JWT;
             const storedJwt = localStorage.getItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY);
-            const previousRefreshExpires = storedJwt == null ? null : (JSON.parse(storedJwt) as JWT).refreshExpires;
+            const previousJwt = storedJwt == null ? null : JSON.parse(storedJwt) as JWT;
+            const refreshedAt = Date.now();
+            const isConclusive = previousJwt?.refreshedAt != null
+                && refreshedAt - previousJwt.refreshedAt >= MIN_CONCLUSIVE_REFRESH_GAP_MS;
             localStorage.setItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY, JSON.stringify({
                 ...jwt,
                 csrfToken,
-                refreshedAt: Date.now(),
+                refreshedAt,
                 // Keycloak caps the refresh token at the SSO session max lifespan: once it is reached, every refresh
                 // returns the same end, while a refresh before that moves the end by the time since the last one.
-                sessionEndReached: previousRefreshExpires != null
-                    && Math.abs(jwt.refreshExpires - previousRefreshExpires) < UNCHANGED_SESSION_END_TOLERANCE_MS,
+                // Without a conclusive gap the previous verdict stays, so a renewable session keeps its renewal action.
+                sessionEndReached: previousJwt != null && isConclusive
+                    ? Math.abs(jwt.refreshExpires - previousJwt.refreshExpires) < UNCHANGED_SESSION_END_TOLERANCE_MS
+                    : previousJwt?.sessionEndReached === true,
             }));
         })();
 
