@@ -28,6 +28,7 @@ import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
+import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
 
 export interface ElementTreeProps<T extends AnyElement> {
     value: T;
@@ -45,6 +46,10 @@ export interface ElementTreeProps<T extends AnyElement> {
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
     /** Configuration errors validated by a host that also needs them outside the tree. The tree then skips its own validation. */
     configurationErrors?: ElementConfigurationErrors | null;
+    /** Metadata of the process data that reaches the edited form, for the IntelliSense of its scripts. */
+    processDataMetadata?: ProcessNodeDefinitionMetadata | null;
+    /** The edited form belongs to a trigger, so its scripts run before the Vorgang exists. */
+    beforeProcessStart?: boolean;
 }
 
 interface ElementTreeSearchResult {
@@ -70,6 +75,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
         panelDraft,
         onPanelDraftChange,
         configurationErrors: hostConfigurationErrors,
+        processDataMetadata,
+        beforeProcessStart,
     } = props;
 
     const {
@@ -553,6 +560,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             allowElementIdEditing: allowElementIdEditing,
                             identityMappingInformation: identityMappingInformation,
                             configurationErrors: configurationErrors,
+                            processDataMetadata: processDataMetadata,
+                            beforeProcessStart: beforeProcessStart,
                         }}
                     >
                         <ElementTreeChildList

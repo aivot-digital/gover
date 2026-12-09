@@ -8,7 +8,7 @@ import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import LocationSearchingIcon from '@aivot/mui-material-symbols-400-n25-outlined/LocationSearching';
 import {SelectElementDialog} from '../../../dialogs/select-element-dialog/select-element-dialog';
 import {showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
-import {createLowCodeContextType} from '../../../utils/create-low-code-context-type';
+import {useElementCodeTypeHints} from './use-element-code-type-hints';
 import {ReferenceCheck} from '../../element-editor-code-tab/components/reference-check/reference-check';
 import {ElementVisibilityFunction} from '../../../models/elements/element-visibility-function';
 import {editor} from 'monaco-editor';
@@ -44,6 +44,7 @@ export function ElementTreeEditorContentTabVisibility<T extends AnyElement>() {
         legacyMigrations,
         startLegacyMigration,
     } = useElementTreeEditorContext<T>();
+    const codeTypeHints = useElementCodeTypeHints();
 
     const {
         visibility: _visibility,
@@ -149,10 +150,7 @@ export function ElementTreeEditorContentTabVisibility<T extends AnyElement>() {
                                 },
                             ] : []}
                             disabled={!editable}
-                            typeHints={[{
-                                name: 'Context',
-                                content: createLowCodeContextType(parents[0]),
-                            }]}
+                            typeHints={codeTypeHints}
                             onEditorMount={(mountedEditor) => {
                                 editorRef.current = mountedEditor;
                             }}

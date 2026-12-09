@@ -25,4 +25,19 @@ self.MonacoEnvironment = {
     },
 };
 
+// Scripts run in GraalJS (ECMAScript 2025) without browser APIs. Without an explicit library, IntelliSense would offer
+// window, document or fetch. es2024 is the newest library that Monaco's TypeScript ships.
+monaco.typescript.javascriptDefaults.setCompilerOptions({
+    ...monaco.typescript.javascriptDefaults.getCompilerOptions(),
+    lib: ['es2024'],
+});
+// GraalJS provides console, which the dropped browser library used to declare.
+monaco.typescript.javascriptDefaults.addExtraLib(`declare var console: {
+    log(...data: any[]): void;
+    info(...data: any[]): void;
+    warn(...data: any[]): void;
+    error(...data: any[]): void;
+    debug(...data: any[]): void;
+};`, '@types/console.d.ts');
+
 loader.config({monaco});

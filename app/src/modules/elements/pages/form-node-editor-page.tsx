@@ -76,6 +76,8 @@ import {isAnyElementWithChildren} from '../../../models/elements/any-element-wit
 import {cloneElement} from '../../../utils/clone-element';
 import {ProcessNodeEntity} from '../../process/entities/process-node-entity';
 import {ProcessNodeApiService} from '../../process/services/process-node-api-service';
+import {type ProcessNodeDefinitionMetadata} from '../../process/entities/process-node-definition-metadata';
+import {ProcessNodeProviderApiService, ProcessNodeType} from '../../process/services/process-node-provider-api-service';
 import {useHasProcessPermission} from '../../permissions/hooks/use-permissions';
 import {Permission} from '../../../data/permissions/permission';
 import {ElementType} from '../../../data/element-type/element-type';
@@ -228,6 +230,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const [draftPreviewThemeChain, setDraftPreviewThemeChain] = useState<AppTheme[] | null>(null);
 
     const [identityMappingInformation, setIdentityMappingInformation] = useState<IdentityConfigElementSlotWithProviders[]>([]);
+    const [processDataScope, setProcessDataScope] = useState<{metadata: ProcessNodeDefinitionMetadata; beforeProcessStart: boolean} | null>(null);
     const [showIdentityDialog, setShowIdentityDialog] = useState(false);
     const [identitySlots, setIdentitySlots] = useState<IdentitySlot[]>([]);
     const [isLoadingIdentitySlots, setIsLoadingIdentitySlots] = useState(false);
@@ -413,6 +416,32 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
             cancelled = true;
         };
     }, [dispatch, nodeId]);
+
+    const nodeDefinitionKey = node?.processNodeDefinitionKey;
+    const nodeDefinitionVersion = node?.processNodeDefinitionVersion;
+    useEffect(() => {
+        if (nodeDefinitionKey == null || nodeDefinitionVersion == null) {
+            return;
+        }
+
+        let cancelled = false;
+        Promise.all([
+            new ProcessNodeApiService().getIncomingMetadata(parseInt(nodeId)),
+            new ProcessNodeProviderApiService().getNodeProvider(nodeDefinitionKey, nodeDefinitionVersion),
+        ])
+            .then(([metadata, provider]) => {
+                if (!cancelled) {
+                    // The form of a trigger is filled before the Vorgang exists, so its scripts get no process data yet.
+                    setProcessDataScope({metadata, beforeProcessStart: provider.type === ProcessNodeType.Trigger});
+                }
+            })
+            .catch(() => {
+                // The data only improves the IntelliSense of scripts. The form stays editable without it.
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [nodeId, nodeDefinitionKey, nodeDefinitionVersion]);
 
     useEffect(() => {
         if (node == null) {
@@ -1765,6 +1794,8 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                                 openRootAddElementSignal={openAddSectionSignal}
                                                 identityMappingInformation={identityMappingInformation}
                                                 configurationErrors={configurationErrors}
+                                                processDataMetadata={processDataScope?.metadata}
+                                                beforeProcessStart={processDataScope?.beforeProcessStart}
                                             />
                                         </Paper>
                                     </Allotment.Pane>
