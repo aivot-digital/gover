@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEnt
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
@@ -112,6 +113,21 @@ class SimpleSignatureActionNodeV1Test {
         assertEquals("Ada Beispiel", signature.get("name"));
         assertEquals(SimpleSignatureSupport.DECLARATION, signature.get("declaration"));
         assertDoesNotThrow(() -> Instant.parse((String) signature.get("signedAt")));
+    }
+
+    @Test
+    void showsTheRecordedDeclarationAfterSigning() throws Exception {
+        var pending = new LinkedHashMap<>(node.init(initContext()).getNodeData());
+        pending.put("signingDeclaration", "Ich unterzeichne den Vertrag in der angezeigten Fassung.");
+        task.setNodeData(pending);
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                node.onEventFromStaffTaskView(staffContext(), new AuthoredElementValues(), "sign").orElseThrow());
+        task.setNodeData(completed.getNodeData()).setStatus(ProcessTaskStatus.Completed);
+
+        var recordedDeclaration = SimpleSignatureSupport.entries(completed.getNodeData(), "signatures").getFirst().get("declaration");
+        var declaration = node.getStaffTaskView(staffContext()).layout()
+                .findChild("signature-declaration", RichTextContentElement.class).orElseThrow();
+        assertTrue(declaration.getContent().endsWith("\n\n> " + recordedDeclaration), declaration::getContent);
     }
 
     @Test
