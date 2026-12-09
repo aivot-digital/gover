@@ -47,6 +47,8 @@ export interface ProcessNodeDefinitionMetadataForwardedProcessDataKey {
     codeListValueColumnKey?: string | null;
     codeListLabelColumnKey?: string | null;
     codeListValueMode?: CodeListValueMode | null;
+    /** TypeScript type expression of the value, if known. The code editor uses it for IntelliSense. */
+    typeDefinition?: string | null;
 }
 
 export interface ProcessNodeDefinitionMetadataValueOption {

@@ -15,12 +15,14 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessTestClaimRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -253,6 +256,8 @@ class WebhookTriggerControllerV1Test {
         var failedInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
         verify(fixture.processInstanceService()).update(eq(1L), failedInstanceCaptor.capture());
         assertEquals(ProcessInstanceStatus.Failed, failedInstanceCaptor.getValue().getStatus());
+        // Staff only learn the cause of the failed instance from its log.
+        verify(fixture.logger()).logException(rejection);
     }
 
     @Test
@@ -342,6 +347,30 @@ class WebhookTriggerControllerV1Test {
     }
 
     @Test
+    void handleFormDataShouldNotCreateAnInstanceWhenAFileExceedsTheStorageLimit() throws Exception {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var file = new MockMultipartFile("documents", "large.pdf", "application/pdf", new byte[]{1});
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", file);
+        when(request.getMultiFileMap()).thenReturn(files);
+        var rejection = ResponseException.badRequest("Eine Datei ist zu groß.");
+        doThrow(rejection).when(fixture.processInstanceAttachmentService()).requireWithinMaxFileSize(List.of(file));
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        // The caller corrects the file and calls again, so no failed instance may be left behind.
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceAttachmentService(), never()).create(any(ProcessInstanceAttachmentEntity.class));
+    }
+
+    @Test
     void handleFormDataShouldKeepItsReadFailureCauseWithoutExposingInternalDetails() throws Exception {
         var fixture = createControllerFixture(
                 WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
@@ -367,6 +396,7 @@ class WebhookTriggerControllerV1Test {
         verify(fixture.processInstanceService()).update(eq(1L), failedInstance.capture());
         assertEquals(ProcessInstanceStatus.Failed, failedInstance.getValue().getStatus());
         verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
+        verify(fixture.logger()).logException(exception);
     }
 
     @Test
@@ -665,6 +695,10 @@ class WebhookTriggerControllerV1Test {
             return attachmentSet;
         });
 
+        var logger = mock(ProcessNodeExecutionLogger.class);
+        var processNodeExecutionLoggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(processNodeExecutionLoggerFactory.create(1L, null, null, null)).thenReturn(logger);
+
         var controller = new WebhookTriggerControllerV1(
                 processInstanceService,
                 mock(ProcessTestClaimRepository.class),
@@ -673,15 +707,18 @@ class WebhookTriggerControllerV1Test {
                 processNodeService,
                 processService,
                 processNodeRepository,
-                processNodeDefinitionService
+                processNodeDefinitionService,
+                processNodeExecutionLoggerFactory
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, createdAttachments, createdAttachmentSets);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, logger, createdAttachments, createdAttachmentSets);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
                                          WebhookTriggerConfigV1 config,
                                          ProcessInstanceService processInstanceService,
+                                         ProcessInstanceAttachmentService processInstanceAttachmentService,
+                                         ProcessNodeExecutionLogger logger,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
                                          List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets) {
     }

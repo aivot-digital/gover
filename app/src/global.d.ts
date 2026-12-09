@@ -39,4 +39,6 @@ declare var AppConfig: {
     },
     moduleFlags: Array<'FORM' | 'PROCESS' | 'PORTAL'>,
     processNodeLimits: Record<string, number>;
+    // Largest file in bytes that upload fields accept, 0 if unlimited. The backend enforces the limit regardless.
+    maxAttachmentFileSizeInBytes: number;
 };
