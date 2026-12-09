@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend;
 
 import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.process.exceptions.ExternalServiceResponseException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import io.sentry.Hint;
@@ -46,7 +48,7 @@ class SentryDataScrubbingTest {
         var servletRequest = new MockHttpServletRequest("GET", PATH);
         servletRequest.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, ROUTE);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(servletRequest));
-        var event = new SentryEvent();
+        var event = exceptionEvent();
         event.setRequest(capturedRequest());
         event.setTransaction("GET " + PATH);
 
@@ -58,7 +60,7 @@ class SentryDataScrubbingTest {
 
     @Test
     void eventsOfRequestsWithoutARouteShouldNotKeepTheRawTransactionName() {
-        var event = new SentryEvent();
+        var event = exceptionEvent();
         event.setRequest(capturedRequest());
         event.setTransaction("GET " + PATH);
 
@@ -69,18 +71,38 @@ class SentryDataScrubbingTest {
     }
 
     @Test
-    void logMessagesShouldBeSentWithoutTheirArguments() {
-        var message = new Message();
-        message.setMessage("Initial access data mail could not be sent to {}");
-        message.setParams(List.of("max.mustermann@example.org"));
-        message.setFormatted("Initial access data mail could not be sent to max.mustermann@example.org");
-        var event = new SentryEvent();
-        event.setMessage(message);
+    void logMessagesShouldStayLocal() {
+        var event = exceptionEvent();
+        event.setMessage(logMessage());
 
         var scrubbed = scrubbing.sentryEventScrubber().execute(event, new Hint());
 
-        assertEquals("Initial access data mail could not be sent to {}", scrubbed.getMessage().getFormatted());
-        assertNull(scrubbed.getMessage().getParams());
+        assertNull(scrubbed.getMessage());
+    }
+
+    @Test
+    void errorLogsWithoutAnExceptionShouldNotBeSent() {
+        var event = new SentryEvent();
+        event.setMessage(logMessage());
+
+        assertNull(scrubbing.sentryEventScrubber().execute(event, new Hint()));
+    }
+
+    @Test
+    void paymentFailuresShouldKeepTheirTypesAndStackTracesButNotThePayerDetails() {
+        var failure = ResponseException.internalServerError(
+                "Die Zahlung konnte nicht gestartet werden.",
+                new PaymentException("Payer Max Mustermann, Musterstraße 1, 12345 Musterstadt was rejected")
+        );
+
+        var exceptions = captureScrubbed(failure).getExceptions();
+
+        assertEquals(
+                Set.of("PaymentException", "ResponseException"),
+                exceptions.stream().map(SentryException::getType).collect(Collectors.toSet())
+        );
+        assertTrue(exceptions.stream().allMatch(exception -> exception.getValue() == null));
+        assertTrue(exceptions.stream().allMatch(exception -> exception.getStacktrace() != null));
     }
 
     @Test
@@ -113,15 +135,8 @@ class SentryDataScrubbingTest {
         assertNull(response.getValue());
         assertNotNull(response.getStacktrace());
         var outer = findByType(exceptions, "ProcessNodeExecutionExceptionIO");
-        assertEquals("Die HTTP-Schnittstelle hat mit dem Statuscode 400 geantwortet.", outer.getValue());
+        assertNull(outer.getValue());
         assertNotNull(outer.getStacktrace());
-    }
-
-    @Test
-    void otherFailuresShouldKeepTheirExceptionMessages() {
-        var exceptions = captureScrubbed(new IllegalStateException("Diagnostic detail")).getExceptions();
-
-        assertEquals(List.of("Diagnostic detail"), exceptions.stream().map(SentryException::getValue).toList());
     }
 
     @Test
@@ -154,6 +169,21 @@ class SentryDataScrubbingTest {
         }
         assertEquals(1, events.size());
         return events.getFirst();
+    }
+
+    // An event as the SDK hands it to the callback: the exception list is already built from the throwable.
+    private static SentryEvent exceptionEvent() {
+        var event = new SentryEvent(new IllegalStateException());
+        event.setExceptions(List.of(new SentryException()));
+        return event;
+    }
+
+    private static Message logMessage() {
+        var message = new Message();
+        message.setMessage("Initial access data mail could not be sent to {}");
+        message.setParams(List.of("max.mustermann@example.org"));
+        message.setFormatted("Initial access data mail could not be sent to max.mustermann@example.org");
+        return message;
     }
 
     private static SentryException findByType(List<SentryException> exceptions, String type) {

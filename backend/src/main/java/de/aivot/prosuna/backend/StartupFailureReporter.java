@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend;
 
 import io.sentry.Sentry;
+import io.sentry.SentryOptions;
 import jakarta.annotation.Nonnull;
 import org.springframework.boot.context.event.ApplicationFailedEvent;
 import org.springframework.context.ApplicationListener;
+import org.springframework.core.env.Environment;
 
 /**
  * Reports a failed application start, such as a failed database migration, to Sentry. The Sentry starter's SDK is not
@@ -24,18 +26,21 @@ public class StartupFailureReporter implements ApplicationListener<ApplicationFa
 
         if (!Sentry.isEnabled()) {
             var environment = context.getEnvironment();
-            var dsn = environment.getProperty("sentry.dsn", "");
-            if (dsn.isBlank()) {
+            if (environment.getProperty("sentry.dsn", "").isBlank()) {
                 return;
             }
-            Sentry.init(options -> {
-                options.setDsn(dsn);
-                options.setEnvironment(environment.getProperty("sentry.environment"));
-                options.setRelease(environment.getProperty("sentry.release"));
-            });
+            Sentry.init(options -> configureFallback(options, environment));
         }
 
         Sentry.captureException(event.getException());
         Sentry.flush(FLUSH_TIMEOUT_MILLIS);
+    }
+
+    // The starter's beans are missing here, so the fallback must apply the same scrubbing as every other reporting path.
+    static void configureFallback(@Nonnull SentryOptions options, @Nonnull Environment environment) {
+        options.setDsn(environment.getProperty("sentry.dsn"));
+        options.setEnvironment(environment.getProperty("sentry.environment"));
+        options.setRelease(environment.getProperty("sentry.release"));
+        options.setBeforeSend((event, hint) -> SentryDataScrubbing.scrubEvent(event));
     }
 }

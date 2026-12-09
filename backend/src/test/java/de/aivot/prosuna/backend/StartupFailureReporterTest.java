@@ -14,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -41,6 +42,30 @@ class StartupFailureReporterTest {
 
         assertEquals(1, events.size());
         assertSame(failure, events.getFirst().getThrowable());
+    }
+
+    @Test
+    void theFallbackShouldSendStartupFailuresWithoutTheirMessages() {
+        var environment = new MockEnvironment().withProperty("sentry.dsn", "https://key@sentry.invalid/1");
+        List<SentryEvent> sent = new CopyOnWriteArrayList<>();
+        Sentry.init(options -> {
+            StartupFailureReporter.configureFallback(options, environment);
+            var scrubber = options.getBeforeSend();
+            // Record what the fallback would send and drop it, so the test never sends anything.
+            options.setBeforeSend((event, hint) -> {
+                var scrubbed = scrubber.execute(event, hint);
+                if (scrubbed != null) {
+                    sent.add(scrubbed);
+                }
+                return null;
+            });
+        });
+
+        Sentry.captureException(new IllegalStateException("Migration failed for max.mustermann@example.org"));
+
+        assertEquals(1, sent.size());
+        assertEquals("IllegalStateException", sent.getFirst().getExceptions().getFirst().getType());
+        assertNull(sent.getFirst().getExceptions().getFirst().getValue());
     }
 
     @Test

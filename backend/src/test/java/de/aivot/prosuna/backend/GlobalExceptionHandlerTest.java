@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend;
 
+import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.exceptions.UserFriendlyResponseStatusException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
@@ -8,12 +10,14 @@ import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.models.dtos.ApiErrorDto;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
+import de.aivot.prosuna.backend.system.controllers.AuthController;
 import io.sentry.Sentry;
 import io.sentry.SentryEvent;
 import io.sentry.logback.SentryAppender;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,8 +29,12 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
@@ -35,7 +43,10 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,9 +55,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class GlobalExceptionHandlerTest {
     @Test
@@ -70,37 +84,89 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    void serverErrorsShouldBeReportedToSentryOnceAndClientErrorsNot() {
+    void serverErrorsShouldBeReportedToSentryOnceAndClientErrorsNot() throws Throwable {
+        var handler = createHandler(mock(ExceptionMailService.class));
+        var withoutCause = ResponseException.internalServerError("Server error without cause");
+        var withCause = ResponseException.internalServerError("Server error with cause", new IllegalStateException());
+
+        var events = reportedEvents(() -> {
+            handler.handleBaseResponseException(ResponseException.badRequest("Ungültig", new Exception("client error")));
+            handler.handleBaseResponseException(withoutCause);
+            handler.handleBaseResponseException(withCause);
+        });
+
+        assertEquals(List.of(withoutCause, withCause), events.stream().map(SentryEvent::getThrowable).toList());
+    }
+
+    @Test
+    void springServerErrorsShouldBeReportedToSentryAndClientErrorsNot() throws Throwable {
+        var handler = createHandler(mock(ExceptionMailService.class));
+        var unavailable = new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+
+        var events = reportedEvents(() -> {
+            handler.handleException(new ResponseStatusException(HttpStatus.NOT_FOUND), new ServletWebRequest(new MockHttpServletRequest()));
+            handler.handleException(unavailable, new ServletWebRequest(new MockHttpServletRequest()));
+        });
+
+        assertEquals(List.of(unavailable), events.stream().map(SentryEvent::getThrowable).toList());
+    }
+
+    // AuthController logs the provider's failure and answers with a server error, which the handler reports as well.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void aFailedOidcLogoutShouldBeReportedToSentryExactlyOnce(boolean providerUnreachable) throws Throwable {
+        var httpService = mock(HttpService.class);
+        if (providerUnreachable) {
+            when(httpService.postFormUrlEncoded(any(), any())).thenThrow(new HttpConnectionException(new IOException("refused")));
+        } else {
+            var providerResponse = mock(HttpResponse.class);
+            when(providerResponse.statusCode()).thenReturn(502);
+            when(httpService.postFormUrlEncoded(any(), any())).thenReturn(providerResponse);
+        }
+        var authController = new AuthController(httpService, mock(CsrfTokenRepository.class), mock(StringRedisTemplate.class));
+        ReflectionTestUtils.setField(authController, "oidcHostname", "https://auth.example.com");
+        ReflectionTestUtils.setField(authController, "oidcInternalHostname", "https://auth.example.com");
+        ReflectionTestUtils.setField(authController, "oidcRealm", "prosuna");
+        ReflectionTestUtils.setField(authController, "oidcClientId", "prosuna-client");
+        var handler = createHandler(mock(ExceptionMailService.class));
+
+        var events = reportedEvents(() -> handler.handleBaseResponseException(assertThrows(
+                ResponseException.class,
+                () -> authController.logout(new MockHttpServletRequest(), new MockHttpServletResponse(), "refresh-token")
+        )));
+
+        assertEquals(1, events.size());
+    }
+
+    // Records what would leave Prosuna: the appender the Sentry starter registers reports logged errors, and every
+    // event passes the application's scrubber.
+    private static List<SentryEvent> reportedEvents(Executable action) throws Throwable {
         List<SentryEvent> events = new CopyOnWriteArrayList<>();
         Sentry.init(options -> {
             options.setDsn("https://key@sentry.invalid/1");
             // Record the event and drop it, so the test never sends anything.
             options.setBeforeSend((event, hint) -> {
-                events.add(event);
+                var scrubbed = SentryDataScrubbing.scrubEvent(event);
+                if (scrubbed != null) {
+                    events.add(scrubbed);
+                }
                 return null;
             });
         });
-        // The appender the Sentry starter registers in the application reports logged server errors.
         var rootLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         var appender = new SentryAppender();
         appender.setContext(rootLogger.getLoggerContext());
         appender.start();
         rootLogger.addAppender(appender);
         try {
-            var handler = createHandler(mock(ExceptionMailService.class));
-            var withoutCause = ResponseException.internalServerError("Server error without cause");
-            var withCause = ResponseException.internalServerError("Server error with cause", new IllegalStateException());
-
-            handler.handleBaseResponseException(ResponseException.badRequest("Ungültig", new Exception("client error")));
-            handler.handleBaseResponseException(withoutCause);
-            handler.handleBaseResponseException(withCause);
-
-            assertEquals(List.of(withoutCause, withCause), events.stream().map(SentryEvent::getThrowable).toList());
+            action.execute();
         } finally {
             rootLogger.detachAppender(appender);
             appender.stop();
             Sentry.close();
         }
+        return events;
     }
 
     @Test
