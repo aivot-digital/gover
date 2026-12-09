@@ -11,6 +11,7 @@ import {type ProcessNodeDefinitionMetadata} from '../entities/process-node-defin
 import {type AuthoredElementValues, type DerivedRuntimeElementData} from '../../../models/element-data';
 import {type ElementDerivationOptions} from '../../elements/elements-api-service';
 import {type AnyElement} from '../../../models/elements/any-element';
+import {type HtmlTemplateInputValue, type HtmlTemplatePreviewTestValues} from '../../../models/elements/form/input/html-template-input-element';
 
 interface ProcessDefinitionNodeFilter {
     id: number;
@@ -102,6 +103,22 @@ export class ProcessNodeApiService extends BaseCrudApiService<
 
     public getIncomingMetadata(id: number): Promise<ProcessNodeDefinitionMetadata> {
         return this.get(`${this.path}${id}/incoming-metadata/`);
+    }
+
+    public getPdfPreviewTestData(id: number, abort: AbortSignal): Promise<HtmlTemplatePreviewTestValues> {
+        return this.get(`${this.path}${id}/pdf-preview/test-data/`, {abort, abortBeforeSend: abort});
+    }
+
+    public async previewPdf(
+        id: number, {assetKey, slots, clearedSlots}: HtmlTemplateInputValue, abort: AbortSignal,
+        testData: HtmlTemplatePreviewTestValues,
+    ): Promise<Blob> {
+        const response = await this.fetch('POST', `${this.path}${id}/pdf-preview/`, JSON.stringify({assetKey, slots, clearedSlots, testData}), {
+            abort,
+            abortBeforeSend: abort,
+            headers: {'Accept': 'application/pdf, application/json'},
+        });
+        return response.blob();
     }
 
     public deriveConfiguration(

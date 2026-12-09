@@ -19,6 +19,8 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
     private Integer editorHeight;
     @Nullable
     private Boolean wordWrap;
+    @Nullable
+    private Boolean templateVariables;
 
     public CodeInputElement() {
         super(ElementType.CodeInput);
@@ -56,12 +58,13 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
         return Objects.equals(code, that.code)
                 && Objects.equals(language, that.language)
                 && Objects.equals(editorHeight, that.editorHeight)
-                && Objects.equals(wordWrap, that.wordWrap);
+                && Objects.equals(wordWrap, that.wordWrap)
+                && Objects.equals(templateVariables, that.templateVariables);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), code, language, editorHeight, wordWrap);
+        return Objects.hash(super.hashCode(), code, language, editorHeight, wordWrap, templateVariables);
     }
 
     // endregion
@@ -105,6 +108,16 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
 
     public CodeInputElement setWordWrap(@Nullable Boolean wordWrap) {
         this.wordWrap = wordWrap;
+        return this;
+    }
+
+    @Nullable
+    public Boolean getTemplateVariables() {
+        return templateVariables;
+    }
+
+    public CodeInputElement setTemplateVariables(@Nullable Boolean templateVariables) {
+        this.templateVariables = templateVariables;
         return this;
     }
 

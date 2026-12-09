@@ -1,130 +1,202 @@
 import {render, screen, waitFor} from '@testing-library/react';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import userEvent from '@testing-library/user-event';
+import {type ReactNode} from 'react';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
+import {type VStorageIndexItemWithAssetEntity} from '../../modules/storage/entities/storage-index-item-entity';
 import {HtmlTemplateInputComponent} from './html-template-input-component';
 
-const dispatch = vi.hoisted(() => vi.fn());
-
-vi.mock('../../hooks/use-app-dispatch', () => ({useAppDispatch: () => dispatch}));
-
-// Only the template load is under test; the selector and dialog have their own data flows.
 vi.mock('../../modules/assets/components/asset-selector', () => ({
-    AssetSelector: (props: { label: string; error?: string; disabled?: boolean }) => (
-        <div>
-            <span>{props.label}</span>
-            {props.error != null && <span role="alert">{props.error}</span>}
-            {props.disabled === true && <span>disabled</span>}
-        </div>
+    AssetSelector: ({value, error, disabled, isBusy, externalAction, onChange}: {
+        value: string | null;
+        error?: string;
+        disabled?: boolean;
+        isBusy?: boolean;
+        externalAction?: ReactNode;
+        onChange: (value: string | null) => void;
+    }) => (
+        <>
+            {error != null && <span role="alert">{error}</span>}
+            <button disabled={disabled || isBusy} onClick={() => onChange('template-b')}>Vorlage B auswählen</button>
+            <button disabled={disabled || isBusy || value == null} onClick={() => onChange(null)}>Auswahl leeren</button>
+            {externalAction}
+        </>
     ),
 }));
-vi.mock('./html-template-input-component-dialog', () => ({
-    HtmlTemplateInputComponentDialog: () => null,
-}));
 
-function mockPendingLoadThatRejectsOnAbort() {
-    return vi
-        .spyOn(AssetsApiService.prototype, 'retrieveByKey')
-        .mockImplementation((_key, options) => new Promise((_resolve, reject) => {
-            options?.abort?.addEventListener('abort', () => {
-                reject(new DOMException('Aborted', 'AbortError'));
-            });
-        }));
+function mockPendingLoad() {
+    return vi.spyOn(AssetsApiService.prototype, 'retrieveByKey').mockImplementation((_key, options) => (
+        new Promise((_resolve, reject) => {
+            options?.abort?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        })
+    ));
 }
 
-async function flushPromises() {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+function mockTemplates(templates: Record<string, string>) {
+    vi.spyOn(AssetsApiService.prototype, 'retrieveByKey').mockImplementation(async (key) => ({
+        pathFromRoot: `/${key}`,
+        filename: key,
+        storageProviderId: 1,
+    } as VStorageIndexItemWithAssetEntity));
+    return vi.spyOn(AssetsApiService.prototype, 'downloadContentInStorageProvider')
+        .mockImplementation(async (path) => ({text: async () => templates[path.slice(1)]} as Blob));
 }
 
 describe('HtmlTemplateInputComponent', () => {
-    beforeEach(() => {
-        dispatch.mockClear();
-    });
-
     afterEach(() => {
         vi.restoreAllMocks();
     });
 
-    it('does not report an error when unmounted while the template is loading', async () => {
-        const retrieveByKey = mockPendingLoadThatRejectsOnAbort();
-
-        const {unmount} = render(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={{assetKey: 'template-a', slots: {}}}
-                onChange={vi.fn()}
-            />,
+    it('aborts the earlier load when the selected template changes', () => {
+        const retrieveByKey = mockPendingLoad();
+        const onChange = vi.fn();
+        const {rerender, unmount} = render(
+            <HtmlTemplateInputComponent label="Vorlage" value={{assetKey: 'template-a', slots: {}}} onChange={onChange}/>,
         );
+        const firstSignal = retrieveByKey.mock.calls[0][1]?.abort;
 
-        expect(retrieveByKey).toHaveBeenCalledTimes(1);
-        unmount();
-        await flushPromises();
+        rerender(<HtmlTemplateInputComponent label="Vorlage" value={{assetKey: 'template-b', slots: {}}} onChange={onChange}/>);
+        const secondSignal = retrieveByKey.mock.calls[1][1]?.abort;
 
-        expect(dispatch).not.toHaveBeenCalled();
-    });
-
-    it('does not report an error when the template changes while loading', async () => {
-        const retrieveByKey = mockPendingLoadThatRejectsOnAbort();
-
-        const {rerender} = render(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={{assetKey: 'template-a', slots: {}}}
-                onChange={vi.fn()}
-            />,
-        );
-        rerender(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={{assetKey: 'template-b', slots: {}}}
-                onChange={vi.fn()}
-            />,
-        );
-        await flushPromises();
-
-        expect(retrieveByKey).toHaveBeenCalledTimes(2);
-        expect(dispatch).not.toHaveBeenCalled();
+        expect(firstSignal?.aborted).toBe(true);
+        expect(secondSignal?.aborted).toBe(false);
+        expect(screen.getByRole('button', {name: 'Vorlage B auswählen'})).toBeDisabled();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-        // The superseded load must not end the loading state of the running one.
-        expect(screen.getByText('disabled')).toBeInTheDocument();
+
+        unmount();
+        expect(secondSignal?.aborted).toBe(true);
     });
 
-    it('ends the loading state when the template is removed while loading', async () => {
-        mockPendingLoadThatRejectsOnAbort();
-
+    it('ends the loading state when the template is removed while loading', () => {
+        mockPendingLoad();
+        const onChange = vi.fn();
         const {rerender} = render(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={{assetKey: 'template-a', slots: {}}}
-                onChange={vi.fn()}
-            />,
+            <HtmlTemplateInputComponent label="Vorlage" value={{assetKey: 'template-a', slots: {}}} onChange={onChange}/>,
         );
-        rerender(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={null}
-                onChange={vi.fn()}
-            />,
-        );
-        await flushPromises();
 
-        expect(screen.queryByText('disabled')).not.toBeInTheDocument();
-        expect(dispatch).not.toHaveBeenCalled();
+        rerender(<HtmlTemplateInputComponent label="Vorlage" value={null} onChange={onChange}/>);
+
+        expect(screen.getByRole('button', {name: 'Vorlage B auswählen'})).toBeEnabled();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
-    it('reports a failed template load', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        vi.spyOn(AssetsApiService.prototype, 'retrieveByKey').mockRejectedValue(new Error('Network'));
-
-        render(
-            <HtmlTemplateInputComponent
-                label="Vorlage"
-                value={{assetKey: 'template-a', slots: {}}}
-                onChange={vi.fn()}
-            />,
-        );
+    it('offers to retry a failed content download', async () => {
+        const download = mockTemplates({'template-a': '<p>Vorlage</p>'});
+        download.mockRejectedValueOnce(new Error('Network'));
+        const user = userEvent.setup();
+        render(<HtmlTemplateInputComponent label="Vorlage" value={{assetKey: 'template-a', slots: {}}} onChange={vi.fn()}/>);
 
         expect(await screen.findByRole('alert')).toHaveTextContent('Die HTML-Dokumentvorlage konnte nicht geladen werden.');
-        await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
-        expect(screen.queryByText('disabled')).not.toBeInTheDocument();
+        await user.click(screen.getByRole('button', {name: 'Erneut versuchen'}));
+        expect(await screen.findByRole('button', {name: 'Inhalte anpassen'})).toBeEnabled();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('preserves matching overrides and saved test data without prompting when no overrides are lost', async () => {
+        mockTemplates({
+            'template-a': '<p data-slot="betreff" data-slot-type="text">Alt</p>',
+            'template-b': '<p data-slot="betreff" data-slot-type="text">Neu</p>',
+        });
+        const onChange = vi.fn();
+        const user = userEvent.setup();
+        const previewTestData = {
+            version: 1 as const,
+            sourceValues: {processData: {json: '{"person":{"name":"Lina"}}'}},
+        };
+        render(<HtmlTemplateInputComponent
+            label="Vorlage"
+            value={{assetKey: 'template-a', slots: {betreff: 'Hallo {{ $.person.name }}'}, previewTestData}}
+            onChange={onChange}
+        />);
+
+        const select = screen.getByRole('button', {name: 'Vorlage B auswählen'});
+        await waitFor(() => expect(select).toBeEnabled());
+        await user.click(select);
+
+        expect(onChange).toHaveBeenCalledWith({assetKey: 'template-b', slots: {betreff: 'Hallo {{ $.person.name }}'}, previewTestData});
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('lists overrides that would be lost and commits only after confirmation', async () => {
+        mockTemplates({
+            'template-a': '<p data-slot="betreff" data-slot-type="text"></p>'
+                + '<p data-slot="adresse" data-slot-type="text" data-slot-label="Anschrift"></p>'
+                + '<img data-slot="logo" data-slot-type="image">',
+            'template-b': '<p data-slot="betreff" data-slot-type="text"></p>'
+                + '<p data-slot="logo" data-slot-type="text"></p>',
+        });
+        const onChange = vi.fn();
+        const user = userEvent.setup();
+        render(<HtmlTemplateInputComponent
+            label="Vorlage"
+            value={{assetKey: 'template-a', slots: {betreff: 'Text', adresse: 'Adresse', logo: 'Bild'}}}
+            onChange={onChange}
+        />);
+
+        const select = screen.getByRole('button', {name: 'Vorlage B auswählen'});
+        await waitFor(() => expect(select).toBeEnabled());
+        await user.click(select);
+
+        expect(await screen.findByRole('heading', {name: 'Dokumentvorlage wechseln?'})).toBeVisible();
+        expect(screen.getByText('Anschrift')).toBeVisible();
+        expect(screen.getByText('logo')).toBeVisible();
+        expect(onChange).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', {name: 'Abbrechen'}));
+        expect(onChange).not.toHaveBeenCalled();
+
+        await user.click(select);
+        await user.click(await screen.findByRole('button', {name: 'Vorlage wechseln'}));
+        expect(onChange).toHaveBeenCalledExactlyOnceWith({assetKey: 'template-b', slots: {betreff: 'Text'}});
+    });
+
+    it('warns before removing a template with saved preview test data', async () => {
+        mockTemplates({'template-a': '<p>{{ $.name }}</p>'});
+        const onChange = vi.fn();
+        const user = userEvent.setup();
+        render(<HtmlTemplateInputComponent
+            label="Vorlage"
+            value={{
+                assetKey: 'template-a',
+                slots: {},
+                previewTestData: {version: 1, sourceValues: {processData: {json: '{"name":"Lina"}'}}},
+            }}
+            onChange={onChange}
+        />);
+
+        const remove = screen.getByRole('button', {name: 'Auswahl leeren'});
+        await waitFor(() => expect(remove).toBeEnabled());
+        await user.click(remove);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Beim Entfernen der Vorlage gehen die gespeicherten Testdaten verloren.');
+        expect(onChange).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', {name: 'Abbrechen'}));
+        expect(onChange).not.toHaveBeenCalled();
+        await user.click(remove);
+        await user.click(await screen.findByRole('button', {name: 'Vorlage entfernen'}));
+        expect(onChange).toHaveBeenCalledExactlyOnceWith({assetKey: null, slots: {}});
+    });
+
+    it('keeps the active template when the replacement cannot be loaded', async () => {
+        const download = mockTemplates({
+            'template-a': '<p data-slot="betreff" data-slot-type="text"></p>',
+            'template-b': '<p>Neue Vorlage</p>',
+        });
+        const onChange = vi.fn();
+        const user = userEvent.setup();
+        render(<HtmlTemplateInputComponent
+            label="Vorlage"
+            value={{assetKey: 'template-a', slots: {betreff: 'Text'}}}
+            onChange={onChange}
+        />);
+
+        const select = screen.getByRole('button', {name: 'Vorlage B auswählen'});
+        await waitFor(() => expect(select).toBeEnabled());
+        download.mockRejectedValueOnce(new Error('Network'));
+        await user.click(select);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Die HTML-Dokumentvorlage konnte nicht geladen werden.');
+        expect(screen.getByRole('button', {name: 'Inhalte anpassen'})).toBeEnabled();
+        expect(onChange).not.toHaveBeenCalled();
     });
 });

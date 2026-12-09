@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
-import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -33,7 +32,6 @@ import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
-import de.aivot.prosuna.backend.models.dtos.MaxFileSizeDto;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
@@ -43,7 +41,6 @@ import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
-import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
@@ -54,8 +51,6 @@ import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessSubmissionCookieUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.services.PdfService;
-import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
-import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.theme.dtos.ResolvedThemeDTO;
@@ -100,8 +95,6 @@ public class FormTriggerControllerV1 {
     private final ProcessTestClaimService processTestClaimService;
     private final ProcessVersionService processVersionService;
     private final ProcessNodeDefinitionService processNodeDefinitionService;
-    private final SystemConfigService systemConfigService;
-    private final StorageProviderService storageProviderService;
     private final RedisCaptchaReplayGuard captchaReplayGuard;
     private final ProcessInstanceService processInstanceService;
     private final ProcessInstanceTaskService processInstanceTaskService;
@@ -133,8 +126,6 @@ public class FormTriggerControllerV1 {
                                    ProcessTestClaimService processTestClaimService,
                                    ProcessVersionService processVersionService,
                                    ProcessNodeDefinitionService processNodeDefinitionService,
-                                   SystemConfigService systemConfigService,
-                                   StorageProviderService storageProviderService,
                                    RedisCaptchaReplayGuard captchaReplayGuard,
                                    ProcessInstanceService processInstanceService,
                                    ProcessInstanceTaskService processInstanceTaskService,
@@ -164,8 +155,6 @@ public class FormTriggerControllerV1 {
         this.processTestClaimService = processTestClaimService;
         this.processVersionService = processVersionService;
         this.processNodeDefinitionService = processNodeDefinitionService;
-        this.systemConfigService = systemConfigService;
-        this.storageProviderService = storageProviderService;
         this.captchaReplayGuard = captchaReplayGuard;
         this.processInstanceService = processInstanceService;
         this.processInstanceTaskService = processInstanceTaskService;
@@ -420,33 +409,6 @@ public class FormTriggerControllerV1 {
                 .deriveConfiguration(node, provider, execUser, true);
     }
 
-    @GetMapping("max-file-size/")
-    @Operation(
-            summary = "Get maximum file size for attachments in a form",
-            description = "Retrieve the maximum allowed file size for attachments in the specified form. " +
-                    "If the form is linked to a destination with specific file size limits, those limits will be returned. " +
-                    "Otherwise, a default value will be provided."
-    )
-    public MaxFileSizeDto getMaxFileSize(@Nullable @AuthenticationPrincipal Jwt jwt,
-                                         @Nonnull @PathVariable String processSlug,
-                                         @Nonnull @PathVariable String formSlug,
-                                         @Nullable @RequestParam(value = TEST_CLAIM_QUERY_PARAM, required = false) String testClaimAccessKey,
-                                         @Nullable @CookieValue(value = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId) throws ResponseException {
-        var val = systemConfigService
-                .retrieve(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)
-                .getValueAsInteger()
-                .orElseThrow(ResponseException::internalServerError);
-
-        var max = storageProviderService
-                .retrieve(val)
-                .map(StorageProviderEntity::getMaxFileSizeInBytes)
-                .orElse(0L);
-
-        MaxFileSizeDto maxFileSizeDto = new MaxFileSizeDto();
-        maxFileSizeDto.setMaxFileSize(max);
-        return maxFileSizeDto;
-    }
-
     @PostMapping("costs/")
     @Operation(
             summary = "Calculate costs for a form based on customer data",
@@ -681,7 +643,10 @@ public class FormTriggerControllerV1 {
                 startedProcess.instance().getAccessKey(),
                 startedProcess.submissionSecret()
         ));
-        return new FormTriggerSubmissionStatusResponseV1(startedProcess.instance().getAccessKey());
+        return new FormTriggerSubmissionStatusResponseV1(
+                startedProcess.instance().getAccessKey(),
+                startedProcess.instance().getCaseNumber()
+        );
     }
 
     void testCaptchaReplayProtection(@Nonnull FormLayoutElement form,
@@ -722,6 +687,9 @@ public class FormTriggerControllerV1 {
                                         @Nullable List<String> fileUris,
                                         @Nonnull IdentityDataMap identities,
                                         @Nullable String identitySessionId) throws ResponseException {
+        // A rejected file is the submitter's to correct, so it must not leave a failed instance behind.
+        fileUploadMultipartInputService.validateFiles(files);
+
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
                 null,

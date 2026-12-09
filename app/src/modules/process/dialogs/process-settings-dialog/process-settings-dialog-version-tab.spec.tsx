@@ -99,6 +99,91 @@ describe('ProcessSettingsDialogVersionTab', () => {
         );
     });
 
+    it('explains the case number counter scope and the effect of time placeholders', () => {
+        const version = {
+            ...ProcessDefinitionVersionApiService.initialize(),
+            processId: 42,
+            processVersion: 7,
+            publicTitle: 'Bauantrag',
+            caseNumberType: CaseNumberType.Template,
+            caseNumberTemplate: 'VG-%YYYY-%I(6)',
+        };
+        render(
+            <Provider store={configureStore({reducer: () => ({})})}>
+                <ProcessSettingsDialogVersionTab
+                    open
+                    version={version}
+                    departments={[]}
+                    themes={[]}
+                    onVersionChange={vi.fn()}
+                />
+            </Provider>,
+        );
+
+        const template = screen.getByRole('textbox', {name: 'Formatvorlage für die Vorgangskennung'});
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('über Prozesse und Prozessversionen hinweg gemeinsam'));
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Gibt es für eine Kombination noch keine Kennung, beginnt ihr Zähler bei 1'));
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('bei einem Minutenwechsel passieren, wenn die Vorlage %m enthält'));
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Vorhandene Testvorgänge zählen mit'));
+    });
+
+    it('shows template guidance before validating the empty field and after correcting it', async () => {
+        const user = userEvent.setup();
+        const ref = createRef<ProcessSettingsDialogVersionTabHandle>();
+        const version = {
+            ...ProcessDefinitionVersionApiService.initialize(),
+            processId: 42,
+            processVersion: 7,
+            publicTitle: 'Bauantrag',
+        };
+        const onValidationErrorChange = vi.fn();
+        const update = vi
+            .spyOn(ProcessDefinitionVersionApiService.prototype, 'update')
+            .mockImplementation(async (_id, updated) => updated);
+        render(
+            <Provider store={configureStore({reducer: () => ({})})}>
+                <ProcessSettingsDialogVersionTab
+                    ref={ref}
+                    open
+                    version={version}
+                    departments={[]}
+                    themes={[]}
+                    onVersionChange={vi.fn()}
+                    onValidationErrorChange={onValidationErrorChange}
+                />
+            </Provider>,
+        );
+
+        await user.click(screen.getByRole('radio', {name: 'Eigene Formatvorlage'}));
+
+        const template = screen.getByRole('textbox', {name: 'Formatvorlage für die Vorgangskennung'});
+        expect(template).not.toHaveAttribute('aria-invalid', 'true');
+        expect(screen.queryByText('Geben Sie eine Formatvorlage an.')).not.toBeInTheDocument();
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Ein Beispiel ist VG-%YYYY-%I(6).'));
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('beginnt ihr Zähler bei 1'));
+        expect(onValidationErrorChange).toHaveBeenLastCalledWith(true);
+        act(() => ref.current?.save());
+        expect(update).not.toHaveBeenCalled();
+
+        await user.click(template);
+        await user.tab();
+
+        expect(template).toHaveAttribute('aria-invalid', 'true');
+        expect(screen.getByRole('alert')).toHaveTextContent('Geben Sie eine Formatvorlage an.');
+        expect(template).toHaveAccessibleDescription('Geben Sie eine Formatvorlage an.');
+
+        await user.type(template, 'VG-%YYYY-%I(6)');
+
+        expect(template).not.toHaveAttribute('aria-invalid', 'true');
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Ein Beispiel ist VG-%YYYY-%I(6).'));
+        expect(onValidationErrorChange).toHaveBeenLastCalledWith(false);
+        act(() => ref.current?.save());
+        await waitFor(() => expect(update).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({caseNumberType: CaseNumberType.Template, caseNumberTemplate: 'VG-%YYYY-%I(6)'}),
+        ));
+    });
+
     it('saves the selected theme on the process version', async () => {
         const user = userEvent.setup();
         const ref = createRef<ProcessSettingsDialogVersionTabHandle>();

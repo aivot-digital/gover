@@ -345,6 +345,14 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull Config configuration) {
+        return MODE_MANUAL.equals(normalizeMode(configuration.mode))
+                ? Optional.ofNullable(configuration.manualAssignmentContext)
+                : Optional.empty();
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull Config configuration) {
         return List.of(new ProcessNodePort(
                 PORT_SUCCESS,
@@ -392,7 +400,9 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
                         context.getThisProcessInstance().getAssignedUserId(),
                         assignmentContext,
                         permissions,
-                        eligibleUserIds
+                        eligibleUserIds,
+                        // Only the manual mode creates a task; the automatic mode assigns the instance itself.
+                        MODE_MANUAL.equals(mode)
                 )
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
                         MODE_AUTOMATIC.equals(mode)

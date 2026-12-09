@@ -116,7 +116,7 @@ class ProcessInstanceServiceTest {
     @ParameterizedTest
     @EnumSource(CaseNumberType.class)
     void create_RetriesWhenTheGeneratedCaseNumberCollides(CaseNumberType type) throws ResponseException {
-        var template = type == CaseNumberType.TEMPLATE ? "AZ-%YYY-%I(4)" : null;
+        var template = type == CaseNumberType.TEMPLATE ? "AZ-%YYYY-%I(4)" : null;
         version.setCaseNumberType(type).setCaseNumberTemplate(template);
         when(generator.generateCaseNumber(type, template)).thenReturn("AZ-2026-0001", "AZ-2026-0002");
         when(repository.saveAndFlush(instance))

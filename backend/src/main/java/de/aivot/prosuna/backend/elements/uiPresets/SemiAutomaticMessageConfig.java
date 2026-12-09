@@ -22,6 +22,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.List;
+import java.util.Optional;
 
 public class SemiAutomaticMessageConfig {
     public static void initConfigurationLayout(@Nonnull final GroupLayoutElement layout,
@@ -75,6 +76,14 @@ public class SemiAutomaticMessageConfig {
         }
         var executionType = StringUtils.toNullableTrimmedString(config.executionType);
         return LayoutConfig.EXECUTION_TYPE_MANUAL.equals(executionType);
+    }
+
+    /** The Personenkreis of the staff task, which only exists when the message is reviewed manually. */
+    @Nonnull
+    public static Optional<AssignmentContextInputElementValue> manualAssignmentContext(@Nullable final LayoutConfig config) {
+        return isManual(config) && config.manualContent != null
+                ? Optional.ofNullable(config.manualContent.assignmentContext)
+                : Optional.empty();
     }
 
     @Nullable

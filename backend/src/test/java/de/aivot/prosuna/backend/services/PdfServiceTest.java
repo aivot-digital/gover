@@ -37,15 +37,20 @@ import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.MultiValueMap;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.net.http.HttpResponse;
@@ -53,6 +58,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,11 +66,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -124,6 +132,96 @@ class PdfServiceTest {
         resolvePdfDepartmentMethod = PdfService.class
                 .getDeclaredMethod("resolvePdfDepartment", FormLayoutElement.class, Integer.class);
         resolvePdfDepartmentMethod.setAccessible(true);
+    }
+
+    @Test
+    void generatePdfFromHtmlChecksOnlyTemplatesWithTheDinLetterLayout() throws Exception {
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(400);
+        when(response.body()).thenReturn("The expression 'throw new Error(\"Invalid letter layout\")' (waitForExpression) returned an exception or undefined"
+                .getBytes(StandardCharsets.UTF_8));
+        when(gotenbergConfig.getHost()).thenReturn("gotenberg");
+        when(gotenbergConfig.getPort()).thenReturn("3000");
+        when(httpService.postMultipart(any(), any())).thenReturn(response);
+
+        assertThrows(PdfService.InvalidLetterLayoutException.class, () -> pdfService.generatePdfFromHtml("""
+                <head>
+                    <META CONTENT='din-5008' name = "prosuna-letter-layout" />
+                </head>
+                <body>Brief</body>
+                """, null, null));
+        assertThrowsExactly(IOException.class, () -> pdfService.generatePdfFromHtml("""
+                <head>
+                    <!-- <meta name="prosuna-letter-layout" content="din-5008"> -->
+                    <meta data-help='name="prosuna-letter-layout"' content="din-5008">
+                </head>
+                <body>Dokument</body>
+                """, null, null));
+
+        var multipartCaptor = ArgumentCaptor.forClass(MultipartUtils.MultipartBodyPublisher.class);
+        verify(httpService, times(2)).postMultipart(any(), multipartCaptor.capture());
+        var submittedParts = multipartCaptor.getAllValues();
+        @SuppressWarnings("unchecked")
+        var letterParts = (MultiValueMap<String, Object>) submittedParts.getFirst().build();
+        @SuppressWarnings("unchecked")
+        var genericParts = (MultiValueMap<String, Object>) submittedParts.getLast().build();
+        assertEquals("print", letterParts.getFirst("emulatedMediaType"));
+        assertTrue(letterParts.containsKey("waitForExpression"));
+        assertFalse(genericParts.containsKey("emulatedMediaType"));
+        assertFalse(genericParts.containsKey("waitForExpression"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("customizedLetterAddresses")
+    void checksCustomizedLetterAddressesAfterRemovingOuterBlankLines(String input, String expectedAddress, Object expectedResult) {
+        var expression = (String) ReflectionTestUtils.getField(PdfService.class, "CHECK_LETTER_LAYOUT");
+        try (var js = Context.create("js")) {
+            js.getBindings("js").putMember("input", input);
+            js.eval("js", """
+                    const box = {scrollWidth: 100, clientWidth: 100, scrollHeight: 50, clientHeight: 50};
+                    const address = {...box, textContent: input, childElementCount: 0, querySelector: () => null};
+                    const sender = {...box, textContent: 'Beispielverwaltung'};
+                    const document = {
+                        fonts: {status: 'loaded'},
+                        querySelector: selector => {
+                            if (selector === '[data-prosuna-letter-address]') return address;
+                            if (selector === '[data-prosuna-letter-return]') return sender;
+                            return box;
+                        },
+                    };
+                    """);
+
+            var result = js.eval("js", "try { " + expression + " } catch (error) { error.message }");
+            assertEquals(expectedResult, result.as(Object.class));
+            assertEquals(expectedAddress, js.eval("js", "address.textContent").asString());
+        }
+    }
+
+    private static Stream<Arguments> customizedLetterAddresses() {
+        var address = "Beispielweg 12\n12345 Musterstadt";
+        var withInnerBlankLine = "Beispielweg 12\n \n12345 Musterstadt";
+        return Stream.of(
+                Arguments.of(" \n" + address, address, true),
+                Arguments.of(address + "\n ", address, true),
+                Arguments.of(withInnerBlankLine, withInnerBlankLine, "Invalid letter layout")
+        );
+    }
+
+    @Test
+    void generatePdfFromHtmlDoesNotMisreportOtherGotenbergErrorsAsInvalidLetterLayouts() throws Exception {
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(400);
+        when(response.body()).thenReturn("Chromium failed to print the PDF".getBytes(StandardCharsets.UTF_8));
+        when(gotenbergConfig.getHost()).thenReturn("gotenberg");
+        when(gotenbergConfig.getPort()).thenReturn("3000");
+        when(httpService.postMultipart(any(), any())).thenReturn(response);
+
+        assertThrowsExactly(IOException.class, () -> pdfService.generatePdfFromHtml("""
+                <head><meta name="prosuna-letter-layout" content="din-5008"></head>
+                <body>Brief</body>
+                """, null, null));
     }
 
     @Test
@@ -209,7 +307,7 @@ class PdfServiceTest {
                 null
         );
 
-        var indexHtml = captureSubmittedIndexHtml();
+        var indexHtml = captureSubmittedHtml("index.html");
         assertTrue(indexHtml.contains("<h1 data-custom-template>Antrag auf Beispielleistung</h1>"));
         // The bundled fragments remain available to custom templates that are based on the bundled form template.
         assertFalse(indexHtml.contains("<style></style>"));
@@ -231,12 +329,50 @@ class PdfServiceTest {
                 null
         );
 
-        var indexHtml = captureSubmittedIndexHtml();
+        var indexHtml = captureSubmittedHtml("index.html");
         assertTrue(indexHtml.contains("<title>Antrag auf Beispielleistung</title>"));
         assertFalse(indexHtml.contains("Nicht auswertbar"));
         // Keep a single <style> block so Chromium loads the regular font instead of rendering normal text in bold.
         assertEquals(1, indexHtml.split("<style\\b", -1).length - 1);
         assertEquals(1, indexHtml.split("</style>", -1).length - 1);
+    }
+
+    @Test
+    void generatePrintableForm_LeavesTheCaseNumberOutOfTheFooter() throws Exception {
+        mockPrintableFormDependencies();
+
+        pdfService.generatePrintableForm(createPrintableForm(null), new ThemeEntity(),
+                new VDepartmentShadowedEntity().setName("Example Department"), null, null);
+
+        assertFalse(captureSubmittedHtml("footer.html").contains("Vorgangskennung"));
+    }
+
+    @Test
+    void generateCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
+        mockPrintableFormDependencies();
+        var templateKey = UUID.randomUUID();
+        when(pdfTemplateAssetService.loadTemplateContent(templateKey))
+                .thenReturn(Optional.of("<html><body>Eigene Vorlage</body></html>"));
+        var form = new FormLayoutElement().setPublicTitle("Citizen Form").setPdfTemplateKey(templateKey);
+        var version = new ProcessVersionEntity().setProcessId(42).setProcessVersion(7);
+        var node = new ProcessNodeEntity().setProcessId(42).setProcessVersion(7).setName("Form");
+        var instance = new ProcessInstanceEntity().setInitialProcessVersion(7)
+                .setStarted(Instant.parse("2026-01-02T10:00:00Z"))
+                .setCaseNumber("2026-A&0042").setAccessKey("instance-access-key");
+        var config = new FormTriggerConfigV1();
+        config.formSlug = "citizen-form";
+        when(processVersionRepository.findById(ProcessVersionEntityId.of(42, 7))).thenReturn(Optional.of(version));
+        when(processRepository.findById(42)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(20)));
+        when(themeService.resolveFormTheme(version, form, 20)).thenReturn(new ThemeEntity());
+        when(vDepartmentShadowedRepository.findById(20))
+                .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
+
+        pdfService.generateCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
+
+        assertTrue(captureSubmittedHtml("index.html").contains("Eigene Vorlage"));
+        var footerHtml = captureSubmittedHtml("footer.html");
+        assertTrue(footerHtml.contains(">Vorgangskennung: 2026-A&amp;0042</span>"));
+        assertFalse(footerHtml.contains("instance-access-key"));
     }
 
     @Test
@@ -253,6 +389,7 @@ class PdfServiceTest {
         var processInstance = new ProcessInstanceEntity()
                 .setProcessId(42)
                 .setInitialProcessVersion(7)
+                .setCaseNumber("2026-0042")
                 .setStarted(Instant.now());
         var config = new FormTriggerConfigV1();
         config.formSlug = "citizen-form";
@@ -366,7 +503,7 @@ class PdfServiceTest {
                 .setPdfTemplateKey(pdfTemplateKey);
     }
 
-    private String captureSubmittedIndexHtml() throws Exception {
+    private String captureSubmittedHtml(String filename) throws Exception {
         var multipartCaptor = ArgumentCaptor.forClass(MultipartUtils.MultipartBodyPublisher.class);
         verify(httpService).postMultipart(any(), multipartCaptor.capture());
         @SuppressWarnings("unchecked")
@@ -375,7 +512,7 @@ class PdfServiceTest {
                 .stream()
                 .filter(ByteArrayResource.class::isInstance)
                 .map(ByteArrayResource.class::cast)
-                .filter(part -> "index.html".equals(part.getFilename()))
+                .filter(part -> filename.equals(part.getFilename()))
                 .findFirst()
                 .map(part -> new String(part.getByteArray(), StandardCharsets.UTF_8))
                 .orElseThrow();

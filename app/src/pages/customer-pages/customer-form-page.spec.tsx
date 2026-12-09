@@ -107,7 +107,7 @@ vi.mock('../../components/meta-element/meta-element', () => ({MetaElement: () =>
 vi.mock('../../components/form/form-header-component', () => ({FormHeaderComponent: () => null}));
 vi.mock('../../components/form/root-component-footer', () => ({RootComponentFooter: () => null}));
 vi.mock('../../components/submitted/submitted', () => ({
-    Submitted: (props: {startedProcessAccessKey: string; formSlug: string | null}) => {
+    Submitted: (props: {startedProcessAccessKey: string; caseNumber: string; formSlug: string | null}) => {
         mocks.observeSubmitted(props);
         return <div>{`Übermittelt: ${props.startedProcessAccessKey}`}</div>;
     },
@@ -148,6 +148,7 @@ describe('CustomerFormPage', () => {
         vi.spyOn(FormTriggerApiService.prototype, 'calculateCosts').mockResolvedValue(createCosts());
         vi.spyOn(FormTriggerApiService.prototype, 'submitForm').mockResolvedValue({
             startedProcessAccessKey: 'started-process',
+            caseNumber: '2026-0042',
         });
         vi.spyOn(CustomerInputService, 'loadCustomerInputDraft').mockReturnValue(null);
         vi.spyOn(CustomerInputService, 'cleanCustomerInput').mockImplementation(() => undefined);
@@ -326,9 +327,28 @@ describe('CustomerFormPage', () => {
         fireEvent.click(screen.getByRole('button', {name: 'Formular absenden'}));
 
         expect(await screen.findByText('Übermittelt: started-process')).toBeVisible();
-        expect(mocks.observeSubmitted).toHaveBeenLastCalledWith(expect.objectContaining({formSlug: 'test-form'}));
+        expect(mocks.observeSubmitted).toHaveBeenLastCalledWith(expect.objectContaining({formSlug: 'test-form', caseNumber: '2026-0042'}));
         await waitFor(() => expect(mocks.eventResolved).toHaveBeenCalledOnce());
         expectActionTypeDispatched('shell/clearLoadingMessage');
+    });
+
+    it('scrolls the shell back to the top when the confirmation replaces the form', async () => {
+        const scrollContainerRef = React.createRef<HTMLDivElement>();
+        render(<MemoryRouter>
+            <Routes>
+                <Route element={<div ref={scrollContainerRef}><Outlet context={{scrollContainerRef}}/></div>}>
+                    <Route index element={<CustomerFormPage/>}/>
+                </Route>
+            </Routes>
+        </MemoryRouter>);
+        const submit = await screen.findByRole('button', {name: 'Formular absenden'});
+        const scrollTo = vi.fn();
+        scrollContainerRef.current!.scrollTo = scrollTo;
+
+        fireEvent.click(submit);
+
+        expect(await screen.findByText('Übermittelt: started-process')).toBeVisible();
+        expect(scrollTo).toHaveBeenCalledExactlyOnceWith({top: 0});
     });
 
     it('keeps a successful submission successful when local draft cleanup fails', async () => {
