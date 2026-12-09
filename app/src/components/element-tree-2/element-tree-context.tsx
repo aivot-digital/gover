@@ -6,6 +6,7 @@ import {ElementDisplayContext} from '../../data/element-type/element-child-optio
 import {IdentityConfigElementSlotWithProviders} from '../../models/elements/form/input/identity-config-element';
 import {type ElementPanelDraft} from './element-panel-draft';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
+import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
 
 export interface ElementTreeDragItem {
     id: string;
@@ -48,6 +49,10 @@ export interface ElementTreeContextType {
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     /** Server-side configuration errors of {@link root}; null until validated or while not editable. */
     configurationErrors?: ElementConfigurationErrors | null;
+    /** Metadata of the process data that reaches the edited form, for the IntelliSense of its scripts. */
+    processDataMetadata?: ProcessNodeDefinitionMetadata | null;
+    /** The edited form belongs to a trigger, so its scripts run before the Vorgang exists. */
+    beforeProcessStart?: boolean;
 }
 
 export const ElementTreeContext = createContext<ElementTreeContextType | null>(null);

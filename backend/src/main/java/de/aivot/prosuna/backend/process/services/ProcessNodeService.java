@@ -975,7 +975,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     output.label(),
                     output.description(),
                     node,
-                    output.markdown()
+                    output.markdown(),
+                    output.typeDefinition()
             ));
 
             var mappedProcessDataKey = StringUtils.toNullableTrimmedString(node.getOutputMappings().get(output.key()));
@@ -993,19 +994,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     null,
                     null,
                     null,
-                    output.markdown()
+                    output.markdown(),
+                    output.typeDefinition()
             ));
         }
 
         if (!provider.getDeadlines(configuration.configuration()).isEmpty()) {
             var prefix = ProcessTaskDeadlineExceededData.NODE_DATA_KEY;
+            // All fields of ProcessTaskDeadlineExceededData.toMap() are strings; timestamps are ISO-8601.
             for (var field : List.of(Map.entry("deadlineKey", "Schlüssel der überschrittenen Frist"),
                     Map.entry("label", "Bezeichnung der überschrittenen Frist"),
                     Map.entry("deadline", "Zeitpunkt der überschrittenen Frist"),
                     Map.entry("processedAt", "Zeitpunkt der Fristverarbeitung"))) {
                 currentMetadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ElementData,
                         prefix + "." + field.getKey(), node.getDataKey(), field.getValue(),
-                        "Steht zur Verfügung, wenn die Aufgabe wegen Fristüberschreitung beendet wurde.", node));
+                        "Steht zur Verfügung, wenn die Aufgabe wegen Fristüberschreitung beendet wurde.", node,
+                        false, "string"));
             }
         }
         addElementMetadataSuggestions(currentMetadata, node);
@@ -1037,7 +1041,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     forwardedKey.codeListValueColumnKey(),
                     forwardedKey.codeListLabelColumnKey(),
                     forwardedKey.codeListValueMode(),
-                    forwardedKey.markdown()
+                    forwardedKey.markdown(),
+                    forwardedKey.typeDefinition()
             ));
 
             // Wildcard paths need a concrete row binding or an explicit collection result. Neither is part of the
@@ -1052,7 +1057,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     forwardedKey.label(),
                     forwardedKey.subLabel(),
                     forwardedKey.origin(),
-                    forwardedKey.markdown()
+                    forwardedKey.markdown(),
+                    forwardedKey.typeDefinition()
             ));
         }
 
@@ -1060,7 +1066,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             // Individual element metadata are already suggested with their node context.
             if (field.path().equals("taskMetadata")) continue;
             metadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ProtectedProcessData,
-                    field.path(), null, field.label(), field.description(), null));
+                    field.path(), null, field.label(), field.description(), null, false, field.typeDefinition()));
         }
         return metadata;
     }
@@ -1079,7 +1085,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                                @Nonnull ProcessNodeEntity node) {
         for (var field : ProcessSystemDataFields.ELEMENT_METADATA) {
             metadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ElementMetadata,
-                    field.path(), node.getDataKey(), field.label(), field.description(), node));
+                    field.path(), node.getDataKey(), field.label(), field.description(), node, false,
+                    field.typeDefinition()));
         }
     }
 

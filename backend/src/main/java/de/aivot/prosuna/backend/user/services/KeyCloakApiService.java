@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -388,15 +389,24 @@ public class KeyCloakApiService {
     ) {
     }
 
-    public void deleteUser(String id) {
+    /**
+     * Deletes the account in Keycloak. An account that no longer exists there counts as deleted, for example after it
+     * was removed directly in Keycloak.
+     */
+    public void deleteUser(String id) throws ResponseException {
+        HttpStatusCode status;
         try {
-            var response = httpService.delete(new URI(keyCloakOIDCConfig.getInternalHostname() + "/admin/realms/" + keyCloakOIDCConfig.getRealm() + "/users/" + id), HttpServiceHeaders.create().withAuthorizationBearer(getAccessToken()));
-
-            if (response.getStatusCode().isError()) {
-                logger.error("Mitarbeiter:in mit der ID {} konnte nicht gelöscht werden. Status-Code: {}", id, response.getStatusCode());
-            }
+            status = httpService
+                    .delete(new URI(keyCloakOIDCConfig.getInternalHostname() + "/admin/realms/" + keyCloakOIDCConfig.getRealm() + "/users/" + id), HttpServiceHeaders.create().withAuthorizationBearer(getAccessToken()))
+                    .getStatusCode();
+        } catch (RestClientResponseException e) {
+            status = e.getStatusCode();
         } catch (URISyntaxException | IOException | HttpConnectionException e) {
-            logger.error("Mitarbeiter:in mit der ID {} konnte nicht gelöscht werden.", id, e);
+            throw ResponseException.internalServerError("Das Konto konnte beim Identitätsanbieter nicht gelöscht werden.", e);
+        }
+
+        if (status.isError() && !status.isSameCodeAs(HttpStatus.NOT_FOUND)) {
+            throw ResponseException.internalServerErrorWithDetails("Das Konto konnte beim Identitätsanbieter nicht gelöscht werden.", "Status-Code: " + status);
         }
     }
 

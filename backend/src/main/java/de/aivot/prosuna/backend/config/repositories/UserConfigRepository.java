@@ -16,4 +16,6 @@ public interface UserConfigRepository extends JpaRepository<UserConfigEntity, Us
     Collection<UserConfigEntity> findAllByUserIdAndPublicConfigIsTrue(String userId);
 
     Optional<UserConfigEntity> findByUserIdAndKeyAndPublicConfigIsTrue(String userId, String key);
+
+    void deleteAllByUserId(String userId);
 }

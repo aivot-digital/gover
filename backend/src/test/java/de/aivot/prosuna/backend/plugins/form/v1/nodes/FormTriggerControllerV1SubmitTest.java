@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
-import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -53,7 +52,6 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessSubmissionCookieUtils;
 import de.aivot.prosuna.backend.services.PdfService;
-import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
@@ -67,6 +65,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -201,6 +201,34 @@ class FormTriggerControllerV1SubmitTest {
         assertEquals("Strict", cookie.getAttribute("SameSite"));
         assertTrue(cookie.getSecure());
         assertTrue(cookie.isHttpOnly());
+    }
+
+    @Test
+    void submitShouldNotCreateAnInstanceWhenAnUploadedFileIsRejected() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        var files = new MultipartFile[]{new MockMultipartFile("files", "large.pdf", "application/pdf", new byte[]{1})};
+        var rejection = ResponseException.badRequest("Eine Datei ist zu groß.");
+        doThrow(rejection).when(fixture.fileUploadMultipartInputService()).validateFiles(files);
+        var response = new MockHttpServletResponse();
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                "{}",
+                files,
+                null,
+                response
+        ));
+
+        // The submitter corrects the file and submits again, so no failed instance may be left behind.
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        verify(fixture.processInstanceService(), never()).save(any(ProcessInstanceEntity.class));
+        assertEquals(0, response.getCookies().length);
+        verify(fixture.identityService(), never()).clearIdentitySession(any(), any());
     }
 
     @Test
@@ -680,8 +708,6 @@ class FormTriggerControllerV1SubmitTest {
                 processTestClaimService,
                 processVersionService,
                 processNodeDefinitionService,
-                mock(SystemConfigService.class),
-                mock(StorageProviderService.class),
                 new RedisCaptchaReplayGuard(inMemoryRedis()),
                 processInstanceService,
                 mock(ProcessInstanceTaskService.class),

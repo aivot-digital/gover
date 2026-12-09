@@ -278,7 +278,9 @@ public class AuthController {
 
             String appRedirectLocation;
             try {
-                appRedirectLocation = resolveAppRedirectLocation(flowState.appUri);
+                var validatedLocation = resolveAppRedirectLocation(flowState.appUri);
+                // The servlet container sees the internal HTTP origin behind a TLS-terminating proxy.
+                appRedirectLocation = parseConfiguredAppRedirectOrigin(hostname).resolve(validatedLocation).toString();
             } catch (ResponseException e) {
                 return getIdpCallbackErrorView(response, e, getRestartLoginUrl(DEFAULT_APP_URI));
             }

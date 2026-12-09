@@ -144,7 +144,7 @@ export class BaseApiService {
                     this.auth.logout();
                 }
             }
-            throw await createApiError(response);
+            throw await createApiError(response, method);
         }
 
         return response;
