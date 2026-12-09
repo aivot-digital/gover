@@ -28,6 +28,7 @@ export interface CodeInputFieldComponentProps extends FormFieldLayoutProps {
     controlSx?: SxProps<Theme> | null | undefined;
     editorActions?: Action[];
     onEditorMount?: CodeEditorProps['onEditorMount'];
+    typeHints?: CodeEditorProps['typeHints'];
 }
 
 export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
@@ -46,6 +47,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
         language,
         height,
         controlSx,
+        typeHints,
     } = props;
 
     const generatedId = useNormalizedReactId();
@@ -90,6 +92,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
             actions={props.editorActions ?? []}
             onEditorMount={props.onEditorMount}
             sx={controlSx ?? undefined}
+            typeHints={typeHints}
         />
     );
 

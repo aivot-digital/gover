@@ -26,6 +26,8 @@ public interface UserRepository extends JpaRepository<UserEntity, String>, JpaSp
             """)
     boolean existsActiveUserBySystemRoleId(@Param("systemRoleId") Integer systemRoleId);
 
+    boolean existsBySystemRoleIdAndIdNotAndEnabledTrueAndDeletedInIdpFalse(Integer systemRoleId, String excludedUserId);
+
     @Query("""
             SELECT u.id
             FROM UserEntity u

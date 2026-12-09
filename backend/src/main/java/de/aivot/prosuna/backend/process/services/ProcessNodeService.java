@@ -70,6 +70,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.JacksonException;
 
 import java.time.Instant;
 import java.util.*;
@@ -452,7 +453,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                               @Nonnull UiDefinitionInputElement field) throws ResponseException {
         try {
             return field.formatValue(entity.getConfiguration().getLiteral(field.getId()));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw ResponseException.badRequest("Die gespeicherte UI-Definition dieses Prozesselements ist ungültig.");
         }
     }
@@ -974,7 +975,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     output.label(),
                     output.description(),
                     node,
-                    output.markdown()
+                    output.markdown(),
+                    output.typeDefinition()
             ));
 
             var mappedProcessDataKey = StringUtils.toNullableTrimmedString(node.getOutputMappings().get(output.key()));
@@ -992,19 +994,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     null,
                     null,
                     null,
-                    output.markdown()
+                    output.markdown(),
+                    output.typeDefinition()
             ));
         }
 
         if (!provider.getDeadlines(configuration.configuration()).isEmpty()) {
             var prefix = ProcessTaskDeadlineExceededData.NODE_DATA_KEY;
+            // All fields of ProcessTaskDeadlineExceededData.toMap() are strings; timestamps are ISO-8601.
             for (var field : List.of(Map.entry("deadlineKey", "Schlüssel der überschrittenen Frist"),
                     Map.entry("label", "Bezeichnung der überschrittenen Frist"),
                     Map.entry("deadline", "Zeitpunkt der überschrittenen Frist"),
                     Map.entry("processedAt", "Zeitpunkt der Fristverarbeitung"))) {
                 currentMetadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ElementData,
                         prefix + "." + field.getKey(), node.getDataKey(), field.getValue(),
-                        "Steht zur Verfügung, wenn die Aufgabe wegen Fristüberschreitung beendet wurde.", node));
+                        "Steht zur Verfügung, wenn die Aufgabe wegen Fristüberschreitung beendet wurde.", node,
+                        false, "string"));
             }
         }
         addElementMetadataSuggestions(currentMetadata, node);
@@ -1036,7 +1041,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     forwardedKey.codeListValueColumnKey(),
                     forwardedKey.codeListLabelColumnKey(),
                     forwardedKey.codeListValueMode(),
-                    forwardedKey.markdown()
+                    forwardedKey.markdown(),
+                    forwardedKey.typeDefinition()
             ));
 
             // Wildcard paths need a concrete row binding or an explicit collection result. Neither is part of the
@@ -1051,7 +1057,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     forwardedKey.label(),
                     forwardedKey.subLabel(),
                     forwardedKey.origin(),
-                    forwardedKey.markdown()
+                    forwardedKey.markdown(),
+                    forwardedKey.typeDefinition()
             ));
         }
 
@@ -1059,7 +1066,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             // Individual element metadata are already suggested with their node context.
             if (field.path().equals("taskMetadata")) continue;
             metadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ProtectedProcessData,
-                    field.path(), null, field.label(), field.description(), null));
+                    field.path(), null, field.label(), field.description(), null, false, field.typeDefinition()));
         }
         return metadata;
     }
@@ -1078,7 +1085,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                                @Nonnull ProcessNodeEntity node) {
         for (var field : ProcessSystemDataFields.ELEMENT_METADATA) {
             metadata.addInputVariable(new InputVariableSuggestion(InputVariableSource.ElementMetadata,
-                    field.path(), node.getDataKey(), field.label(), field.description(), node));
+                    field.path(), node.getDataKey(), field.label(), field.description(), node, false,
+                    field.typeDefinition()));
         }
     }
 
@@ -1107,15 +1115,15 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                                                 @Nonnull Boolean checkPorts,
                                                                 @Nonnull ConfigLayoutElement layout) throws ResponseException {
         var commonErrors = new LinkedHashMap<String, List<String>>();
-        var problems = new LinkedList<String>();
+        var elementProblems = new LinkedList<String>();
 
-        collectProcessNodePolicyProblems(node, provider, problems);
+        collectProcessNodePolicyProblems(node, provider, elementProblems);
 
         var dataKeyError = ProcessNodeDataKeyUtils.getValidationError(node.getDataKey());
         if (dataKeyError != null) {
             addCommonError(
                     commonErrors,
-                    problems,
+                    elementProblems,
                     ProcessNodeProblems.COMMON_ERROR_KEY_DATA_KEY,
                     "Datenschlüssel",
                     dataKeyError
@@ -1132,7 +1140,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 var commonErrorMessage = "Mindestens ein weiteres Prozesselement verwendet denselben Datenschlüssel. Datenschlüssel müssen eindeutig sein.";
                 addCommonError(
                         commonErrors,
-                        problems,
+                        elementProblems,
                         ProcessNodeProblems.COMMON_ERROR_KEY_DATA_KEY,
                         "Datenschlüssel",
                         commonErrorMessage
@@ -1145,7 +1153,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             derivedConfiguration = this
                     .deriveConfiguration(node, provider, layout, false, new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
         } catch (ResponseException e) {
-            problems.add(e.getMessage());
+            elementProblems.add(e.getMessage());
             derivedConfiguration = null;
         }
 
@@ -1162,7 +1170,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     (e, state) -> {
                         if (e instanceof BaseInputElement<?> input) {
                             if (StringUtils.isNotNullOrEmpty(state.getError())) {
-                                getConfigurationValidationMessages(state).forEach(message -> problems.add(input.getLabel() + ": " + message));
+                                getConfigurationValidationMessages(state).forEach(message -> elementProblems.add(input.getLabel() + ": " + message));
                             }
                         }
                     }
@@ -1174,7 +1182,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     derivedConfiguration.derivedRuntimeElementData,
                     ProcessNodeConfigurationValidationPhase.Authoring
             ));
-            applyProviderValidationErrors(layout, derivedConfiguration.derivedRuntimeElementData, validationErrors, problems);
+            applyProviderValidationErrors(layout, derivedConfiguration.derivedRuntimeElementData, validationErrors, elementProblems);
         }
 
         var resolvedPorts = derivedConfiguration == null
@@ -1182,39 +1190,39 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 : portResolver.resolve(node, provider, derivedConfiguration.configuration());
         // A failed derivation has already reported its cause; the generic port message would only repeat it.
         if (derivedConfiguration != null) {
-            problems.addAll(resolvedPorts.problems());
+            elementProblems.addAll(resolvedPorts.problems());
         }
+        if (checkPorts && resolvedPorts.problems().isEmpty()) {
+            var portKeys = resolvedPorts.ports().stream().map(port -> port.key()).collect(Collectors.toSet());
+            for (var edge : processEdgeRepository.findAllByProcessIdAndProcessVersion(node.getProcessId(), node.getProcessVersion())) {
+                if (Objects.equals(edge.getFromNodeId(), node.getId()) && !portKeys.contains(edge.getViaPort())) {
+                    elementProblems.add("Die Verbindung über den Ausgangsport „%s“ verweist auf einen nicht mehr verfügbaren Ausgangsport.".formatted(edge.getViaPort()));
+                }
+            }
+        }
+
+        // The version check also reports open output ports, which the editor already shows in the graph.
+        var problems = new ArrayList<>(elementProblems);
         if (checkPorts) {
-            for (var ports : resolvedPorts.ports()) {
+            for (var port : resolvedPorts.ports()) {
                 var edgeExists = processEdgeRepository
-                        .existsByFromNodeIdAndViaPort(node.getId(), ports.key());
+                        .existsByFromNodeIdAndViaPort(node.getId(), port.key());
 
                 if (!edgeExists) {
                     problems.add(
                             "Es gibt keine Verbindung von diesem Prozesselement über den Ausgangsport " +
-                                    StringUtils.quote(ports.label()) +
+                                    StringUtils.quote(port.label()) +
                                     ". Verbinden Sie diesen Ausgangsport mit einem Prozesselement."
                     );
                 }
             }
         }
 
-        if (checkPorts && resolvedPorts.problems().isEmpty()) {
-            var portKeys = resolvedPorts.ports().stream().map(port -> port.key()).collect(Collectors.toSet());
-            for (var edge : processEdgeRepository.findAllByProcessIdAndProcessVersion(node.getProcessId(), node.getProcessVersion())) {
-                if (Objects.equals(edge.getFromNodeId(), node.getId()) && !portKeys.contains(edge.getViaPort())) {
-                    problems.add("Die Verbindung über den Ausgangsport „%s“ verweist auf einen nicht mehr verfügbaren Ausgangsport.".formatted(edge.getViaPort()));
-                }
-            }
-        }
-
         if (problems.isEmpty()) {
             return Optional.empty();
-        } else {
-
-            return Optional.of(new ProcessNodeProblems(node, problems, commonErrors,
-                    derivedConfiguration != null ? derivedConfiguration.derivedRuntimeElementData : new DerivedRuntimeElementData()));
         }
+        return Optional.of(new ProcessNodeProblems(node, problems, elementProblems, commonErrors,
+                derivedConfiguration != null ? derivedConfiguration.derivedRuntimeElementData : new DerivedRuntimeElementData()));
     }
 
     private void validateProcessIdentityIdInputs(@Nonnull ProcessNodeEntity node,

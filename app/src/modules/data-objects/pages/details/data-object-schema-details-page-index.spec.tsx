@@ -134,12 +134,49 @@ describe('DataObjectSchemaDetailsPageIndex', () => {
 
         fireEvent.click(screen.getByRole('radio', {name: alternative}));
         if (alternative === 'Formatvorlage') {
-            fireEvent.change(screen.getByRole('textbox', {name: 'ID-Formatvorlage'}), {target: {value: 'TEST-%I4'}});
+            fireEvent.change(screen.getByRole('textbox', {name: 'ID-Formatvorlage'}), {target: {value: 'TEST-%I(4)'}});
         }
         fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
 
         expect(create).toHaveBeenCalledTimes(1);
         expect(create.mock.calls[0][0].schema).toEqual(original.schema);
+    });
+
+    it('validates new ID templates before submitting the model', () => {
+        const {create} = renderPage(model(group(textField('name'))));
+        fireEvent.click(screen.getByRole('radio', {name: 'Formatvorlage'}));
+        const template = screen.getByRole('textbox', {name: 'ID-Formatvorlage'});
+        fireEvent.change(template, {target: {value: 'OBJ/%I(4)-%YYYY'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('außerhalb der Platzhalter'));
+        expect(create).not.toHaveBeenCalled();
+    });
+
+    it('sends the entered ID template when creating a data model', () => {
+        const {create} = renderPage(model(group(textField('name'))));
+        const templateOption = screen.getByRole('radio', {name: 'Formatvorlage'});
+        fireEvent.click(templateOption);
+        const template = screen.getByRole('textbox', {name: 'ID-Formatvorlage'});
+        expect(template).toHaveAccessibleDescription(expect.stringContaining('Mindestanzahl der Ziffern'));
+        fireEvent.change(template, {target: {value: 'OBJ-%YYYY-%I(4)'}});
+        expect(templateOption).toBeChecked();
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({idGen: 'OBJ-%YYYY-%I(4)'}));
+    });
+
+    it('shows the saved template as the selected ID type and retains it on update', () => {
+        const idGen = 'OBJ-%YYYY-%I(4)';
+        const {update} = renderPage({...model(group(textField('name'))), idGen}, false);
+
+        expect(screen.getByRole('combobox', {name: /ID-Typ/})).toHaveTextContent('Formatvorlage');
+        expect(screen.getByRole('textbox', {name: /ID-Formatvorlage/})).toHaveValue(idGen);
+
+        fireEvent.change(screen.getByRole('textbox', {name: 'Name'}), {target: {value: 'Geänderter Name'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(update).toHaveBeenCalledWith('test', expect.objectContaining({name: 'Geänderter Name', idGen}));
     });
 
     it('preserves a generated field after customization across repeated ID type changes', () => {

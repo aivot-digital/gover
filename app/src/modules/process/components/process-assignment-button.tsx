@@ -101,10 +101,17 @@ export function ProcessAssignmentDialog({
             taskId == null
                 ? await new ProcessInstanceApiService().assignmentOptions(instanceId)
                 : await new ProcessInstanceTaskApiService().assignmentOptions(taskId);
+        // Group only when the task's Personenkreis has eligible members; otherwise keep the plain list.
+        const grouped = options.some((option) => option.inAssignmentContext === true);
         return options.map((option) => ({
             value: option.id,
             label: option.name,
             subLabel: option.email ?? undefined,
+            groupLabel: !grouped
+                ? undefined
+                : option.inAssignmentContext === true
+                  ? 'Aus dem verantwortlichen Personenkreis'
+                  : 'Weitere berechtigte Mitarbeiter:innen',
         }));
     }, [instanceId, taskId]);
 

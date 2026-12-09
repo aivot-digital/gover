@@ -568,6 +568,27 @@ class AssignmentContextAssigneeResolverServiceTest {
         assertEquals(Optional.of("user-2"), result);
     }
 
+    @Test
+    void filterToAssignmentContext_KeepsEligibleMembersOfTheSelection() {
+        accessRows = List.of(
+                userRow("team-member", null, 20, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("deputy", null, 20, false, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("read-only-member", null, 20, true, List.of(PROCESS_INSTANCE_READ), List.of(REQUIRED_PERMISSION)),
+                userRow("not-eligible", null, 20, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
+                userRow("other-team", null, 30, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
+        );
+
+        var result = service.filterToAssignmentContext(
+                PROCESS_ID, PROCESS_VERSION,
+                assignmentContext(List.of(team("20"), user("explicit"), user("explicit-not-eligible"))),
+                List.of(REQUIRED_PERMISSION),
+                Set.of("team-member", "deputy", "read-only-member", "other-team", "explicit")
+        );
+
+        assertEquals(Set.of("team-member", "explicit"), result);
+        verifyNoInteractions(permissions);
+    }
+
     private static AssignmentContextInputElementValue assignmentContext(List<DomainAndUserSelectInputElementValue> selection) {
         return new AssignmentContextInputElementValue()
                 .setDomainAndUserSelection(selection);
