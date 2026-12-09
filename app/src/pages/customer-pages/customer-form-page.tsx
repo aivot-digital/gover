@@ -143,6 +143,7 @@ export function CustomerFormPage() {
 
     const [startedProcessAccessInfo, setStartedProcessAccessInfo] = useState<{
         processInstanceAccessKey: string;
+        caseNumber: string;
         paymentRequired: boolean;
     } | null>(null);
     const [dismissAuthentication, setDismissAuthentication] = useState(false);
@@ -308,6 +309,7 @@ export function CustomerFormPage() {
 
             setStartedProcessAccessInfo({
                 processInstanceAccessKey: startRes.startedProcessAccessKey,
+                caseNumber: startRes.caseNumber,
                 paymentRequired: paymentRequired,
             });
             // The confirmation replaces the form, so show it from the top instead of at the submit button's position.
@@ -514,6 +516,7 @@ export function CustomerFormPage() {
                         startedProcessAccessInfo != null &&
                         <Submitted
                             startedProcessAccessKey={startedProcessAccessInfo.processInstanceAccessKey}
+                            caseNumber={startedProcessAccessInfo.caseNumber}
                             paymentRequired={startedProcessAccessInfo.paymentRequired}
                             formElement={layoutElement}
                             processSlug={process.slug}

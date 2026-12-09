@@ -5,10 +5,12 @@ import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
+import de.aivot.prosuna.backend.process.enums.CaseNumberType;
 import de.aivot.prosuna.backend.process.enums.ProcessRetentionTimeUnit;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessRetentionTime;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
@@ -75,11 +77,11 @@ class ProcessVersionServiceTest {
                 .setStatus(ProcessVersionStatus.Drafted)
                 .setPublicTitle("Bauantrag")
                 .setCaseNumberType(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE)
-                .setCaseNumberTemplate("AZ-%YYY-%I(4)");
+                .setCaseNumberTemplate("AZ-%YYYY-%I(4)");
 
         var result = service.create(entity);
 
-        verify(caseNumberGeneratorService).validateConfiguration(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE, "AZ-%YYY-%I(4)");
+        verify(caseNumberGeneratorService).validateConfiguration(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE, "AZ-%YYYY-%I(4)");
         verify(repository).save(entity);
         assertEquals(5, result.getProcessVersion());
     }
@@ -119,7 +121,7 @@ class ProcessVersionServiceTest {
                 .setStatus(ProcessVersionStatus.Published)
                 .setPublicTitle("Neu")
                 .setCaseNumberType(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE)
-                .setCaseNumberTemplate("AZ-%YYY-%M-%I(4)")
+                .setCaseNumberTemplate("AZ-%YYYY-%M-%I(4)")
                 .setRetentionTimeValue(6)
                 .setRetentionTimeUnit(ProcessRetentionTimeUnit.Months)
                 .setInstanceDeadlineDays(30)
@@ -135,11 +137,11 @@ class ProcessVersionServiceTest {
 
         var result = service.performUpdate(ProcessVersionEntityId.of(12, 5), updatedEntity, existingEntity);
 
-        verify(caseNumberGeneratorService).validateConfiguration(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE, "AZ-%YYY-%M-%I(4)");
+        verify(caseNumberGeneratorService).validateConfiguration(de.aivot.prosuna.backend.process.enums.CaseNumberType.TEMPLATE, "AZ-%YYYY-%M-%I(4)");
         verify(repository).save(existingEntity);
         assertEquals(ProcessVersionStatus.Drafted, result.getStatus());
         assertEquals("Neu", result.getPublicTitle());
-        assertEquals("AZ-%YYY-%M-%I(4)", result.getCaseNumberTemplate());
+        assertEquals("AZ-%YYYY-%M-%I(4)", result.getCaseNumberTemplate());
         assertEquals("Neue Notizen", result.getNotes());
         assertEquals(16, result.getThemeId());
         assertEquals(11, result.getLegalSupportDepartmentId());
@@ -292,6 +294,27 @@ class ProcessVersionServiceTest {
 
         assertTrue(result.versionProblems().contains(
                 "Die Aufbewahrungsfrist überschreitet die zulässige Höchstdauer von 100 Jahren."));
+    }
+
+    @Test
+    void reportsInvalidCaseNumberTemplatesAndRejectsPublication() throws ResponseException {
+        var repository = mock(ProcessVersionRepository.class);
+        var service = new ProcessVersionService(repository,
+                processRepository(new ProcessEntity().setId(12)), mock(ProcessNodeService.class),
+                mock(ProcessNodeDefinitionService.class), new CaseNumberGeneratorService(mock(ProcessInstanceRepository.class)),
+                mock(LegacyNoCodePublicationPolicy.class));
+        var draft = new ProcessVersionEntity().setProcessId(12).setProcessVersion(5)
+                .setStatus(ProcessVersionStatus.Drafted)
+                .setRetentionTimeValue(30).setRetentionTimeUnit(ProcessRetentionTimeUnit.Days)
+                .setCaseNumberType(CaseNumberType.TEMPLATE).setCaseNumberTemplate("VG-%YYY-%I(4)");
+
+        var versionProblems = service.validate(draft).versionProblems();
+        var error = assertThrows(ResponseException.class, () -> service.updateStatus(draft, ProcessVersionStatus.Published));
+
+        assertTrue(error.getTitle().contains("Unbekannter Platzhalter"));
+        assertTrue(versionProblems.contains(error.getTitle()));
+        assertEquals(ProcessVersionStatus.Drafted, draft.getStatus());
+        verify(repository, never()).save(any(ProcessVersionEntity.class));
     }
 
     @Test

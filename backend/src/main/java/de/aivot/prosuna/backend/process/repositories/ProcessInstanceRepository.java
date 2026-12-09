@@ -252,19 +252,18 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
     /**
      * Reads the highest increment used for the already rendered static parts of a case number template.
      *
-     * <p>The query deliberately compares prefix/suffix and the overall character length instead of using a shared ID
-     * generator helper. That keeps the process module independent and lets the increment reset automatically whenever
-     * one of the temporal placeholders changes.</p>
+     * <p>Match the rendered prefix, suffix and counter width across the whole instance. A change in one of the
+     * temporal placeholders starts a new counter for that combination.</p>
      */
     @Query(value = """
-            SELECT MAX(CAST(SUBSTRING(case_number FROM :incrementStart FOR :padding) AS INTEGER))
+            SELECT MAX(CAST(SUBSTRING(case_number FROM :incrementStart FOR :padding) AS BIGINT))
             FROM process_instances
             WHERE CHAR_LENGTH(case_number) = :expectedLength
               AND LEFT(case_number, :prefixLength) = :prefix
               AND RIGHT(case_number, :suffixLength) = :suffix
               AND SUBSTRING(case_number FROM :incrementStart FOR :padding) ~ '^[0-9]+$'
             """, nativeQuery = true)
-    Integer getMaxCaseNumberIncrement(@Param("prefix") String prefix,
+    Long getMaxCaseNumberIncrement(@Param("prefix") String prefix,
                                       @Param("suffix") String suffix,
                                       @Param("prefixLength") int prefixLength,
                                       @Param("suffixLength") int suffixLength,

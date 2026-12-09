@@ -56,9 +56,7 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
     @Nonnull
     @Override
     public ProcessVersionEntity create(@Nonnull ProcessVersionEntity entity) throws ResponseException {
-        caseNumberGeneratorService.validateConfiguration(entity.getCaseNumberType(), entity.getCaseNumberTemplate());
-        validateRetentionConfiguration(entity);
-        validateInstanceDeadlineConfiguration(entity);
+        validateConfiguration(entity);
 
         // Fetch the latest version number for the given process definition
         Integer latestVersionNumber = processDefinitionVersionRepository
@@ -73,6 +71,16 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
 
         return processDefinitionVersionRepository
                 .save(entity);
+    }
+
+    public void validateConfiguration(@Nonnull ProcessVersionEntity entity) throws ResponseException {
+        validateCaseNumberConfiguration(entity);
+        validateRetentionConfiguration(entity);
+        validateInstanceDeadlineConfiguration(entity);
+    }
+
+    private void validateCaseNumberConfiguration(@Nonnull ProcessVersionEntity entity) throws ResponseException {
+        caseNumberGeneratorService.validateConfiguration(entity.getCaseNumberType(), entity.getCaseNumberTemplate());
     }
 
     @Nullable
@@ -112,9 +120,7 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
                                               @Nonnull ProcessVersionEntity existingEntity) throws ResponseException {
         // The status is not changed here. Publishing and revoking require their own permission and use updateStatus.
         ProcessVersionDraftGuard.requireDrafted(existingEntity);
-        caseNumberGeneratorService.validateConfiguration(entity.getCaseNumberType(), entity.getCaseNumberTemplate());
-        validateRetentionConfiguration(entity);
-        validateInstanceDeadlineConfiguration(entity);
+        validateConfiguration(entity);
         existingEntity.setPublicTitle(entity.getPublicTitle());
         existingEntity.setCaseNumberTemplate(entity.getCaseNumberTemplate());
         existingEntity.setCaseNumberType(entity.getCaseNumberType());
@@ -140,8 +146,11 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
     @Nonnull
     public ProcessVersionEntity updateStatus(@Nonnull ProcessVersionEntity version,
                                              @Nonnull ProcessVersionStatus status) throws ResponseException {
-        if (status == ProcessVersionStatus.Published && legacyNoCodePublicationPolicy.isEnforced()) {
-            legacyNoCodePublicationPolicy.requirePublishable(version, processNodeService.findAllByProcessIdAndProcessVersion(version.getProcessId(), version.getProcessVersion()));
+        if (status == ProcessVersionStatus.Published) {
+            validateCaseNumberConfiguration(version);
+            if (legacyNoCodePublicationPolicy.isEnforced()) {
+                legacyNoCodePublicationPolicy.requirePublishable(version, processNodeService.findAllByProcessIdAndProcessVersion(version.getProcessId(), version.getProcessVersion()));
+            }
         }
         version.setStatus(status);
         validateRetentionConfiguration(version);
@@ -187,6 +196,12 @@ public class ProcessVersionService implements EntityService<ProcessVersionEntity
     @Nonnull
     private List<String> validateProcessVersionFields(@Nonnull ProcessVersionEntity entity) {
         var problems = new LinkedList<String>();
+
+        try {
+            validateCaseNumberConfiguration(entity);
+        } catch (ResponseException e) {
+            problems.add(e.getTitle());
+        }
 
         if (entity.getRetentionTimeValue() == null || entity.getRetentionTimeUnit() == null) {
             problems.add("Legen Sie eine Aufbewahrungsfrist für Vorgänge fest.");

@@ -1115,15 +1115,15 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                                                                 @Nonnull Boolean checkPorts,
                                                                 @Nonnull ConfigLayoutElement layout) throws ResponseException {
         var commonErrors = new LinkedHashMap<String, List<String>>();
-        var problems = new LinkedList<String>();
+        var elementProblems = new LinkedList<String>();
 
-        collectProcessNodePolicyProblems(node, provider, problems);
+        collectProcessNodePolicyProblems(node, provider, elementProblems);
 
         var dataKeyError = ProcessNodeDataKeyUtils.getValidationError(node.getDataKey());
         if (dataKeyError != null) {
             addCommonError(
                     commonErrors,
-                    problems,
+                    elementProblems,
                     ProcessNodeProblems.COMMON_ERROR_KEY_DATA_KEY,
                     "Datenschlüssel",
                     dataKeyError
@@ -1140,7 +1140,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 var commonErrorMessage = "Mindestens ein weiteres Prozesselement verwendet denselben Datenschlüssel. Datenschlüssel müssen eindeutig sein.";
                 addCommonError(
                         commonErrors,
-                        problems,
+                        elementProblems,
                         ProcessNodeProblems.COMMON_ERROR_KEY_DATA_KEY,
                         "Datenschlüssel",
                         commonErrorMessage
@@ -1153,7 +1153,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             derivedConfiguration = this
                     .deriveConfiguration(node, provider, layout, false, new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
         } catch (ResponseException e) {
-            problems.add(e.getMessage());
+            elementProblems.add(e.getMessage());
             derivedConfiguration = null;
         }
 
@@ -1170,7 +1170,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     (e, state) -> {
                         if (e instanceof BaseInputElement<?> input) {
                             if (StringUtils.isNotNullOrEmpty(state.getError())) {
-                                getConfigurationValidationMessages(state).forEach(message -> problems.add(input.getLabel() + ": " + message));
+                                getConfigurationValidationMessages(state).forEach(message -> elementProblems.add(input.getLabel() + ": " + message));
                             }
                         }
                     }
@@ -1182,7 +1182,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     derivedConfiguration.derivedRuntimeElementData,
                     ProcessNodeConfigurationValidationPhase.Authoring
             ));
-            applyProviderValidationErrors(layout, derivedConfiguration.derivedRuntimeElementData, validationErrors, problems);
+            applyProviderValidationErrors(layout, derivedConfiguration.derivedRuntimeElementData, validationErrors, elementProblems);
         }
 
         var resolvedPorts = derivedConfiguration == null
@@ -1190,39 +1190,39 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 : portResolver.resolve(node, provider, derivedConfiguration.configuration());
         // A failed derivation has already reported its cause; the generic port message would only repeat it.
         if (derivedConfiguration != null) {
-            problems.addAll(resolvedPorts.problems());
+            elementProblems.addAll(resolvedPorts.problems());
         }
+        if (checkPorts && resolvedPorts.problems().isEmpty()) {
+            var portKeys = resolvedPorts.ports().stream().map(port -> port.key()).collect(Collectors.toSet());
+            for (var edge : processEdgeRepository.findAllByProcessIdAndProcessVersion(node.getProcessId(), node.getProcessVersion())) {
+                if (Objects.equals(edge.getFromNodeId(), node.getId()) && !portKeys.contains(edge.getViaPort())) {
+                    elementProblems.add("Die Verbindung über den Ausgangsport „%s“ verweist auf einen nicht mehr verfügbaren Ausgangsport.".formatted(edge.getViaPort()));
+                }
+            }
+        }
+
+        // The version check also reports open output ports, which the editor already shows in the graph.
+        var problems = new ArrayList<>(elementProblems);
         if (checkPorts) {
-            for (var ports : resolvedPorts.ports()) {
+            for (var port : resolvedPorts.ports()) {
                 var edgeExists = processEdgeRepository
-                        .existsByFromNodeIdAndViaPort(node.getId(), ports.key());
+                        .existsByFromNodeIdAndViaPort(node.getId(), port.key());
 
                 if (!edgeExists) {
                     problems.add(
                             "Es gibt keine Verbindung von diesem Prozesselement über den Ausgangsport " +
-                                    StringUtils.quote(ports.label()) +
+                                    StringUtils.quote(port.label()) +
                                     ". Verbinden Sie diesen Ausgangsport mit einem Prozesselement."
                     );
                 }
             }
         }
 
-        if (checkPorts && resolvedPorts.problems().isEmpty()) {
-            var portKeys = resolvedPorts.ports().stream().map(port -> port.key()).collect(Collectors.toSet());
-            for (var edge : processEdgeRepository.findAllByProcessIdAndProcessVersion(node.getProcessId(), node.getProcessVersion())) {
-                if (Objects.equals(edge.getFromNodeId(), node.getId()) && !portKeys.contains(edge.getViaPort())) {
-                    problems.add("Die Verbindung über den Ausgangsport „%s“ verweist auf einen nicht mehr verfügbaren Ausgangsport.".formatted(edge.getViaPort()));
-                }
-            }
-        }
-
         if (problems.isEmpty()) {
             return Optional.empty();
-        } else {
-
-            return Optional.of(new ProcessNodeProblems(node, problems, commonErrors,
-                    derivedConfiguration != null ? derivedConfiguration.derivedRuntimeElementData : new DerivedRuntimeElementData()));
         }
+        return Optional.of(new ProcessNodeProblems(node, problems, elementProblems, commonErrors,
+                derivedConfiguration != null ? derivedConfiguration.derivedRuntimeElementData : new DerivedRuntimeElementData()));
     }
 
     private void validateProcessIdentityIdInputs(@Nonnull ProcessNodeEntity node,
