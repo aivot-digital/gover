@@ -24,8 +24,8 @@ The node starts a process instance from an outside request, such as a webhook ca
 1. **Controller** (`/api/public/<name>/{processSlug}/{slug}/`, trailing slash, OpenAPI annotations like the neighboring controllers):
    1. Resolve the published node, or the test claim.
    2. Check method, content type and authentication against the configuration. Answer with `ResponseException` factories in German.
-   3. Create a `ProcessInstanceEntity` with status `Paused` and the received data as initial payload, so `ProcessStarter` does not pick it up too early.
-   4. Store attachments, then set the status to `Created`. On failure, set it to `Failed`.
+   3. Create a `ProcessInstanceEntity` with status `Paused` and an empty initial payload so `ProcessStarter` waits.
+   4. Store the attachments, then persist the final `initialPayload`, including stored file references, together with status `Created` using `processInstanceService.save(...)`. On failure, set the status to `Failed` with `processInstanceService.update(...)`. It skips `initialPayload`, so a rejected payload cannot block the failure status from being saved.
 2. **`init`:** read `context.getThisProcessInstance().getInitialPayload()`. Return `TaskCompleted` via the trigger port with the payload (or a cleaned subset) as `nodeData`, and with process data as configured. Always set it, using `Map.of()` when nothing is copied; otherwise the handler stores the whole initial payload as process data.
 3. **`getTestingLayout`:** start with a paragraph explaining how to test. Put values to copy in fenced Markdown code blocks inside rich-text elements.
 4. **Description:** explain where the start request comes from, which addresses or credentials authors need, and what data is available afterwards.
@@ -39,4 +39,4 @@ The node starts a process instance from an outside request, such as a webhook ca
 
 ## Tests
 
-Follow `WebhookTriggerNodeV1Test` and `WebhookTriggerControllerV1Test`. For a trigger with a separate import step, see `FitConnectTriggerControllerV1Test` and `FitConnectTriggerSubmissionImportServiceV1Test`. Controller: wrong method, content type and authentication, the happy path with and without files, the test claim, and the failure status. Node: `init` with and without copying to process data, an invalid payload shape, the testing layout content, and export cleanup.
+Follow `WebhookTriggerNodeV1Test` and `WebhookTriggerControllerV1Test`. For a trigger with a separate import step, see `FitConnectTriggerControllerV1Test` and `FitConnectTriggerSubmissionImportServiceV1Test`. Test invalid methods, content types and credentials, test-claim handling, and persistence of the final payload with status `Created` for requests with and without files. Verify status `Failed` when the payload cannot be saved. Node tests cover `init` with and without copying to process data, an invalid payload shape, the testing layout content, and export cleanup.

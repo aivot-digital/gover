@@ -7,6 +7,8 @@ description: Create or change a Prosuna process node definition (Prozesselement)
 
 A process node definition is a Spring `@Component` that implements `ProcessNodeDefinition<Config>`. `ProcessNodeDefinitionService` collects every bean automatically. A new node needs no frontend code, migration or registry entry: the editor, task views and history render whatever the backend definition returns. To trace how the frontend uses a definition, start at `app/src/modules/process/dialogs/select-node-provider-dialog.tsx` (choosing a node) and `app/src/modules/process/pages/details/components/process-node-editor/` (configuring it).
 
+The default icon is `Assignment`. Built-in nodes can optionally register a custom icon by component key in [`known-provider-icons.ts`](../../../app/src/modules/process/data/known-provider-icons.ts).
+
 Prefer adding the node to an existing plugin through the platform's extension points. If a shared component such as `ProcessNodeService` needs to change, explain why and get the user's approval before editing it.
 
 ## 1. Work out the requirement

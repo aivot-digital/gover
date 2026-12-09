@@ -28,13 +28,16 @@ The node invites a customer and waits until they submit data or pay. Customer ta
            .setNewDeadlineKey(CUSTOMER_DEADLINE.key());
    ```
    The message carries a call to action to the task: `prosunaConfig.createUrl("/process/", processInstance.getAccessKey(), "tasks", task.getAccessKey())`. Use `ProcessNodeExecutionResultCommunicationRequest.toEmail(email, message)` for recipients without an identity. The platform sets the status `AwaitingCustomer`.
-3. **`getCustomerTaskView`:** clone the UI definition, prefill it from process data, and return `ProcessNodeCustomerView.of(context, layout, events, initialData)`. Offer the submit event only when submission is possible.
+3. In **`getCustomerTaskView`**, clone the UI definition, prefill it from process data, and offer the submit event only when submission is possible. Use `ProcessNodeCustomerView.of(context, layout, events, initialData, existingIdentityId, newIdentitySlot)` as in `FormRequestActionNodeV1`.
+   - Pass the existing recipient's identity ID and `null` for the new slot. For provider-backed identities, the platform requires the matching account before showing the form or accepting a submission.
+   - For a new recipient, pass the configured `IdentityConfigElementSlot` and `null` for the existing ID. The platform saves the collected identity on completion. If the process instance already has an identity for the slot, pass its ID as the existing recipient.
 4. **`onEventFromCustomerTaskView(context, update, derived, event)`:**
    - Reject unknown events with a typed exception.
    - Use `derived.getEffectiveValues()`, which the platform has already derived from the submitted inputs.
    - Build the payload and updated process data with `ElementDataTransformService`.
    - Write `nodeData` and return `TaskCompleted` via the submit port.
 5. **Payment variant:**
+   - Follow `PaymentRequestActionNodeV1` for the payment view. Use the shorter view overload only when access via the task link is sufficient for the data shown.
    - `init` or the staff event returns `PaymentRequested`, and the platform sets `AwaitingPayment`.
    - `resume` reads the transaction:
      - `INITIAL`: return `Noop`.
@@ -52,3 +55,5 @@ The node invites a customer and waits until they submit data or pay. Customer ta
 ## Tests
 
 Hand-off result for existing and new recipients, the call-to-action link, the view with and without the submit event, submission to `nodeData` and process data, unknown events, the deadline keys, metadata layout and identity, and for payments every `resume` branch plus the earlier-payment shortcut.
+
+Verify that both viewing and submitting the form require the matching account for a provider-backed recipient. For a new recipient, verify that the configured slot is offered and the collected identity is available in the process instance after submission.
