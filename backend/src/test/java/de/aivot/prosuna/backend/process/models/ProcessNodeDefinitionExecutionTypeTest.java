@@ -84,6 +84,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 manual(DataChangeActionNodeV1.class),
                 automatic(DataMappingActionNodeV1.class),
                 mixedAutomatic(EMailActionNodeV1.class),
+                automaticOrManual(FileNumberAssignmentActionNodeV1.class),
                 automatic(HttpActionNodeV1.class),
                 automatic(LowCodeActionNodeV1.class),
                 manual(ManualActionNodeV1.class),
@@ -116,6 +117,13 @@ class ProcessNodeDefinitionExecutionTypeTest {
         );
     }
 
+
+    private static ExecutionTypeExpectation automaticOrManual(Class<? extends ProcessNodeDefinition<?>> definitionClass) {
+        return new ExecutionTypeExpectation(
+                definitionClass,
+                new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic, ProcessNodeExecutionType.Manual}
+        );
+    }
 
     private static ExecutionTypeExpectation manual(Class<? extends ProcessNodeDefinition<?>> definitionClass) {
         return new ExecutionTypeExpectation(

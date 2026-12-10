@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1;
@@ -60,6 +61,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
         assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -102,6 +104,8 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1.ManualActionNodeConfig.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
+                "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",
