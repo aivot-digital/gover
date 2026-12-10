@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.projections.ProcessVersionStatusCountProjection;
+import de.aivot.prosuna.backend.process.repositories.ProcessChangeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
@@ -51,6 +52,7 @@ public class ProcessMetricsWorker {
     private final ProcessInstanceRepository instances;
     private final ProcessInstanceTaskRepository tasks;
     private final ProcessWorkRequestRepository workRequests;
+    private final ProcessChangeRepository changes;
     private final BusinessTime time;
 
     private final RefreshedGauge processGauge;
@@ -62,12 +64,13 @@ public class ProcessMetricsWorker {
     private final RefreshedGauge workOldestAgeGauge;
     private final RefreshedGauge instanceGauge;
     private final RefreshedGauge taskGauge;
+    private final RefreshedGauge changeHistorySizeGauge;
 
     public ProcessMetricsWorker(@Nonnull ProcessRepository processes, @Nonnull ProcessVersionRepository versions,
                                 @Nonnull ProcessNodeRepository nodes, @Nonnull ProcessNodeDefinitionService definitions,
                                 @Nonnull ProcessInstanceRepository instances, @Nonnull ProcessInstanceTaskRepository tasks,
-                                @Nonnull ProcessWorkRequestRepository workRequests, @Nonnull BusinessTime time,
-                                @Nonnull MeterRegistry meterRegistry) {
+                                @Nonnull ProcessWorkRequestRepository workRequests, @Nonnull ProcessChangeRepository changes,
+                                @Nonnull BusinessTime time, @Nonnull MeterRegistry meterRegistry) {
         this.processes = processes;
         this.versions = versions;
         this.nodes = nodes;
@@ -75,6 +78,7 @@ public class ProcessMetricsWorker {
         this.instances = instances;
         this.tasks = tasks;
         this.workRequests = workRequests;
+        this.changes = changes;
         this.time = time;
         this.processGauge = new RefreshedGauge(MultiGauge.builder("prosuna.processes").register(meterRegistry));
         this.versionGauge = new RefreshedGauge(MultiGauge.builder("prosuna.process.versions").register(meterRegistry));
@@ -85,6 +89,7 @@ public class ProcessMetricsWorker {
         this.workOldestAgeGauge = new RefreshedGauge(MultiGauge.builder("prosuna.process.work.oldest.age").baseUnit("seconds").register(meterRegistry));
         this.instanceGauge = new RefreshedGauge(MultiGauge.builder("prosuna.process.instances").register(meterRegistry));
         this.taskGauge = new RefreshedGauge(MultiGauge.builder("prosuna.process.tasks").register(meterRegistry));
+        this.changeHistorySizeGauge = new RefreshedGauge(MultiGauge.builder("prosuna.process.change.history.size").baseUnit("bytes").register(meterRegistry));
     }
 
     @Scheduled(fixedDelay = 30, timeUnit = TimeUnit.SECONDS)
@@ -145,6 +150,21 @@ public class ProcessMetricsWorker {
         } catch (RuntimeException exception) {
             // The gauges keep their last values; the next run tries again.
             logger.warn("Could not refresh the process setup metrics", exception);
+        }
+    }
+
+    /**
+     * The change history keeps a full snapshot of every changed row and never shrinks, so operators watch its growth.
+     */
+    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    public void refreshChangeHistorySize() {
+        try {
+            changeHistorySizeGauge.publish(changes.measureTableSizes().stream()
+                    .map(size -> row(size.getBytes(), "table", size.getTableName()))
+                    .toList());
+        } catch (RuntimeException exception) {
+            // The gauge keeps its last values; the next run tries again.
+            logger.warn("Could not refresh the change history metrics", exception);
         }
     }
 

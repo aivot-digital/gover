@@ -377,7 +377,7 @@ public class ProcessVersionController {
             throw ResponseException.conflict("Es kann nur eine Prozessversion im Entwurfs- oder zurückgezogenen Status veröffentlicht werden.");
         }
 
-        return processDefinitionVersionService.updateStatus(version, ProcessVersionStatus.Published);
+        return processDefinitionVersionService.publish(version, user);
     }
 
     @PutMapping("{processDefinitionId}/{processDefinitionVersion}/revoke/")
@@ -409,6 +409,6 @@ public class ProcessVersionController {
             throw ResponseException.conflict("Es kann nur eine veröffentlichte Prozessversion zurückgezogen werden.");
         }
 
-        return processDefinitionVersionService.updateStatus(version, ProcessVersionStatus.Revoked);
+        return processDefinitionVersionService.revoke(version, user);
     }
 }
