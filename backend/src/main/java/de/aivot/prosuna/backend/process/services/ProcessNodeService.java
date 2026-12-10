@@ -13,14 +13,19 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -1228,21 +1233,11 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     private void validateProcessIdentityIdInputs(@Nonnull ProcessNodeEntity node,
                                                  @Nonnull ConfigLayoutElement layout,
                                                  @Nonnull DerivedRuntimeElementData derivedRuntimeElementData) {
-        var selectionsByElement = new LinkedHashMap<ProcessIdentityIdInputElement, String>();
-        ElementStreamUtils.applyAction(layout, element -> {
-            if (element instanceof ProcessIdentityIdInputElement processIdentityIdInputElement) {
-                var selectedIdentityId = processIdentityIdInputElement.formatValue(
-                        derivedRuntimeElementData
-                                .getEffectiveValues()
-                                .get(processIdentityIdInputElement.getId())
-                );
-                if (selectedIdentityId != null) {
-                    selectionsByElement.put(processIdentityIdInputElement, selectedIdentityId);
-                }
-            }
-        });
+        var selections = new ArrayList<ProcessIdentitySelection>();
+        collectProcessIdentitySelections(layout, derivedRuntimeElementData.getEffectiveValues(),
+                derivedRuntimeElementData.getElementStates(), selections);
 
-        if (selectionsByElement.isEmpty()) {
+        if (selections.isEmpty()) {
             return;
         }
 
@@ -1251,12 +1246,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             incomingMetadata = calculateIncomingProcessNodeDefinitionMetadata(node);
         } catch (ResponseException | RuntimeException exception) {
             logger.warn("Could not determine the incoming metadata of process node {}.", node.getId(), exception);
-            for (var processIdentityIdInputElement : selectionsByElement.keySet()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        processIdentityIdInputElement,
-                        UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE
-                );
+            for (var selection : selections) {
+                selection.addError(UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE);
             }
             return;
         }
@@ -1272,21 +1263,18 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                         Collectors.toList()
                 ));
 
-        for (var selection : selectionsByElement.entrySet()) {
-            var forwardedIdentities = forwardedIdentitiesById.get(selection.getValue());
+        for (var selection : selections) {
+            var forwardedIdentities = forwardedIdentitiesById.get(selection.identityId());
             if (forwardedIdentities == null) {
                 // A skipped upstream node may be the source of the selected identity, so its absence proves nothing.
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        incomingMetadata.complete()
-                                ? "Die ausgewählte Identität " + StringUtils.quote(selection.getValue()) + " ist nicht mehr verfügbar."
+                selection.addError(incomingMetadata.complete()
+                                ? "Die ausgewählte Identität " + StringUtils.quote(selection.identityId()) + " ist nicht mehr verfügbar."
                                 : UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE
                 );
                 continue;
             }
 
-            if (!Boolean.TRUE.equals(selection.getKey().getRequiresCommunication())) {
+            if (!selection.requiresCommunication()) {
                 continue;
             }
 
@@ -1301,21 +1289,36 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     .toList();
             var communicationValidation = identityCommunicationAvailabilityService.validate(providerUsages);
             if (!communicationValidation.successful()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        "Die Kommunikationsanbindungen konnten nicht überprüft werden."
-                );
+                selection.addError("Die Kommunikationsanbindungen konnten nicht überprüft werden.");
                 continue;
             }
 
-            for (var validationError : communicationValidation.errors()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        validationError
-                );
+            communicationValidation.errors().forEach(selection::addError);
+        }
+    }
+
+    private static void collectProcessIdentitySelections(@Nonnull BaseElement element, @Nonnull EffectiveElementValues values,
+                                                         @Nonnull ComputedElementStates states, @Nonnull List<ProcessIdentitySelection> selections) {
+        if (element instanceof ProcessIdentityIdInputElement input) {
+            var identityId = input.formatValue(values.get(input.getId()));
+            if (identityId != null) {
+                var state = states.computeIfAbsent(input.getId(), ignored -> new ComputedElementState());
+                selections.add(new ProcessIdentitySelection(identityId, Boolean.TRUE.equals(input.getRequiresCommunication()), state));
             }
+        } else if (element instanceof ReplicatingContainerLayoutElement container) {
+            var state = states.get(container.getId());
+            if (state == null || state.getSubStates() == null || !(values.get(container.getId()) instanceof List<?> rows)) {
+                return;
+            }
+            // The derivation produces a value and a state for every row in the same order.
+            for (var index = 0; index < Math.min(rows.size(), state.getSubStates().size()); index++) {
+                if (rows.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                    var rowStates = state.getSubStates().get(index).getStates();
+                    container.getChildren().forEach(child -> collectProcessIdentitySelections(child, row.getValues(), rowStates, selections));
+                }
+            }
+        } else if (element instanceof LayoutElement<?> layout) {
+            layout.getChildren().forEach(child -> collectProcessIdentitySelections(child, values, states, selections));
         }
     }
 
@@ -1327,16 +1330,10 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         return label == null ? identity.identityId().trim() : label;
     }
 
-    private static void putProcessIdentityValidationError(@Nonnull DerivedRuntimeElementData derivedRuntimeElementData,
-                                                          @Nonnull ProcessIdentityIdInputElement processIdentityIdInputElement,
-                                                          @Nonnull String validationError) {
-        var existingState = derivedRuntimeElementData
-                .getElementStates()
-                .get(processIdentityIdInputElement.getId());
-        var existingError = existingState == null ? null : existingState.getError();
-        var combinedError = combineValidationErrors(Arrays.asList(existingError, validationError));
-
-        derivedRuntimeElementData.putError(processIdentityIdInputElement.getId(), combinedError);
+    private record ProcessIdentitySelection(@Nonnull String identityId, boolean requiresCommunication, @Nonnull ComputedElementState state) {
+        private void addError(@Nonnull String error) {
+            state.setError(combineValidationErrors(Arrays.asList(state.getError(), error)));
+        }
     }
 
     @Nonnull

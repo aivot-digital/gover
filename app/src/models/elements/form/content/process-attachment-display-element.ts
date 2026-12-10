@@ -5,4 +5,5 @@ export interface ProcessAttachmentDisplayElement extends BaseFormElement<Element
     attachmentSetKey: string | null | undefined;
     label?: string | null;
     hint?: string | null;
+    taskAttachments?: {key: string; fileName: string}[] | null;
 }

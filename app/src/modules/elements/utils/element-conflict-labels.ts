@@ -130,6 +130,7 @@ const ElementPropertyLabels = {
     suggestions: 'Vorschläge',
     supportingDocuments: 'Relevante Dokumente',
     tabTitle: 'Titel des Formulars im Browser-Tab',
+    taskAttachments: 'Anlagen der Aufgabe',
     teaserText: 'Kurzbeschreibung',
     technical: 'Verborgenes Feld',
     testProtocolSet: 'Testprotokolle',

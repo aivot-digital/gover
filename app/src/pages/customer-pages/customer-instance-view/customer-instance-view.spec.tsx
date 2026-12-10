@@ -1,6 +1,6 @@
 import React from 'react';
 import {createTheme, ThemeProvider} from '@mui/material';
-import {render, screen, waitFor} from '@testing-library/react';
+import {act, render, screen, waitFor} from '@testing-library/react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ProcessInstanceStatus} from '../../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../../modules/process/enums/process-task-status';
@@ -8,11 +8,12 @@ import {
     CustomerTaskViewApiService,
     type ProcessInstanceStatusResponse,
 } from './customer-task-view-api-service';
-import {CustomerInstanceView} from './customer-instance-view';
+import {CustomerInstanceView, type CustomerInstanceViewOutletContext} from './customer-instance-view';
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     navigate: vi.fn(),
+    outletContext: undefined as CustomerInstanceViewOutletContext | undefined,
     params: {
         instanceAccessKey: 'instance-key',
         taskAccessKey: undefined as string | undefined,
@@ -25,9 +26,10 @@ vi.mock('../../../hooks/use-app-selector', () => ({
 
 vi.mock('react-router-dom', async (importOriginal) => ({
     ...await importOriginal<typeof import('react-router-dom')>(),
-    Outlet: ({context}: {context: {taskIsActive: boolean}}) => (
-        <div data-task-is-active={String(context.taskIsActive)}>Aufgabenansicht</div>
-    ),
+    Outlet: ({context}: {context: CustomerInstanceViewOutletContext}) => {
+        mocks.outletContext = context;
+        return <div data-task-is-active={String(context.taskIsActive)}>Aufgabenansicht</div>;
+    },
     useNavigate: () => mocks.navigate,
     useParams: () => mocks.params,
 }));
@@ -89,6 +91,7 @@ describe('CustomerInstanceView', () => {
     beforeEach(() => {
         mocks.dispatch.mockReset();
         mocks.navigate.mockReset();
+        mocks.outletContext = undefined;
         mocks.params.instanceAccessKey = 'instance-key';
         mocks.params.taskAccessKey = undefined;
     });
@@ -208,6 +211,27 @@ describe('CustomerInstanceView', () => {
         render(<CustomerInstanceView/>);
 
         expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
+        expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('retains the task outlet during submission and for the receipt after its link disappears', async () => {
+        mocks.params.taskAccessKey = 'signing-task';
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValueOnce(createStatus([createTask('signing-task', ProcessTaskStatus.AwaitingCustomer)]))
+            .mockResolvedValue(createStatus([]));
+        render(<CustomerInstanceView/>);
+        expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'true');
+
+        const finishSubmission = mocks.outletContext!.beginTaskSubmission;
+        let finish!: ReturnType<typeof finishSubmission>;
+        act(() => { finish = finishSubmission(); });
+        await act(() => mocks.outletContext!.refreshInstanceStatus());
+        expect(screen.getByText('Aufgabenansicht')).toBeVisible();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+
+        act(() => finish(true));
+        expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
+        expect(screen.queryByText('Aktuell nichts zu bearbeiten')).not.toBeInTheDocument();
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
 

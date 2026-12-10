@@ -18,7 +18,7 @@ import {
 } from '../../../../models/element-data';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage} from '../../../../slices/shell-slice';
-import {showApiErrorSnackbar, showErrorSnackbar, showWarningSnackbar} from '../../../../slices/snackbar-slice';
+import {showApiErrorSnackbar, showErrorSnackbar} from '../../../../slices/snackbar-slice';
 import {withDelay} from '../../../../utils/with-delay';
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
 import {
@@ -30,7 +30,7 @@ import {
 } from './process-task-view-page';
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import {dispatchProcessAssignedTaskCountRefreshEvent} from '../../utils/process-assigned-task-count-events';
-import {getPreviewableAttachmentMediaType} from '../../utils/process-attachment-preview';
+import {useProcessAttachmentActions} from '../../hooks/use-process-attachment-actions';
 import {isApiError, isApiUnreachableError, isOfflineApiError} from '../../../../models/api-error';
 import {
     ProcessTaskInputSaveState,
@@ -44,7 +44,6 @@ import type {ProcessInstanceAttachmentSetEntity} from '../../entities/process-in
 import {ProcessInstanceAttachmentApiService} from '../../services/process-instance-attachment-api-service';
 import {ProcessInstanceAttachmentSetApiService} from '../../services/process-instance-attachment-set-api-service';
 import {ProcessTaskViewAttachmentProvider} from './process-task-view-attachment-context';
-import {BaseApiService} from '../../../../services/base-api-service';
 import {TaskViewEventButtons} from '../../components/task-view-event-buttons';
 import {isTaskDeadlineExceededError} from '../../utils/task-deadline-error';
 import {
@@ -619,76 +618,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         ];
     }, [item]);
 
-    const handleDownloadAttachment = useCallback(
-        async (attachment: ProcessInstanceAttachmentEntity): Promise<void> => {
-            try {
-                const blob = await new BaseApiService().getBlob(
-                    `/api/process-instance-attachments/${encodeURIComponent(attachment.key)}/file/?download=true`,
-                );
-                const objectUrl = URL.createObjectURL(blob);
-
-                const link = document.createElement('a');
-                link.href = objectUrl;
-                link.download = attachment.fileName;
-                link.style.display = 'none';
-
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-
-                URL.revokeObjectURL(objectUrl);
-            } catch (error) {
-                dispatch(showApiErrorSnackbar(error, 'Die Anlage konnte nicht heruntergeladen werden.'));
-            }
-        },
-        [dispatch],
-    );
-
-    const handleViewAttachment = useCallback(
-        async (attachment: ProcessInstanceAttachmentEntity): Promise<void> => {
-            const previewWindow = window.open('', '_blank');
-            if (previewWindow == null) {
-                dispatch(
-                    showErrorSnackbar(
-                        'Die Anlage konnte nicht geöffnet werden. Bitte erlauben Sie Pop-ups für diese Seite.',
-                    ),
-                );
-                return;
-            }
-
-            previewWindow.opener = null;
-            previewWindow.document.title = attachment.fileName;
-            previewWindow.document.body.textContent = 'Anlage wird geladen …';
-
-            try {
-                const blob = await new BaseApiService().getBlob(
-                    `/api/process-instance-attachments/${encodeURIComponent(attachment.key)}/file/?download=false`,
-                );
-
-                // A blob URL belongs to the application origin. Opening active content such as HTML or SVG
-                // there would execute its scripts with the session of the staff user, so only inert media
-                // types are previewed. All other attachments are downloaded instead.
-                const previewMediaType = getPreviewableAttachmentMediaType(blob.type);
-                if (previewMediaType == null) {
-                    previewWindow.close();
-                    dispatch(showWarningSnackbar('Dieser Dateityp kann nicht in der Vorschau angezeigt werden. Die Anlage wird stattdessen heruntergeladen.'));
-                    await handleDownloadAttachment(attachment);
-                    return;
-                }
-
-                const objectUrl = URL.createObjectURL(new Blob([blob], {type: previewMediaType}));
-                previewWindow.location.replace(objectUrl);
-
-                window.setTimeout(() => {
-                    URL.revokeObjectURL(objectUrl);
-                }, 60_000);
-            } catch (error) {
-                previewWindow.close();
-                dispatch(showApiErrorSnackbar(error, 'Die Anlage konnte nicht angezeigt werden.'));
-            }
-        },
-        [dispatch, handleDownloadAttachment],
-    );
+    const {viewAttachment: handleViewAttachment, downloadAttachment: handleDownloadAttachment} = useProcessAttachmentActions();
 
     const taskViewAttachmentContextValue = useMemo(
         () => ({

@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -77,7 +78,8 @@ class ProcessTaskUnassignmentResultHandlerTest {
     private final ProcessNodeExecutionResultHandler handler = new ProcessNodeExecutionResultHandler(
             assignments, workRequests, communication, instances, versions, tasks, edges, users, taskMail,
             mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class), processes, departments,
-            instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class));
+            instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
+            new ProsunaConfig());
 
     @BeforeEach
     void setup() throws Exception {

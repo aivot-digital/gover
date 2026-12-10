@@ -4,11 +4,9 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
@@ -359,22 +357,12 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     default ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) throws ResponseException {
-        var alert = new AlertContentElement()
-                .setTitle("Aufgabe abgeschlossen")
-                .setText("Sie haben diese Aufgabe erfolgreich abgeschlossen.")
-                .setAlertType(AlertType.Success);
-        alert.setId(getKey() + "-completed-customer-task-alert");
-
-        var layout = new GroupLayoutElement();
-        layout.setId(getKey() + "-completed-customer-task-view");
-        layout.addChild(alert);
-
-        return new ProcessNodeCustomerView(
-                layout,
-                List.of(),
-                new AuthoredElementValues(),
-                null
-        );
+        var view = new ProcessNodeCustomerReceipt(
+                "Aufgabe abgeschlossen",
+                "Sie haben diese Aufgabe erfolgreich abgeschlossen."
+        ).createView();
+        view.layout().setId(getKey() + "-completed-customer-task-view");
+        return view;
     }
 
     /**
