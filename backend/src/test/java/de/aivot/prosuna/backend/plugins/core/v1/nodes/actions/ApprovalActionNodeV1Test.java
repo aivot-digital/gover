@@ -6,6 +6,16 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessExecutionSummaryContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.MultiCheckboxInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.MultiCheckboxInputElementOption;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -18,15 +28,27 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -35,8 +57,11 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
 import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.mockito.Mockito;
@@ -47,18 +72,27 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.lang.reflect.Proxy;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static de.aivot.prosuna.backend.TestData.authored;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class ApprovalActionNodeV1Test {
     private static final Integer PROCESS_ID = 42;
@@ -69,22 +103,32 @@ class ApprovalActionNodeV1Test {
 
     private TestAssignmentContextAssigneeResolverService assigneeResolverService;
     private ApprovalActionNodeV1 node;
+    private ProcessNodeRepository nodes;
+    private ProcessEdgeRepository edges;
+    private ProcessInstanceTaskRepository tasks;
+    private PermissionService permissions;
 
     @BeforeEach
     void setUp() {
         assigneeResolverService = new TestAssignmentContextAssigneeResolverService();
+        nodes = mock(ProcessNodeRepository.class);
+        edges = mock(ProcessEdgeRepository.class);
+        tasks = mock(ProcessInstanceTaskRepository.class);
+        permissions = mock(PermissionService.class);
         node = new ApprovalActionNodeV1(
                 assigneeResolverService,
                 new ElementDataTransformService(),
                 derivationService(),
-                new AuthoredInputValueService(JsonMapperTestUtils.createMapper())
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
+                new ApprovalReviewHistory(nodes, edges, tasks, permissions)
         );
     }
 
     @Test
     void offersTheManualPhaseDeadline() {
-        var config = new ApprovalActionNodeV1.ApprovalConfiguration();
+        var config = new ApprovalActionNodeV1Config();
         assertEquals(List.of("approval"), node.getDeadlines(config).stream().map(definition -> definition.key()).toList());
+        assertEquals(List.of("approved", "rejected"), node.getPorts(config).stream().map(port -> port.key()).toList());
     }
 
     @Test
@@ -109,6 +153,7 @@ class ApprovalActionNodeV1Test {
         var taskAssigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, result);
         assertEquals("user-1", taskAssigned.getAssignedUserId());
         assertEquals(Map.of("approvalValue", "Freizugebender Inhalt"), taskAssigned.getProcessData());
+        assertEquals(Map.of(), taskAssigned.getNodeData());
         assertTrue(!taskAssigned.getProcessData().containsKey("$"));
         assertEquals(PROCESS_ID, assigneeResolverService.processId);
         assertEquals(PROCESS_VERSION, assigneeResolverService.processVersion);
@@ -137,16 +182,18 @@ class ApprovalActionNodeV1Test {
                 ))
         );
         assertEquals(
-                "Für „Freigabe“ konnte keine zuständige Person ermittelt werden. Prüfen Sie den Personenkreis und die Berechtigungen zum Bearbeiten der Aufgabe.",
+                "Für „Freigabe“ konnte keine zuständige Person ermittelt werden. Prüfen Sie, ob Personen im Personenkreis den Vorgang anzeigen und die Aufgabe bearbeiten dürfen.",
                 exception.getMessage()
         );
     }
 
     @Test
     void getStaffTaskView_RendersConfiguredDataSummaryUi() throws Exception {
-        var processData = Map.<String, Object>of("approvalValue", "Freizugebender Inhalt");
+        var processData = Map.<String, Object>of(
+                "approvalValue", "Freizugebender Inhalt", "approvalRemark", "Anderer Wert im Vorgang"
+        );
 
-        var context = new ProcessNodeExecutionContextUIStaff(
+        var context = new ProcessNodeExecutionContextUIStaff<>(
                 logger(),
                 processNode(dataModeConfiguration()),
                 processInstance("process-owner"),
@@ -162,6 +209,7 @@ class ApprovalActionNodeV1Test {
         var dataSummary = layout.findChild("approval-data-root", GroupLayoutElement.class).orElseThrow();
         var remarkField = layout.findChild("approvalRemark", RichTextInputElement.class).orElseThrow();
         assertTrue(dataSummary.findChild("approvalValue", TextInputElement.class).isPresent());
+        assertNotSame(context.getConfigurationOfExecutingNode().dataContent, dataSummary);
         assertEquals(6.0, remarkField.getWeight());
         assertTrue(layout.findChild("approval-actions-spacer").isPresent());
 
@@ -225,10 +273,14 @@ class ApprovalActionNodeV1Test {
 
     @ParameterizedTest
     @CsvSource({
-            "approve, approved, <p>Passt</p>",
-            "reject, rejected,"
+            "approve, approved, erteilt, <p><strong>50 %</strong> erfüllt</p>",
+            "approve, approved, erteilt, <p>50 %% erfüllt</p>",
+            "reject, rejected, abgelehnt, <p><strong>50 %</strong> erfüllt</p>",
+            "reject, rejected, abgelehnt, <p>50 %% erfüllt</p>",
+            "reject, rejected, abgelehnt,"
     })
-    void onEventFromStaffTaskView_CompletesTaskViaSelectedPort(String event, String expectedDecision, String remark) throws Exception {
+    void onEventFromStaffTaskView_CompletesTaskViaSelectedPort(String event, String expectedDecision,
+                                                             String decisionLabel, String remark) throws Exception {
         var processData = Map.<String, Object>of(
                 "approvalValue", "Freizugebender Inhalt",
                 "unrelatedValue", "bleibt erhalten"
@@ -238,9 +290,10 @@ class ApprovalActionNodeV1Test {
             update.putLiteral("approvalRemark", remark);
         }
 
+        var events = new ArrayList<ProcessInstanceEventEntity>();
         var result = node.onEventFromStaffTaskView(
                 new ProcessNodeExecutionContextUIStaff(
-                        logger(),
+                        logger(events::add),
                         processNode(dataModeConfiguration()),
                         processInstance("process-owner"),
                         task(77, Map.of(), processData),
@@ -261,6 +314,13 @@ class ApprovalActionNodeV1Test {
         assertEquals(remark, completed.getNodeData().get("remark"));
         assertEquals("staff-1", completed.getNodeData().get("processedByUserId"));
         assertInstanceOf(Instant.class, completed.getNodeData().get("processedAt"));
+        assertEquals(node.getOutputs().stream().map(output -> output.key()).toList(),
+                List.copyOf(completed.getNodeData().keySet()));
+        assertEquals(remark, ((Map<?, ?>) completed.getNodeData().get("unmapped")).get("approvalRemark"));
+        assertEquals(1, events.size());
+        assertEquals("Die Freigabe wurde durch „Staff User“ " + decisionLabel + "."
+                        + (remark == null ? "" : " Der folgende Vermerk wurde angegeben: " + remark),
+                events.getFirst().getMessage());
         assertEquals(
                 Map.of(
                         "approvalValue", "Geprüfter Inhalt",
@@ -268,6 +328,217 @@ class ApprovalActionNodeV1Test {
                 ),
                 completed.getProcessData()
         );
+    }
+
+    @Test
+    void onEventResolvesVisibilityAgainstCurrentProcessData() throws Exception {
+        var configuration = dataModeConfiguration();
+        var config = nodeConfiguration(configuration);
+        var field = config.dataContent.findChild("approvalValue", TextInputElement.class).orElseThrow();
+        field.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("equals",
+                new NoCodeProcessDataReference("status"), NoCodeStaticValue.of("bereit"))));
+        var processData = Map.<String, Object>of("status", "bereit", "approvalValue", "Vorher");
+        var context = new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration),
+                processInstance("process-owner"), task(77, Map.of(), processData), null, user("staff-1"),
+                config, currentProcessData(processData));
+
+        var result = node.onEventFromStaffTaskView(context, authored("approvalValue", "Geprüft"), "approve").orElseThrow();
+
+        assertEquals(Map.of("status", "bereit", "approvalValue", "Geprüft"), result.getProcessData());
+    }
+
+    @Test
+    void configurationOffersTheReviewModesInDisplayOrder() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(PROCESS_ID), new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION),
+                processNode(new AuthoredElementValues())
+        ));
+
+        var mode = layout.findChild(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, SelectInputElement.class).orElseThrow();
+        assertEquals("Was soll zur Prüfung angezeigt werden?", mode.getLabel());
+        assertEquals(List.of("previousNodes", "data", "custom"), mode.getOptions().stream()
+                .map(SelectInputElementOption::getValue).toList());
+        assertEquals(List.of("Auszug aus dem Vorgangsverlauf", "Datenansicht", "Eigener Text"), mode.getOptions().stream()
+                .map(SelectInputElementOption::getLabel).toList());
+        assertEquals("previousNodes", assertInstanceOf(NoCodeStaticValue.class, mode.getValue().getNoCode()).getValue());
+        assertEquals("previousNodes", node.getInitialConfiguration().getLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID));
+    }
+
+    @Test
+    void configurationOffersOnlyUpstreamDataKeysAndValidatesSelectionInBothPhases() throws Exception {
+        var approval = processNode(new AuthoredElementValues());
+        var upstream = reviewNode(77, "check", "Unterlagen prüfen");
+        var earlier = reviewNode(76, "receive", "Unterlagen erhalten");
+        var unrelated = reviewNode(78, "other", "Anderer Schritt");
+        when(edges.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(
+                edge(76, 77), edge(77, NODE_ID), edge(NODE_ID, 76)
+        ));
+        when(nodes.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(approval, upstream, earlier, unrelated));
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(PROCESS_ID), new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION), approval
+        ));
+        var selection = layout.findChild("previousNodes", MultiCheckboxInputElement.class).orElseThrow();
+        assertTrue(selection.getHint().startsWith("Ohne Auswahl zeigt die Aufgabe die jüngste verfügbare Zusammenfassung"));
+        assertEquals(List.of("receive", "check"), selection.getOptions().stream()
+                .map(MultiCheckboxInputElementOption::getValue).toList());
+        var assignment = layout.findChild("assignmentContext", AssignmentContextInputElement.class).orElseThrow();
+        assertEquals(List.of("process_instance.edit_task", "process_instance.read"),
+                assignment.getProcessAccessConstraint().getRequiredPermissions());
+        var configuration = historyModeConfiguration(List.of("check"));
+        var derivation = derivationService();
+        for (var phase : List.of(InputModeEvaluationContext.Authoring, InputModeEvaluationContext.Runtime)) {
+            assertFalse(derivation.derive(new ElementDerivationRequest(layout, configuration), phase).hasAnyError());
+            assertFalse(derivation.derive(new ElementDerivationRequest(layout, historyModeConfiguration(List.of())), phase).hasAnyError());
+            assertTrue(derivation.derive(new ElementDerivationRequest(layout, historyModeConfiguration(List.of("other"))), phase).hasAnyError());
+        }
+        assertEquals(List.of("check"), node.cleanConfigurationForExport(configuration.clone()).getLiteral("previousNodes"));
+        assertFalse(node.cleanConfigurationForExport(configuration.clone()).containsKey("assignmentContext"));
+    }
+
+    @Test
+    void configurationWithoutContentModeStillUsesTheDataView() throws Exception {
+        var configuration = dataModeConfiguration();
+        configuration.remove("contentMode");
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(PROCESS_ID), new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION),
+                processNode(configuration)
+        ));
+
+        var derived = derivationService().derive(new ElementDerivationRequest(layout, configuration), InputModeEvaluationContext.Runtime);
+
+        assertFalse(derived.hasAnyError());
+        assertEquals("data", derived.getEffectiveValues().get("contentMode"));
+        assertInstanceOf(GroupLayoutElement.class, derived.getEffectiveValues().get("dataContent"));
+    }
+
+    @Test
+    void importPrefillsTheModeWithoutOverwritingAnExplicitSelection() {
+        var contentModeId = ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID;
+        var legacyDataView = dataModeConfiguration();
+        legacyDataView.remove(contentModeId);
+        assertEquals("data", node.prefillConfigurationOnImport(legacyDataView).getLiteral(contentModeId));
+
+        var withoutDataView = new AuthoredElementValues();
+        assertEquals("previousNodes", node.prefillConfigurationOnImport(withoutDataView).getLiteral(contentModeId));
+
+        var customWithInactiveDataView = dataModeConfiguration().putLiteral(contentModeId, "custom");
+        assertEquals("custom", node.prefillConfigurationOnImport(customWithInactiveDataView).getLiteral(contentModeId));
+    }
+
+    @Test
+    void historyModeUsesTheLatestExecutionOnTheActualPathAndKeepsReviewedNames() throws Exception {
+        when(nodes.findAllByProcessId(PROCESS_ID)).thenReturn(List.of(
+                reviewNode(77, "check", "Unterlagen prüfen"),
+                reviewNode(78, "other", "Anderer Schritt")
+        ));
+        when(tasks.findAllByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(List.of(
+                predecessor(1L, 77, null, "Ältere Prüfung"),
+                predecessor(2L, 77, 1L, "**Gespeicherte Prüfung**"),
+                predecessor(3L, 78, 1L, "Zusammenfassung eines anderen Pfads")
+        ));
+        var context = historyContext(List.of("check", "other"));
+
+        var view = node.getStaffTaskView(context);
+        var layout = (GroupLayoutElement) view.layout();
+        assertEquals("Zusammenfassungen zur Prüfung", layout.findChild("approval-content-headline",
+                HeadlineContentElement.class).orElseThrow().getContent());
+        var decisionHeadline = layout.findChild("approval-decision-headline", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Freigabeentscheidung", decisionHeadline.getContent());
+        assertEquals("approvalRemark", layout.getChildren().get(layout.getChildren().indexOf(decisionHeadline) + 1).getId());
+        var summary = layout.findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow();
+        assertEquals("Unterlagen prüfen", summary.getTitle());
+        assertNull(summary.getHistoryHref());
+        assertEquals("**Gespeicherte Prüfung**", summary.getMarkdown());
+        var unvisited = layout.findChild("approval-history-1", ProcessExecutionSummaryContentElement.class).orElseThrow();
+        assertEquals("Anderer Schritt", unvisited.getTitle());
+        assertNull(unvisited.getHistoryHref());
+        assertEquals("Für diesen Schritt ist im bisherigen Prozesspfad keine Ausführung verfügbar.", unvisited.getMarkdown());
+
+        var result = node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "approve").orElseThrow();
+        assertEquals(Map.of("reviewedNodes", List.of("Unterlagen prüfen")),
+                result.getRuntimeData().get(ExecutionSummaryMarkdown.RUNTIME_KEY));
+
+        var defaultView = node.getStaffTaskView(historyContext(List.of()));
+        var defaultLayout = (GroupLayoutElement) defaultView.layout();
+        assertEquals("**Gespeicherte Prüfung**",
+                defaultLayout.findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow().getMarkdown());
+        assertTrue(defaultLayout.findChild("approval-history-1").isEmpty());
+    }
+
+    @Test
+    void historyModeShowsSelectedExecutionsInPathOrderWithDirectLinks() throws Exception {
+        when(permissions.hasProcessPermission("staff-1", PROCESS_ID, "process_definition.read")).thenReturn(true);
+        when(nodes.findAllByProcessId(PROCESS_ID)).thenReturn(List.of(
+                reviewNode(77, "check", "Unterlagen prüfen"),
+                reviewNode(76, "receive", "Unterlagen erhalten"),
+                reviewNode(78, "other", "Anderer Schritt")
+        ));
+        when(tasks.findAllByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(List.of(
+                predecessor(2L, 77, 1L, "**Gespeicherte Prüfung**"),
+                predecessor(1L, 76, null, null)
+        ));
+
+        var layout = (GroupLayoutElement) node.getStaffTaskView(historyContext(List.of("check", "other", "receive"))).layout();
+
+        var summaries = layout.getChildren().stream().filter(ProcessExecutionSummaryContentElement.class::isInstance)
+                .map(ProcessExecutionSummaryContentElement.class::cast).toList();
+        assertEquals(List.of("Unterlagen erhalten", "Unterlagen prüfen", "Anderer Schritt"),
+                summaries.stream().map(ProcessExecutionSummaryContentElement::getTitle).toList());
+        assertEquals("/staff/process-instances/99/history?taskId=1", summaries.getFirst().getHistoryHref());
+        assertEquals("Für diese Ausführung liegt keine Zusammenfassung vor.", summaries.getFirst().getMarkdown());
+        var review = summaries.get(1);
+        assertEquals("/staff/process-instances/99/history?taskId=2", review.getHistoryHref());
+        assertNull(summaries.getLast().getHistoryHref());
+
+        var mapper = JsonMapperTestUtils.createMapper();
+        var payload = mapper.writeValueAsString(review);
+        var decoded = mapper.readValue(payload, BaseElement.class);
+        assertEquals(review, decoded);
+        verify(tasks).findAllByProcessInstanceId(PROCESS_INSTANCE_ID);
+        verifyNoMoreInteractions(tasks);
+    }
+
+    @Test
+    void historyModeChecksReadPermissionOfTheCurrentInstanceBeforeLoadingHistory() throws Exception {
+        doThrow(ResponseException.forbidden()).when(permissions)
+                .requireProcessInstancePermission("staff-1", PROCESS_INSTANCE_ID, "process_instance.read");
+        var context = historyContext(List.of("check"));
+
+        assertThrows(ResponseException.class, () -> node.getStaffTaskView(context));
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "approve"));
+        verifyNoInteractions(nodes, tasks);
+
+        assigneeResolverService.result = Optional.of("staff-1");
+        node.init(new ProcessNodeExecutionInitContext<>(logger(), context.getThisNode(), context.getThisProcessInstance(),
+                context.getThisTask(), null, context.getCurrentProcessExecutionData(), context.getConfigurationOfExecutingNode()));
+        assertEquals(List.of("process_instance.edit_task"), assigneeResolverService.requiredPermissions);
+    }
+
+    @Test
+    void historyModeWithoutSelectionSkipsPredecessorsWithoutASummary() throws Exception {
+        when(nodes.findAllByProcessId(PROCESS_ID)).thenReturn(List.of(reviewNode(77, "check", "Unterlagen prüfen")));
+        when(tasks.findAllByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(List.of(
+                predecessor(1L, 77, null, "**Prüfung mit Zusammenfassung**"),
+                predecessor(2L, 77, 1L, null)
+        ));
+
+        var view = node.getStaffTaskView(historyContext(List.of()));
+
+        assertEquals("**Prüfung mit Zusammenfassung**", ((GroupLayoutElement) view.layout())
+                .findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow().getMarkdown());
+
+        var explicitSelection = node.getStaffTaskView(historyContext(List.of("check")));
+        assertEquals("Für diese Ausführung liegt keine Zusammenfassung vor.", ((GroupLayoutElement) explicitSelection.layout())
+                .findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow().getMarkdown());
+    }
+
+    @Test
+    void unknownEventDoesNotAccessHistoryOrRecordADecision() throws Exception {
+        var context = historyContext(List.of("check"));
+
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "cancel"));
+        verifyNoInteractions(permissions, tasks);
     }
 
     @Test
@@ -327,10 +598,37 @@ class ApprovalActionNodeV1Test {
                 .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("user", "user-1")));
     }
 
+    private static AuthoredElementValues historyModeConfiguration(List<String> selectedKeys) {
+        return authored("contentMode", "previousNodes", "previousNodes", selectedKeys,
+                "criteria", "Unterlagen prüfen", "assignmentContext", assignmentContext());
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<ApprovalActionNodeV1Config> historyContext(List<String> selectedKeys)
+            throws ElementDataConversionException {
+        var configuration = historyModeConfiguration(selectedKeys);
+        return new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77, Map.of(), Map.of()).setPreviousProcessInstanceTaskId(2L), null, user("staff-1"),
+                nodeConfiguration(configuration), new ProcessExecutionData());
+    }
+
+    private static ProcessNodeEntity reviewNode(int id, String key, String name) {
+        return new ProcessNodeEntity().setId(id).setProcessId(PROCESS_ID).setProcessVersion(PROCESS_VERSION)
+                .setDataKey(key).setName(name);
+    }
+
+    private static ProcessEdgeEntity edge(int from, int to) {
+        return new ProcessEdgeEntity().setFromNodeId(from).setToNodeId(to);
+    }
+
+    private static ProcessInstanceTaskEntity predecessor(long id, int nodeId, Long previousId, String summary) {
+        return task(null, Map.of(), Map.of()).setId(id).setProcessNodeId(nodeId).setStatus(ProcessTaskStatus.Completed)
+                .setPreviousProcessInstanceTaskId(previousId).setExecutionSummaryMarkdown(summary);
+    }
+
     private static ElementDerivationService derivationService() {
         return new ElementDerivationService(
                 new JavascriptEngineFactoryService(List.of()),
-                new NoCodeEvaluationService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
                 new ElementDataTransformService(),
                 new CodeListElementOptionsService(null, null),
                 new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
@@ -350,7 +648,7 @@ class ApprovalActionNodeV1Test {
         );
     }
 
-    private static ApprovalActionNodeV1.ApprovalConfiguration nodeConfiguration(AuthoredElementValues configuration)
+    private static ApprovalActionNodeV1Config nodeConfiguration(AuthoredElementValues configuration)
             throws ElementDataConversionException {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("criteria", configuration.getLiteral("criteria"));
@@ -358,7 +656,8 @@ class ApprovalActionNodeV1Test {
         effectiveValues.put("dataContent", configuration.getLiteral("dataContent"));
         effectiveValues.put("customContent", configuration.getLiteral("customContent"));
         effectiveValues.put("assignmentContext", configuration.getLiteral("assignmentContext"));
-        return ElementPOJOMapper.mapToPOJO(effectiveValues, ApprovalActionNodeV1.ApprovalConfiguration.class);
+        effectiveValues.put("previousNodes", configuration.getLiteral("previousNodes"));
+        return ElementPOJOMapper.mapToPOJO(effectiveValues, ApprovalActionNodeV1Config.class);
     }
 
     private static ProcessExecutionData currentProcessData(Map<String, Object> processData) {
@@ -434,6 +733,7 @@ class ApprovalActionNodeV1Test {
         return new UserEntity()
                 .setId(userId)
                 .setEmail("staff@example.org")
+                .setFullName("Staff User")
                 .setFirstName("Staff")
                 .setLastName("User")
                 .setEnabled(true)
@@ -442,13 +742,20 @@ class ApprovalActionNodeV1Test {
     }
 
     private static ProcessNodeExecutionLogger logger() {
+        return logger(event -> {});
+    }
+
+    private static ProcessNodeExecutionLogger logger(Consumer<ProcessInstanceEventEntity> record) {
         return new ProcessNodeExecutionLogger(
                 PROCESS_INSTANCE_ID,
                 TASK_ID,
                 null,
                 null,
                 proxy(ProcessInstanceHistoryEventRepository.class, (methodName, args) -> switch (methodName) {
-                    case "save" -> args[0];
+                    case "save" -> {
+                        record.accept((ProcessInstanceEventEntity) args[0]);
+                        yield args[0];
+                    }
                     default -> unsupported(methodName);
                 })
         );

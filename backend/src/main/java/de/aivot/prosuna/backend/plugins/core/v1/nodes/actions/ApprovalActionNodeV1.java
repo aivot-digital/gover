@@ -1,18 +1,18 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
-import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessExecutionSummaryContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.SpacerContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
@@ -34,31 +34,34 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
-import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
-import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.StringUtils;
-import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
+import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
+import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
 @Component
-public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActionNodeV1.ApprovalConfiguration> {
+public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActionNodeV1Config> {
     private static final ProcessNodeDeadlineDefinition APPROVAL_DEADLINE = new ProcessNodeDeadlineDefinition(
             "approval", "Freigabeentscheidung",
             "Zeit ab Zuweisung der Aufgabe, innerhalb derer die Freigabeentscheidung getroffen werden soll.",
@@ -66,19 +69,17 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                     "Der Vorgang wird hier fortgesetzt, wenn die Frist überschritten und die Freigabeaufgabe automatisch beendet wurde."));
 
     public static final String NODE_KEY = "approval";
-
-    private static final String CRITERIA_FIELD_ID = "criteria";
-    private static final String CONTENT_MODE_FIELD_ID = "contentMode";
-    private static final String DATA_CONTENT_FIELD_ID = "dataContent";
-    private static final String CUSTOM_CONTENT_FIELD_ID = "customContent";
-    private static final String ASSIGNMENT_CONTEXT_FIELD_ID = "assignmentContext";
-
     private static final String TASK_VIEW_ROOT_ID = "approval-task-view";
     private static final String TASK_VIEW_REMARK_FIELD_ID = "approvalRemark";
     private static final String TASK_VIEW_ACTIONS_SPACER_ID = "approval-actions-spacer";
 
     private static final String MODE_DATA = "data";
     private static final String MODE_CUSTOM_CONTENT = "custom";
+    private static final String MODE_PREVIOUS_NODES = "previousNodes";
+    private static final String LABEL_DATA_VIEW = "Datenansicht";
+    private static final String LABEL_HISTORY_EXCERPT = "Auszug aus dem Vorgangsverlauf";
+    private static final String LABEL_CUSTOM_TEXT = "Eigener Text";
+    private static final List<String> TASK_VIEW_PERMISSIONS = List.of(PROCESS_INSTANCE_EDIT_TASK, PROCESS_INSTANCE_READ);
 
     private static final String PORT_APPROVED = "approved";
     private static final String PORT_REJECTED = "rejected";
@@ -91,33 +92,49 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     private static final String OUTPUT_PROCESSED_BY_USER_ID = "processedByUserId";
     private static final String OUTPUT_PROCESSED_AT = "processedAt";
     private static final String OUTPUT_UNMAPPED = "unmapped";
+    private static final String SUMMARY_REVIEWED_NODES = "reviewedNodes";
 
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
     private final ElementDataTransformService elementDataTransformService;
     private final ElementDerivationService elementDerivationService;
     private final AuthoredInputValueService authoredInputValueService;
+    private final ApprovalReviewHistory reviewHistory;
 
-    public ApprovalActionNodeV1(AssignmentContextAssigneeResolverService assigneeResolverService,
-                                ElementDataTransformService elementDataTransformService,
-                                ElementDerivationService elementDerivationService,
-                                AuthoredInputValueService authoredInputValueService) {
+    public ApprovalActionNodeV1(@Nonnull AssignmentContextAssigneeResolverService assigneeResolverService,
+                                @Nonnull ElementDataTransformService elementDataTransformService,
+                                @Nonnull ElementDerivationService elementDerivationService,
+                                @Nonnull AuthoredInputValueService authoredInputValueService,
+                                @Nonnull ApprovalReviewHistory reviewHistory) {
         this.assigneeResolverService = assigneeResolverService;
         this.elementDataTransformService = elementDataTransformService;
         this.elementDerivationService = elementDerivationService;
         this.authoredInputValueService = authoredInputValueService;
+        this.reviewHistory = reviewHistory;
     }
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<ApprovalActionNodeV1.ApprovalConfiguration> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<ApprovalActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         var configuration = context.configurationOfExecutingNode();
         var decision = PORT_APPROVED.equals(context.viaPort()) ? "erteilt" : "abgelehnt";
-        return "Die Freigabe wurde" + summary.eventAt("processedAt") + " durch " + summary.actor() + " " + decision + "."
+        var reviewSection = switch (Objects.toString(configuration.contentMode, "")) {
+            case MODE_DATA -> section(LABEL_DATA_VIEW, "Die Feldwerte finden Sie in den Elementdaten.");
+            case MODE_PREVIOUS_NODES -> {
+                var reviewedNodes = ExecutionSummaryMarkdown.list(summary.metadata(SUMMARY_REVIEWED_NODES))
+                        .stream().map(ExecutionSummaryMarkdown::text).collect(Collectors.joining("\n- "));
+                yield section(LABEL_HISTORY_EXCERPT, reviewedNodes.isEmpty()
+                        ? "Für den Auszug lag keine Zusammenfassung vor."
+                        : "Die Aufgabe zeigte die Zusammenfassungen dieser Prozesselemente.\n\n- " + reviewedNodes);
+            }
+            case MODE_CUSTOM_CONTENT -> section(LABEL_CUSTOM_TEXT, configuration.customContent);
+            default -> "";
+        };
+        return "Die Freigabe wurde" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor() + " " + decision + "."
                 + section("Vermerk", summary.data(OUTPUT_REMARK))
                 + section("Freigabekriterien", configuration.criteria)
-                + section("Geprüfte Inhalte", MODE_CUSTOM_CONTENT.equals(configuration.contentMode)
-                        ? configuration.customContent : null);
+                + reviewSection
+                + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
     @Nonnull
@@ -159,7 +176,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     @Nonnull
     @Override
     public String getAbstract() {
-        return "Lässt eine zuständige Person Inhalte prüfen und die Freigabe erteilen oder ablehnen.";
+        return "Holt eine dokumentierte Freigabeentscheidung ein und setzt den Vorgang je nach Ergebnis fort.";
     }
 
     @Nonnull
@@ -168,26 +185,25 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
         return """
                 # Wofür verwenden Sie dieses Prozesselement?
 
-                Holen Sie eine fachliche Entscheidung ein, bevor ein Vorgang weiterbearbeitet wird. Die zuständige Person prüft die bereitgestellten Inhalte anhand Ihrer Freigabekriterien und erteilt die Freigabe oder lehnt sie ab.
-
-                Über die beiden Ausgänge legen Sie fest, wie der Vorgang nach einer Freigabe oder Ablehnung weitergeht.
+                Lassen Sie Vorgangsdaten, vorangegangene Schritte oder eigene Inhalte fachlich prüfen. Die zuständige Person entscheidet anhand Ihrer Freigabekriterien. Über die Ausgänge legen Sie fest, wie der Vorgang nach einer Freigabe oder Ablehnung weitergeht.
 
                 # Was richten Sie ein?
 
-                Beschreiben Sie unter **„Freigabekriterien“**, was geprüft werden soll und unter welchen Voraussetzungen eine Freigabe erteilt werden darf.
+                Beschreiben Sie unter **„Freigabekriterien“**, was geprüft werden soll und unter welchen Voraussetzungen eine Freigabe erteilt werden darf. Sie können die Kriterien als Text oder Checkliste formulieren.
 
-                Wählen Sie unter **„Zu prüfende Inhalte“** eine Option:
+                Unter **„Was soll zur Prüfung angezeigt werden?“** wählen Sie, welche Informationen die zuständige Person zusätzlich zu den Freigabekriterien in der Aufgabe sieht.
 
-                - **Datenansicht:** Gestalten Sie mit einer UI-Definition eine Oberfläche mit Feldern und Hinweisen. Sie kann vorhandene Vorgangsdaten anzeigen und Angaben erfassen oder ändern.
-                - **Eigener Text:** Beschreiben Sie den Prüfgegenstand als Text, beispielsweise wenn die Prüfung in einem Fachsystem stattfindet.
+                - **Auszug aus dem Vorgangsverlauf.** Wenn Sie das Prozesselement hinzufügen, ist diese Option vorausgewählt. Wenn Sie keine Prozesselemente auswählen, zeigt die Aufgabe die jüngste verfügbare Zusammenfassung auf dem durchlaufenen Prozesspfad. Unter **„Zu prüfende Prozesselemente“** können Sie vorangegangene Schritte auswählen. Ihre gespeicherten Zusammenfassungen erscheinen in der Reihenfolge der Ausführung. Bei wiederholten Schritten zählt für jedes ausgewählte Prozesselement die letzte Ausführung.
+                - **Datenansicht.** Gestalten Sie unter **„Ansicht für die Prüfung“** eine UI-Definition mit Feldern und Hinweisen. Dort können Vorgangsdaten angezeigt, ergänzt oder geändert werden.
+                - **Eigener Text.** Beschreiben Sie unter **„Text für die Prüfung“** den Prüfgegenstand, etwa wenn die Prüfung in einem Fachsystem stattfindet.
 
                 Legen Sie unter **„Verantwortlicher Personenkreis“** fest, welche Organisationseinheiten, Teams oder Mitarbeiter:innen für die Aufgabe infrage kommen. Optional stellen Sie Bevorzugungen für die Zuweisung ein.
 
-                Unter den weiteren Eigenschaften können Sie eine Frist in Tagen festlegen. Entscheiden Sie dort auch, ob die Aufgabe bei einer Fristüberschreitung automatisch beendet werden soll.
+                Unter **„Fristen“** können Sie für die Freigabeentscheidung eine Frist in Tagen festlegen. Mit **„Aufgabe bei Fristüberschreitung beenden“** läuft der Vorgang bei Fristablauf automatisch weiter.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna erstellt eine Mitarbeitendenaufgabe und weist sie einer berechtigten Person aus dem gewählten Personenkreis zu. Diese Person sieht die Freigabekriterien und die zu prüfenden Inhalte. Sie kann einen Vermerk ergänzen und **„Freigabe erteilen“** oder **„Freigabe ablehnen“** wählen.
+                Prosuna erstellt eine Mitarbeitendenaufgabe und weist sie einer berechtigten Person aus dem gewählten Personenkreis zu. Diese Person sieht die Freigabekriterien und die zu prüfenden Inhalte. Unter **„Freigabeentscheidung“** kann sie einen Vermerk ergänzen und **„Freigabe erteilen“** oder **„Freigabe ablehnen“** wählen.
 
                 Bis zur Entscheidung wartet dieser Schritt. Danach wird die Aufgabe abgeschlossen und der Vorgang über **„Freigabe erteilt“** beziehungsweise **„Freigabe abgelehnt“** fortgesetzt.
 
@@ -199,7 +215,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
                 Bei einer Datenansicht werden die Angaben aus Feldern mit Datenschlüssel in die Vorgangsdaten übernommen. Das gilt sowohl bei einer Freigabe als auch bei einer Ablehnung.
 
-                Der Vorgangsverlauf hält fest, wer die Entscheidung getroffen hat und wie sie ausgefallen ist. Die Zusammenfassung enthält außerdem den Vermerk, die Freigabekriterien und bei einem eigenen Text die beschriebenen Prüfinhalte.
+                Der Vorgangsverlauf hält fest, wer wann entschieden hat und wie die Entscheidung ausgefallen ist. Die Zusammenfassung enthält die Freigabekriterien und den erfassten Vermerk. Unter **„Datenansicht“** verweist sie auf die Feldwerte in den Elementdaten. Unter **„Auszug aus dem Vorgangsverlauf“** nennt sie die Prozesselemente, deren Zusammenfassungen angezeigt wurden. Unter **„Eigener Text“** zeigt sie den Text für die Prüfung. Bei automatischer Beendigung hält der Verlauf den Fristablauf fest.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -211,14 +227,22 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
                 # Was ist zu beachten?
 
-                Die Entscheidung trifft eine Person. Die Freigabekriterien werden nicht automatisch fachlich geprüft.
+                Die zuständige Person braucht am Vorgang die Berechtigungen **„Vorgang anzeigen“** und **„Aufgaben bearbeiten“**. Wenn Sie **„Auszug aus dem Vorgangsverlauf“** wählen, erscheinen die Karten unter **„Zusammenfassungen zur Prüfung“**. Mit **„Prozess anzeigen“** führt **„Im Vorgangsverlauf ansehen“** zur konkreten Ausführung. Dort finden Sie auch die Aufgabendetails und Datenänderungen.
 
-                Eine Ablehnung nimmt Änderungen in der Datenansicht nicht zurück. Angaben aus Feldern mit Datenschlüssel werden bei beiden Entscheidungen übernommen. Modellieren Sie Felder entsprechend, wenn sie nur angezeigt oder bearbeitet werden sollen. Erforderliche Angaben und Feldprüfungen gelten auch beim Ablehnen.
+                Die Auswahl vorangegangener Prozesselemente verwendet deren Datenschlüssel. Prüfen Sie die Auswahl, wenn Sie einen dieser Datenschlüssel ändern oder das Freigabeelement einzeln importieren.
 
-                Eine Bevorzugung bei der Zuweisung garantiert keine bestimmte Person und keine verbindliche Trennung zwischen vorheriger Bearbeitung und Freigabe.
+                Pflichtangaben und Feldprüfungen in der Datenansicht gelten bei beiden Entscheidungen. Richten Sie die Felder bei einer reinen Prüfung so ein, dass die zuständige Person die Angaben nur lesen kann.
 
-                Ohne automatische Beendigung bleibt eine Aufgabe nach Fristüberschreitung bearbeitbar; die Überschreitung wird angezeigt. Mit automatischer Beendigung ist anschließend keine Freigabeentscheidung mehr möglich. Dieser Fristablauf gilt weder als Freigabe noch als Ablehnung.
+                Ist keine bevorzugte Person verfügbar, kann Prosuna die Aufgabe einer anderen berechtigten Person aus dem Personenkreis zuweisen.
+
+                Ohne automatische Beendigung bleibt die Aufgabe nach Fristüberschreitung bearbeitbar. Prosuna markiert sie als überfällig.
                 """;
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues getInitialConfiguration() {
+        return new AuthoredElementValues().putLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, MODE_PREVIOUS_NODES);
     }
 
     @Nonnull
@@ -227,27 +251,28 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(ApprovalConfiguration.class);
+            layout = ElementPOJOMapper.createFromPOJO(ApprovalActionNodeV1Config.class);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
 
-        // Configure the content mode field
+        var fallbackMode = defaultContentMode(context.thisNode().getConfiguration());
         layout
-                .findChild(CONTENT_MODE_FIELD_ID, SelectInputElement.class)
+                .findChild(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, SelectInputElement.class)
                 .ifPresent(contentModeField -> {
                     contentModeField.setValue(new ElementValueFunctions()
                             .setType(ValueFunctionType.NoCode)
-                            .setNoCode(new NoCodeStaticValue(MODE_DATA)));
+                            .setNoCode(new NoCodeStaticValue(fallbackMode)));
                     contentModeField.setOptions(List.of(
-                            SelectInputElementOption.of(MODE_DATA, "Datenansicht"),
-                            SelectInputElementOption.of(MODE_CUSTOM_CONTENT, "Eigener Text")
+                            SelectInputElementOption.of(MODE_PREVIOUS_NODES, LABEL_HISTORY_EXCERPT),
+                            SelectInputElementOption.of(MODE_DATA, LABEL_DATA_VIEW),
+                            SelectInputElementOption.of(MODE_CUSTOM_CONTENT, LABEL_CUSTOM_TEXT)
                     ));
                 });
 
         // Configure the ui definition modeling field
         layout
-                .findChild(DATA_CONTENT_FIELD_ID, UiDefinitionInputElement.class)
+                .findChild(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID, UiDefinitionInputElement.class)
                 .ifPresent(dataContentField -> {
                     dataContentField.setElementType(ElementType.GroupLayout);
                     dataContentField.setVisibility(buildModeVisibility(MODE_DATA));
@@ -256,20 +281,26 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
         // Configure the text content field
         layout
-                .findChild(CUSTOM_CONTENT_FIELD_ID, RichTextInputElement.class)
+                .findChild(ApprovalActionNodeV1Config.CUSTOM_CONTENT_FIELD_ID, RichTextInputElement.class)
                 .ifPresent(customContentField -> {
                     customContentField.setVisibility(buildModeVisibility(MODE_CUSTOM_CONTENT));
                 });
 
-        // Configure the assignment field
         layout
-                .findChild(ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
+                .findChild(ApprovalActionNodeV1Config.PREVIOUS_NODES_FIELD_ID, MultiCheckboxInputElement.class)
+                .ifPresent(field -> {
+                    field.setVisibility(buildModeVisibility(MODE_PREVIOUS_NODES));
+                    field.setOptions(reviewHistory.options(context.thisNode()));
+                });
+
+        layout
+                .findChild(ApprovalActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
                 .ifPresent(assignmentContextField -> {
                     assignmentContextField.setAllowedTypes(List.of("orgUnit", "team", "user"));
                     assignmentContextField.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
                             .setProcessId(context.processDefinition().getId())
                             .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
+                            .setRequiredPermissions(TASK_VIEW_PERMISSIONS));
                 });
 
         return layout;
@@ -277,19 +308,19 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
     @Nonnull
     @Override
-    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull ApprovalConfiguration configuration) {
+    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull ApprovalActionNodeV1Config configuration) {
         return List.of(APPROVAL_DEADLINE);
     }
 
     @Nonnull
     @Override
-    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ApprovalConfiguration configuration) {
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ApprovalActionNodeV1Config configuration) {
         return Optional.ofNullable(configuration.assignmentContext);
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull ApprovalConfiguration configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull ApprovalActionNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_APPROVED,
@@ -311,13 +342,13 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                 new ProcessNodeOutput(
                         OUTPUT_DECISION,
                         "Entscheidung",
-                        "Das Ergebnis der Entscheidung: Freigabe erteilt („approved“) oder Freigabe abgelehnt („rejected“).",
+                        "Gibt an, ob die Freigabe erteilt („approved“) oder abgelehnt („rejected“) wurde.",
                         "\"approved\" | \"rejected\""
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_REMARK,
                         "Vermerk",
-                        "Der bei der Freigabe oder Ablehnung erfasste Vermerk.",
+                        "Der bei der Freigabe oder Ablehnung erfasste Vermerk. Ohne Angabe ist der Wert null.",
                         "string | null"
                 ),
                 new ProcessNodeOutput(
@@ -329,13 +360,13 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                 new ProcessNodeOutput(
                         OUTPUT_PROCESSED_AT,
                         "Entschieden am",
-                        "Der Zeitpunkt, zu dem die Entscheidung getroffen wurde, im technischen ISO-Zeitformat.",
+                        "Der Zeitpunkt der Entscheidung im ISO-Format.",
                         "string"
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_UNMAPPED,
                         "Feldwerte nach Element-ID",
-                        "Die Werte aus der Aufgabenansicht unter ihrer jeweiligen Element-ID. Dazu gehört auch der Vermerk. Ein Datenschlüssel ist dafür nicht erforderlich.",
+                        "Fasst die Werte der Eingabefelder und den Vermerk unter ihren Element-IDs zusammen.",
                         "Record<string, unknown>"
                 )
         );
@@ -344,9 +375,9 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
-                                                     @Nonnull ApprovalConfiguration configuration,
+                                                     @Nonnull ApprovalActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
-        if (!Objects.equals(configuration.contentMode, MODE_CUSTOM_CONTENT)) {
+        if (MODE_DATA.equals(configuration.contentMode)) {
             return ProcessNodeDefinitionMetadata
                     .reuse(previousMetadata)
                     .withLayout(configuration.dataContent, processNodeEntity);
@@ -355,10 +386,8 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<ApprovalConfiguration> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<ApprovalActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var config = context.getConfigurationOfExecutingNode();
-        var workingProcessData = extractWorkingProcessData(context.getCurrentProcessExecutionData());
-
         var assigneeUserId = assigneeResolverService
                 .resolveAssignee(
                         context.getThisNode().getProcessId(),
@@ -369,25 +398,42 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                         context.getThisTask().getPreviousProcessNodeId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         config.assignmentContext,
-                        List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
+                        // The selected membership grants task editing. The resolver also checks both effective
+                        // permissions on the concrete instance, including read access from other grants.
+                        List.of(PROCESS_INSTANCE_EDIT_TASK)
                 )
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Für %s konnte keine zuständige Person ermittelt werden. Prüfen Sie den Personenkreis und die Berechtigungen zum Bearbeiten der Aufgabe.",
+                        "Für %s konnte keine zuständige Person ermittelt werden. Prüfen Sie, ob Personen im Personenkreis den Vorgang anzeigen und die Aufgabe bearbeiten dürfen.",
                         StringUtils.quote(this.resolveNodeName(context.getThisNode()))
                 ));
 
         return ProcessNodeExecutionResultTaskAssigned
                 .of(assigneeUserId)
                 .setNewDeadlineKey(APPROVAL_DEADLINE.key())
-                .setProcessData(workingProcessData)
+                .setProcessData(new LinkedHashMap<>(context.getCurrentProcessExecutionData().getProcessData()))
+                .setNodeData(Map.of())
                 .setRuntimeData(Map.of());
     }
 
     @Nonnull
     @Override
-    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ApprovalConfiguration> context) throws ResponseException {
+    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ApprovalActionNodeV1Config> context) throws ResponseException {
         var config = context.getConfigurationOfExecutingNode();
+        var layout = buildStaffTaskLayout(config, reviewItems(context, config));
+        var events = List.of(
+                new TaskViewEvent("Freigabe erteilen", EVENT_APPROVE),
+                new TaskViewEvent("Freigabe ablehnen", EVENT_REJECT)
+        );
+        var effectiveValues = elementDataTransformService.buildEffectiveValues(
+                layout, context.getThisTask().getProcessData()
+        );
+        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(layout, effectiveValues);
+        return ProcessNodeStaffView.of(context, layout, events, initialData);
+    }
 
+    @Nonnull
+    private GroupLayoutElement buildStaffTaskLayout(@Nonnull ApprovalActionNodeV1Config config,
+                                                   @Nonnull List<ApprovalReviewHistory.ReviewItem> reviewItems) {
         var layout = new GroupLayoutElement();
         layout.setId(TASK_VIEW_ROOT_ID);
 
@@ -404,11 +450,32 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
         var contentHeadline = new HeadlineContentElement();
         contentHeadline.setId("approval-content-headline");
-        contentHeadline.setContent("Zu prüfende Inhalte");
+        contentHeadline.setContent(MODE_PREVIOUS_NODES.equals(config.contentMode)
+                ? "Zusammenfassungen zur Prüfung"
+                : "Zu prüfende Inhalte");
         children.add(contentHeadline);
 
         if (MODE_DATA.equals(config.contentMode)) {
-            children.add(config.dataContent);
+            children.add((GroupLayoutElement) JsonMapperFactory.getInstance().convertValue(config.dataContent, BaseElement.class));
+        } else if (MODE_PREVIOUS_NODES.equals(config.contentMode)) {
+            if (reviewItems.isEmpty()) {
+                var emptyHistory = new RichTextContentElement();
+                emptyHistory.setId("approval-history-empty");
+                emptyHistory.setContent("Auf dem durchlaufenen Prozesspfad liegt keine Zusammenfassung zur Prüfung vor.");
+                children.add(emptyHistory);
+            }
+            for (var index = 0; index < reviewItems.size(); index++) {
+                var item = reviewItems.get(index);
+                var missingSummary = item.executed()
+                        ? "Für diese Ausführung liegt keine Zusammenfassung vor."
+                        : "Für diesen Schritt ist im bisherigen Prozesspfad keine Ausführung verfügbar.";
+                var historyContent = new ProcessExecutionSummaryContentElement()
+                        .setTitle(item.label())
+                        .setMarkdown(Objects.requireNonNullElse(item.markdown(), missingSummary))
+                        .setHistoryHref(item.historyHref());
+                historyContent.setId("approval-history-" + index);
+                children.add(historyContent);
+            }
         } else {
             var customContent = new RichTextContentElement();
             customContent.setId("approval-custom-content");
@@ -416,11 +483,15 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
             children.add(customContent);
         }
 
+        var decisionHeadline = new HeadlineContentElement();
+        decisionHeadline.setId("approval-decision-headline");
+        decisionHeadline.setContent("Freigabeentscheidung");
+        children.add(decisionHeadline);
+
         var remarkField = new RichTextInputElement();
         remarkField.setId(TASK_VIEW_REMARK_FIELD_ID);
-        remarkField.setDestinationKey(TASK_VIEW_REMARK_FIELD_ID);
         remarkField.setLabel("Vermerk");
-        remarkField.setHint("Optional. Erläutern Sie Ihre Entscheidung oder halten Sie Hinweise für die weitere Bearbeitung fest.");
+        remarkField.setHint("Erläutern Sie Ihre Entscheidung oder halten Sie Hinweise für die weitere Bearbeitung fest.");
         remarkField.setRequired(false);
         remarkField.setWeight(6.0);
         children.add(remarkField);
@@ -431,47 +502,30 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
         children.add(actionsSpacer);
 
         layout.setChildren(children);
-
-        var events = List.of(
-                new TaskViewEvent("Freigabe erteilen", EVENT_APPROVE),
-                new TaskViewEvent("Freigabe ablehnen", EVENT_REJECT)
-        );
-        var effectiveValues = elementDataTransformService.buildEffectiveValues(
-                layout, context.getThisTask().getProcessData()
-        );
-        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(layout, effectiveValues);
-        return ProcessNodeStaffView.of(context, layout, events, initialData);
+        return layout;
     }
 
     @Nonnull
     @Override
-    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ApprovalConfiguration> context,
+    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ApprovalActionNodeV1Config> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException {
-        var remark = update.getLiteral(TASK_VIEW_REMARK_FIELD_ID);
-        var remarkText = remark != null ? remark.toString() : null;
-
-        final String port;
-        final String decision;
-        final boolean approved;
-        if (EVENT_APPROVE.equals(event)) {
-            port = PORT_APPROVED;
-            decision = PORT_APPROVED;
-            approved = true;
-        } else if (EVENT_REJECT.equals(event)) {
-            port = PORT_REJECTED;
-            decision = PORT_REJECTED;
-            approved = false;
-        } else {
-            throw ResponseException.badRequest("Unbekannte Aktion: " + event);
-        }
-
-        // Derive the effective values based on the staff task view and the saved staff task view data to store the unmapped field values in the unmapped output field
+        var port = switch (event) {
+            case EVENT_APPROVE -> PORT_APPROVED;
+            case EVENT_REJECT -> PORT_REJECTED;
+            default -> throw unavailableStaffTaskEvent(event, update);
+        };
+        var approved = PORT_APPROVED.equals(port);
         var configuration = context.getConfigurationOfExecutingNode();
-        var staffTaskView = getStaffTaskView(context);
+        var reviewItems = reviewItems(context, configuration);
         var derivedRuntimeData = elementDerivationService
-                .derive((GroupLayoutElement) staffTaskView.layout(), update);
+                .derive(new ElementDerivationRequest(buildStaffTaskLayout(configuration, reviewItems), update,
+                        context.getCurrentProcessExecutionData()));
+        if (derivedRuntimeData.hasAnyError()) {
+            throw ResponseException.badRequest(derivedRuntimeData);
+        }
         var effectiveValues = derivedRuntimeData.getEffectiveValues();
+        var remarkText = (String) effectiveValues.get(TASK_VIEW_REMARK_FIELD_ID);
         var processDataUiDefinition = MODE_DATA.equals(configuration.contentMode)
                 ? configuration.dataContent
                 : null;
@@ -481,30 +535,22 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                 context.getThisTask().getProcessData()
         );
 
-        var nodeData = new HashMap<String, Object>();
-        nodeData.put(OUTPUT_DECISION, decision);
+        var nodeData = new LinkedHashMap<String, Object>();
+        nodeData.put(OUTPUT_DECISION, port);
         nodeData.put(OUTPUT_REMARK, remarkText);
         nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
         nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
         nodeData.put(OUTPUT_UNMAPPED, effectiveValues);
 
+        var runtimeData = MODE_PREVIOUS_NODES.equals(configuration.contentMode)
+                ? ExecutionSummaryMarkdown.withMetadata(null, Map.of(SUMMARY_REVIEWED_NODES,
+                        reviewItems.stream().filter(item -> item.markdown() != null).map(ApprovalReviewHistory.ReviewItem::label).toList()))
+                : Map.<String, Object>of();
         var result = new ProcessNodeExecutionResultTaskCompleted()
-                .setViaPort(port) // Set the desired output port
-                .setNodeData(nodeData) // Set the generated node data
-                .setRuntimeData(Map.of()) // Reset runtime data to empty map
+                .setViaPort(port)
+                .setNodeData(nodeData)
+                .setRuntimeData(runtimeData)
                 .setProcessData(updatedProcessData);
-
-        StringBuilder logMessage = new StringBuilder();
-        if (approved) {
-            logMessage.append("Die Freigabe wurde durch %s erteilt.");
-        } else {
-            logMessage.append("Die Freigabe wurde durch %s abgelehnt.");
-        }
-        if (StringUtils.isNotNullOrEmpty(remarkText)) {
-            logMessage
-                    .append(" Der folgende Vermerk wurde angegeben: ")
-                    .append(remarkText);
-        }
 
         context
                 .getLogger()
@@ -518,11 +564,28 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                         null,
                         approved ? "Freigabe erteilt" : "Freigabe abgelehnt",
                         Map.of(),
-                        logMessage.toString(),
-                        ProcessHistoryLabels.quotedUser(context.getCallingUser())
+                        "Die Freigabe wurde durch %s %s.%s",
+                        ProcessHistoryLabels.quotedUser(context.getCallingUser()),
+                        approved ? "erteilt" : "abgelehnt",
+                        StringUtils.isNotNullOrEmpty(remarkText) ? " Der folgende Vermerk wurde angegeben: " + remarkText : ""
                 );
 
         return Optional.of(result);
+    }
+
+    @Nonnull
+    @Override
+    public ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
+        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Freigabeaufgabe nicht verfügbar.");
+    }
+
+    @Nonnull
+    private List<ApprovalReviewHistory.ReviewItem> reviewItems(
+            @Nonnull ProcessNodeExecutionContextUIStaff<ApprovalActionNodeV1Config> context,
+            @Nonnull ApprovalActionNodeV1Config config) throws ResponseException {
+        return MODE_PREVIOUS_NODES.equals(config.contentMode)
+                ? reviewHistory.load(context, config.previousNodes)
+                : List.of();
     }
 
     @Nonnull
@@ -530,80 +593,39 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
         return ElementVisibilityFunctions
                 .of(NoCodeExpression.of(
                         NoCodeEqualsOperator.OPERATOR_ID,
-                        new NoCodeReference(CONTENT_MODE_FIELD_ID),
+                        new NoCodeReference(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID),
                         new NoCodeStaticValue(expectedMode)
                 ))
                 .recalculateReferencedIds();
     }
 
     @Nonnull
-    private static Map<String, Object> extractWorkingProcessData(@Nonnull ProcessExecutionData processData)
-            throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        return new LinkedHashMap<>(processData.getProcessData());
+    private static String defaultContentMode(@Nullable AuthoredElementValues configuration) {
+        // Existing data views may predate the explicit mode value.
+        return configuration != null && configuration.containsKey(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID)
+                ? MODE_DATA
+                : MODE_PREVIOUS_NODES;
     }
 
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(ASSIGNMENT_CONTEXT_FIELD_ID);
+        configuration.remove(ApprovalActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 
     @Nonnull
     @Override
-    public Class<ApprovalConfiguration> getNodeConfigurationClass() {
-        return ApprovalConfiguration.class;
+    public AuthoredElementValues prefillConfigurationOnImport(@Nonnull AuthoredElementValues configuration) {
+        if (!configuration.containsKey(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID)) {
+            configuration.putLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, defaultContentMode(configuration));
+        }
+        return configuration;
     }
 
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class ApprovalConfiguration {
-        public static final String CRITERIA = CRITERIA_FIELD_ID;
-        @InputElementPOJOBinding(id = CRITERIA, type = ElementType.RichTextInput,
-                dynamicText = true,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Freigabekriterien"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Beschreiben Sie, was die zuständige Person prüfen soll und unter welchen Voraussetzungen sie die Freigabe erteilen darf."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String criteria;
-
-        public static final String CONTENT_MODE = CONTENT_MODE_FIELD_ID;
-        @InputElementPOJOBinding(id = CONTENT_MODE, type = ElementType.Select, properties = {
-                @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
-                @ElementPOJOBindingProperty(key = "label", strValue = "Zu prüfende Inhalte"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie, welche Informationen die zuständige Person für ihre Entscheidung erhält."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "toggleButtons", boolValue = true),
-                @ElementPOJOBindingProperty(key = "displayInline", boolValue = true)
-        })
-        public String contentMode;
-
-        public static final String DATA_CONTENT = DATA_CONTENT_FIELD_ID;
-        @InputElementPOJOBinding(id = DATA_CONTENT, type = ElementType.UiDefinitionInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Ansicht für die Prüfung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Gestalten Sie mit einer UI-Definition die Felder und Hinweise für die Prüfung. Angaben aus Feldern mit Datenschlüssel werden bei Freigabe und Ablehnung in die Vorgangsdaten übernommen."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public GroupLayoutElement dataContent;
-
-        public static final String CUSTOM_CONTENT = CUSTOM_CONTENT_FIELD_ID;
-        @InputElementPOJOBinding(id = CUSTOM_CONTENT, type = ElementType.RichTextInput,
-                dynamicText = true,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Text für die Prüfung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Beschreiben Sie die Inhalte, über die entschieden werden soll, zum Beispiel eine Prüfung in einem Fachsystem."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String customContent;
-
-        public static final String ASSIGNMENT_CONTEXT = ASSIGNMENT_CONTEXT_FIELD_ID;
-        @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-                @ElementPOJOBindingProperty(key = "headline", strValue = "Verantwortlicher Personenkreis"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "placeholder", strValue = "Organisationseinheit, Team oder Mitarbeiter:in suchen"),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public AssignmentContextInputElementValue assignmentContext;
+    @Nonnull
+    @Override
+    public Class<ApprovalActionNodeV1Config> getNodeConfigurationClass() {
+        return ApprovalActionNodeV1Config.class;
     }
 }
