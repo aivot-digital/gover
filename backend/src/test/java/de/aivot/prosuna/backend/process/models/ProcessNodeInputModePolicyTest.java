@@ -10,7 +10,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -59,7 +59,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
-        assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -101,7 +101,7 @@ class ProcessNodeInputModePolicyTest {
         );
         assertLiteralOnlyFields(ManualActionNodeV1.ManualActionNodeConfig.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
-        assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",

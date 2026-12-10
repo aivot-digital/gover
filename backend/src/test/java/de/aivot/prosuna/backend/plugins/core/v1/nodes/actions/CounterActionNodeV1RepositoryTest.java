@@ -93,7 +93,7 @@ class CounterActionNodeV1RepositoryTest {
                 task,
                 null,
                 new ProcessExecutionData(),
-                new CounterActionNodeV1.CounterActionNodeV1Configuration()
+                new CounterActionNodeV1Config()
         )));
         tasks.saveAndFlush(task.setStatus(finalStatus).setNodeData(result.getNodeData()));
         entityManager.clear();
