@@ -1,8 +1,16 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.audit.services.AuditLogService;
+import de.aivot.prosuna.backend.audit.repositories.AuditLogRepository;
+import de.aivot.prosuna.backend.audit.entities.AuditLogEntity;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessSlugHistoryEntity;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
@@ -70,7 +78,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity()
                 .setInternalTitle("Hundesteuer Antrag")
                 .setDepartmentId(10)
@@ -92,7 +100,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity()
                 .setInternalTitle("Hundesteuer Antrag")
                 .setDepartmentId(10)
@@ -107,7 +115,7 @@ class ProcessServiceTest {
     void createShouldRetryOnlyTheInsertWithANewAccessKeyAfterRollback() throws Exception {
         var repository = mock(ProcessRepository.class);
         var history = mock(ProcessSlugHistoryRepository.class);
-        var service = new ProcessService(repository, history, mock(PermissionService.class), transactionManager);
+        var service = new ProcessService(repository, history, mock(PermissionService.class), transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity().setSlug("Test-Prozess");
         var attemptedKeys = new ArrayList<UUID>();
         when(repository.saveAndFlush(process)).thenAnswer(invocation -> {
@@ -138,7 +146,7 @@ class ProcessServiceTest {
     void createShouldStopAfterRepeatedAccessKeyCollisions() {
         var repository = mock(ProcessRepository.class);
         var service = new ProcessService(repository, mock(ProcessSlugHistoryRepository.class),
-                mock(PermissionService.class), transactionManager);
+                mock(PermissionService.class), transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity().setSlug("test-prozess");
         var collision = uniqueViolation("processes_access_key_key");
         when(repository.saveAndFlush(process)).thenThrow(collision);
@@ -159,7 +167,7 @@ class ProcessServiceTest {
     void createShouldNotRetryOtherConstraintViolations(String constraintName) {
         var repository = mock(ProcessRepository.class);
         var service = new ProcessService(repository, mock(ProcessSlugHistoryRepository.class),
-                mock(PermissionService.class), transactionManager);
+                mock(PermissionService.class), transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity().setSlug("test-prozess");
         var failure = uniqueViolation(constraintName);
         when(repository.saveAndFlush(process)).thenThrow(failure);
@@ -181,7 +189,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var process = new ProcessEntity()
                 .setId(42)
                 .setInternalTitle("Hundesteuer Antrag")
@@ -207,7 +215,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var history = List.of(
                 new ProcessSlugHistoryEntity("alter-slug", 42),
                 new ProcessSlugHistoryEntity("noch-aelterer-slug", 42)
@@ -229,7 +237,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
 
         when(repository.existsById(42))
                 .thenReturn(true);
@@ -244,7 +252,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
 
         when(repository.existsBySlugAndIdIsNot("hundesteuer", 42))
                 .thenReturn(false);
@@ -261,7 +269,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var pageable = PageRequest.of(0, 10);
         Specification<ProcessEntity> specification = (root, query, criteriaBuilder) -> criteriaBuilder.conjunction();
         var page = Page.<ProcessEntity>empty(pageable);
@@ -284,7 +292,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var pageable = PageRequest.of(0, 10);
 
         when(permissionService.hasSystemPermission(USER_ID, READ_PERMISSION))
@@ -313,7 +321,7 @@ class ProcessServiceTest {
         var repository = mock(ProcessRepository.class);
         var processSlugHistoryRepository = mock(ProcessSlugHistoryRepository.class);
         var permissionService = mock(PermissionService.class);
-        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager);
+        var service = new ProcessService(repository, processSlugHistoryRepository, permissionService, transactionManager, mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var pageable = PageRequest.of(0, 10);
         var page = Page.<ProcessEntity>empty(pageable);
 
@@ -333,6 +341,100 @@ class ProcessServiceTest {
         var specificationCaptor = ArgumentCaptor.forClass(Specification.class);
         verify(repository).findAll(specificationCaptor.capture(), eq(pageable));
         assertAccessSpecificationMatchesDepartmentsOrProcesses(specificationCaptor.getValue());
+    }
+
+    @Test
+    void deleteShouldAuditEachInstanceBeforeRemovingItAndThenTheLockedProcess() throws Exception {
+        var deletion = new DeletionFixture();
+        var first = new ProcessInstanceEntity().setId(1L).setProcessId(7);
+        var second = new ProcessInstanceEntity().setId(2L).setProcessId(7);
+        when(deletion.instanceRepository.findAllByProcessId(7)).thenReturn(List.of(first, second));
+
+        assertSame(deletion.process, deletion.service.delete(7, deletion.user));
+
+        // Each audit entry is written before its instance's stored files are deleted, and the process goes last.
+        var order = inOrder(deletion.auditLogRepository, deletion.instanceService, deletion.repository, deletion.instanceRepository);
+        order.verify(deletion.auditLogRepository).save(any(AuditLogEntity.class));
+        order.verify(deletion.instanceService).deleteEntity(first);
+        order.verify(deletion.auditLogRepository).save(any(AuditLogEntity.class));
+        order.verify(deletion.instanceService).deleteEntity(second);
+        order.verify(deletion.repository).lockById(7);
+        order.verify(deletion.instanceRepository).existsByProcessId(7);
+        order.verify(deletion.repository).delete(deletion.process);
+
+        var auditLog = ArgumentCaptor.forClass(AuditLogEntity.class);
+        verify(deletion.auditLogRepository, times(2)).save(auditLog.capture());
+        assertEquals("user-1", auditLog.getAllValues().get(0).getActorId());
+        assertEquals("ProcessInstanceEntity", auditLog.getAllValues().get(0).getEntityType());
+        assertEquals("1", auditLog.getAllValues().get(0).getEntityRef());
+        assertEquals("Der Vorgang mit der ID „1“ für den Prozess „7“ wurde beim Löschen des Prozesses von der Mitarbeiter:in „Erika Musterfrau“ gelöscht.",
+                auditLog.getAllValues().get(0).getMessage());
+        // One transaction per instance and one for the process, each committed on its own.
+        verify(deletion.transactionManager, times(3)).commit(any(TransactionStatus.class));
+        assertTrue(deletion.definitions.stream().allMatch(definition ->
+                definition.getIsolationLevel() == TransactionDefinition.ISOLATION_READ_COMMITTED));
+    }
+
+    @Test
+    void deleteShouldReportAPartialDeletionAndKeepTheProcess() throws Exception {
+        var deletion = new DeletionFixture();
+        var first = new ProcessInstanceEntity().setId(1L).setProcessId(7);
+        var second = new ProcessInstanceEntity().setId(2L).setProcessId(7);
+        var third = new ProcessInstanceEntity().setId(3L).setProcessId(7);
+        when(deletion.instanceRepository.findAllByProcessId(7)).thenReturn(List.of(first, second, third));
+        var storageFailure = new IllegalStateException("Storage is unavailable");
+        when(deletion.instanceService.deleteEntity(second)).thenThrow(storageFailure);
+
+        var exception = assertThrows(ResponseException.class, () -> deletion.service.delete(7, deletion.user));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+        assertEquals("Der Prozess konnte nicht vollständig gelöscht werden. Bereits gelöscht: 1 von 3 Vorgängen. " +
+                "Der Prozess und die übrigen Vorgänge sind noch vorhanden. Bitte versuchen Sie es erneut.", exception.getTitle());
+        assertSame(storageFailure, exception.getCause());
+        // The removed instance keeps its committed audit entry; the failed one rolls back together with its entry.
+        verify(deletion.transactionManager, times(1)).commit(any(TransactionStatus.class));
+        verify(deletion.transactionManager, times(1)).rollback(any(TransactionStatus.class));
+        verify(deletion.instanceService, never()).deleteEntity(third);
+        verify(deletion.repository, never()).delete(any(ProcessEntity.class));
+    }
+
+    @Test
+    void deleteShouldRefuseTheProcessWhenInstancesArrivedDuringTheDeletion() throws Exception {
+        var deletion = new DeletionFixture();
+        when(deletion.instanceRepository.findAllByProcessId(7)).thenReturn(List.of());
+        when(deletion.instanceRepository.existsByProcessId(7)).thenReturn(true);
+
+        var exception = assertThrows(ResponseException.class, () -> deletion.service.delete(7, deletion.user));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        verify(deletion.repository).lockById(7);
+        verify(deletion.repository, never()).delete(any(ProcessEntity.class));
+        verify(deletion.transactionManager).rollback(any(TransactionStatus.class));
+    }
+
+    private static final class DeletionFixture {
+        private final ProcessRepository repository = mock(ProcessRepository.class);
+        private final ProcessInstanceRepository instanceRepository = mock(ProcessInstanceRepository.class);
+        private final ProcessInstanceService instanceService = mock(ProcessInstanceService.class);
+        private final AuditLogRepository auditLogRepository = mock(AuditLogRepository.class);
+        private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+        private final List<TransactionDefinition> definitions = new ArrayList<>();
+        private final ProcessEntity process = new ProcessEntity().setId(7);
+        private final UserEntity user = new UserEntity().setId("user-1").setFullName("Erika Musterfrau");
+        private final ProcessService service;
+
+        private DeletionFixture() {
+            when(transactionManager.getTransaction(any())).thenAnswer(invocation -> {
+                definitions.add(invocation.getArgument(0));
+                return new SimpleTransactionStatus();
+            });
+            when(auditLogRepository.save(any(AuditLogEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(repository.findById(7)).thenReturn(Optional.of(process));
+            when(repository.lockById(7)).thenReturn(Optional.of(7));
+            var auditService = new AuditService(new AuditLogService(auditLogRepository, mock(UserRepository.class)));
+            service = new ProcessService(repository, mock(ProcessSlugHistoryRepository.class), mock(PermissionService.class),
+                    transactionManager, instanceRepository, instanceService, auditService);
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

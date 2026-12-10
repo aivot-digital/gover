@@ -43,6 +43,10 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
 
     List<ProcessInstanceEntity> findAllByCreatedForTestClaimId(Integer createdForTestClaimId);
 
+    List<ProcessInstanceEntity> findAllByProcessId(Integer processId);
+
+    boolean existsByProcessId(Integer processId);
+
     long countAllByStatusIs(ProcessInstanceStatus status);
 
     long countAllByStatusIn(Collection<ProcessInstanceStatus> statuses);

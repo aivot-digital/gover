@@ -262,10 +262,10 @@ class FormTriggerControllerV1SubmitTest {
     @Test
     void submitShouldFailTheInstanceWhenTheDatabaseRejectsThePayload() throws Exception {
         var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
-        // PostgreSQL rejects e.g. a NUL character in a jsonb value.
+        // A payload the database rejects when the instance is saved.
         var writes = recordSavedInstances(
                 fixture.processInstanceService(),
-                new DataIntegrityViolationException("unsupported Unicode escape sequence")
+                new DataIntegrityViolationException("value rejected by the database")
         );
         var response = new MockHttpServletResponse();
 
@@ -318,6 +318,28 @@ class FormTriggerControllerV1SubmitTest {
         assertEquals(new InstanceWrite(ProcessInstanceStatus.Failed, Map.of()), writes.getLast());
         verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
         assertEquals(0, response.getCookies().length);
+    }
+
+    @Test
+    void submitShouldRejectNulCharactersBeforeCreatingTheInstance() throws Exception {
+        var fixture = createFixture(new DerivedRuntimeElementData(), new IdentityDataMap(), UUID.randomUUID().toString());
+        var inputs = JsonMapperFactory.getInstance()
+                .writeValueAsString(new AuthoredElementValues().putLiteral("field", List.of(Map.of("key", "a\0"))));
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session-id",
+                inputs,
+                null,
+                null,
+                new MockHttpServletResponse()
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
     }
 
     @Test

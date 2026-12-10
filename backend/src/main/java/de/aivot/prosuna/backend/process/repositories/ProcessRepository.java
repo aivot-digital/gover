@@ -13,6 +13,12 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ProcessRepository extends JpaRepository<ProcessEntity, Integer>, JpaSpecificationExecutor<ProcessEntity> {
+    // Native FOR UPDATE: PESSIMISTIC_WRITE renders FOR NO KEY UPDATE on PostgreSQL, which lets the foreign-key check of
+    // a new process instance (FOR KEY SHARE) through. FOR UPDATE makes that insert wait until the transaction ends.
+    // Return only the ID so acquiring the lock does not cache a potentially stale entity.
+    @Query(value = "SELECT id FROM processes WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<Integer> lockById(@Param("id") Integer id);
+
     /**
      * Limits recent dashboard processes in the database for both system-wide and effective domain-scoped access.
      */

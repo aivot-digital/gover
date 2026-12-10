@@ -1,6 +1,9 @@
 package de.aivot.prosuna.backend.plugins.form.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.lib.services.SpecificationCountService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
@@ -49,7 +52,7 @@ public class FormOverviewCountServiceTest {
     void setUp() {
         permissions = mock(PermissionService.class);
         processes = mock(ProcessRepository.class);
-        var processService = new ProcessService(processes, mock(ProcessSlugHistoryRepository.class), permissions, mock(PlatformTransactionManager.class));
+        var processService = new ProcessService(processes, mock(ProcessSlugHistoryRepository.class), permissions, mock(PlatformTransactionManager.class), mock(ProcessInstanceRepository.class), mock(ProcessInstanceService.class), mock(AuditService.class));
         var trigger = mock(FormTriggerNodeV1.class);
         when(trigger.getKey()).thenReturn("form:form:1");
         counts = new FormOverviewCountService(processService, new SpecificationCountService(entityManager), trigger);

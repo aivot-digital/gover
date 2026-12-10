@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -1750,7 +1751,7 @@ class ProcessNodeExecutionResultHandlerTest {
         private final Optional<ProcessEntity> process;
 
         private TestProcessService(Optional<ProcessEntity> process) {
-            super(null, null, null, mock(PlatformTransactionManager.class));
+            super(null, null, null, mock(PlatformTransactionManager.class), null, null, mock(AuditService.class));
             this.process = process;
         }
 

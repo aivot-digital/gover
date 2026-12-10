@@ -261,6 +261,33 @@ public class WebhookTriggerControllerV1 {
         // Check if authentication is required and valid
         checkAuthentication(config, authToken, authorizationHeader);
 
+        // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call
+        // are left out. Form data payloads are built from the request parameters, which include the token parameter.
+        var usesTokenParameter = usesTokenParameter(config);
+        var storedPayload = usesTokenParameter && isFormDataWebhook(config)
+                ? withoutKey(payload, AUTH_TOKEN_QUERY_PARAM)
+                : payload;
+
+        var requestData = new HashMap<String, Object>();
+        requestData.put("method", request.getMethod());
+        requestData.put("headers", Collections
+                .list(request.getHeaderNames())
+                .stream()
+                .filter(headerName -> !isCredentialHeader(headerName))
+                .collect(Collectors.toMap(
+                        headerName -> headerName,
+                        headerName -> Collections.list(request.getHeaders(headerName))
+                )));
+        requestData.put("queryParameters", usesTokenParameter
+                ? withoutKey(request.getParameterMap(), AUTH_TOKEN_QUERY_PARAM)
+                : request.getParameterMap());
+
+        // The database rejects NUL characters in the stored payload and request data. Checking before the instance exists
+        // rejects the call instead of leaving a failed instance behind.
+        if (StringUtils.containsNulCharacter(storedPayload) || StringUtils.containsNulCharacter(requestData)) {
+            throw ResponseException.badRequest("Der Webhook-Aufruf enthält ein NUL-Zeichen (\\u0000), das nicht gespeichert werden kann.");
+        }
+
         // A file above the storage limit is the caller's to correct, so it must not leave a failed instance behind.
         processInstanceAttachmentService.requireWithinMaxFileSize(files
                 .values()
@@ -333,13 +360,6 @@ public class WebhookTriggerControllerV1 {
                 }
             }
 
-            // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call
-            // are left out. Form data payloads are built from the request parameters, which include the token parameter.
-            var usesTokenParameter = usesTokenParameter(config);
-            var storedPayload = usesTokenParameter && isFormDataWebhook(config)
-                    ? withoutKey(payload, AUTH_TOKEN_QUERY_PARAM)
-                    : payload;
-
             var initialPayload = new HashMap<String, Object>();
             initialPayload.put(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD, storedPayload);
             initialPayload.put(WebhookTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS, attachments.stream().map((a) -> {
@@ -354,19 +374,6 @@ public class WebhookTriggerControllerV1 {
             }).toList());
             initialPayload.put(WebhookTriggerNodeV1.INITIAL_DATA_KEY_FILES, List.copyOf(fileItems));
 
-            var requestData = new HashMap<String, Object>();
-            requestData.put("method", request.getMethod());
-            requestData.put("headers", Collections
-                    .list(request.getHeaderNames())
-                    .stream()
-                    .filter(headerName -> !isCredentialHeader(headerName))
-                    .collect(Collectors.toMap(
-                            headerName -> headerName,
-                            headerName -> Collections.list(request.getHeaders(headerName))
-                    )));
-            requestData.put("queryParameters", usesTokenParameter
-                    ? withoutKey(request.getParameterMap(), AUTH_TOKEN_QUERY_PARAM)
-                    : request.getParameterMap());
             initialPayload.put(WebhookTriggerNodeV1.INITIAL_DATA_KEY_REQUEST, requestData);
 
             initialPayload.put(WebhookTriggerNodeV1.INITIAL_DATA_KEY_STARTED, startedAt);

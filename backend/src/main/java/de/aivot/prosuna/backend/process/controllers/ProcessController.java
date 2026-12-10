@@ -511,7 +511,7 @@ public class ProcessController {
         );
 
         var deleted = processDefinitionService
-                .delete(id);
+                .delete(id, user);
 
         auditService.create()
                 .withUser(user)
