@@ -39,7 +39,7 @@ public class CounterActionNodeV1Config {
             },
             properties = {
                     @ElementPOJOBindingProperty(key = "label", strValue = "Änderung pro Ausführung"),
-                    @ElementPOJOBindingProperty(key = "hint", strValue = "Mit 1 erhöhen Sie den Zählerstand um eins, mit −1 verringern Sie ihn um eins. Bei 0 bleibt er gleich. Ohne Angabe verwendet Prosuna 1."),
+                    @ElementPOJOBindingProperty(key = "hint", strValue = "Prosuna addiert den eingegebenen oder ermittelten Wert zum bisherigen Zählerstand. Mit 1 erhöhen Sie den Stand um eins, mit −1 verringern Sie ihn um eins. Bei 0 bleibt er gleich. Ohne Angabe verwendet Prosuna 1."),
                     @ElementPOJOBindingProperty(key = "decimalPlaces", intValue = 0),
                     @ElementPOJOBindingProperty(key = "weight", doubleValue = 12.0)
             }

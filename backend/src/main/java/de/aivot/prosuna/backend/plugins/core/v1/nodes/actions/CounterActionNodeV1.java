@@ -141,6 +141,8 @@ public class CounterActionNodeV1 implements ProcessNodeDefinition<CounterActionN
 
                 Verwenden Sie die Änderung `1` und verbinden Sie den Ausgang „Zähler aktualisiert“ mit einer „Bedingten Verzweigung“. Prüfen Sie in der Bedingung, ob der Elementdatenwert „Neuer Zählerstand“ mindestens `3` beträgt. Verbinden Sie „Bedingung nicht erfüllt“ mit den Schritten, die wiederholt werden sollen, und „Bedingung erfüllt“ mit dem Schritt nach der Schleife.
 
+                Berechnet ein No-Code-Ausdruck den bisherigen Zählerstand plus `1`, liefert er bei einem Stand von `3` den Wert `4`. Prosuna verwendet diese `4` als Änderung und speichert den neuen Zählerstand `7`.
+
                 # Was ist zu beachten?
 
                 Ein vorhandener Zählerstand muss eine ganze Zahl sein. Sie kann auch als Text vorliegen, zum Beispiel `"42"`. Bei einem ungültigen Stand oder einem Ergebnis außerhalb des Bereichs von `-9223372036854775808` bis `9223372036854775807` schlägt die Aufgabe fehl. Das Zahlenfeld rundet die Änderung auf ganze Zahlen.
