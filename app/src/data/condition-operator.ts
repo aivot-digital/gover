@@ -212,6 +212,7 @@ export const ConditionOperatorHint: Record<ElementType, Partial<Record<Condition
     [ElementType.StoragePathSelector]: 'Für Gleichheitsprüfungen kann der ausgewählte Pfad angegeben werden.',
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
+    [ElementType.ProcessExecutionSummary]: null,
 };
 
 export function getConditionOperatorHint(elementType?: ElementType, operator?: ConditionOperator): string | null {

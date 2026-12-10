@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.models;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
@@ -165,21 +166,44 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void approvalRejectionPreservesAuthoredMarkdownWithoutTaskLinks() throws Exception {
         port = "rejected";
-        var config = new ApprovalActionNodeV1.ApprovalConfiguration();
+        var config = new ApprovalActionNodeV1Config();
         config.criteria = "**Kriterien**";
         config.contentMode = "data";
         config.customContent = "## Eigener Prüfinhalt";
         task.getNodeData().put("remark", "*Nicht erfüllt.*");
-        var markdown = summary(new ApprovalActionNodeV1(null, null, null, null), config);
+        var definition = instantiate(ApprovalActionNodeV1.class);
+        var markdown = summary(definition, config);
         assertTrue(markdown.contains("abgelehnt."));
         assertTrue(markdown.contains("**Kriterien**"));
         assertTrue(markdown.contains("*Nicht erfüllt.*"));
+        assertTrue(markdown.contains(section("Datenansicht", "Die Feldwerte finden Sie in den Elementdaten.")), markdown);
         assertFalse(markdown.contains("/staff/tasks/"));
         assertFalse(markdown.contains("/edit"));
         assertFalse(markdown.contains(config.customContent));
         config.contentMode = "custom";
-        var customContentSummary = summary(new ApprovalActionNodeV1(null, null, null, null), config);
-        assertTrue(customContentSummary.endsWith(section("Geprüfte Inhalte", config.customContent)), customContentSummary);
+        var customContentSummary = summary(definition, config);
+        assertTrue(customContentSummary.endsWith(section("Eigener Text", config.customContent)), customContentSummary);
+    }
+
+    @Test
+    void approvalSummaryListsTheReviewedStepsAndEndsWithTheShortDescription() throws Exception {
+        var config = new ApprovalActionNodeV1Config();
+        config.contentMode = "previousNodes";
+        config.previousNodes = List.of("reviewed", "skipped");
+        task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null,
+                Map.of("reviewedNodes", List.of("Rechnung [prüfen]", "Aktenzeichen zuordnen"))));
+        node.setDescription("Rechnung zur Zahlung freigeben.");
+
+        var markdown = summary(instantiate(ApprovalActionNodeV1.class), config);
+
+        assertTrue(markdown.contains(section("Auszug aus dem Vorgangsverlauf",
+                "Die Aufgabe zeigte die Zusammenfassungen dieser Prozesselemente.\n\n- Rechnung \\[prüfen\\]\n- Aktenzeichen zuordnen")), markdown);
+        assertTrue(markdown.endsWith(ExecutionSummaryMarkdown.detail("Kurzbeschreibung", node.getDescription())), markdown);
+
+        task.setRuntimeData(Map.of());
+        var emptyExcerpt = summary(instantiate(ApprovalActionNodeV1.class), config);
+        assertTrue(emptyExcerpt.contains(section("Auszug aus dem Vorgangsverlauf",
+                "Für den Auszug lag keine Zusammenfassung vor.")), emptyExcerpt);
     }
 
     @Test

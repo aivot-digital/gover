@@ -54,6 +54,7 @@ import {SummaryLayoutElement} from '../models/elements/form/layout/summary-layou
 import {ProcessDataKeyInputFieldElement} from '../models/elements/form/input/process-data-key-input-field-element';
 import {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
 import {ProcessAttachmentDisplayElement} from '../models/elements/form/content/process-attachment-display-element';
+import type {ProcessExecutionSummaryElement} from '../models/elements/form/content/process-execution-summary-element';
 import {ProcessInstanceAttachmentSetSelectElement} from '../models/elements/form/input/process-instance-attachment-set-select-element';
 import {ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
 import {SecretSelectInputElement} from '../models/elements/form/input/secret-select-input-element';
@@ -162,6 +163,7 @@ const elementConstructors: {
     [ElementType.PaymentConfigElement]: (id: string) => PaymentConfigElement;
     [ElementType.ProcessAttachmentDisplay]: (id: string) => ProcessAttachmentDisplayElement;
     [ElementType.LinkButton]: (id: string) => LinkButtonElement;
+    [ElementType.ProcessExecutionSummary]: (id: string) => ProcessExecutionSummaryElement;
 } = {
     [ElementType.FormLayout]: (id) => ({
         ...makeBase(ElementType.FormLayout, id),
@@ -573,6 +575,11 @@ const elementConstructors: {
         customerTaskEvent: undefined,
         variant: 'contained',
         color: 'primary',
+    }),
+    [ElementType.ProcessExecutionSummary]: (id) => ({
+        ...makeFormBase(ElementType.ProcessExecutionSummary, id),
+        title: '',
+        markdown: '',
     }),
 };
 
