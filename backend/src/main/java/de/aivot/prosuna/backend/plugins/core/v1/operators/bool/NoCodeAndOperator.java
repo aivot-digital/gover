@@ -7,9 +7,11 @@ import de.aivot.prosuna.backend.nocode.models.*;
 import jakarta.annotation.Nullable;
 
 public class NoCodeAndOperator extends NoCodeOperator {
+    public static final String OPERATOR_ID = "and";
+
     @Override
     public String getIdentifier() {
-        return "and";
+        return OPERATOR_ID;
     }
 
     @Override

@@ -5,6 +5,8 @@ import de.aivot.prosuna.backend.user.entities.UserApiKeyEntity;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,8 @@ import java.util.Optional;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -159,6 +163,17 @@ class SecurityConfigurationCsrfWebMvcTest {
     }
 
     @Test
+    void passesBearerTokensThatAreNoApiKeysToPublicEndpoints() throws Exception {
+        // Webhook triggers check their own bearer tokens, so the token must not be decoded as a JWT and rejected.
+        mockMvc
+                .perform(post("/api/public/csrf-test/")
+                        .header("Authorization", "Bearer webhook-token"))
+                .andExpect(status().isOk());
+
+        verify(jwtDecoder, never()).decode("webhook-token");
+    }
+
+    @Test
     void acceptsStateChangingRequestsWithApiKeyWithoutCsrfTokenAsTheKeyUser() throws Exception {
         mockMvc
                 .perform(post("/api/csrf-test/")
@@ -222,6 +237,28 @@ class SecurityConfigurationCsrfWebMvcTest {
         mockMvc
                 .perform(get("/api/csrf-test/")
                         .cookie(new Cookie(AuthController.ACCESS_COOKIE_NAME, API_KEY)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    // OP#1622
+    @Test
+    void letsUnauthenticatedCallersReceiveTheErrorOfTheirRequest() throws Exception {
+        // An exception that no handler turns into a response is forwarded to the error page. Without access to it, a
+        // public endpoint answered an anonymous caller with an empty 401 instead of the server error.
+        mockMvc
+                .perform(get("/error").with(request -> {
+                    request.setDispatcherType(DispatcherType.ERROR);
+                    request.setAttribute(RequestDispatcher.ERROR_STATUS_CODE, 500);
+                    request.setAttribute(RequestDispatcher.ERROR_REQUEST_URI, "/api/public/csrf-test/");
+                    return request;
+                }))
+                .andExpect(status().isInternalServerError());
+    }
+
+    @Test
+    void keepsTheErrorPageClosedToDirectRequests() throws Exception {
+        mockMvc
+                .perform(get("/error"))
                 .andExpect(status().isUnauthorized());
     }
 

@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -128,7 +129,9 @@ public class SecurityConfiguration {
                                 .requestMatchers("/api/auth/refresh").permitAll()
                                 .requestMatchers("/api/auth/logout").permitAll()
                                 .requestMatchers("/api/auth/oidc-callback").permitAll()
-                                .requestMatchers("/api/error").permitAll()
+                                // Unhandled exceptions are forwarded to the error page, which renders the error of the original
+                                // request. Requiring a login there turned server errors of public endpoints into an empty 401.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .anyRequest().access(AuthorizationManagers.allOf(
                                         AuthenticatedAuthorizationManager.authenticated(),
                                         this::authorizeActiveAccount
