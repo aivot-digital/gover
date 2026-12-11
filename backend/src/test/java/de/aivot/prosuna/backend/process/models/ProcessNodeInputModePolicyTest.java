@@ -19,7 +19,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
@@ -109,7 +109,7 @@ class ProcessNodeInputModePolicyTest {
                 "storage_path"
         );
         assertLiteralOnlyFields(
-                PdfActionNodeV1.PdfActionNodeConfig.class,
+                PdfActionNodeV1Config.class,
                 "file_name",
                 "content_html_source",
                 "content_html_code",
@@ -180,16 +180,16 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
-        assertDynamicTextFields(PdfActionNodeV1.PdfActionNodeConfig.class, "file_name");
+        assertDynamicTextFields(PdfActionNodeV1Config.class, "file_name");
         assertDynamicTextFields(WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class, "file_name");
     }
 
     @Test
     void pdfHtmlOffersVariableInsertionAndKeepsRenderingInThePdfAction() throws Exception {
-        var layout = configurationLayout(PdfActionNodeV1.PdfActionNodeConfig.class);
+        var layout = configurationLayout(PdfActionNodeV1Config.class);
         var html = assertInstanceOf(
                 CodeInputElement.class,
-                layout.findChild(PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_CODE_FIELD_ID).orElseThrow()
+                layout.findChild(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID).orElseThrow()
         );
         assertEquals(Boolean.TRUE, html.getTemplateVariables());
         assertNull(html.getInputModePolicy());
