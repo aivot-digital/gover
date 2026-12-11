@@ -19,11 +19,13 @@ function secondsToMinutesAndSeconds(seconds: number): string {
 export function ShellSessionEndWarnPopup() {
     const [secondsUntilExpiration, setSecondsUntilExpiration] = useState<number>(0);
     const [isRefreshing, setIsRefreshing] = useState(false);
+    const [isSessionEndReached, setIsSessionEndReached] = useState(false);
 
     useEffect(() => {
         const auth = AuthService;
 
         const interval = setInterval(() => {
+            setIsSessionEndReached(auth.isSessionEndReached());
             const expirationTimestampMS = auth.getExpirationTimestamp();
             if (expirationTimestampMS == null) {
                 setSecondsUntilExpiration(0);
@@ -68,6 +70,7 @@ export function ShellSessionEndWarnPopup() {
             <Typography
                 sx={{
                     ml: 1,
+                    mr: isSessionEndReached ? 1 : 0,
                 }}
             >
                 Ihre Sitzung läuft ab in <span
@@ -79,8 +82,9 @@ export function ShellSessionEndWarnPopup() {
                     fontVariantNumeric: 'tabular-nums',
                 }}
             >{secondsToMinutesAndSeconds(secondsUntilExpiration)}</span>
+                {isSessionEndReached && ' und kann nicht mehr verlängert werden, da die maximale Sitzungsdauer erreicht ist. Melden Sie sich nach Ablauf der Sitzung erneut an.'}
             </Typography>
-            <Tooltip title="Sitzung erneuern und angemeldet bleiben" arrow>
+            {!isSessionEndReached && <Tooltip title="Sitzung erneuern und angemeldet bleiben" arrow>
                 <span>
                     <IconButton
                         onClick={() => {
@@ -111,7 +115,7 @@ export function ShellSessionEndWarnPopup() {
                         </Box>
                     </IconButton>
                 </span>
-            </Tooltip>
+            </Tooltip>}
         </Paper>
     );
 }
