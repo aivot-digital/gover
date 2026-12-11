@@ -17,6 +17,8 @@ import {
 import {parseHtmlTemplateSlots} from './html-template-input-utils';
 
 vi.mock('../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
+vi.mock('../../modules/permissions/hooks/use-permissions', () => ({useHasSystemPermission: () => false}));
+vi.mock('../../dialogs/select-asset-dialog/select-asset-dialog', () => ({SelectAssetDialog: () => null}));
 vi.mock('../code-editor/monaco-editor', () => ({
     MonacoEditor: (props: import('@monaco-editor/react').EditorProps) => <textarea
         aria-label={props.options?.ariaLabel}
@@ -154,6 +156,25 @@ describe('HtmlTemplateInputComponentDialog', () => {
         expect(iframe.srcdoc).toContain('02.12.2026');
         await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
         expect(onChangeSlots).toHaveBeenCalledExactlyOnceWith({slots: {}});
+    });
+
+    it.each([
+        ['Text', '<p data-slot="slot" data-slot-type="text" data-slot-label="Bereich">Vorgabe</p>', 'Eigener Text'],
+        ['Formatierter Text', '<div data-slot="slot" data-slot-type="richtext" data-slot-label="Bereich">Vorgabe</div>', '**Eigener Text**'],
+        ['Bild', '<img data-slot="slot" data-slot-type="image" data-slot-label="Bereich" src="vorgabe.png">', '25f7d781-50d5-4928-ba40-574a292093cc'],
+    ])('retains the saved %s override when applied without editing', async (typeLabel, html, override) => {
+        const {onChangeSlots, onClose, user} = renderTemplate(html, {slot: override});
+
+        await user.click(screen.getByRole('button', {name: 'Bereich'}));
+        const editor = screen.getByRole('dialog', {name: 'Bereich'});
+        await user.click(within(editor).getByRole('button', {name: 'Übernehmen'}));
+
+        expect(screen.getByRole('button', {name: 'Bereich'})).toHaveAccessibleDescription(`${typeLabel} · Eigener Inhalt`);
+        const dialog = screen.getByRole('dialog', {name: 'Brief'});
+        expect(within(dialog).getByRole('button', {name: 'Übernehmen'})).toBeDisabled();
+        await user.click(within(dialog).getByRole('button', {name: 'Abbrechen'}));
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onChangeSlots).not.toHaveBeenCalled();
     });
 
     it.each(['text', 'richtext'])('keeps an explicitly cleared %s slot empty when applying the dialog', async (type) => {
