@@ -146,9 +146,13 @@ public class ProcessNodeExecutionLogger {
     }
 
     private void saveExceptionEvent(@Nonnull Exception exception) {
+        var message = exception instanceof ProcessNodeExecutionException processNodeExecutionException
+                && processNodeExecutionException.getHistoryMessage() != null
+                ? processNodeExecutionException.getHistoryMessage()
+                : exception.getMessage();
         var details = new HashMap<String, Object>();
         details.put("exceptionType", exception.getClass().getName());
-        details.put("message", exception.getMessage() == null ? "N/A" : exception.getMessage());
+        details.put("message", message == null ? "N/A" : message);
         if (identityId != null) {
             details.put("identityId", identityId);
         }
@@ -162,7 +166,7 @@ public class ProcessNodeExecutionLogger {
                 true,
                 true,
                 "Prozessausführungsfehler",
-                exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage(),
+                message == null ? exception.getClass().getSimpleName() : message,
                 details
         );
     }

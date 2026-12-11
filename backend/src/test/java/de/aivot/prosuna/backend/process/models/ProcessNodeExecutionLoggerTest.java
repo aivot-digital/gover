@@ -4,21 +4,28 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import io.sentry.Sentry;
+import io.sentry.SentryEvent;
+import io.sentry.logback.SentryAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -244,5 +251,54 @@ class ProcessNodeExecutionLoggerTest {
         logger.logException(exception);
 
         verifyNoInteractions(repository);
+    }
+
+    @Test
+    void logException_KeepsTheHistoryMessageOutOfSentry() {
+        List<SentryEvent> sentryEvents = new CopyOnWriteArrayList<>();
+        Sentry.init(options -> {
+            options.setDsn("https://key@sentry.invalid/1");
+            // Record the event and drop it, so the test never sends anything.
+            options.setBeforeSend((event, hint) -> {
+                sentryEvents.add(event);
+                return null;
+            });
+        });
+        // The appender the Sentry starter registers in the application reports logged errors.
+        var rootLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        var appender = new SentryAppender();
+        appender.setContext(rootLogger.getLoggerContext());
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            var repository = mock(ProcessInstanceHistoryEventRepository.class);
+            var logger = new ProcessNodeExecutionLogger(42L, 9L, null, null, repository);
+            var cause = new IllegalStateException("mail send failed");
+            var exception = new ProcessNodeExecutionExceptionUnknown(
+                    cause,
+                    "Die E-Mail-Benachrichtigung konnte nicht versendet werden."
+            ).setHistoryMessage("Die E-Mail-Benachrichtigung an „Max Mustermann“ konnte nicht versendet werden.");
+
+            logger.logException(exception);
+
+            var historyEvent = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+            verify(repository).save(historyEvent.capture());
+            assertEquals(
+                    "Die E-Mail-Benachrichtigung an „Max Mustermann“ konnte nicht versendet werden.",
+                    historyEvent.getValue().getMessage()
+            );
+            assertEquals(historyEvent.getValue().getMessage(), historyEvent.getValue().getDetails().get("message"));
+            assertEquals(1, sentryEvents.size());
+            var sentryEvent = sentryEvents.getFirst();
+            assertEquals("Die E-Mail-Benachrichtigung konnte nicht versendet werden.", sentryEvent.getMessage().getFormatted());
+            // The stack traces of the exception and its cause stay available, the name does not reach Sentry.
+            assertSame(exception, sentryEvent.getThrowable());
+            assertEquals(2, sentryEvent.getExceptions().size());
+            assertTrue(sentryEvent.getExceptions().stream().noneMatch(e -> e.getValue().contains("Max Mustermann")));
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+            Sentry.close();
+        }
     }
 }
