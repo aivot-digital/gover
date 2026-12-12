@@ -65,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static de.aivot.prosuna.backend.TestData.authored;
@@ -115,8 +116,18 @@ class DataChangeActionNodeV1Test {
 
     @Test
     void offersTheManualPhaseDeadline() {
-        var config = new DataChangeActionNodeV1.DataChangeActionNodeConfig();
+        var config = new DataChangeActionNodeV1Config();
         assertEquals(List.of("dataEntry"), node.getDeadlines(config).stream().map(definition -> definition.key()).toList());
+    }
+
+    @Test
+    void exportRemovesThePersonenkreisAndKeepsTheUiDefinition() {
+        var configuration = configuration();
+
+        var exported = node.cleanConfigurationForExport(configuration.clone());
+
+        assertEquals(Set.of("data_definition"), exported.keySet());
+        assertEquals(configuration.get("data_definition"), exported.get("data_definition"));
     }
 
     @Test
@@ -142,6 +153,7 @@ class DataChangeActionNodeV1Test {
 
         var taskAssigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, result);
         assertEquals("user-1", taskAssigned.getAssignedUserId());
+        assertEquals(Map.of(), taskAssigned.getNodeData());
         assertEquals(
                 Map.of(
                         "applicant", Map.of("name", "Ada"),
@@ -360,7 +372,7 @@ class DataChangeActionNodeV1Test {
         var processData = Map.<String, Object>of("applicant", Map.of("name", "Ada", "age", 33));
         var configuration = configuration();
         var config = nodeConfiguration(configuration);
-        var executingNode = processNode(configuration);
+        var executingNode = processNode(configuration).setDescription("Anschrift prüfen");
         var instance = processInstance("staff-1");
         var currentTask = task(77, Map.of(), Map.of(), processData);
         var actor = user("staff-1").setFullName("Ada Beispiel");
@@ -391,7 +403,7 @@ class DataChangeActionNodeV1Test {
         assertTrue(markdown.startsWith("Die Bearbeitung der Vorgangsdaten wurde"), markdown);
         assertTrue(markdown.contains("durch „Ada Beispiel“ abgeschlossen."), markdown);
         assertFalse(markdown.contains("geändert"), markdown);
-        assertTrue(markdown.endsWith("\n\nÄnderungsvermerk\n:   " + remark), markdown);
+        assertTrue(markdown.endsWith("\n\nÄnderungsvermerk\n:   " + remark + "\n\nKurzbeschreibung\n:   Anschrift prüfen"), markdown);
     }
 
     @Test
@@ -656,7 +668,7 @@ class DataChangeActionNodeV1Test {
         return configuration;
     }
 
-    private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1.DataChangeActionNodeConfig> staffContext(
+    private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> staffContext(
             AuthoredElementValues configuration, Map<String, Object> processData) throws ElementDataConversionException {
         return new ProcessNodeExecutionContextUIStaff<>(
                 logger(), processNode(configuration), processInstance("process-owner"),
@@ -717,13 +729,13 @@ class DataChangeActionNodeV1Test {
                 .setOutputMappings(Map.of());
     }
 
-    private static DataChangeActionNodeV1.DataChangeActionNodeConfig nodeConfiguration(AuthoredElementValues configuration)
+    private static DataChangeActionNodeV1Config nodeConfiguration(AuthoredElementValues configuration)
             throws ElementDataConversionException {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("data_definition", configuration.getLiteral("data_definition"));
         effectiveValues.put("task_description", configuration.getLiteral("task_description"));
         effectiveValues.put("assignment_context", configuration.getLiteral("assignment_context"));
-        return ElementPOJOMapper.mapToPOJO(effectiveValues, DataChangeActionNodeV1.DataChangeActionNodeConfig.class);
+        return ElementPOJOMapper.mapToPOJO(effectiveValues, DataChangeActionNodeV1Config.class);
     }
 
     private static ProcessExecutionData currentProcessData(Map<String, Object> processData) {
