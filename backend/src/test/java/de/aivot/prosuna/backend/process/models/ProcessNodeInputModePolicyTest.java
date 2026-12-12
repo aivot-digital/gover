@@ -21,6 +21,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
@@ -60,6 +61,12 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
         assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(
+                CreateTextFileActionNodeV1Config.class,
+                CreateTextFileActionNodeV1Config.FILE_NAME_FIELD_ID,
+                CreateTextFileActionNodeV1Config.TEXT_FIELD_ID,
+                CreateTextFileActionNodeV1Config.TEXT_TEMPLATE_FIELD_ID
+        );
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -102,6 +109,14 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1.ManualActionNodeConfig.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(
+                CreateTextFileActionNodeV1Config.class,
+                CreateTextFileActionNodeV1Config.MODE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_SOURCE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_PATH_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_LOW_CODE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_MINIFY_FIELD_ID
+        );
         assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",
