@@ -12,7 +12,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNode
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
@@ -118,13 +118,14 @@ class ProcessNodeInputModePolicyTest {
 
         // Data destinations and rule definitions describe the process data shape available to later nodes.
         assertLiteralOnlyFields(
-                DataMappingActionNodeV1.DataMappingActionNodeV1Config.class,
-                "cleanupEmptyContainers",
-                "rules",
-                "source",
-                "cleanupSource",
-                "deleteOnly",
-                "target"
+                DataMappingActionNodeV1Config.class,
+                DataMappingActionNodeV1Config.CLEANUP_EMPTY_CONTAINERS_FIELD_ID,
+                DataMappingActionNodeV1Config.RULES_FIELD_ID,
+                DataMappingActionNodeV1Config.CLEANUP_SOURCE_FIELD_ID,
+                DataMappingActionNodeV1Config.DELETE_ONLY_FIELD_ID,
+                DataMappingActionNodeV1Config.OPERATION_FIELD_ID,
+                DataMappingActionNodeV1Config.SOURCE_FIELD_ID,
+                DataMappingActionNodeV1Config.TARGET_FIELD_ID
         );
         assertLiteralOnlyFields(
                 NoCodeActionNodeV1.NoCodeActionNodeConfiguration.class,
