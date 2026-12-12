@@ -3,9 +3,13 @@
 # HTTPS, and obtains and renews the public certificate automatically.
 {$PROSUNA_HOSTNAME} {
     # This HTTPS endpoint owns the host-wide HSTS policy. Suppress upstream
-    # values so all public routes use the same initial lifetime.
+    # values so all public routes use the same policy.
+    map {env.PROSUNA_HSTS_POLICY} {hsts_policy} {
+        "" "max-age=31536000"
+        default "{env.PROSUNA_HSTS_POLICY}"
+    }
     @https protocol https
-    header @https Strict-Transport-Security "max-age=300"
+    header @https Strict-Transport-Security "{hsts_policy}"
 
     # Match the four public route groups. The customer matcher is a catch-all, so its
     # handle block must remain after the more specific staff, identity, and API routes.
