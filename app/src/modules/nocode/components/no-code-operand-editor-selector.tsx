@@ -3,13 +3,16 @@ import Article from '@aivot/mui-material-symbols-400-n25-outlined/Article';
 import DatabaseSearch from '@aivot/mui-material-symbols-400-n25-outlined/DatabaseSearch';
 import MyLocation from '@aivot/mui-material-symbols-400-n25-outlined/MyLocation';
 import Functions from '@aivot/mui-material-symbols-400-n25-outlined/Functions';
+import Output from '@aivot/mui-material-symbols-400-n25-outlined/Output';
 import ArrowBack from '@aivot/mui-material-symbols-400-n25-outlined/ArrowBack';
 import {NoCodeOperand} from '../../../models/functions/no-code-expression';
-import {useEffect, useRef, useState} from 'react';
+import {useContext, useEffect, useRef, useState} from 'react';
 import {useNormalizedReactId} from '../../../hooks/use-normalized-react-id';
 import {NoCodeDataType} from '../../../data/no-code-data-type';
 import {SelectOperatorDialog} from '../../../dialogs/select-operator-dialog/select-operator-dialog';
 import {NoCodeOperatorDetailsDTO, NoCodeParameterOption, resolveNoCodeSignature} from '../../../models/dtos/no-code-operator-details-dto';
+import {calculationResultSourceDescription, calculationResultSourceLabel, NoCodeCalculationReferencesContext} from './no-code-calculation-references-context';
+import {generateComponentTitle} from '../../../utils/generate-component-title';
 import {NoCodeOperandEditorContextType} from './no-code-operand-editor';
 
 interface NoCodeOperandEditorSelectorProps {
@@ -33,6 +36,12 @@ export function NoCodeOperandEditorSelector({
                                             }: NoCodeOperandEditorSelectorProps) {
     const [showOperatorSelector, setShowOperatorSelector] = useState(false);
     const [showAlternativeSources, setShowAlternativeSources] = useState(false);
+    const [showCalculations, setShowCalculations] = useState(false);
+    const calculations = useContext(NoCodeCalculationReferencesContext);
+    const navigateCalculations = (show: boolean) => {
+        focusAfterNavigation.current = true;
+        setShowCalculations(show);
+    };
     const listRef = useRef<HTMLUListElement>(null);
     const focusAfterNavigation = useRef(false);
     const id = useNormalizedReactId();
@@ -48,7 +57,7 @@ export function NoCodeOperandEditorSelector({
             listRef.current?.querySelector('button')?.focus();
             focusAfterNavigation.current = false;
         }
-    }, [showAlternativeSources]);
+    }, [showAlternativeSources, showCalculations]);
 
     const sourceOptions = [
         ...(hasParameterOptions ? [] : [{
@@ -66,6 +75,12 @@ export function NoCodeOperandEditorSelector({
             icon: Functions,
             select: () => setShowOperatorSelector(true),
         },
+        ...(calculations.length === 0 ? [] : [{
+            title: calculationResultSourceLabel,
+            description: calculationResultSourceDescription,
+            icon: Output,
+            select: () => navigateCalculations(true),
+        }]),
         ...(contextType === 'PROCESS' ? [] : [
             {
                 title: 'Aus Formularelement übernehmen',
@@ -121,7 +136,7 @@ export function NoCodeOperandEditorSelector({
                         sx={{
                             px: 1.5,
                             pt: 1,
-                        }}>{showDirectOptions ? `${label} auswählen` : label}</Typography>
+                        }}>{showCalculations ? 'Berechnungsergebnis auswählen' : showDirectOptions ? `${label} auswählen` : label}</Typography>
             {hint && <Typography variant="body2"
                                  color="text.secondary"
                                  sx={{
@@ -129,7 +144,24 @@ export function NoCodeOperandEditorSelector({
                                      mt: 0.5,
                                  }}>{hint}</Typography>}
             <List ref={listRef} aria-labelledby={`${id}-title`}>
-                {showDirectOptions ? <>
+                {showCalculations ? <>
+                    <ListItem disablePadding>
+                        <ListItemButton component="button" type="button" onClick={() => navigateCalculations(false)}>
+                            <ListItemIcon><ArrowBack/></ListItemIcon>
+                            <ListItemText primary="Zurück zur Auswahl"/>
+                        </ListItemButton>
+                    </ListItem>
+                    {calculations.map(({element}) => (
+                        <ListItem key={element.id} disablePadding>
+                            <ListItemButton component="button" type="button" onClick={() => onChange({
+                                type: 'NoCodeReference',
+                                elementId: element.id,
+                            }, false)}>
+                                <ListItemText primary={generateComponentTitle(element)}/>
+                            </ListItemButton>
+                        </ListItem>
+                    ))}
+                </> : showDirectOptions ? <>
                     {parameterOptions.map((option, index) => <ListItem key={`${index}-${option.value}`} disablePadding>
                         <ListItemButton component="button"
                                         type="button"

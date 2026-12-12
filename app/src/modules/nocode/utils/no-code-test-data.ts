@@ -1,3 +1,4 @@
+import {calculationReferencePrefix} from '../components/no-code-calculation-references-context';
 import {NoCodeDataType as T} from '../../../data/no-code-data-type';
 import {ElementType} from '../../../data/element-type/element-type';
 import {NoCodeParameterOption} from '../../../models/dtos/no-code-operator-details-dto';
@@ -82,7 +83,7 @@ export function collectNoCodeTestFields(root: NoCodeEditorNode | null, elements:
             const element = elements.find(({element}) => element.id === node.elementId)?.element;
             elementFields.set(node.elementId, {
                 key: node.elementId,
-                reference: `Element-ID: ${node.elementId}`,
+                reference: node.elementId.startsWith(calculationReferencePrefix) ? 'Berechnungsergebnis' : `Element-ID: ${node.elementId}`,
                 label: element ? generateComponentTitle(element) : `Element ${node.elementId}`,
                 type: element?.type === ElementType.Checkbox ? T.Boolean : element ? NoCodeDataTypeMap[element.type] : T.Runtime,
                 options: element ? getReferencedElementOptions(element, context.codeListOptions ?? new Map()) : [],

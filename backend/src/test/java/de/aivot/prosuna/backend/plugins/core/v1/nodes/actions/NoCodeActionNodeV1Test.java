@@ -1,18 +1,24 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeOperator;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.nocode.providers.NoCodeOperatorsProvider;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.math.NoCodeAddOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -20,11 +26,14 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
@@ -36,14 +45,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -51,8 +65,11 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class NoCodeActionNodeV1Test {
     private static final Integer PROCESS_ID = 42;
@@ -68,16 +85,17 @@ class NoCodeActionNodeV1Test {
     void setUp() {
         originalZone = ApplicationTimeZone.getZoneId();
         ApplicationTimeZone.configure(ZoneId.of("Europe/Berlin"));
-        node = new NoCodeActionNodeV1(new NoCodeEvaluationService(List.of()));
+        node = new NoCodeActionNodeV1(new NoCodeEvaluationService(List.of()), JsonMapper.builder().build());
     }
 
     @Test
     void configurationLayout_VariablesAreSortableBecauseTheyRunInOrder() throws Exception {
-        ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(NoCodeActionNodeV1.NoCodeActionNodeConfiguration.class);
+        ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(NoCodeActionNodeV1Config.class);
 
         var variables = layout.findChild("variables", ReplicatingContainerLayoutElement.class).orElseThrow();
 
         assertEquals(Boolean.TRUE, variables.getSortable());
+        assertEquals(Boolean.TRUE, layout.findChild("name", ProcessDataKeyInputElement.class).orElseThrow().getDisableWildCards());
     }
 
     @Test
@@ -96,7 +114,7 @@ class NoCodeActionNodeV1Test {
                 .orElseThrow();
 
         assertEquals(
-                "Array<{ rowIndex: number; configuredPath: string; resolvedPath: string; wildcardIndices: Array<number>; " +
+                "Array<{ rowIndex: number; configuredPath: string; resolvedPath: string; wildcardIndices: Array<number>; resultName?: string; " +
                         "targetType: \"any\" | \"string\" | \"number\" | \"boolean\" | \"date\" | \"time\" | \"datetime\"; value: unknown; }>",
                 variablesOutput.typeDefinition()
         );
@@ -119,7 +137,7 @@ class NoCodeActionNodeV1Test {
             assertEquals(expected.getValue(), conversionLabels.get(expected.getKey()));
             assertEquals(validationLabels.get(expected.getKey()), conversionLabels.get(expected.getKey()));
         }
-        assertEquals("Beliebig (ohne Umwandlung)", conversionLabels.get("any"));
+        assertEquals("Unverändert", conversionLabels.get("any"));
         assertEquals("Beliebig (nur Vorhandensein)", validationLabels.get("any"));
     }
 
@@ -129,16 +147,17 @@ class NoCodeActionNodeV1Test {
     }
 
     @Test
-    void getMetadata_ShouldForwardTrimmedVariableNamesWithoutFilteringDuplicates() {
+    void getMetadata_ShouldNormalizeValidPathsAndSkipInvalidPaths() {
         var processNode = processNode();
         var configuration = configuration(
                 variable("result.total", null),
-                variable(" result.date ", null),
+                variable(" $.result.date ", null),
                 variable("result..invalid", null),
                 variable("result.total", null),
                 variable("items[0].name", null),
                 variable("items[0].name", null),
                 variable("items[*].name", null),
+                named("row", "unavailable", "results[*].name", new NoCodeStaticValue("Ada")),
                 variable(" ", null),
                 null
         );
@@ -156,7 +175,6 @@ class NoCodeActionNodeV1Test {
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("existing", "existing", null, processNode),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("result.total", "result.total", null, processNode),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("result.date", "result.date", null, processNode),
-                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("result..invalid", "result..invalid", null, processNode),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("result.total", "result.total", null, processNode),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("items[0].name", "items[0].name", null, processNode),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("items[0].name", "items[0].name", null, processNode),
@@ -244,8 +262,8 @@ class NoCodeActionNodeV1Test {
     }
 
     @Test
-    void summaryListsEveryWriteInOrderWithoutExposingValues() throws Exception {
-        var value = "Vertrauliche Angabe";
+    void summaryListsEveryWriteAndItsValueInOrder() throws Exception {
+        var value = "Beispiel";
         var result = init(
                 variable("result.first_value", new NoCodeStaticValue(value)),
                 variable("result.second_value", new NoCodeProcessDataReference("result.first_value")),
@@ -259,13 +277,12 @@ class NoCodeActionNodeV1Test {
         assertEquals(
                 "Die No-Code-Verarbeitung wurde abgeschlossen."
                         + "\n\nGespeicherte Ergebnisse\n:   3"
-                        + "\n\n- Berechnung 1: result\\.first\\_value"
-                        + "\n\n- Berechnung 2: result\\.second\\_value"
-                        + "\n\n- Berechnung 3: result\\.second\\_value"
+                        + "\n\n- Berechnung 1 · Speicherort result\\.first\\_value · Ergebnis (Text) \"Beispiel\""
+                        + "\n\n- Berechnung 2 · Speicherort result\\.second\\_value · Ergebnis (Text) \"Beispiel\""
+                        + "\n\n- Berechnung 3 · Speicherort result\\.second\\_value · Ergebnis (Text) \"Beispiel\""
                         + "\n\nKurzbeschreibung\n:   Ergebnis \\*bereitstellen\\*",
                 markdown
         );
-        assertFalse(markdown.contains(value), markdown);
     }
 
     @Test
@@ -393,7 +410,178 @@ class NoCodeActionNodeV1Test {
     }
 
     @Nonnull
-    private ProcessNodeExecutionResultTaskCompleted init(NoCodeActionNodeV1.NoCodeActionNodeVariableConfiguration... variables) throws Exception {
+    @Test
+    void initExposesNamedResultsAndResolvesEarlierCalculationsByRowId() throws Exception {
+        var provider = mock(NoCodeOperatorsProvider.class);
+        when(provider.getOperators()).thenReturn(new NoCodeOperator[]{new NoCodeAddOperator()});
+        node = new NoCodeActionNodeV1(new NoCodeEvaluationService(List.of(provider)), JsonMapper.builder().build());
+        var subtotal = named("row-1", "nettobetrag", null, new NoCodeStaticValue(10));
+        var total = named("row-2", "gesamtbetrag", "$.rechnung.gesamtbetrag",
+                NoCodeExpression.of("add", new NoCodeReference("calculation:row-1"), new NoCodeStaticValue(5)));
+
+        var result = init(subtotal, total);
+
+        assertEquals("output", result.getViaPort());
+        assertEquals(Map.of("rechnung", Map.of("gesamtbetrag", new BigDecimal("15"))), result.getProcessData());
+        assertEquals(Map.of("nettobetrag", 10, "gesamtbetrag", new BigDecimal("15")), result.getNodeData().get("results"));
+        assertEquals(node.getOutputs().stream().map(output -> output.key()).collect(Collectors.toSet()), result.getNodeData().keySet());
+
+        var metadata = node.getMetadata(processNode(), configuration(subtotal, total), ProcessNodeDefinitionMetadata.empty());
+        assertEquals(List.of("results.nettobetrag", "results.gesamtbetrag"),
+                metadata.inputVariables().stream().map(input -> input.path()).toList());
+        assertEquals(List.of("rechnung.gesamtbetrag"),
+                metadata.forwardedProcessDataKeys().stream().map(input -> input.processDataKey()).toList());
+    }
+
+    @Test
+    void rejectsReferencesToLaterRowsAndDuplicateResultNames() {
+        var subtotal = named("row-1", "nettobetrag", null, new NoCodeStaticValue(10));
+        var total = named("row-2", "gesamtbetrag", null, new NoCodeReference("calculation:row-1"));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> init(total, subtotal));
+        assertTrue(exception.getMessage().contains("weiter oben"), exception.getMessage());
+        total.resultName = subtotal.resultName;
+        exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> init(subtotal, total));
+        assertTrue(exception.getMessage().contains("wird bereits verwendet"), exception.getMessage());
+    }
+
+    @Test
+    void validationReportsAnUnavailableEarlierResult() {
+        var subtotal = named("row-1", "nettobetrag", null, new NoCodeStaticValue(10));
+        var total = named("row-2", "gesamtbetrag", null, new NoCodeReference("calculation:row-1"));
+
+        for (var phase : ProcessNodeConfigurationValidationPhase.values()) {
+            var valid = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                    processNode(), configuration(subtotal, total), new DerivedRuntimeElementData(), phase));
+            assertNull(valid);
+
+            var invalid = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                    processNode(), configuration(total, subtotal), new DerivedRuntimeElementData(), phase));
+            assertTrue(invalid.get("variables").getFirst().contains("weiter oben"));
+        }
+    }
+
+    @Test
+    void authoringRequiresTheResultNameEvenWithATargetPathAndKeepsSavedRowsExecutable() throws Exception {
+        var pathOnly = variable("rechnung.nettobetrag", new NoCodeStaticValue(60));
+        var configuration = configuration(pathOnly);
+        var authoringErrors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring));
+        assertEquals(List.of("Berechnung 1: Geben Sie einen Ergebnisnamen an."), authoringErrors.get("variables"));
+
+        assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Runtime)));
+        assertEquals(Map.of("rechnung", Map.of("nettobetrag", 60)), init(pathOnly).getProcessData());
+    }
+
+    @Test
+    void legacyWildcardCopiesEachValueIndependentlyAndSkipsEmptyLists() throws Exception {
+        var constant = new LinkedHashMap<>(Map.of("name", "Ada"));
+        var copy = variable("items[*].person", new NoCodeStaticValue(constant));
+        var edit = variable("items[0].person.name", new NoCodeStaticValue("Grace"));
+
+        var result = init(new ProcessExecutionData().addProcessData(Map.of("items", List.of(Map.of(), Map.of()))), copy, edit);
+
+        assertEquals(Map.of("items", List.of(
+                Map.of("person", Map.of("name", "Grace")), Map.of("person", Map.of("name", "Ada"))
+        )), result.getProcessData());
+        var savedResults = assertInstanceOf(List.class, result.getNodeData().get("variables"));
+        assertEquals(Map.of("name", "Ada"), assertInstanceOf(Map.class, savedResults.getFirst()).get("value"));
+
+        var empty = init(new ProcessExecutionData().addProcessData(Map.of("items", List.of())), copy);
+        assertEquals(0, empty.getNodeData().get("variableCount"));
+    }
+
+    @Test
+    void preservesEarlierObjectResultsAndDoesNotMutateConstantOperands() throws Exception {
+        var constant = new LinkedHashMap<>(Map.of("name", "Ada"));
+        var first = named("row-1", "person", "copy", new NoCodeStaticValue(constant));
+        var edit = variable("copy.name", new NoCodeStaticValue("Grace"));
+
+        var result = init(first, edit);
+
+        assertEquals(Map.of("name", "Ada"), constant);
+        assertEquals(Map.of("copy", Map.of("name", "Grace")), result.getProcessData());
+        assertEquals(Map.of("person", Map.of("name", "Ada")), result.getNodeData().get("results"));
+        var savedResults = assertInstanceOf(List.class, result.getNodeData().get("variables"));
+        assertEquals(Map.of("name", "Ada"), assertInstanceOf(Map.class, savedResults.getFirst()).get("value"));
+        assertTrue(summary(result, null).contains("\"name\" : \"Ada\""));
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () ->
+                init(first, edit, variable("failure", "number", new NoCodeStaticValue("ungültig"))));
+        assertEquals(Map.of("name", "Ada"), constant);
+    }
+
+    @Test
+    void nestedOutputMappingsCannotModifyRecordedResults() throws Exception {
+        var person = Map.of("names", List.of(Map.of("first", "Ada")));
+        var result = init(named("row-1", "person", null, new NoCodeStaticValue(person)));
+        var namedResults = result.getNodeData().get("results");
+        var calculationEntries = result.getNodeData().get("variables");
+        var mapped = new ProcessExecutionData();
+
+        ProcessDataValueUtils.writeProcessDataValue(mapped, "named", namedResults);
+        ProcessDataValueUtils.writeProcessDataValue(mapped, "named.person.names[0].first", "Grace");
+        ProcessDataValueUtils.writeProcessDataValue(mapped, "entries", calculationEntries);
+        ProcessDataValueUtils.writeProcessDataValue(mapped, "entries[0].value.names[0].first", "Grace");
+
+        assertEquals("Grace", ProcessDataValueUtils.resolveProcessDataValue(mapped, "named.person.names[0].first"));
+        assertEquals("Grace", ProcessDataValueUtils.resolveProcessDataValue(mapped, "entries[0].value.names[0].first"));
+        assertEquals(Map.of("person", person), namedResults);
+        assertEquals(person, assertInstanceOf(Map.class, assertInstanceOf(List.class, calculationEntries).getFirst()).get("value"));
+    }
+
+    @Test
+    void summaryUsesAPreviewForLargeValuesAndPreservesTheFullElementData() throws Exception {
+        var details = "ausführlicher Inhalt ".repeat(200);
+        var result = init(named("row-1", "daten", null, new NoCodeStaticValue(Map.of("details", details))));
+
+        var markdown = summary(result, null);
+        assertTrue(markdown.contains("Vollständiger Wert in den Elementdaten."), markdown);
+        assertFalse(markdown.contains(details));
+        assertEquals(Map.of("daten", Map.of("details", details)), result.getNodeData().get("results"));
+    }
+
+    @Test
+    void summaryDistinguishesNullValuesFromText() throws Exception {
+        var result = init(
+                named("row-1", "leer", null, new NoCodeStaticValue(null)),
+                named("row-2", "text", null, new NoCodeStaticValue("null"))
+        );
+
+        var markdown = summary(result, null);
+        assertTrue(markdown.contains("Ergebnis (Nullwert) null"), markdown);
+        assertTrue(markdown.contains("Ergebnis (Text) \"null\""), markdown);
+    }
+
+    @Test
+    void booleanConversionDoesNotLoseSmallNumbersAndIsIndependentOfLocale() throws Exception {
+        var originalLocale = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            var result = init(
+                    variable("small", "boolean", new NoCodeStaticValue(new BigDecimal("1e-400"))),
+                    variable("zero", "boolean", new NoCodeStaticValue(BigDecimal.ZERO)),
+                    variable("text", "boolean", new NoCodeStaticValue("NEIN"))
+            );
+            assertEquals(Map.of("small", true, "zero", false, "text", false), result.getProcessData());
+        } finally {
+            Locale.setDefault(originalLocale);
+        }
+    }
+
+    private static NoCodeActionNodeV1Config.Calculation named(String rowId, String resultName, String targetPath, NoCodeOperand expression) {
+        var row = variable(targetPath, expression);
+        row.rowId = rowId;
+        row.resultName = resultName;
+        return row;
+    }
+
+    private ProcessNodeExecutionResultTaskCompleted init(NoCodeActionNodeV1Config.Calculation... variables) throws Exception {
+        return init(new ProcessExecutionData(), variables);
+    }
+
+    private ProcessNodeExecutionResultTaskCompleted init(ProcessExecutionData data, NoCodeActionNodeV1Config.Calculation... variables) throws Exception {
         return assertInstanceOf(
                 ProcessNodeExecutionResultTaskCompleted.class,
                 node.init(new ProcessNodeExecutionInitContext<>(
@@ -402,7 +590,7 @@ class NoCodeActionNodeV1Test {
                         processInstance(),
                         task(),
                         null,
-                        new ProcessExecutionData(),
+                        data,
                         configuration(variables)
                 ))
         );
@@ -415,27 +603,27 @@ class NoCodeActionNodeV1Test {
                 .setStatus(ProcessTaskStatus.Completed)
                 .setFinished(Instant.now());
         return node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
-                new NoCodeActionNodeV1.NoCodeActionNodeConfiguration(),
+                new NoCodeActionNodeV1Config(),
                 processNode().setDescription(description), processInstance(), completedTask,
                 null, null, null, result.getViaPort()
         ));
     }
 
-    private static NoCodeActionNodeV1.NoCodeActionNodeConfiguration configuration(NoCodeActionNodeV1.NoCodeActionNodeVariableConfiguration... variables) {
-        var configuration = new NoCodeActionNodeV1.NoCodeActionNodeConfiguration();
+    private static NoCodeActionNodeV1Config configuration(NoCodeActionNodeV1Config.Calculation... variables) {
+        var configuration = new NoCodeActionNodeV1Config();
         configuration.variables = Arrays.stream(variables).toList();
         return configuration;
     }
 
-    private static NoCodeActionNodeV1.NoCodeActionNodeVariableConfiguration variable(String name,
+    private static NoCodeActionNodeV1Config.Calculation variable(String name,
                                                                                       NoCodeOperand expression) {
         return variable(name, "any", expression);
     }
 
-    private static NoCodeActionNodeV1.NoCodeActionNodeVariableConfiguration variable(String name,
+    private static NoCodeActionNodeV1Config.Calculation variable(String name,
                                                                                       String targetType,
                                                                                       NoCodeOperand expression) {
-        var variable = new NoCodeActionNodeV1.NoCodeActionNodeVariableConfiguration();
+        var variable = new NoCodeActionNodeV1Config.Calculation();
         variable.name = name;
         variable.targetType = targetType;
         if (expression != null) {
