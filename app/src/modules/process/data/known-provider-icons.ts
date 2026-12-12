@@ -46,6 +46,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'counter': Counter1,
     'data_change': EditNote,
     'manual_action': AdsClick,
+    'manual_trigger': AdsClick,
     'communication_message': Chat,
     'fit_connect_send_json': Send,
     'form_request': DynamicForm,
