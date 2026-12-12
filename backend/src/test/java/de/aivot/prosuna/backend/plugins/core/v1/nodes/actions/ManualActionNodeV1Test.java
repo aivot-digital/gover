@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
@@ -60,6 +61,7 @@ import tools.jackson.core.JacksonException;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.TestData.authored;
 import static org.junit.jupiter.api.Assertions.*;
@@ -103,7 +105,7 @@ class ManualActionNodeV1Test {
 
     @Test
     void offersTheManualPhaseDeadline() {
-        var config = new ManualActionNodeV1.ManualActionNodeConfig();
+        var config = new ManualActionNodeV1Config();
         assertEquals(List.of("processing"), node.getDeadlines(config).stream().map(definition -> definition.key()).toList());
     }
 
@@ -113,13 +115,24 @@ class ManualActionNodeV1Test {
                 null, new ProcessEntity().setId(PROCESS_ID),
                 new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION), processNode(configuration())));
 
-        var uiDefinition = layout.findChild(ManualActionNodeV1.ManualActionNodeConfig.UI_DEFINITION_FIELD_ID,
+        var uiDefinition = layout.findChild(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID,
                 UiDefinitionInputElement.class).orElseThrow();
         assertEquals("Angaben zur Aufgabe", uiDefinition.getLabel());
-        var assignmentContext = layout.findChild(ManualActionNodeV1.ManualActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID,
+        var assignmentContext = layout.findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID,
                 AssignmentContextInputElement.class).orElseThrow();
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
                 assignmentContext.getText());
+    }
+
+    @Test
+    void cleanConfigurationForExportKeepsDescriptionAndUiDefinition() {
+        var configuration = configuration();
+
+        var exported = node.cleanConfigurationForExport(configuration.clone());
+
+        assertEquals(Set.of("task_description", "ui_definition"), exported.keySet());
+        assertEquals(configuration.get("task_description"), exported.get("task_description"));
+        assertEquals(configuration.get("ui_definition"), exported.get("ui_definition"));
     }
 
     @ParameterizedTest
@@ -458,6 +471,10 @@ class ManualActionNodeV1Test {
 
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, result.orElseThrow());
         assertEquals("output", completed.getViaPort());
+        assertEquals(
+                node.getOutputs().stream().map(ProcessNodeOutput::key).collect(Collectors.toSet()),
+                completed.getNodeData().keySet()
+        );
         assertEquals(Map.of("requiresApplicantName", true, "applicant", Map.of("name", "Grace")), completed.getProcessData());
         assertEquals(Map.of("applicant", Map.of("name", "Grace")), completed.getNodeData().get("data"));
         assertEquals(Map.of("applicantName", "Grace"), completed.getNodeData().get("unmapped"));
@@ -606,7 +623,7 @@ class ManualActionNodeV1Test {
         assertEquals("<p>Telefonisch bestätigt.</p>", completed.getNodeData().get("remark"));
     }
 
-    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1.ManualActionNodeConfig> staffContextWithConditionalRequiredField()
+    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithConditionalRequiredField()
             throws ElementDataConversionException {
         var configuration = configuration();
         var config = nodeConfiguration(configuration);
@@ -703,21 +720,21 @@ class ManualActionNodeV1Test {
                 .setOutputMappings(Map.of());
     }
 
-    private static ManualActionNodeV1.ManualActionNodeConfig nodeConfiguration(AuthoredElementValues configuration)
+    private static ManualActionNodeV1Config nodeConfiguration(AuthoredElementValues configuration)
             throws ElementDataConversionException {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("task_description", configuration.getLiteral("task_description"));
         effectiveValues.put("ui_definition", configuration.getLiteral("ui_definition"));
         effectiveValues.put("assignment_context", configuration.getLiteral("assignment_context"));
-        return ElementPOJOMapper.mapToPOJO(effectiveValues, ManualActionNodeV1.ManualActionNodeConfig.class);
+        return ElementPOJOMapper.mapToPOJO(effectiveValues, ManualActionNodeV1Config.class);
     }
 
     private static ProcessExecutionData currentProcessData(Map<String, Object> processData) {
         return new ProcessExecutionData().addProcessData(processData);
     }
 
-    private static ProcessNodeExecutionInitContext<ManualActionNodeV1.ManualActionNodeConfig> initContext(
-            ManualActionNodeV1.ManualActionNodeConfig config) {
+    private static ProcessNodeExecutionInitContext<ManualActionNodeV1Config> initContext(
+            ManualActionNodeV1Config config) {
         return new ProcessNodeExecutionInitContext<>(logger(), processNode(configuration()),
                 processInstance("process-owner"), task(77, Map.of(), Map.of(), Map.of()),
                 null, new ProcessExecutionData(), config);

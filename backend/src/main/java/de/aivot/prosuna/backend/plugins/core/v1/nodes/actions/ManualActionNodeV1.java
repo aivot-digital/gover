@@ -2,11 +2,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
-import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -58,7 +54,7 @@ import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.de
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
 @Component
-public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNodeV1.ManualActionNodeConfig> {
+public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNodeV1Config> {
     private static final ProcessNodeDeadlineDefinition PROCESSING_DEADLINE = new ProcessNodeDeadlineDefinition(
             "processing", "Bearbeitung",
             "Zeit für die Bearbeitung und Bestätigung der freien Aufgabe. Die Frist beginnt mit der Aufgabenzuweisung.",
@@ -100,10 +96,10 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<ManualActionNodeV1.ManualActionNodeConfig> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<ManualActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         var configuration = context.configurationOfExecutingNode();
-        return "Die Erledigung der freien Aufgabe wurde" + summary.eventAt("processedAt") + " durch " + summary.actor() + " bestätigt."
+        return "Die Erledigung der freien Aufgabe wurde" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor() + " bestätigt."
                 + section("Aufgabenbeschreibung", configuration.taskDescription)
                 + section("Vermerk", summary.data(OUTPUT_REMARK))
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
@@ -203,14 +199,14 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         }
 
         layout
-                .findChild(ManualActionNodeConfig.UI_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
+                .findChild(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
                 .ifPresent(element -> {
                     element.setElementType(ElementType.GroupLayout);
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
 
         layout
-                .findChild(ManualActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
+                .findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
                 .ifPresent(element -> {
                     element.setHeadline("Verantwortlicher Personenkreis");
                     element.setText("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.");
@@ -228,31 +224,31 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(ManualActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID);
+        configuration.remove(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 
     @Nonnull
     @Override
-    public Class<ManualActionNodeConfig> getNodeConfigurationClass() {
-        return ManualActionNodeConfig.class;
+    public Class<ManualActionNodeV1Config> getNodeConfigurationClass() {
+        return ManualActionNodeV1Config.class;
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull ManualActionNodeConfig configuration) {
+    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull ManualActionNodeV1Config configuration) {
         return List.of(PROCESSING_DEADLINE);
     }
 
     @Nonnull
     @Override
-    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ManualActionNodeConfig configuration) {
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ManualActionNodeV1Config configuration) {
         return Optional.ofNullable(AssignmentContextInputElement._formatValue(configuration.assignmentContext));
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull ManualActionNodeConfig configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull ManualActionNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_OUTPUT,
@@ -302,7 +298,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
-                                                     @Nonnull ManualActionNodeConfig configuration,
+                                                     @Nonnull ManualActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         return ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
@@ -310,9 +306,8 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<ManualActionNodeConfig> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<ManualActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var config = loadConfiguration(context.getConfigurationOfExecutingNode());
-        var workingProcessData = extractWorkingProcessData(context.getCurrentProcessExecutionData());
 
         var assigneeUserId = assigneeResolverService
                 .resolveAssignee(
@@ -334,16 +329,16 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         return ProcessNodeExecutionResultTaskAssigned
                 .of(assigneeUserId)
                 .setNewDeadlineKey(PROCESSING_DEADLINE.key())
-                .setProcessData(workingProcessData)
+                .setProcessData(new LinkedHashMap<>(context.getCurrentProcessExecutionData().getProcessData()))
                 .setNodeData(Map.of())
                 .setRuntimeData(Map.of());
     }
 
     @Nonnull
     @Override
-    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context) throws ResponseException {
+    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context) throws ResponseException {
         var config = loadConfigurationForUi(context);
-        var layout = buildStaffTaskView(config, context);
+        var layout = buildStaffTaskView(config);
         var initialData = config.uiDefinition() != null
                 ? authoredInputValueService.toLiteralAuthoredElementValues(
                         config.uiDefinition(),
@@ -360,7 +355,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
 
     @Nonnull
     @Override
-    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context,
+    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException {
         return switch (event) {
@@ -376,8 +371,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Nonnull
-    private GroupLayoutElement buildStaffTaskView(@Nonnull ResolvedConfiguration config,
-                                                  @Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context) {
+    private GroupLayoutElement buildStaffTaskView(@Nonnull ResolvedConfiguration config) {
         var layout = new GroupLayoutElement();
         layout.setId(TASK_VIEW_ROOT_ID);
 
@@ -424,7 +418,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Nonnull
-    private ResolvedConfiguration loadConfigurationForUi(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context) throws ResponseException {
+    private ResolvedConfiguration loadConfigurationForUi(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context) throws ResponseException {
         try {
             return loadConfiguration(context.getConfigurationOfExecutingNode());
         } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
@@ -433,7 +427,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Nonnull
-    private ResolvedConfiguration loadConfiguration(@Nonnull ManualActionNodeConfig config)
+    private ResolvedConfiguration loadConfiguration(@Nonnull ManualActionNodeV1Config config)
             throws ProcessNodeExecutionExceptionInvalidConfiguration {
         return new ResolvedConfiguration(
                 resolveTaskDescription(config.taskDescription),
@@ -535,7 +529,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Nonnull
-    private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context,
+    private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context,
                                                                  @Nonnull AuthoredElementValues update) throws ResponseException {
         var config = loadConfigurationForUi(context);
         var derivedUiUpdate = deriveUiUpdate(config, update, context.getCurrentProcessExecutionData());
@@ -578,52 +572,10 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         return remark.isBlank() ? null : remark;
     }
 
-    @Nonnull
-    private static Map<String, Object> extractWorkingProcessData(@Nonnull ProcessExecutionData processData)
-            throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        return new LinkedHashMap<>(processData.getProcessData());
-    }
-
     private record ResolvedConfiguration(
             @Nonnull String taskDescription,
             @Nullable GroupLayoutElement uiDefinition,
             @Nonnull AssignmentContextInputElementValue assignmentContext
     ) {
-    }
-
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class ManualActionNodeConfig {
-        public static final String TASK_DESCRIPTION_FIELD_ID = "task_description";
-        public static final String UI_DEFINITION_FIELD_ID = "ui_definition";
-        public static final String ASSIGNMENT_CONTEXT_FIELD_ID = "assignment_context";
-
-        /** Instructions shown in the staff task view. A missing runtime value makes the configuration invalid. */
-        @InputElementPOJOBinding(id = TASK_DESCRIPTION_FIELD_ID, type = ElementType.RichTextInput,
-                dynamicText = true,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Aufgabenbeschreibung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Beschreiben Sie den Arbeitsschritt, dessen Erledigung mit dem Abschluss dieser Aufgabe bestätigt werden soll."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        @Nullable
-        public String taskDescription;
-
-        /** Configurable content and inputs for the staff task view. If null, the view has only the built-in content and remark field. */
-        @InputElementPOJOBinding(id = UI_DEFINITION_FIELD_ID, type = ElementType.UiDefinitionInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Angaben zur Aufgabe"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie optional fest, welche Angaben bei der Bearbeitung angezeigt oder erfasst werden sollen. Eingabeelemente mit Datenschlüssel werden mit Vorgangsdaten vorbelegt; ihre Werte werden beim Abschluss in die Vorgangsdaten übernommen."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = false)
-        })
-        @Nullable
-        public GroupLayoutElement uiDefinition;
-
-        /** Eligible group and preferences for task assignment. A missing runtime value makes the configuration invalid. */
-        @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        @Nullable
-        public Object assignmentContext;
     }
 }
