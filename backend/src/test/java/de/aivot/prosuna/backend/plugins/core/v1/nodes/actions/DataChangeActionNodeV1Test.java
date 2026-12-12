@@ -5,16 +5,20 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
@@ -23,6 +27,7 @@ import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -51,8 +56,10 @@ import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -297,6 +304,55 @@ class DataChangeActionNodeV1Test {
         var changedData = (Map<String, Object>) completed.getNodeData().get("data");
         assertEquals(Map.of("name", "Grace"), changedData.get("applicant"));
         assertFalse(completed.getNodeData().containsKey("diff"));
+    }
+
+    @Test
+    void completionStoresValuesDerivedFromProcessData() throws Exception {
+        var field = new NumberInputElement();
+        field.setId("copiedRate");
+        field.setDestinationKey("copiedRate");
+        field.setValue(new ElementValueFunctions().setNoCode(new NoCodeProcessDataReference("rate")));
+        var context = staffContext(configuration(List.of(field), null), Map.of("rate", 5));
+
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "complete").orElseThrow());
+
+        assertEquals("output", completed.getViaPort());
+        assertEquals(5, completed.getProcessData().get("rate"));
+        var storedValue = completed.getProcessData().get("copiedRate");
+        assertInstanceOf(Number.class, storedValue);
+        assertEquals(0, new BigDecimal(storedValue.toString()).compareTo(BigDecimal.valueOf(5)));
+        assertEquals(completed.getProcessData().get("copiedRate"), ((Map<?, ?>) completed.getNodeData().get("data")).get("copiedRate"));
+    }
+
+    @Test
+    void completionRejectsMissingRequiredValueWhenVisibleByProcessData() throws Exception {
+        var field = new TextInputElement();
+        field.setId("reason");
+        field.setDestinationKey("reason");
+        field.setRequired(true);
+        field.setVisibility(ElementVisibilityFunctions.of(new NoCodeProcessDataReference("requiresReason")));
+        var context = staffContext(configuration(List.of(field), null), Map.of("requiresReason", true));
+
+        var error = assertThrows(ResponseException.class, () ->
+                node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "complete"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails());
+        assertNotNull(details.getElementStates().get("reason").getError());
+    }
+
+    @Test
+    void clearingAnOptionalFieldKeepsItsProcessDataKey() throws Exception {
+        var context = staffContext(configuration(), Map.of("applicant", Map.of("name", "Ada", "age", 33)));
+
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                node.onEventFromStaffTaskView(context, authored("applicantName", null), "complete").orElseThrow());
+
+        var applicant = assertInstanceOf(Map.class, completed.getProcessData().get("applicant"));
+        assertTrue(applicant.containsKey("name"));
+        assertNull(applicant.get("name"));
+        assertEquals(33, applicant.get("age"));
     }
 
     @Test
@@ -598,6 +654,15 @@ class DataChangeActionNodeV1Test {
         }
 
         return configuration;
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1.DataChangeActionNodeConfig> staffContext(
+            AuthoredElementValues configuration, Map<String, Object> processData) throws ElementDataConversionException {
+        return new ProcessNodeExecutionContextUIStaff<>(
+                logger(), processNode(configuration), processInstance("process-owner"),
+                task(77, Map.of(), Map.of(), processData), null, user("staff-1"),
+                nodeConfiguration(configuration), currentProcessData(processData)
+        );
     }
 
     private static AuthoredElementValues configurationWithTemporalFields() {

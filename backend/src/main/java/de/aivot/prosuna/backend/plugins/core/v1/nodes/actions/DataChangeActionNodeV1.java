@@ -8,8 +8,6 @@ import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
-import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -389,27 +387,29 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeConfig> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException {
-        var config = context.getConfigurationOfExecutingNode();
-
-        var derivationRequest = new ElementDerivationRequest(
-                config.dataDefinition,
-                update,
-                new ElementDerivationOptions()
-        );
-        var derivedRuntimeData = elementDerivationService
-                .derive(derivationRequest);
-
         return switch (event) {
-            case EVENT_COMPLETE -> Optional.of(completeTask(context, config, derivedRuntimeData, update));
-            default -> throw ResponseException.badRequest("Die ausgewählte Aktion ist für diese Aufgabe nicht verfügbar. Aktion: " + event + ".");
+            case EVENT_COMPLETE -> Optional.of(completeTask(context, update));
+            default -> throw unavailableStaffTaskEvent(event, update);
         };
     }
 
     @Nonnull
+    @Override
+    public ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
+        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Aufgabe nicht verfügbar. Aktion: " + event + ".");
+    }
+
+    @Nonnull
     private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeConfig> context,
-                                                                 @Nonnull DataChangeActionNodeConfig config,
-                                                                 @Nonnull DerivedRuntimeElementData derivedRuntimeData,
                                                                  @Nonnull AuthoredElementValues authoredUpdate) throws ResponseException {
+        var config = context.getConfigurationOfExecutingNode();
+        var derivedRuntimeData = elementDerivationService.derive(new ElementDerivationRequest(
+                config.dataDefinition, authoredUpdate, context.getCurrentProcessExecutionData()
+        ));
+        if (derivedRuntimeData.hasAnyError()) {
+            throw ResponseException.badRequest(derivedRuntimeData);
+        }
+
         var update = derivedRuntimeData.getEffectiveValues();
         var payloadUpdate = elementDataTransformService.buildPayload(
                 config.dataDefinition,
