@@ -107,7 +107,10 @@ Start with `PROSUNA_CSP_REPORTING_SENTRY_URL` unset. Check
 `prosuna_csp_reports_total` on the internal Prometheus endpoint after exercising an
 ordinary staging page with a test resource outside the candidate policy. The receiver
 counts valid reports by surface, directive and disposition. It caps incoming bodies at
-32 KiB and batches at 20 reports and limits request rate and concurrency per API replica.
+32 KiB and limits request rate and concurrency per API replica. In a Reporting API
+batch it processes the first 20 CSP entries and acknowledges the batch. Monitor
+`prosuna_csp_reports_dropped_total{reason="batch_limit"}` for additional CSP entries
+skipped by that limit.
 
 After checking the staging reports with synthetic data, set
 `PROSUNA_CSP_REPORTING_SENTRY_URL` on the API container to the HTTPS Security Headers

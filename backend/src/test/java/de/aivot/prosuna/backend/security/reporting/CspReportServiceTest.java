@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -120,15 +122,43 @@ class CspReportServiceTest {
     }
 
     @Test
-    void rejectsMalformedInputAndOversizedBatches() {
+    void rejectsMalformedInputAndInvalidShapes() {
         var service = service(SENTRY_URL);
         assertFalse(service.accept(new byte[0], false));
         assertFalse(service.accept(bytes("null"), true));
         assertFalse(service.accept(bytes("{"), false));
         assertFalse(service.accept(bytes(LEGACY + "{}"), false));
         assertFalse(service.accept(bytes(LEGACY), true));
-        assertFalse(service.accept(bytes("[" + "{},".repeat(20) + "{}]"), true));
         verifyNoInteractions(client);
+    }
+
+    @Test
+    void forwardsFirstTwentyCspEntriesAndCountsOnlyExcessCspEntries() throws Exception {
+        @SuppressWarnings("unchecked")
+        HttpResponse<Void> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(client.<Void>send(any(), any())).thenReturn(response);
+        var input = IntStream.range(200, 225)
+                .mapToObj(status -> """
+                        {"type":"network-error"},
+                        {"type":"csp-violation","body":{
+                            "documentURL":"https://prosuna.example/",
+                            "effectiveDirective":"connect-src","disposition":"report","statusCode":%d
+                        }}
+                        """.formatted(status))
+                .collect(Collectors.joining(",", "[", "]"));
+
+        assertTrue(service(SENTRY_URL).accept(bytes(input), true));
+
+        var request = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client).send(request.capture(), any());
+        var forwarded = mapper.readTree(readBody(request.getValue()));
+        assertEquals(20, forwarded.size());
+        for (int i = 0; i < forwarded.size(); i++) {
+            assertEquals(200 + i, forwarded.get(i).path("body").path("statusCode").asInt());
+        }
+        assertEquals(20, countReports());
+        assertEquals(5, metrics.get("prosuna.csp.reports.dropped").tag("reason", "batch_limit").counter().count());
     }
 
     @Test

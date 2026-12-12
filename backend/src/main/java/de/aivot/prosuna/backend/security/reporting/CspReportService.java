@@ -27,7 +27,7 @@ import java.util.Map;
 @Service
 @ConditionalOnProperty(name = "prosuna.security.csp-reporting.enabled", havingValue = "true")
 public class CspReportService {
-    private static final int MAX_REPORTS = 20;
+    private static final int MAX_REPORTS_PER_BATCH = 20;
     private static final Duration DELIVERY_TIMEOUT = Duration.ofSeconds(2);
     private static final String REPORT_TYPE = "csp-violation";
 
@@ -71,13 +71,23 @@ public class CspReportService {
 
         var reports = new ArrayList<CspReportSanitizer.Report>();
         if (reportingApi) {
-            if (!tree.isArray() || tree.size() > MAX_REPORTS) {
+            if (!tree.isArray()) {
                 return false;
             }
+            int cspReportCount = 0;
             for (var item : tree) {
-                if (REPORT_TYPE.equals(item.path("type").asString(""))) {
+                if (!REPORT_TYPE.equals(item.path("type").asString(""))) {
+                    continue;
+                }
+                cspReportCount++;
+                if (cspReportCount <= MAX_REPORTS_PER_BATCH) {
                     addSanitized(reports, item.path("body"), true);
                 }
+            }
+            // Acknowledge the batch so the browser can remove it from its delivery queue.
+            if (cspReportCount > MAX_REPORTS_PER_BATCH) {
+                metrics.counter("prosuna.csp.reports.dropped", "reason", "batch_limit")
+                        .increment(cspReportCount - MAX_REPORTS_PER_BATCH);
             }
         } else if (tree.path("csp-report").isObject()) {
             addSanitized(reports, tree.path("csp-report"), false);

@@ -79,6 +79,26 @@ class CspReportControllerTest {
     }
 
     @Test
+    void acknowledgesBatchWhenItsCspReportCountExceedsTheProcessingLimit() throws Exception {
+        var metrics = new SimpleMeterRegistry();
+        var receiver = new CspReportController(new CspReportService(
+                new JsonMapper(), metrics, "https://prosuna.example", "", null));
+        var report = """
+                {"type":"csp-violation","body":{
+                  "documentURL":"https://prosuna.example/","effectiveDirective":"img-src","disposition":"report"
+                }}
+                """;
+        var batch = "[" + (report + ",").repeat(20) + report + "]";
+
+        MockMvcBuilders.standaloneSetup(receiver).build()
+                .perform(post(CspReportController.PATH).contentType("application/reports+json").content(batch))
+                .andExpect(status().isNoContent());
+
+        assertEquals(20, metrics.get("prosuna.csp.reports").counter().count());
+        assertEquals(1, metrics.get("prosuna.csp.reports.dropped").tag("reason", "batch_limit").counter().count());
+    }
+
+    @Test
     void rejectsOtherMediaTypes() throws Exception {
         mockMvc.perform(post(CspReportController.PATH).contentType("application/json").content("{}"))
                 .andExpect(status().isUnsupportedMediaType());
