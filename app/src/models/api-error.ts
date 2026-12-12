@@ -1,15 +1,20 @@
+import {toUrlTemplate} from '../utils/url-path-utils';
+
 export interface ApiError {
     status: number;
     message: string;
     details: any | null | undefined;
     displayableToUser: boolean;
+    /** Frontend only: the failed request as method and URL template, e.g. `GET /api/teams/:id/`, for error grouping. */
+    operation?: string;
 }
 
 export const API_ERROR_REASON_NETWORK_UNREACHABLE = 'network_unreachable';
 export const API_ERROR_REASON_TIMEOUT = 'timeout';
 export const API_ERROR_REASON_LOCK_VERSION_CONFLICT = 'lock_version_conflict';
 
-export async function createApiError(response: Response): Promise<ApiError> {
+export async function createApiError(response: Response, method?: string): Promise<ApiError> {
+    const operation = getOperation(response, method);
     // Try to parse the error response as json
     let details: any = null;
     let strBody: string | null = null;
@@ -21,6 +26,7 @@ export async function createApiError(response: Response): Promise<ApiError> {
             return {
                 ...jsonBody,
                 status: response.status,
+                operation,
             };
         } else {
             details = jsonBody;
@@ -34,12 +40,33 @@ export async function createApiError(response: Response): Promise<ApiError> {
         }
     }
 
+    // A reverse proxy can reject large uploads before Prosuna sees them, so its limits are unknown here.
+    if (response.status === 413) {
+        return {
+            status: response.status,
+            message: 'Die Dateien sind zu groß.',
+            details: details,
+            displayableToUser: true,
+            operation,
+        };
+    }
+
     return {
         status: response.status,
         message: 'Der Server hat die Anfrage mit einem Fehler beantwortet.',
         details: details,
         displayableToUser: false,
+        operation,
     };
+}
+
+// Responses created for network failures have no URL.
+function getOperation(response: Response, method?: string): string | undefined {
+    if (response.url === '') {
+        return undefined;
+    }
+    const path = toUrlTemplate(new URL(response.url).pathname);
+    return method != null ? `${method} ${path}` : path;
 }
 
 export function isApiError(error: any): error is ApiError {

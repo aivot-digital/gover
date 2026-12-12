@@ -42,8 +42,23 @@ public class FileUploadMultipartInputService {
     }
 
     /**
+     * Checks the uploaded files before anything is stored for them: the allowed file types, the virus scan and the size
+     * limit of the storage provider for attachments. Run it before {@link #normalizeInputs}, and before creating a
+     * process instance for the upload, so a rejected file does not leave a failed instance behind.
+     */
+    public void validateFiles(@Nullable MultipartFile[] files) throws ResponseException {
+        avService.testMultipartFiles(files);
+        if (files != null) {
+            // shortcut: like the virus scan, this also checks files of hidden upload fields that are discarded later;
+            // check only stored files if customers get stuck on a file they can no longer remove.
+            processInstanceAttachmentService.requireWithinMaxFileSize(Arrays.asList(files));
+        }
+    }
+
+    /**
      * Stores the uploaded files of the upload fields whose authored value the derivation of the inputs takes, and
-     * replaces their transient items with references to the stored attachments.
+     * replaces their transient items with references to the stored attachments. Check the files with
+     * {@link #validateFiles} first.
      * <p>
      * Hidden upload fields and upload fields whose value the derivation does not take, such as disabled or technical
      * fields in customer input, store nothing. Their transient items are removed and their files discarded, because
@@ -77,8 +92,6 @@ public class FileUploadMultipartInputService {
                                                 @Nullable String uploadedByUserId,
                                                 @Nonnull Map<String, ProcessInstanceAttachmentSetEntity> attachmentSetsByDataKey,
                                                 @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey) throws ResponseException {
-        avService.testMultipartFiles(files);
-
         var remainingFiles = new LinkedList<MultipartFile>();
         if (files != null) {
             remainingFiles.addAll(Arrays.asList(files));

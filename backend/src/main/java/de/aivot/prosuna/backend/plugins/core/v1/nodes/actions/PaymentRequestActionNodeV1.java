@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
@@ -330,6 +331,12 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull PaymentRequestActionNodeConfig configuration) {
         return SemiAutomaticMessageConfig.isManual(configuration.messageConfig)
                 ? List.of(MESSAGE_DISPATCH_DEADLINE, PAYMENT_DEADLINE) : List.of(PAYMENT_DEADLINE);
+    }
+
+    @Nonnull
+    @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull PaymentRequestActionNodeConfig configuration) {
+        return SemiAutomaticMessageConfig.manualAssignmentContext(configuration.messageConfig);
     }
 
     @Nonnull

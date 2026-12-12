@@ -25,8 +25,11 @@ import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpStatus;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -94,6 +97,18 @@ class DataObjectItemServiceTest {
         var error = assertThrows(ResponseException.class, () -> service.create(entity(data(""))));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
         verify(items, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"19, C-0020-REG", "10000, C-10001-REG"})
+    void continuesTheCounterRegardlessOfPreviousPadding(int currentCounter, String expectedId) throws Exception {
+        schemas.findById("contacts").orElseThrow().setIdGen("C-%I(4)-REG");
+        when(items.getMaxTemplateCounter("contacts", "C-", "-REG", 2, 4))
+                .thenReturn(BigDecimal.valueOf(currentCounter));
+
+        var created = service.create(entity(data("Initial")));
+
+        assertEquals(expectedId, created.getId());
     }
 
     @Test

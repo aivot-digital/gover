@@ -77,7 +77,7 @@ export class AssetsApiService extends BaseApiService {
         return await this.delete(this.buildFileApiPath(storageProviderId, storagePathFromRoot));
     }
 
-    public async downloadContentInStorageProvider(storagePathFromRoot: string, storageProviderId: number, download: boolean = true): Promise<Blob> {
+    public async downloadContentInStorageProvider(storagePathFromRoot: string, storageProviderId: number, download: boolean = true, options?: RequestOptions): Promise<Blob> {
         const normalized = AssetsApiService.normalizeStoragePath(storagePathFromRoot);
         if (normalized === '/' || normalized.endsWith('/')) {
             throw new Error('Invalid file path');
@@ -87,7 +87,9 @@ export class AssetsApiService extends BaseApiService {
         return await this.getBlob(
             `/api/assets/${storageProviderId}/files-content/${encodedPath}`,
             {
+                ...options,
                 query: {
+                    ...options?.query,
                     download,
                 },
             },

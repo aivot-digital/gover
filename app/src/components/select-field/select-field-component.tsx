@@ -10,6 +10,7 @@ import {
     MenuItem,
     TextField,
     Tooltip,
+    Typography,
 } from '@mui/material';
 import Check from '@aivot/mui-material-symbols-400-n25-outlined/Check';
 import {type SelectFieldComponentProps} from './select-field-component-props';
@@ -331,6 +332,7 @@ function ComboboxControl<T extends SelectFieldValue>({props, fieldContext}: Sele
     const selectedOption = findOption(options, value) ?? null;
     const emptyDisplay = getEmptyDisplay(props);
     const passThroughSlotProps = muiPassTroughProps?.slotProps;
+    const grouped = options.some((option) => option.groupLabel != null);
     const filterOptions = useMemo(() => createOptionFilter<SelectFieldComponentOption<T>>((option) => [
         option.label,
         option.subLabel,
@@ -419,6 +421,19 @@ function ComboboxControl<T extends SelectFieldValue>({props, fieldContext}: Sele
             disabled={disabled}
             noOptionsText={options.length === 0 ? emptyStatePlaceholder ?? 'Keine Optionen vorhanden' : 'Keine passenden Optionen gefunden'}
             fullWidth
+            groupBy={grouped ? (option) => option.groupLabel ?? '' : undefined}
+            renderGroup={(params) => (
+                <li key={params.key} role="group" aria-label={params.group}>
+                    <Box sx={{px: 2, py: 0.5, bgcolor: 'action.hover'}}>
+                        <Typography variant="caption" sx={{fontWeight: 600, color: 'text.secondary'}}>
+                            {params.group}
+                        </Typography>
+                    </Box>
+                    <Box component="ul" role="presentation" sx={{p: 0, m: 0}}>
+                        {params.children}
+                    </Box>
+                </li>
+            )}
             renderOption={({key, ...optionProps}, option, state) => (
                 <Box
                     component="li"

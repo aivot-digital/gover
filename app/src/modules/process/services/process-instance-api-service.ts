@@ -15,6 +15,7 @@ interface ProcessInstanceFilter {
     statusIsNot: ProcessInstanceStatus;
     statusOverride: string;
     assignedFileNumber: string;
+    assignedUserId: string;
     tag: string;
 }
 

@@ -146,6 +146,13 @@ class ManualActionNodeV1Test {
     }
 
     @Test
+    void taskAssignmentContextIsTheConfiguredPersonenkreis() throws Exception {
+        var context = node.getTaskAssignmentContext(nodeConfiguration(configuration())).orElseThrow();
+
+        assertEquals(List.of(new DomainAndUserSelectInputElementValue("user", "user-1")), context.getDomainAndUserSelection());
+    }
+
+    @Test
     void unresolvedAssigneeNamesTheTaskAndExplainsWhatToCheck() throws Exception {
         var context = initContext(nodeConfiguration(configuration()));
         context.getThisNode().setName("Ortstermin");

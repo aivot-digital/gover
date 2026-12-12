@@ -1,4 +1,4 @@
-import {render, screen, waitFor} from '@testing-library/react';
+import {render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ProcessAssignmentButton} from './process-assignment-button';
@@ -76,6 +76,47 @@ describe('ProcessAssignmentButton', () => {
         expect(options).toHaveBeenCalledWith(isTask ? 5 : 17);
         expect(reassign).toHaveBeenCalledWith(isTask ? 5 : 17, 'kim');
         expect(refreshed).toHaveBeenCalledOnce();
+    });
+
+    async function openTaskOptions(inAssignmentContext: boolean[]) {
+        vi.spyOn(ProcessInstanceTaskApiService.prototype, 'assignmentOptions').mockResolvedValue([
+            {id: 'kim', name: 'Kim Beispiel', email: null, inAssignmentContext: inAssignmentContext[0]},
+            {id: 'alex', name: 'Alex Muster', email: null, inAssignmentContext: inAssignmentContext[1]},
+        ]);
+        render(
+            <ProcessAssignmentButton
+                instanceId={17}
+                taskId={5}
+                taskStatus={ProcessTaskStatus.Running}
+                assignedUserId={null}
+                onAssigned={vi.fn()}
+            />,
+        );
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', {name: 'Aufgabe zuweisen'}));
+        const input = screen.getByRole('combobox', {name: /Zugewiesen an/});
+        await waitFor(() => expect(input).not.toBeDisabled());
+        await user.click(input);
+        return screen.findByRole('listbox');
+    }
+
+    it('lists members of the task Personenkreis first under their own heading', async () => {
+        const listbox = await openTaskOptions([true, false]);
+
+        const groups = within(listbox).getAllByRole('group');
+        expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual([
+            'Aus dem verantwortlichen Personenkreis',
+            'Weitere berechtigte Mitarbeiter:innen',
+        ]);
+        expect(within(groups[0]).getByRole('option', {name: 'Kim Beispiel'})).toBeInTheDocument();
+        expect(within(groups[1]).getByRole('option', {name: 'Alex Muster'})).toBeInTheDocument();
+    });
+
+    it('keeps a plain list when nobody in the task Personenkreis can be selected', async () => {
+        const listbox = await openTaskOptions([false, false]);
+
+        expect(within(listbox).getAllByRole('option')).toHaveLength(2);
+        expect(within(listbox).queryByRole('group')).not.toBeInTheDocument();
     });
 
     it('does not load candidates without permission or for completed tasks', () => {

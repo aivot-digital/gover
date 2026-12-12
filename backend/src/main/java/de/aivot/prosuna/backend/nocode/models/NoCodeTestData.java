@@ -6,6 +6,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Versioned input drafts retain explicit missing/null/empty values and unfinished JSON without coercion.
@@ -29,7 +30,9 @@ public record NoCodeTestData(
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Value(@Nonnull String text, @Nonnull NoCodeDataType type, @Nonnull String mode) implements java.io.Serializable {
         public Value {
-            if (text == null || type == null || !java.util.Set.of("value", "json", "missing", "null", "empty").contains(mode == null ? "" : mode)) {
+            if (text == null || type == null || mode == null
+                    || !Set.of("value", "markdown", "json", "missing", "null", "empty").contains(mode)
+                    || ("markdown".equals(mode) && type != NoCodeDataType.String)) {
                 throw new IllegalArgumentException("Die No-Code-Testeingabe ist ungültig.");
             }
         }

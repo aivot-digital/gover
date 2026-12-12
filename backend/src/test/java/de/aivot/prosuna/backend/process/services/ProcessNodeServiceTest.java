@@ -394,14 +394,28 @@ class ProcessNodeServiceTest {
         assertTrue(service.validate(node, provider, true).isEmpty());
         node.setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
         var edge = createEdge(10, 1, 2).setViaPort("processing_overdue");
-        assertTrue(service.validate(node, provider, true).orElseThrow().problems().stream()
+        var unconnectedPort = service.validate(node, provider, true).orElseThrow();
+        assertTrue(unconnectedPort.hasAnyProblems());
+        assertTrue(unconnectedPort.elementProblems().isEmpty());
+        assertTrue(unconnectedPort.problems().stream()
                 .anyMatch(problem -> problem.contains("Fristüberschreitung")));
+        assertTrue(service.validate(node, provider, false).isEmpty());
+
+        var oldEdge = createEdge(11, 1, 2).setViaPort("removed");
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(oldEdge));
+        var mixedProblems = service.validate(node, provider, true).orElseThrow();
+        var removedPortMessage = "Die Verbindung über den Ausgangsport „removed“ verweist auf einen nicht mehr verfügbaren Ausgangsport.";
+        assertEquals(List.of(removedPortMessage), mixedProblems.elementProblems());
+        assertEquals(List.of(removedPortMessage, unconnectedPort.problems().getFirst()), mixedProblems.problems());
+
         when(processEdgeRepository.existsByFromNodeIdAndViaPort(1, "processing_overdue")).thenReturn(true);
         when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(edge));
         assertTrue(service.validate(node, provider, true).isEmpty());
 
         node.setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, false)));
-        assertTrue(service.validate(node, provider, true).orElseThrow().problems().stream()
+        var removedPort = service.validate(node, provider, true).orElseThrow();
+        assertEquals(removedPort.problems(), removedPort.elementProblems());
+        assertTrue(removedPort.elementProblems().stream()
                 .anyMatch(problem -> problem.contains("nicht mehr verfügbaren Ausgangsport")));
         org.mockito.Mockito.verify(processEdgeRepository, org.mockito.Mockito.never()).delete(any(ProcessEdgeEntity.class));
         assertEquals("processing_overdue", edge.getViaPort());
@@ -586,7 +600,8 @@ class ProcessNodeServiceTest {
         assertEquals(
                 List.of(
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("a", "a", null, nodeA),
-                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("foo.bar", "Result", "Mapped test result.", nodeA)
+                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("foo.bar", "Result", "Mapped test result.", nodeA,
+                                null, null, null, null, null, false, "string")
                 ),
                 result.forwardedProcessDataKeys()
         );
@@ -634,6 +649,40 @@ class ProcessNodeServiceTest {
                 "ProcessData:plain", false,
                 "ProcessData:mail.content", true
         ), markdownByVariable);
+    }
+
+    @Test
+    void incomingMetadata_ShouldDescribeTheValueTypesForScripts() throws Exception {
+        var nodeA = createNode(1, "a");
+        nodeA.getOutputMappings().put("result", "foo.bar");
+        var targetNode = createNode(2, "target");
+
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(targetNode, nodeA));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(createEdge(1, nodeA.getId(), targetNode.getId())));
+
+        var result = service.getIncomingProcessNodeDefinitionMetadata(targetNode);
+
+        var typeByVariable = result.inputVariables()
+                .stream()
+                .filter(variable -> variable.typeDefinition() != null)
+                .collect(Collectors.toMap(
+                        variable -> variable.source() + ":" + variable.nodeDataKey() + ":" + variable.path(),
+                        InputVariableSuggestion::typeDefinition
+                ));
+        assertEquals("string", typeByVariable.get("ElementData:a:result"));
+        assertEquals("string", typeByVariable.get("ElementData:a:_deadlineExceeded.deadline"));
+        assertEquals("string", typeByVariable.get("ProcessData:null:foo.bar"));
+        assertEquals("string | null", typeByVariable.get("ElementMetadata:a:finished"));
+        assertEquals("number | null", typeByVariable.get("ElementMetadata:a:runtime"));
+        assertEquals("string", typeByVariable.get("ProtectedProcessData:null:caseNumber"));
+        // Keys forwarded by forms have no declared type; the editor falls back to an untyped value.
+        assertNull(result.inputVariables().stream()
+                .filter(variable -> variable.source() == InputVariableSource.ProcessData && variable.path().equals("a"))
+                .findFirst()
+                .orElseThrow()
+                .typeDefinition());
     }
 
     // Blank output mappings never reach the key filter, so only non-blank invalid keys exercise it here.
@@ -880,9 +929,11 @@ class ProcessNodeServiceTest {
         assertEquals(
                 List.of(
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("a", "a", null, nodeA),
-                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("shared", "Result", "Mapped test result.", nodeA),
+                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("shared", "Result", "Mapped test result.", nodeA,
+                                null, null, null, null, null, false, "string"),
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("b", "b", null, nodeB),
-                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("shared", "Result", "Mapped test result.", nodeB)
+                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("shared", "Result", "Mapped test result.", nodeB,
+                                null, null, null, null, null, false, "string")
                 ),
                 result.forwardedProcessDataKeys()
         );
@@ -922,7 +973,8 @@ class ProcessNodeServiceTest {
         assertEquals(
                 List.of(
                         new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("trigger", "trigger", null, triggerNode),
-                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("payload.result", "Result", "Mapped test result.", triggerNode)
+                        new ProcessNodeDefinitionMetadata.ForwardedProcessDataKey("payload.result", "Result", "Mapped test result.", triggerNode,
+                                null, null, null, null, null, false, "string")
                 ),
                 result.forwardedProcessDataKeys()
         );

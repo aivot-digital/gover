@@ -62,7 +62,8 @@ class ProcessInstanceTaskControllerTest {
                 restartService,
                 permissionService, mock(de.aivot.prosuna.backend.process.services.ProcessAssignmentService.class),
                 listService,
-                passthrough()
+                passthrough(),
+                mock(de.aivot.prosuna.backend.process.services.ProcessTaskAssignmentOptionService.class)
         );
 
         jwt = new Jwt(

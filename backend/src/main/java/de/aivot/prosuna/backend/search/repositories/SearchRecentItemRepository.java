@@ -50,4 +50,6 @@ public interface SearchRecentItemRepository extends JpaRepository<SearchRecentIt
     );
 
     int deleteAllByLastAccessedBefore(Instant cutoff);
+
+    void deleteAllByUserId(String userId);
 }

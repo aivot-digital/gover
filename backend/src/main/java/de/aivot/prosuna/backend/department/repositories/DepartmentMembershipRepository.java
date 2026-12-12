@@ -12,4 +12,6 @@ public interface DepartmentMembershipRepository extends JpaRepository<Department
     @Query("SELECT m.id FROM DepartmentMembershipEntity m WHERE m.departmentId IN :departmentIds")
     List<Integer> findIdsByDepartmentIdIn(@Param("departmentIds") List<Integer> departmentIds);
 
+    void deleteAllByUserId(String userId);
+
 }

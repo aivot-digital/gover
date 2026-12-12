@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.security;
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.system.controllers.SystemHealthController;
 import de.aivot.prosuna.backend.system.services.HealthMetricsWorker;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
@@ -101,6 +102,10 @@ class KubernetesProbesWebMvcTest {
 
     @MockitoBean
     private JwtDecoder jwtDecoder;
+
+    // Authenticated requests check the status of the account.
+    @MockitoBean
+    private UserRepository userRepository;
 
     @BeforeEach
     void setUp() {

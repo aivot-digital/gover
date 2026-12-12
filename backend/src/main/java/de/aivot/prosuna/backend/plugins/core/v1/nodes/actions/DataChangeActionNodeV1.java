@@ -251,6 +251,12 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull DataChangeActionNodeConfig configuration) {
+        return Optional.ofNullable(configuration.assignmentContext);
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull DataChangeActionNodeConfig configuration) {
         return List.of(
                 new ProcessNodePort(

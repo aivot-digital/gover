@@ -44,13 +44,15 @@ public class WebhookTriggerControllerV1 {
     private final ProcessService processService;
     private final ProcessNodeRepository processNodeRepository;
     private final ProcessNodeDefinitionService processNodeDefinitionService;
+    private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
 
     @Autowired
     public WebhookTriggerControllerV1(ProcessInstanceService processInstanceService,
                                       ProcessTestClaimRepository processTestClaimRepository,
                                       ProcessInstanceAttachmentService processInstanceAttachmentService,
                                       ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
-                                      ProcessNodeService processNodeService, ProcessService processService, ProcessNodeRepository processNodeRepository, ProcessNodeDefinitionService processNodeDefinitionService) {
+                                      ProcessNodeService processNodeService, ProcessService processService, ProcessNodeRepository processNodeRepository, ProcessNodeDefinitionService processNodeDefinitionService,
+                                      ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory) {
         this.processInstanceService = processInstanceService;
         this.processTestClaimRepository = processTestClaimRepository;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
@@ -59,6 +61,7 @@ public class WebhookTriggerControllerV1 {
         this.processService = processService;
         this.processNodeRepository = processNodeRepository;
         this.processNodeDefinitionService = processNodeDefinitionService;
+        this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
     }
 
 
@@ -258,6 +261,14 @@ public class WebhookTriggerControllerV1 {
         // Check if authentication is required and valid
         checkAuthentication(config, authToken, authorizationHeader);
 
+        // A file above the storage limit is the caller's to correct, so it must not leave a failed instance behind.
+        processInstanceAttachmentService.requireWithinMaxFileSize(files
+                .values()
+                .stream()
+                .filter(Objects::nonNull)
+                .flatMap(List::stream)
+                .toList());
+
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
                 null,
@@ -368,7 +379,10 @@ public class WebhookTriggerControllerV1 {
             // failure path below keeps update(), so a payload the database rejects cannot block marking it as failed.
             processInstanceService.save(createdInstance);
         } catch (Exception e) {
-            // TODO: Log the exception
+            // Logged before marking the instance as failed, so staff see the cause even if that write fails as well.
+            processNodeExecutionLoggerFactory
+                    .create(createdInstance.getId(), null, null, null)
+                    .logException(e);
             createdInstance.setStatus(ProcessInstanceStatus.Failed);
             processInstanceService.update(createdInstance.getId(), createdInstance);
             throw e;

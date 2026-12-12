@@ -108,7 +108,19 @@ export function NoCodeDryRunPanel(props: NoCodeDryRunPanelProps) {
     const missingVisibility = visibilityIds.some((id) => !['true', 'false'].includes(visibility[id]));
     const blocked = hasJsonError || invalidValues || missingVisibility || dynamicVisibility || !canEvaluate;
     const evaluationRoot = root == null ? null : withoutNoCodeEditorMetadata(root);
-    const resultKey = JSON.stringify([evaluationRoot, elementValues, sourceValues, visibility, canEvaluate, allElements]);
+    const effectiveValues: EffectiveElementValues = Object.fromEntries(fields.elements
+        .filter(field => parsedValues[field.key].value !== undefined)
+        .map(field => [field.key, parsedValues[field.key].value]));
+    const testInputs = {
+        elementData: createDerivedRuntimeElementData({
+            effectiveValues,
+            elementStates: Object.fromEntries(visibilityIds.map(id => [id, {visible: visibility[id] === 'true'}])),
+        }),
+        processData: parsedJson.processData?.value ?? null,
+        instanceData: parsedJson.instanceData?.value ?? null,
+        nodeData: parsedJson.nodeData?.value ?? null,
+    };
+    const resultKey = JSON.stringify([evaluationRoot, testInputs, blocked, allElements]);
     const resultStale = finished != null && (finished.stale || finished.key !== resultKey || busy || requestError != null);
     useEffect(() => {
         cancelRequest.current?.();
@@ -146,11 +158,6 @@ export function NoCodeDryRunPanel(props: NoCodeDryRunPanelProps) {
             ...current,
             stale: true,
         });
-        const effectiveValues: EffectiveElementValues = Object.fromEntries(fields.elements
-            .filter(field => parsedValues[field.key].value !== undefined)
-            .map(field => [field.key, parsedValues[field.key].value]));
-        const elementStates = Object.fromEntries(visibilityIds.map((id) => [id, {visible: visibility[id] === 'true'}]));
-
         const controller = new AbortController();
         const timeout = setTimeout(() => {
             if (requestId !== requestIdRef.current) return;
@@ -167,13 +174,7 @@ export function NoCodeDryRunPanel(props: NoCodeDryRunPanelProps) {
         new NoCodeApiService(api)
             .dryRun({
                 expression: toNoCodeOperand(evaluationRoot),
-                elementData: createDerivedRuntimeElementData({
-                    effectiveValues,
-                    elementStates,
-                }),
-                processData: parsedJson.processData?.value ?? null,
-                instanceData: parsedJson.instanceData?.value ?? null,
-                nodeData: parsedJson.nodeData?.value ?? null,
+                ...testInputs,
             }, controller)
             .then((result) => {
                 if (requestId === requestIdRef.current) {

@@ -272,6 +272,13 @@ public class UserController {
     }
 
     @DeleteMapping("{id}/")
+    @Operation(
+            summary = "Delete User",
+            description = "Delete a user in the identity provider, remove their memberships, deputies, API keys and " +
+                    "settings, and keep a record with masked name and email address for existing history. " +
+                    "Requires the system-level permission `" + UserPermissionProvider.USER_DELETE +
+                    "`, also for the caller's own account."
+    )
     public void delete(
             @Nullable @AuthenticationPrincipal Jwt jwt,
             @Nonnull @PathVariable String id
@@ -280,13 +287,12 @@ public class UserController {
                 .fromJWT(jwt)
                 .orElseThrow(ResponseException::unauthorized);
 
-        testUserPermissionOrSelf(execUser, id, UserPermissionProvider.USER_DELETE);
+        permissionService.requireSystemPermission(execUser.getId(), UserPermissionProvider.USER_DELETE);
 
-        // Delete the user
         var deletedUser = userService
                 .delete(id);
 
-        // Log the action
+        // The returned record is already masked, so the entry keeps only the masked name and email address.
         auditService
                 .create()
                 .withUser(execUser)

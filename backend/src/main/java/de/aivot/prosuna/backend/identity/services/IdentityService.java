@@ -64,6 +64,7 @@ public class IdentityService {
     private static final int ENTITY_ID_NUM_BYTES = 32;
     private static final int FLOW_BINDING_SECRET_NUM_BYTES = 64;
     private static final String PKCE_METHOD_S256 = "S256";
+    private static final int PROVIDER_TEST_PROCESS_NODE_ID = 0;
 
     private final ProsunaConfig prosunaConfig;
     private final SecretService secretService;
@@ -202,7 +203,29 @@ public class IdentityService {
             @Nonnull List<String> additionalScopes,
             @Nonnull Integer relatedProcessNodeId
     ) throws ResponseException {
-        var provider = getIdentityProviderEntity(providerKey);
+        return createRedirectURL(preexistingIdentitySessionId, providerKey, identityId, origin, additionalScopes,
+                relatedProcessNodeId, false);
+    }
+
+    /** Starts an isolated session for the permission-checked identity provider test. */
+    @Nonnull
+    public IdentityAuthenticationRedirect createProviderTestRedirectURL(@Nonnull UUID providerKey,
+                                                                       @Nonnull String origin) throws ResponseException {
+        return createRedirectURL(null, providerKey, providerKey.toString(), origin, List.of(),
+                PROVIDER_TEST_PROCESS_NODE_ID, true);
+    }
+
+    @Nonnull
+    private IdentityAuthenticationRedirect createRedirectURL(
+            @Nullable String preexistingIdentitySessionId,
+            @Nonnull UUID providerKey,
+            @Nonnull String identityId,
+            @Nonnull String origin,
+            @Nonnull List<String> additionalScopes,
+            @Nonnull Integer relatedProcessNodeId,
+            boolean providerTest
+    ) throws ResponseException {
+        var provider = getIdentityProviderEntity(providerKey, providerTest);
         var resolvedOrigin = resolveOrigin(origin);
         var stateNonce = generateStateNonce();
 
@@ -235,6 +258,7 @@ public class IdentityService {
         );
 
         identityCacheEntity.setFlowBindingHash(hashFlowBindingSecret(flowBindingSecret));
+        identityCacheEntity.setProviderTest(providerTest);
 
         var combinedScopes = getCombinedScopes(provider, additionalScopes);
 
@@ -321,8 +345,8 @@ public class IdentityService {
      * @param flowBindingSecret The secret from the flow binding cookie of the browser. Can be <code>null</code>.
      * @param authorizationCode The authorization code received from the identity provider. Must not be <code>null</code>.
      * @return The URL to redirect to and the identity session that contains the authenticated identity.
-     * @throws ResponseException If the authorization code is missing, the identity provider is invalid or not enabled, the token cannot be retrieved, user information cannot be
-     *                           fetched, or logout fails.
+     * @throws ResponseException If the authorization code is missing, the provider is invalid or disabled for regular
+     *                           authentication, the token or user information cannot be retrieved, or logout fails.
      */
     @Nonnull
     public IdentityCallbackResult handleCallback(
@@ -339,7 +363,8 @@ public class IdentityService {
                     .badRequest("Es wurde kein Autorisierungscode übergeben.");
         }
 
-        var provider = getIdentityProviderEntity(providerKey);
+        // Only a provider test recorded when the authenticated staff flow started may use a disabled provider.
+        var provider = getIdentityProviderEntity(providerKey, identity.isProviderTest());
         if (!Objects.equals(identity.getProviderKey(), provider.getKey())) {
             throw ResponseException.badRequest("Der Identitätsanbieter gehört nicht zur Identitätssitzung.");
         }
@@ -459,15 +484,17 @@ public class IdentityService {
     /**
      * Retrieves an {@link IdentityProviderEntity} based on the provided key.
      *
-     * <p>This method ensures that the identity provider exists and is enabled before returning it.
-     * If the provider key is missing, invalid, or the provider is not enabled, a {@link ResponseException} is thrown.</p>
+     * <p>The provider must exist. Regular authentication also requires the provider to be enabled.</p>
      *
      * @param providerKey The key of the identity provider to retrieve. Can be <code>null</code>.
+     * @param providerTest Whether this authentication belongs to an internal provider test.
      * @return The {@link IdentityProviderEntity} corresponding to the provided key.
-     * @throws ResponseException If the provider key is missing, the provider does not exist, or the provider is not enabled.
+     * @throws ResponseException If the provider key is missing, the provider does not exist, or regular authentication
+     *                           uses a disabled provider.
      */
     @Nonnull
-    private IdentityProviderEntity getIdentityProviderEntity(@Nullable UUID providerKey) throws ResponseException {
+    private IdentityProviderEntity getIdentityProviderEntity(@Nullable UUID providerKey,
+                                                              boolean providerTest) throws ResponseException {
         // Check if the provider key is null
         if (providerKey == null) {
             throw ResponseException
@@ -479,8 +506,7 @@ public class IdentityService {
                 .retrieve(providerKey)
                 .orElseThrow(() -> ResponseException.notFound("Der Identitätsanbieter existiert nicht."));
 
-        // Check if the provider is enabled
-        if (!Boolean.TRUE.equals(provider.getIsEnabled())) {
+        if (!providerTest && !Boolean.TRUE.equals(provider.getIsEnabled())) {
             throw ResponseException
                     .badRequest("Der Identitätsanbieter ist nicht aktiviert.");
         }

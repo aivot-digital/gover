@@ -80,6 +80,18 @@ class DataObjectSchemaServiceTest {
     }
 
     @Test
+    void enforcesTheSameTemplateSyntaxOnCreateAndUpdate() throws Exception {
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var incoming = model(group(field("name"))).setIdGen("OBJ-%I(6)-%YYYY");
+        var invalid = model(group(field("old"))).setIdGen("OBJ-%Y-%I2");
+
+        assertSame(incoming, service.create(incoming));
+        assertThrows(ResponseException.class, () -> service.create(invalid));
+        assertThrows(ResponseException.class, () -> service.performUpdate("test", incoming, invalid));
+        verify(repository, never()).save(invalid);
+    }
+
+    @Test
     void preservesManualIdValidationWhenAnUpdateSuppliesADifferentGenerator() {
         var idField = field(DataObjectItemService.ID_FIELD_NAME);
         idField.setRequired(true);

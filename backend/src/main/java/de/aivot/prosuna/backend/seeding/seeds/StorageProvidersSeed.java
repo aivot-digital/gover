@@ -11,11 +11,13 @@ import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.services.StorageService;
 import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.util.unit.DataSize;
 
 import java.util.List;
 
@@ -33,21 +35,29 @@ import java.util.List;
 public class StorageProvidersSeed implements SeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(StorageProvidersSeed.class);
 
-    private static final long MAX_FILE_SIZE_IN_BYTES = 10 * 1024 * 1024;
+    // The staff UI enters provider limits in decimal megabytes, so this shows as 100 MB there.
+    private static final long DEFAULT_MAX_FILE_SIZE_IN_BYTES = 100L * 1000 * 1000;
 
     private final StorageProviderRepository storageProviderRepository;
     private final SystemConfigRepository systemConfigRepository;
     private final LocalDiskStorageProviderDefinitionV1 localDiskStorageProviderDefinition;
     private final boolean localStorageProvidersEnabled;
+    private final long maxFileSizeInBytes;
 
     public StorageProvidersSeed(StorageProviderRepository storageProviderRepository,
                                 SystemConfigRepository systemConfigRepository,
                                 LocalDiskStorageProviderDefinitionV1 localDiskStorageProviderDefinition,
-                                @Value("${prosuna.seeding.local-storage-providers.enabled:true}") boolean localStorageProvidersEnabled) {
+                                @Value("${prosuna.seeding.local-storage-providers.enabled:true}") boolean localStorageProvidersEnabled,
+                                @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize) {
         this.storageProviderRepository = storageProviderRepository;
         this.systemConfigRepository = systemConfigRepository;
         this.localDiskStorageProviderDefinition = localDiskStorageProviderDefinition;
         this.localStorageProvidersEnabled = localStorageProvidersEnabled;
+        // Providers must not exceed the system upload limit, or their updates are rejected. Taking the configured
+        // number as decimal megabytes shows it unchanged in the staff UI and stays below Spring's binary value.
+        this.maxFileSizeInBytes = maxUploadFileSize.toBytes() > 0
+                ? Math.min(DEFAULT_MAX_FILE_SIZE_IN_BYTES, (long) (StorageService.toMegabytes(maxUploadFileSize) * 1000 * 1000))
+                : DEFAULT_MAX_FILE_SIZE_IN_BYTES;
     }
 
     @Override
@@ -103,7 +113,7 @@ public class StorageProvidersSeed implements SeedProvider {
                 .setStatus(StorageProviderStatus.SyncPending)
                 .setReadOnlyStorage(false)
                 .setConfiguration(new AuthoredElementValues().putLiteral("root", root))
-                .setMaxFileSizeInBytes(MAX_FILE_SIZE_IN_BYTES)
+                .setMaxFileSizeInBytes(maxFileSizeInBytes)
                 .setSystemProvider(false)
                 .setTestProvider(false)
                 .setMetadataAttributes(List.of());

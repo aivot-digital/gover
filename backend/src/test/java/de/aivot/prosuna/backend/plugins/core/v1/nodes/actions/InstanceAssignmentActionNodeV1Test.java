@@ -74,6 +74,13 @@ class InstanceAssignmentActionNodeV1Test {
     }
 
     @Test
+    void onlyTheManualSelectionTaskHasATaskAssignmentContext() {
+        var config = config("manual");
+        assertEquals(Optional.of(config.manualAssignmentContext), node.getTaskAssignmentContext(config));
+        assertTrue(node.getTaskAssignmentContext(config("automatic")).isEmpty());
+    }
+
+    @Test
     void automaticModeAssignsEligiblePersonAndExposesOutput() throws Exception {
         var result = assertInstanceOf(ProcessNodeExecutionResultInstanceAssigned.class,
                 node.init(initContext(config("automatic"))));

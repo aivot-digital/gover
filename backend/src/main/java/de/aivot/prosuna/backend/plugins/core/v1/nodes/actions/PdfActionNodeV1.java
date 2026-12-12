@@ -41,6 +41,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.services.PdfService;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Component;
@@ -49,7 +50,6 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.List;
-import java.util.regex.Pattern;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
@@ -71,13 +71,6 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
     private static final String OUTPUT_NAME_FILES = "files";
     private static final String OUTPUT_FILES_TYPE_DEFINITION =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
-    private static final String HEADER_HTML_SECTION_SEPARATOR = "<!-- KOPFZEILE -->";
-    private static final String FOOTER_HTML_SECTION_SEPARATOR = "<!-- FUSSZEILE -->";
-    private static final Pattern HTML_DOCUMENT_BLOCK_PATTERN = Pattern.compile(
-            "<html\\b.*?</html>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
-    );
-
     private final PdfService pdfService;
     private final TemplateRenderService templateRenderService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
@@ -359,15 +352,17 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
         // Resolve the whole template before splitting so shared blocks remain available across sections.
         // Never interpolate the rendered sections again: they contain untrusted process and slot values.
-        var pdfHtmlSections = splitHtmlSections(contentHtml);
+        var pdfHtmlSections = PdfHtmlSections.parse(contentHtml);
 
         byte[] pdfBytes;
         try {
             pdfBytes = pdfService.generatePdfFromHtml(
-                    pdfHtmlSections.contentHtml,
-                    pdfHtmlSections.headerHtml,
-                    pdfHtmlSections.footerHtml
+                    pdfHtmlSections.content(),
+                    pdfHtmlSections.header(),
+                    pdfHtmlSections.footer()
             );
+        } catch (PdfService.InvalidLetterLayoutException e) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ProcessNodeExecutionExceptionUnknown(
@@ -467,124 +462,6 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
     }
 
     @Nonnull
-    private PdfHtmlSections splitHtmlSections(@Nonnull String resolvedHtml) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var headerSeparatorCount = countOccurrences(resolvedHtml, HEADER_HTML_SECTION_SEPARATOR);
-        var footerSeparatorCount = countOccurrences(resolvedHtml, FOOTER_HTML_SECTION_SEPARATOR);
-
-        if (headerSeparatorCount > 1) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die Dokumentvorlage enthält mehrere Abschnittstrenner %s.",
-                    StringUtils.quote(HEADER_HTML_SECTION_SEPARATOR)
-            );
-        }
-        if (footerSeparatorCount > 1) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die Dokumentvorlage enthält mehrere Abschnittstrenner %s.",
-                    StringUtils.quote(FOOTER_HTML_SECTION_SEPARATOR)
-            );
-        }
-
-        if (headerSeparatorCount == 0 && footerSeparatorCount == 0) {
-            return splitSingleContentHtml(resolvedHtml);
-        }
-
-        var headerSeparatorIndex = resolvedHtml.indexOf(HEADER_HTML_SECTION_SEPARATOR);
-        var footerSeparatorIndex = resolvedHtml.indexOf(FOOTER_HTML_SECTION_SEPARATOR);
-
-        if (headerSeparatorIndex >= 0 && footerSeparatorIndex >= 0 && footerSeparatorIndex < headerSeparatorIndex) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Der Abschnittstrenner %s muss nach %s stehen.",
-                    StringUtils.quote(FOOTER_HTML_SECTION_SEPARATOR),
-                    StringUtils.quote(HEADER_HTML_SECTION_SEPARATOR)
-            );
-        }
-
-        var headerHtml = "";
-        var contentAndFooterHtml = resolvedHtml;
-        if (headerSeparatorIndex >= 0) {
-            headerHtml = normalizeHtmlSection(
-                    resolvedHtml.substring(0, headerSeparatorIndex),
-                    "Kopfzeile"
-            );
-            contentAndFooterHtml = resolvedHtml.substring(headerSeparatorIndex + HEADER_HTML_SECTION_SEPARATOR.length());
-        }
-
-        var contentHtml = contentAndFooterHtml;
-        var footerHtml = "";
-        footerSeparatorIndex = contentAndFooterHtml.indexOf(FOOTER_HTML_SECTION_SEPARATOR);
-        if (footerSeparatorIndex >= 0) {
-            contentHtml = contentAndFooterHtml.substring(0, footerSeparatorIndex);
-            footerHtml = normalizeHtmlSection(
-                    contentAndFooterHtml.substring(footerSeparatorIndex + FOOTER_HTML_SECTION_SEPARATOR.length()),
-                    "Fußzeile"
-            );
-        }
-
-        contentHtml = normalizeHtmlSection(contentHtml, "Inhalt");
-        if (StringUtils.isNullOrEmpty(contentHtml)) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die Dokumentvorlage enthält keinen HTML-Abschnitt für den Dokumentinhalt."
-            );
-        }
-
-        return new PdfHtmlSections(contentHtml, headerHtml, footerHtml);
-    }
-
-    @Nonnull
-    private PdfHtmlSections splitSingleContentHtml(@Nonnull String resolvedHtml) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var contentHtml = normalizeHtmlSection(resolvedHtml, "Inhalt");
-        if (StringUtils.isNullOrEmpty(contentHtml)) {
-            return new PdfHtmlSections(resolvedHtml, "", "");
-        }
-
-        return new PdfHtmlSections(contentHtml, "", "");
-    }
-
-    @Nonnull
-    private String normalizeHtmlSection(@Nonnull String htmlSection,
-                                        @Nonnull String sectionName) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var normalizedSection = htmlSection.trim();
-        if (StringUtils.isNullOrEmpty(normalizedSection)) {
-            return "";
-        }
-
-        var matcher = HTML_DOCUMENT_BLOCK_PATTERN.matcher(normalizedSection);
-        if (matcher.find() && matcher.find()) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Der Abschnitt %s der Dokumentvorlage enthält mehrere HTML-Blöcke.",
-                    StringUtils.quote(sectionName)
-            );
-        }
-
-        return normalizedSection;
-    }
-
-    private int countOccurrences(@Nonnull String text,
-                                 @Nonnull String search) {
-        var count = 0;
-        var index = 0;
-        while ((index = text.indexOf(search, index)) >= 0) {
-            count++;
-            index += search.length();
-        }
-        return count;
-    }
-
-    private static final class PdfHtmlSections {
-        private final String contentHtml;
-        private final String headerHtml;
-        private final String footerHtml;
-
-        private PdfHtmlSections(@Nonnull String contentHtml,
-                                @Nonnull String headerHtml,
-                                @Nonnull String footerHtml) {
-            this.contentHtml = contentHtml;
-            this.headerHtml = headerHtml;
-            this.footerHtml = footerHtml;
-        }
-    }
-
-    @Nonnull
     @Override
     public Class<PdfActionNodeConfig> getNodeConfigurationClass() {
         return PdfActionNodeConfig.class;
@@ -616,9 +493,10 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
         @InputElementPOJOBinding(id = CONTENT_HTML_CODE_FIELD_ID, type = ElementType.CodeInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "HTML-Code der Dokumentvorlage"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Hinterlegen Sie den HTML-Code für das PDF-Dokument. Angaben aus dem Vorgang können über Vorlagenausdrücke eingefügt werden. Beachten Sie die Hinweise zu Kopf- und Fußzeile in der Elementbeschreibung."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Hinterlegen Sie den HTML-Code für das PDF-Dokument. Über „Variable referenzieren“ fügen Sie Angaben aus dem Vorgang ein. Beachten Sie die Hinweise zu Kopf- und Fußzeile in der Elementbeschreibung."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "language", strValue = "html")
+                @ElementPOJOBindingProperty(key = "language", strValue = "html"),
+                @ElementPOJOBindingProperty(key = "templateVariables", boolValue = true)
         })
         public String contentHtml;
 

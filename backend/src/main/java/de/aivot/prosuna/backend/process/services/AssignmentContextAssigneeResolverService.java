@@ -90,39 +90,8 @@ public class AssignmentContextAssigneeResolverService {
         }
 
         var normalizedRequiredPermissions = normalizePermissions(requiredPermissions);
-        var accessRows = potentialProcessInstanceAccessRepository
-                .findRowsByProcessIdAndProcessVersion(processId, processVersion)
-                .stream()
-                .map(AssignmentContextAssigneeResolverService::toAccessRow)
-                .filter(Objects::nonNull)
-                .toList();
-
-        var eligibleUserRows = accessRows
-                .stream()
-                .filter(PotentialAccessRow::isUserRow)
-                .filter(row -> Boolean.TRUE.equals(row.userIsEnabled()))
-                .filter(row -> Boolean.TRUE.equals(row.userIsDirectMember()))
-                .filter(row -> hasRequiredPermissions(row.userDirectPermissions(), normalizedRequiredPermissions))
-                .filter(row -> currentlyEligibleUserIds != null
-                        ? currentlyEligibleUserIds.contains(row.userId())
-                        : hasRequiredPermissions(row.permissions(), normalizedRequiredPermissions))
-                .toList();
-
-        if (eligibleUserRows.isEmpty() && currentlyEligibleUserIds == null) {
-            return java.util.Optional.empty();
-        }
-
-        var eligibleUserIds = eligibleUserRows
-                .stream()
-                .map(PotentialAccessRow::userId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (currentlyEligibleUserIds != null) {
-            // Explicitly selected users can have system-level or instance-specific access without a view row.
-            eligibleUserIds.addAll(currentlyEligibleUserIds);
-        }
-
-        var candidateUserIds = collectCandidateUserIds(selection, eligibleUserRows, eligibleUserIds);
+        var candidateUserIds = collectAssignmentContextMembers(
+                processId, processVersion, selection, normalizedRequiredPermissions, currentlyEligibleUserIds);
         // Preserve the configured candidate pool, including permissions through the selected membership.
         // Current instance rights only narrow that pool: rights through another team must not expand it.
         // Filter before preferences/load balancing so an ineligible preferred user cannot hide a valid alternative.
@@ -151,6 +120,67 @@ public class AssignmentContextAssigneeResolverService {
                         .comparingLong((String userId) -> activeTaskCounts.getOrDefault(userId, 0L))
                         .thenComparing(Function.identity()))
                 .findFirst();
+    }
+
+    /**
+     * Narrows eligible users to the members of a Personenkreis, with the same membership rules as
+     * {@link #resolveAssignee} but without preferences or load balancing. The caller must pass only users who
+     * currently have the required permissions for the instance.
+     */
+    @Nonnull
+    public Set<String> filterToAssignmentContext(
+            @Nonnull Integer processId,
+            @Nonnull Integer processVersion,
+            @Nonnull AssignmentContextInputElementValue assignmentContext,
+            @Nonnull List<String> requiredPermissions,
+            @Nonnull Set<String> eligibleUserIds
+    ) {
+        var selection = assignmentContext.getDomainAndUserSelection();
+        if (selection == null || selection.isEmpty()) {
+            return Set.of();
+        }
+
+        return collectAssignmentContextMembers(
+                processId, processVersion, selection, normalizePermissions(requiredPermissions), eligibleUserIds);
+    }
+
+    @Nonnull
+    private LinkedHashSet<String> collectAssignmentContextMembers(
+            @Nonnull Integer processId,
+            @Nonnull Integer processVersion,
+            @Nonnull List<DomainAndUserSelectInputElementValue> selection,
+            @Nonnull List<String> normalizedRequiredPermissions,
+            @Nullable Set<String> currentlyEligibleUserIds
+    ) {
+        var accessRows = potentialProcessInstanceAccessRepository
+                .findRowsByProcessIdAndProcessVersion(processId, processVersion)
+                .stream()
+                .map(AssignmentContextAssigneeResolverService::toAccessRow)
+                .filter(Objects::nonNull)
+                .toList();
+
+        var eligibleUserRows = accessRows
+                .stream()
+                .filter(PotentialAccessRow::isUserRow)
+                .filter(row -> Boolean.TRUE.equals(row.userIsEnabled()))
+                .filter(row -> Boolean.TRUE.equals(row.userIsDirectMember()))
+                .filter(row -> hasRequiredPermissions(row.userDirectPermissions(), normalizedRequiredPermissions))
+                .filter(row -> currentlyEligibleUserIds != null
+                        ? currentlyEligibleUserIds.contains(row.userId())
+                        : hasRequiredPermissions(row.permissions(), normalizedRequiredPermissions))
+                .toList();
+
+        var eligibleUserIds = eligibleUserRows
+                .stream()
+                .map(PotentialAccessRow::userId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (currentlyEligibleUserIds != null) {
+            // Explicitly selected users can have system-level or instance-specific access without a view row.
+            eligibleUserIds.addAll(currentlyEligibleUserIds);
+        }
+
+        return collectCandidateUserIds(selection, eligibleUserRows, eligibleUserIds);
     }
 
     @Nonnull

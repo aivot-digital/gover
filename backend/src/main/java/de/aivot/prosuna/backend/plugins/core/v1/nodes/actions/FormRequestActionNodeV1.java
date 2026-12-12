@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFuncti
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
@@ -310,6 +311,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull NodeConfig configuration) {
         return SemiAutomaticMessageConfig.isManual(configuration.messageConfig)
                 ? List.of(MESSAGE_DISPATCH_DEADLINE, FORM_SUBMISSION_DEADLINE) : List.of(FORM_SUBMISSION_DEADLINE);
+    }
+
+    @Nonnull
+    @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
+        return SemiAutomaticMessageConfig.manualAssignmentContext(configuration.messageConfig);
     }
 
     @Nonnull

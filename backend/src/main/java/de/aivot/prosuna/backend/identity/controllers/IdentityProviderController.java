@@ -37,7 +37,6 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -238,7 +237,7 @@ public class IdentityProviderController {
     @PostMapping("{key}/test/start/")
     @Operation(
             summary = "Start Identity Provider Test",
-            description = "Creates the authorization redirect URL for testing an identity provider. " +
+            description = "Creates the authorization redirect URL for testing an identity provider, including disabled providers. " +
                     "Requires the system-level permission `" + IdentityProviderPermissionProvider.IDENTITY_PROVIDER_UPDATE + "`."
     )
     public IdentityProviderTestStartResponseDTO startTest(
@@ -251,14 +250,7 @@ public class IdentityProviderController {
                 .requireSystemPermission(jwt, IdentityProviderPermissionProvider.IDENTITY_PROVIDER_UPDATE);
 
         var redirect = identityService
-                .createRedirectURL(
-                        null,
-                        key,
-                        key.toString(),
-                        requestDTO.origin(),
-                        List.of(),
-                        0
-                );
+                .createProviderTestRedirectURL(key, requestDTO.origin());
 
         response.addCookie(IdentityCookieUtils.createFlowBindingCookie(redirect));
         return new IdentityProviderTestStartResponseDTO(redirect.redirectUri().toString());

@@ -20,6 +20,7 @@ export interface TextFieldComponentProps extends FormFieldLayoutProps {
     softLimitCharacters?: number;
     softLimitCharactersWarning?: string;
     rows?: number;
+    minRows?: number;
     type?: string;
     onChange: (val: string | null) => void;
     onBlur?: (val: string | null) => void;
