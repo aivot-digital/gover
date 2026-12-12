@@ -1,3 +1,4 @@
+import {calculationReferencePrefix, calculationResultSourceDescription, calculationResultSourceLabel} from './no-code-calculation-references-context';
 import {NoCodeEditorNotes} from './no-code-editor-notes';
 import {NoCodeEditorMetadata} from '../../../models/functions/no-code-editor-metadata';
 import ArrowUpward from '@aivot/mui-material-symbols-400-n25-outlined/ArrowUpward';
@@ -1969,6 +1970,17 @@ function describeLeaf(
         }
         case 'NoCodeReference': {
             const element = allElements.find((entry) => entry.element.id === node.elementId)?.element;
+            if (node.elementId?.startsWith(calculationReferencePrefix)) {
+                const label = element == null ? 'Berechnung nicht verfügbar' : generateComponentTitle(element);
+                return {
+                    label,
+                    dataType: NoCodeDataType.Runtime,
+                    dismissLabel: 'Verweis auf Berechnungsergebnis löschen',
+                    summary: element == null
+                        ? 'Wählen Sie eine Berechnung weiter oben aus.'
+                        : `Verwendet das Ergebnis „${label}“.`,
+                };
+            }
             const label = element != null
                 ? generateComponentTitle(element)
                 : isStringNullOrEmpty(node.elementId) ? 'Kein Formularelement ausgewählt' : 'Unbekanntes Formularelement';
@@ -2018,6 +2030,12 @@ function summarizeDataReference(
 
 /** The full description of an operator, or of the kind of a value. Null for operators that cannot be resolved. */
 function getNodeDetails(node: NoCodeEditorNode, allOperators: NoCodeOperatorDetailsDTO[]): NodeDetails | null {
+    if (node.type === 'NoCodeReference' && node.elementId?.startsWith(calculationReferencePrefix)) {
+        return {
+            title: calculationResultSourceLabel,
+            details: <Typography>{calculationResultSourceDescription}</Typography>,
+        };
+    }
     if (node.type !== 'NoCodeExpression') {
         return NoCodeOperandKindHelp[node.type];
     }

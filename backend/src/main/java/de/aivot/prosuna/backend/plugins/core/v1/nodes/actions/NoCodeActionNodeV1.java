@@ -1,10 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerLayoutElementElementPOJOBinding;
+import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -16,9 +13,10 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
@@ -32,6 +30,7 @@ import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
@@ -41,8 +40,10 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -53,27 +54,30 @@ import java.time.YearMonth;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.regex.Pattern;
 
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1Config.*;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 
 @Component
-public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNodeV1.NoCodeActionNodeConfiguration> {
+public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNodeV1Config> {
     public static final String NODE_KEY = "no-code";
 
     private static final String PORT_NAME = "output";
 
-    private static final String VARIABLES_FIELD_ID = "variables";
-    private static final String VARIABLE_NAME_FIELD_ID = "name";
-    private static final String VARIABLE_TARGET_TYPE_FIELD_ID = "targetType";
-    private static final String VARIABLE_EXPRESSION_FIELD_ID = "expression";
+    private static final Pattern RESULT_NAME_PATTERN = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,63}");
+    private static final String CALCULATION_REFERENCE_PREFIX = "calculation:";
+    private static final String OUTPUT_NAME_RESULTS = "results";
 
     private static final String OUTPUT_NAME_VARIABLES = "variables";
     private static final String OUTPUT_NAME_VARIABLE_COUNT = "variableCount";
+    private static final int MAX_SUMMARY_VALUE_LENGTH = 2_000;
     private static final String OUTPUT_VARIABLES_TYPE_DEFINITION =
-            "Array<{ rowIndex: number; configuredPath: string; resolvedPath: string; wildcardIndices: Array<number>; " +
+            "Array<{ rowIndex: number; configuredPath: string; resolvedPath: string; wildcardIndices: Array<number>; resultName?: string; " +
                     "targetType: \"any\" | \"string\" | \"number\" | \"boolean\" | \"date\" | \"time\" | \"datetime\"; value: unknown; }>";
 
     private static final String TARGET_TYPE_ANY = "any";
@@ -87,23 +91,49 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private final NoCodeEvaluationService noCodeEvaluationService;
+    private final JsonMapper jsonMapper;
 
-    public NoCodeActionNodeV1(NoCodeEvaluationService noCodeEvaluationService) {
+    public NoCodeActionNodeV1(NoCodeEvaluationService noCodeEvaluationService, JsonMapper jsonMapper) {
         this.noCodeEvaluationService = noCodeEvaluationService;
+        this.jsonMapper = jsonMapper;
     }
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<NoCodeActionNodeV1.NoCodeActionNodeConfiguration> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<NoCodeActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         var markdown = new StringBuilder("Die No-Code-Verarbeitung wurde abgeschlossen.");
         markdown.append(detail("Gespeicherte Ergebnisse", summary.data(OUTPUT_NAME_VARIABLE_COUNT)));
         for (var entry : list(summary.data(OUTPUT_NAME_VARIABLES))) {
             var result = map(entry);
-            markdown.append("\n\n- Berechnung ").append(text(result.get("rowIndex")))
-                    .append(": ").append(text(result.get("resolvedPath")));
+            var title = "Berechnung " + Objects.toString(result.get("rowIndex"), "");
+            var resultName = result.get("resultName");
+            if (resultName != null) {
+                title += " · " + resultName;
+            }
+            var value = formatResultValue(result.get("value"));
+            markdown.append(section(title, value + "\n\nSpeicherort " + text(result.get("resolvedPath"))));
         }
         return markdown.append(detail("Kurzbeschreibung", context.thisNode().getDescription())).toString();
+    }
+
+    @Nonnull
+    private String formatResultValue(@Nullable Object value) {
+        var label = "Ergebnis (" + (value == null ? "Nullwert" : text(valueTypeLabel(value))) + ")";
+        try {
+            var structured = value instanceof Map<?, ?> || value instanceof Collection<?> || (value != null && value.getClass().isArray());
+            var json = structured ? jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(value) : jsonMapper.writeValueAsString(value);
+            if (json.length() > MAX_SUMMARY_VALUE_LENGTH) {
+                return label + " · Vollständiger Wert in den Elementdaten.";
+            }
+            if (structured) {
+                return label + "\n\n~~~json\n" + json + "\n~~~";
+            }
+            return label + " " + text(json);
+        } catch (RuntimeException exception) {
+            // The execution summary must still identify the calculation if its value cannot be rendered as JSON.
+            return label + " kann hier nicht angezeigt werden.";
+        }
     }
 
     @Nonnull
@@ -145,7 +175,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     @Nonnull
     @Override
     public String getAbstract() {
-        return "Berechnet Werte mit No-Code-Ausdrücken und speichert die Ergebnisse direkt in den Vorgangsdaten.";
+        return "Wertet No-Code-Ausdrücke der Reihe nach aus und stellt ihre Ergebnisse für weitere Berechnungen und Prozessschritte bereit.";
     }
 
     @Nonnull
@@ -154,55 +184,35 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
         return """
                 # Wofür verwenden Sie dieses Prozesselement?
 
-                Mit diesem Prozesselement berechnen oder übernehmen Sie Werte automatisch, zum Beispiel einen Gesamtbetrag, eine zusammengesetzte Bezeichnung oder ein Datum. Stellen Sie die benötigten No-Code-Ausdrücke mit den verfügbaren Operatoren zusammen.
-
-                Sie können mehrere Berechnungen in einem Schritt ausführen und ihre Ergebnisse für die weitere Bearbeitung bereitstellen.
+                Berechnen oder übernehmen Sie Werte automatisch, zum Beispiel einen Gesamtbetrag oder eine zusammengesetzte Bezeichnung. Stellen Sie dafür einen oder mehrere No-Code-Ausdrücke zusammen.
 
                 # Was richten Sie ein?
 
-                Legen Sie unter **„Berechnungen“** die benötigten Einträge an. Für jeden Eintrag geben Sie den **„Speicherort des Ergebnisses“**, das **„Ergebnisformat“** und einen **„No-Code-Ausdruck“** an.
+                Geben Sie unter **„Berechnungen“** für jedes Ergebnis einen **„Ergebnisnamen“** an und richten Sie einen **„No-Code-Ausdruck“** ein. Der Name ist der Schlüssel des Werts in den Elementdaten. Mit **„Ergebnisformat“** können Sie den Wert bei Bedarf umwandeln.
 
-                Ein Speicherort ist ein Datenschlüssel wie `berechnung.gesamtbetrag` oder `person.bezeichnung`. Mit einem konkreten Listenindex wie `positionen[0].betrag` können Sie einen bestimmten Eintrag beschreiben. Der Präfix `$.` kennzeichnet den Zugriff auf die Vorgangsdatenebene und wird in der Oberfläche bereits angezeigt. Geben Sie den Datenschlüssel ohne diesen Präfix ein.
-
-                Mit **„Beliebig (ohne Umwandlung)“** bleibt das berechnete Ergebnis in seinem bisherigen Format. Alternativ können Sie es in **„Text“**, **„Zahl“**, **„Ja/Nein“**, **„Datum“**, **„Uhrzeit“** oder **„Datum und Uhrzeit“** umwandeln lassen.
-
-                Ordnen Sie die Berechnungen in der gewünschten Reihenfolge an. Eine spätere Berechnung kann ein früheres Ergebnis über dessen Speicherort in den Vorgangsdaten verwenden.
+                Über **„Berechnungsergebnis verwenden“** können Sie im Ausdruck ein benanntes Ergebnis aus einer Zeile weiter oben auswählen. Geben Sie unter **„Zielpfad in den Vorgangsdaten“** einen Pfad an, wenn der Wert zusätzlich in den Vorgangsdaten bereitstehen soll.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna verarbeitet die Berechnungen automatisch von oben nach unten. Der Ausdruck wird ausgewertet, das Ergebnis bei Bedarf umgewandelt und anschließend am festgelegten Speicherort eingetragen.
+                Prosuna wertet die Ausdrücke von oben nach unten aus. Jede Zeile kann bereits berechnete Ergebnisse verwenden. Ein vorhandener Wert an einem konfigurierten Zielpfad wird ersetzt. Wird derselbe Pfad mehrfach beschrieben, bleibt nach Abschluss der zuletzt eingetragene Wert bestehen.
 
-                Ein vorhandener Wert an diesem Speicherort wird ersetzt. Wenn mehrere Berechnungen denselben Speicherort verwenden, bleibt nach dem Abschluss der zuletzt eingetragene Wert bestehen.
-
-                Kann ein Ausdruck nicht ausgewertet, ein Ergebnis nicht umgewandelt oder nicht gespeichert werden, schlägt die Aufgabe fehl. Die Ergebnisse werden dann nicht als erfolgreicher Teilabschluss an den nächsten Schritt übergeben.
-
-                Nach erfolgreichem Abschluss wird der Vorgang über **„Berechnung abgeschlossen“** fortgesetzt.
+                Sobald alle Berechnungen erfolgreich sind, speichert Prosuna die Ergebnisse und setzt den Vorgang über **„Berechnung abgeschlossen“** fort. Schlägt eine Berechnung fehl, wird die Aufgabe als fehlgeschlagen geführt und übergibt keine Teilergebnisse.
 
                 # Welches Ergebnis steht danach bereit?
 
-                Die Ergebnisse stehen direkt an den festgelegten Speicherorten in den Vorgangsdaten bereit. Eine zusätzliche Ausgangsdatenzuordnung ist dafür nicht erforderlich.
-
-                In den Elementdaten werden außerdem die Ergebnisdaten je Berechnung und die Anzahl gespeicherter Ergebnisse festgehalten. Die Anzahl bezeichnet Schreibvorgänge; derselbe Speicherort kann mehrfach gezählt werden.
-
-                Die Zusammenfassung im Vorgangsverlauf nennt die Anzahl und die Speicherorte der Ergebnisse. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt. Die gespeicherten Werte können Sie in den Elementdaten und die Unterschiede zwischen den Vorgangsdatenständen unter **„Datenänderungen“** ansehen.
+                Weitere Prozessschritte können benannte Ergebnisse über die Elementdaten auswählen. Die Ergebnisse von Zeilen mit Zielpfad stehen zusätzlich in den Vorgangsdaten. Im Verlauf finden Sie die ausgeführten Berechnungen und ihre Werte.
 
                 # Wie sieht ein Beispiel aus?
 
-                Aus der Anzahl `3` und dem Einzelpreis `10` soll zunächst ein Betrag berechnet werden. Stellen Sie dafür einen Ausdruck zur Multiplikation zusammen, wählen Sie **„Zahl“** als Ergebnisformat und `berechnung.betrag` als Speicherort. Das Ergebnis ist `30`.
-
-                Eine zweite Berechnung liest `berechnung.betrag`, addiert Versandkosten von `5` und speichert `35` unter `berechnung.gesamtbetrag`. Stellen Sie diese Berechnung hinter die erste, damit der Betrag bereits zur Verfügung steht.
+                Berechnen Sie mit **„Multiplizieren“** den Nettobetrag für drei Stück zu je 20 Euro und nennen Sie das Ergebnis `nettobetrag`. Wählen Sie in der nächsten Zeile über **„Berechnungsergebnis verwenden“** den Nettobetrag aus und rechnen Sie mit **„Addieren“** fünf Euro Versandkosten hinzu. Nennen Sie das Ergebnis `gesamtbetrag`. Mit dem Zielpfad `rechnung.gesamtbetrag` stehen die 65 Euro zusätzlich in den Vorgangsdaten.
 
                 # Was ist zu beachten?
 
-                Ein Ergebnisformat wandelt einen Wert um, verlangt aber keinen gefüllten Wert. Ergibt der Ausdruck `null`, bleibt das Ergebnis auch bei **„Zahl“** oder **„Datum“** `null`.
+                Verwenden Sie für jede Berechnung einen eindeutigen Ergebnisnamen. Er beginnt mit einem Buchstaben und enthält bis zu 64 Buchstaben von A bis Z, Ziffern und Unterstriche. Verweise müssen auf eine Zeile weiter oben zeigen. Bei Zielpfaden mit Listen verwenden Sie konkrete Indizes wie `positionen[0].betrag`.
 
-                Ein bestehender Zielwert wird überschrieben. Wenn Sie ein ganzes Objekt oder eine Liste als Ergebnis übernehmen, ersetzen Sie damit die bisherige Struktur an diesem Speicherort.
+                Ein Nullwert bleibt bei jedem Ergebnisformat ein Nullwert. Für die Umwandlung von Text in Zahlen verwenden Sie einen Dezimalpunkt. Zeitstempel werden anhand der Zeitzone der Anwendung verarbeitet. Wählen Sie **„Unverändert“**, um die Struktur von Objekten und Listen zu erhalten.
 
-                Die Ergebnisumwandlung verwendet technische Formate: Zahltext benötigt einen Dezimalpunkt, zum Beispiel `1.5`. Für Datumsangaben verwenden Sie zum Beispiel `2026-11-27`, für Uhrzeiten `09:30` oder `09:30:00`. Zeitstempel werden anhand der Zeitzone der Anwendung verarbeitet.
-
-                Übernehmen Sie Objekte und Listen mit **„Beliebig (ohne Umwandlung)“**, wenn ihre Struktur erhalten bleiben soll. **„Text“** erzeugt daraus eine technische Textdarstellung und keine JSON-Ausgabe.
-
-                Die Reihenfolge ist Teil Ihrer Berechnung. Ein mehrfach verwendeter Speicherort kann einen bereits berechneten Wert ersetzen; die Anzahl gespeicherter Ergebnisse sagt nicht aus, wie viele unterschiedliche Werte sich verändert haben.
+                Bereits gespeicherte Berechnungen mit einem Zielpfad bleiben ausführbar. Ergänzen Sie bei der Bearbeitung einen Ergebnisnamen, damit Sie den Wert über **„Berechnungsergebnis verwenden“** auswählen können.
                 """;
     }
 
@@ -212,7 +222,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(NoCodeActionNodeConfiguration.class);
+            layout = ElementPOJOMapper.createFromPOJO(NoCodeActionNodeV1Config.class);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für die No-Code-Berechnung konnten nicht geladen werden.");
         }
@@ -243,13 +253,13 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
 
     @Nonnull
     @Override
-    public Class<NoCodeActionNodeConfiguration> getNodeConfigurationClass() {
-        return NoCodeActionNodeConfiguration.class;
+    public Class<NoCodeActionNodeV1Config> getNodeConfigurationClass() {
+        return NoCodeActionNodeV1Config.class;
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull NoCodeActionNodeConfiguration configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull NoCodeActionNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_NAME,
@@ -266,14 +276,20 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
                 new ProcessNodeOutput(
                         OUTPUT_NAME_VARIABLES,
                         "Berechnete Ergebnisse",
-                        "Ergebnisdaten je Schreibvorgang mit Berechnungsnummer, konfiguriertem und tatsächlichem Speicherort, Ergebnisformat und Wert. Bei aufgelösten Listenpositionen sind die zugehörigen Indizes enthalten.",
+                        "Ergebnisdaten in Berechnungsreihenfolge mit Speicherort, Ergebnisformat und Wert. Enthält bei benannten Ergebnissen den Ergebnisnamen.",
                         OUTPUT_VARIABLES_TYPE_DEFINITION
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_VARIABLE_COUNT,
                         "Anzahl gespeicherter Ergebnisse",
-                        "Anzahl der geschriebenen Ergebnisse. Mehrfach beschriebene Speicherorte zählen mehrfach; die Anzahl ist kein Änderungsvergleich.",
+                        "Anzahl der gespeicherten Ergebnisse. Mehrfach beschriebene Speicherorte zählen mehrfach.",
                         "number"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_NAME_RESULTS,
+                        "Benannte Ergebnisse",
+                        "Enthält die Werte unter ihren konfigurierten Ergebnisnamen.",
+                        "Record<string, unknown>"
                 )
         );
     }
@@ -281,42 +297,73 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
-                                                     @Nonnull NoCodeActionNodeConfiguration configuration,
+                                                     @Nonnull NoCodeActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
-        if (configuration.variables == null) {
+        if (configuration.variables == null || configuration.variables.isEmpty()) {
             return previousMetadata;
         }
 
-        var metadata = ProcessNodeDefinitionMetadata
-                .reuse(previousMetadata);
+        var metadata = ProcessNodeDefinitionMetadata.reuse(previousMetadata);
 
         for (int i = 0; i < configuration.variables.size(); i++) {
             var row = configuration.variables.get(i);
-            var variableName = row == null
-                    ? null
-                    : StringUtils.toNullableTrimmedString(row.name);
-
-            if (variableName == null) {
+            if (row == null) {
                 continue;
             }
 
-            metadata
-                    .addForwardedProcessDataKey(
-                            variableName,
-                            variableName,
-                            null,
-                            processNodeEntity
-                    );
+            var resultName = StringUtils.toNullableTrimmedString(row.resultName);
+            if (resultName != null && RESULT_NAME_PATTERN.matcher(resultName).matches()) {
+                metadata.addInputVariable(new InputVariableSuggestion(
+                        InputVariableSource.ElementData,
+                        OUTPUT_NAME_RESULTS + "." + resultName,
+                        processNodeEntity.getDataKey(),
+                        resultName,
+                        null,
+                        processNodeEntity,
+                        false,
+                        resultTypeDefinition(row.targetType)
+                ));
+            }
+
+            if (StringUtils.isNotNullOrEmpty(row.name)) {
+                try {
+                    var path = normalizeDestinationKey(row.name, i + 1, resultName == null);
+                    metadata.addForwardedProcessDataKey(path, path, null, processNodeEntity);
+                } catch (ProcessNodeExecutionExceptionInvalidConfiguration ignored) {
+                    // Incomplete drafts must not offer a path that would fail at runtime.
+                }
+            }
         }
 
         return metadata;
     }
 
-    // TODO: Add authoring checks through validateConfiguration(context) for unique variables,
-    //       No-Code expression syntax and compatible types.
+    @Nonnull
+    private static String resultTypeDefinition(@Nullable String targetType) {
+        if (targetType == null) {
+            return "unknown";
+        }
+        return switch (targetType) {
+            case TARGET_TYPE_NUMBER -> "number | null";
+            case TARGET_TYPE_BOOLEAN -> "boolean | null";
+            case TARGET_TYPE_STRING, TARGET_TYPE_DATE, TARGET_TYPE_TIME, TARGET_TYPE_DATETIME -> "string | null";
+            default -> "unknown";
+        };
+    }
+
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<NoCodeActionNodeV1Config> context) {
+        try {
+            parseVariableDefinitions(context.configuration(), true, context.isAuthoring());
+            return null;
+        } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
+            return Map.of(VARIABLES_FIELD_ID, List.of(e.getMessage()));
+        }
+    }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<NoCodeActionNodeConfiguration> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<NoCodeActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var sourceRoot = context.getCurrentProcessExecutionData().get("$");
         if (!(sourceRoot instanceof Map<?, ?>)) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
@@ -325,22 +372,25 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
         }
 
         var workingExecutionData = ProcessExecutionData.of(MapUtils.deepCopy(context.getCurrentProcessExecutionData()));
-        var variableDefinitions = parseVariableDefinitions(context.getConfigurationOfExecutingNode());
+        var variableDefinitions = parseVariableDefinitions(context.getConfigurationOfExecutingNode(), false, false);
+        var results = new LinkedHashMap<String, Object>();
+        var previousResults = new LinkedHashMap<String, Object>();
         var variableValues = new ArrayList<Map<String, Object>>();
 
         for (int i = 0; i < variableDefinitions.size(); i++) {
             var definition = variableDefinitions.get(i);
             var rowIndex = i + 1;
 
-            var targetPath = normalizeDestinationKey(definition.name(), rowIndex, "Speicherort des Ergebnisses");
+            var targetPath = definition.targetPath();
             var rowEvaluationData = ProcessExecutionData.of(MapUtils.deepCopy(workingExecutionData));
-            var wildcardBindings = resolveTargetWildcardBindings(rowEvaluationData, targetPath);
+            var wildcardBindings = targetPath == null ? List.of(List.<Integer>of()) : resolveTargetWildcardBindings(rowEvaluationData, targetPath);
 
             for (var wildcardBinding : wildcardBindings) {
                 var evaluatedValue = evaluateVariableValue(
                         definition,
                         rowIndex,
                         rowEvaluationData,
+                        previousResults,
                         wildcardBinding
                 );
                 var castedValue = castToTargetType(
@@ -348,18 +398,30 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
                         definition.targetType(),
                         rowIndex
                 );
+                var snapshot = snapshotValue(castedValue);
+                var configuredPath = targetPath;
+                if (definition.resultName() != null) {
+                    results.put(definition.resultName(), snapshot);
+                    previousResults.put(CALCULATION_REFERENCE_PREFIX + definition.rowId(), snapshot);
+                    if (configuredPath == null) {
+                        configuredPath = "_." + context.getThisNode().getDataKey()
+                                + "." + OUTPUT_NAME_RESULTS + "." + definition.resultName();
+                    }
+                }
                 var resolvedPath = wildcardBinding.isEmpty()
-                        ? targetPath
+                        ? configuredPath
                         : ProcessDataValueUtils.materializeDestinationKey(targetPath, wildcardBinding);
 
-                writeProcessDataValue(workingExecutionData, targetPath, castedValue, wildcardBinding, rowIndex);
+                if (targetPath != null) {
+                    writeProcessDataValue(workingExecutionData, targetPath, MapUtils.deepCopyValue(castedValue), wildcardBinding, rowIndex);
+                }
                 variableValues.add(createVariableValueEntry(
                         rowIndex,
                         definition,
-                        targetPath,
+                        configuredPath,
                         resolvedPath,
                         wildcardBinding,
-                        castedValue
+                        snapshot
                 ));
             }
         }
@@ -368,62 +430,105 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
                 .setViaPort(PORT_NAME)
                 .setProcessData(workingExecutionData.getProcessData())
                 .setNodeData(Map.of(
-                        OUTPUT_NAME_VARIABLES, variableValues,
-                        OUTPUT_NAME_VARIABLE_COUNT, variableValues.size()
+                        OUTPUT_NAME_VARIABLES, List.copyOf(variableValues),
+                        OUTPUT_NAME_VARIABLE_COUNT, variableValues.size(),
+                        OUTPUT_NAME_RESULTS, Collections.unmodifiableMap(results)
                 ));
     }
 
     @Nonnull
-    private List<VariableDefinition> parseVariableDefinitions(@Nonnull NoCodeActionNodeConfiguration configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+    private static List<VariableDefinition> parseVariableDefinitions(@Nonnull NoCodeActionNodeV1Config configuration,
+                                                                     boolean allowIncompleteExpressions,
+                                                                     boolean requireResultNames) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         if (configuration.variables == null) {
             return List.of();
         }
 
         var result = new ArrayList<VariableDefinition>(configuration.variables.size());
+        var resultNames = new HashSet<String>();
+        var availableReferences = new HashSet<String>();
+
         for (var row : configuration.variables) {
-            var variableName = row == null
-                    ? null
-                    : StringUtils.toNullableTrimmedString(row.name);
-            if (variableName == null) {
+            var rowIndex = result.size() + 1;
+            var targetPath = row == null ? null : StringUtils.toNullableTrimmedString(row.name);
+            var resultName = row == null ? null : StringUtils.toNullableTrimmedString(row.resultName);
+            var rowId = row == null ? null : StringUtils.toNullableTrimmedString(row.rowId);
+            if (resultName == null && (requireResultNames || targetPath == null)) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                        "Berechnung %d: Geben Sie den Speicherort des Ergebnisses an.",
-                        result.size() + 1
+                        "Berechnung %d: Geben Sie einen Ergebnisnamen an.",
+                        rowIndex
                 );
             }
+            if (targetPath != null) {
+                targetPath = normalizeDestinationKey(targetPath, rowIndex, resultName == null);
+            }
 
-            var targetType = row == null
-                    ? TARGET_TYPE_ANY
-                    : StringUtils.toNullableTrimmedString(row.targetType);
+            if (resultName != null) {
+                if (!RESULT_NAME_PATTERN.matcher(resultName).matches()) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Berechnung %d: Der Ergebnisname muss mit einem Buchstaben von A bis Z beginnen und darf höchstens 64 Buchstaben, Ziffern oder Unterstriche enthalten.",
+                            rowIndex
+                    );
+                }
+                if (!resultNames.add(resultName)) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Berechnung %d: Der Ergebnisname %s wird bereits verwendet.",
+                            rowIndex, StringUtils.quote(resultName)
+                    );
+                }
+                if (rowId == null || availableReferences.contains(CALCULATION_REFERENCE_PREFIX + rowId)) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Berechnung %d: Die Zeile konnte nicht eindeutig zugeordnet werden. Legen Sie die Berechnung erneut an.",
+                            rowIndex
+                    );
+                }
+            }
+
+            var targetType = StringUtils.toNullableTrimmedString(row.targetType);
             if (targetType == null) {
                 targetType = TARGET_TYPE_ANY;
             }
-            validateTargetType(targetType, result.size() + 1);
+            validateTargetType(targetType, rowIndex);
 
-            var expressionOperand = row != null && row.expression != null
-                    ? row.expression.getNoCode()
-                    : null;
-
-            if (expressionOperand == null) {
+            var expression = row.expression == null ? null : row.expression.getNoCode();
+            if (expression == null && !allowIncompleteExpressions) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         "Berechnung %d: Legen Sie einen No-Code-Ausdruck fest.",
-                        result.size() + 1
+                        rowIndex
                 );
             }
 
-            result.add(new VariableDefinition(
-                    variableName,
-                    targetType,
-                    expressionOperand
-            ));
+            var referencedIds = switch (expression) {
+                case NoCodeReference reference -> Collections.singleton(reference.getElementId());
+                case NoCodeExpression nested -> nested.getReferencedIds();
+                case null, default -> Set.<String>of();
+            };
+            var referencedResultIds = referencedIds.stream()
+                    .filter(id -> id != null && id.startsWith(CALCULATION_REFERENCE_PREFIX))
+                    .toList();
+            if (!availableReferences.containsAll(referencedResultIds)) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        "Berechnung %d: Ein verwendetes Ergebnis ist hier nicht verfügbar. Wählen Sie eine Berechnung weiter oben aus.",
+                        rowIndex
+                );
+            }
+            if (resultName != null) {
+                availableReferences.add(CALCULATION_REFERENCE_PREFIX + rowId);
+            }
+            result.add(new VariableDefinition(targetPath, rowId, resultName, targetType, expression, referencedResultIds));
         }
 
         return result;
     }
 
     @Nonnull
-    private static DerivedRuntimeElementData createEvaluationContext(@Nonnull VariableDefinition definition) {
+    private static DerivedRuntimeElementData createEvaluationContext(@Nonnull VariableDefinition definition,
+                                                                     @Nonnull Map<String, Object> previousResults) {
         var effectiveValues = new EffectiveElementValues();
-        effectiveValues.put(VARIABLE_NAME_FIELD_ID, definition.name());
+        for (var id : definition.referencedResultIds()) {
+            effectiveValues.put(id, MapUtils.deepCopyValue(previousResults.get(id)));
+        }
+        effectiveValues.put(VARIABLE_NAME_FIELD_ID, definition.targetPath());
         effectiveValues.put(VARIABLE_TARGET_TYPE_FIELD_ID, definition.targetType());
         effectiveValues.put(VARIABLE_EXPRESSION_FIELD_ID, new NoCodeInputElementItem(definition.noCode()));
         return new DerivedRuntimeElementData().setEffectiveValues(effectiveValues);
@@ -446,12 +551,13 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     private Object evaluateVariableValue(@Nonnull VariableDefinition definition,
                                          int rowIndex,
                                          @Nonnull ProcessExecutionData processDataContext,
+                                         @Nonnull Map<String, Object> previousResults,
                                          @Nonnull List<Integer> wildcardBinding) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         try {
             return noCodeEvaluationService
                     .evaluate(
-                            definition.noCode(),
-                            createEvaluationContext(definition),
+                            Objects.requireNonNull(definition.noCode()).copy(MapUtils::deepCopyValue),
+                            createEvaluationContext(definition, previousResults),
                             processDataContext,
                             wildcardBinding
                     )
@@ -475,26 +581,37 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
                                                                 @Nullable Object value) {
         var entry = new LinkedHashMap<String, Object>();
         entry.put("rowIndex", rowIndex);
+        if (definition.resultName() != null) {
+            entry.put("resultName", definition.resultName());
+        }
         entry.put("configuredPath", configuredPath);
         entry.put("resolvedPath", resolvedPath);
         entry.put("wildcardIndices", List.copyOf(wildcardIndices));
         entry.put("targetType", definition.targetType());
         entry.put("value", value);
-        return entry;
+        return Collections.unmodifiableMap(entry);
+    }
+
+    @Nullable
+    private static Object snapshotValue(@Nullable Object value) {
+        // A later output mapping may write below a mapped result. The path writer copies read-only containers
+        // before changing them, which keeps the element data and the recorded result intact.
+        if (value instanceof Map<?, ?> map) {
+            var copy = new LinkedHashMap<>();
+            map.forEach((key, child) -> copy.put(key, snapshotValue(child)));
+            return Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().map(NoCodeActionNodeV1::snapshotValue).toList();
+        }
+        return MapUtils.deepCopyValue(value);
     }
 
     @Nonnull
-    private static String normalizeDestinationKey(@Nullable String rawPath,
+    private static String normalizeDestinationKey(@Nonnull String rawPath,
                                                   int rowIndex,
-                                                  @Nonnull String fieldLabel) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var normalizedPath = StringUtils.toNullableTrimmedString(rawPath);
-        if (normalizedPath == null) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Das Feld %s in Berechnung %d benötigt einen Speicherort.",
-                    StringUtils.quote(fieldLabel),
-                    rowIndex
-            );
-        }
+                                                  boolean allowWildcards) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var normalizedPath = rawPath.trim();
 
         if (normalizedPath.startsWith("$.")) {
             normalizedPath = normalizedPath.substring(2).trim();
@@ -502,42 +619,40 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             throw invalidPathException(
                     rawPath,
                     rowIndex,
-                    fieldLabel,
                     "Der Speicherort muss in den Vorgangsdaten liegen. Ein führendes $. ist zulässig, andere $-Präfixe nicht."
             );
         }
 
-        if ("_".equals(normalizedPath) || normalizedPath.startsWith("_.")) {
+        if (normalizedPath.isEmpty() || "_".equals(normalizedPath) || normalizedPath.startsWith("_.")) {
             throw invalidPathException(
                     rawPath,
                     rowIndex,
-                    fieldLabel,
                     "Geben Sie einen Speicherort innerhalb der Vorgangsdaten an."
             );
         }
 
+        List<String> segments;
         try {
-            return ProcessDataValueUtils.formatDestinationKeySegments(
-                    ProcessDataValueUtils.parseDestinationKeySegments(normalizedPath, false));
+            segments = ProcessDataValueUtils.parseDestinationKeySegments(normalizedPath, false);
         } catch (IllegalArgumentException e) {
             throw invalidPathException(
                     rawPath,
                     rowIndex,
-                    fieldLabel,
                     "Verwenden Sie einen Datenpfad wie person.name oder positionen[0].betrag."
             );
         }
-
+        if (!allowWildcards && segments.contains("*")) {
+            throw invalidPathException(rawPath, rowIndex, "Verwenden Sie einen konkreten Listenindex wie [0].");
+        }
+        return ProcessDataValueUtils.formatDestinationKeySegments(segments);
     }
 
     @Nonnull
     private static ProcessNodeExecutionExceptionInvalidConfiguration invalidPathException(@Nullable String path,
                                                                                           int rowIndex,
-                                                                                          @Nonnull String fieldLabel,
                                                                                           @Nonnull String detail) {
         return new ProcessNodeExecutionExceptionInvalidConfiguration(
-                "Der Speicherort im Feld %s in Berechnung %d ist ungültig. %s Angegebener Pfad: %s",
-                StringUtils.quote(fieldLabel),
+                "Der Zielpfad in den Vorgangsdaten für Berechnung %d ist ungültig. %s Angegebener Pfad: %s",
                 rowIndex,
                 detail,
                 StringUtils.quote(path)
@@ -653,12 +768,18 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             return b;
         }
 
-        if (value instanceof Number n) {
-            return n.doubleValue() != 0.0d;
+        if (value instanceof BigDecimal decimal) {
+            return decimal.signum() != 0;
+        }
+        if (value instanceof BigInteger integer) {
+            return integer.signum() != 0;
+        }
+        if (value instanceof Number number) {
+            return number.doubleValue() != 0.0d;
         }
 
         if (value instanceof String s) {
-            var normalized = s.trim().toLowerCase();
+            var normalized = s.trim().toLowerCase(Locale.ROOT);
             return switch (normalized) {
                 case "true", "1", "ja", "yes", "on" -> true;
                 case "false", "0", "nein", "no", "off", "" -> false;
@@ -885,7 +1006,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     @Nonnull
     private static String formatLabel(@Nonnull String format) {
         return switch (format) {
-            case TARGET_TYPE_ANY -> "Beliebig (ohne Umwandlung)";
+            case TARGET_TYPE_ANY -> "Unverändert";
             case TARGET_TYPE_STRING -> "Text";
             case TARGET_TYPE_NUMBER -> "Zahl";
             case TARGET_TYPE_BOOLEAN -> "Ja/Nein";
@@ -927,50 +1048,13 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     }
 
     private record VariableDefinition(
-            @Nonnull String name,
+            @Nullable String targetPath,
+            @Nullable String rowId,
+            @Nullable String resultName,
             @Nonnull String targetType,
-            @Nonnull NoCodeOperand noCode
+            @Nullable NoCodeOperand noCode,
+            @Nonnull List<String> referencedResultIds
     ) {
     }
 
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class NoCodeActionNodeConfiguration {
-        public List<NoCodeActionNodeVariableConfiguration> variables;
-    }
-
-    @ReplicatingContainerLayoutElementElementPOJOBinding(id = VARIABLES_FIELD_ID, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Berechnungen"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie für jede Berechnung einen No-Code-Ausdruck, das Ergebnisformat und den Speicherort fest. Die Berechnungen werden von oben nach unten ausgeführt."),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true),
-            @ElementPOJOBindingProperty(key = "headlineTemplate", strValue = "#. Berechnung"),
-            @ElementPOJOBindingProperty(key = "addLabel", strValue = "Berechnung hinzufügen"),
-            @ElementPOJOBindingProperty(key = "removeLabel", strValue = "Berechnung entfernen"),
-            @ElementPOJOBindingProperty(key = "sortable", boolValue = true)
-    })
-    public static class NoCodeActionNodeVariableConfiguration {
-        @InputElementPOJOBinding(id = VARIABLE_NAME_FIELD_ID, type = ElementType.ProcessDataKeyInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Speicherort des Ergebnisses"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Datenschlüssel, unter dem das Ergebnis in den Vorgangsdaten gespeichert wird, zum Beispiel berechnung.gesamtbetrag oder positionen[0].betrag. Der bereits angezeigte Präfix $. steht für die Vorgangsdatenebene. Ein vorhandener Wert an diesem Speicherort wird ersetzt."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "weight", doubleValue = 8.0),
-                @ElementPOJOBindingProperty(key = "disableWildCards", boolValue = true)
-        })
-        public String name;
-
-        @InputElementPOJOBinding(id = VARIABLE_TARGET_TYPE_FIELD_ID, type = ElementType.Select, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Ergebnisformat"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie, ob das Ergebnis unverändert übernommen oder in das gewählte Format umgewandelt werden soll. Ein Nullwert bleibt bei jedem Format ein Nullwert."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "weight", doubleValue = 4.0)
-        })
-        public String targetType;
-
-        @InputElementPOJOBinding(id = VARIABLE_EXPRESSION_FIELD_ID, type = ElementType.NoCodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "No-Code-Ausdruck"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Stellen Sie den Ausdruck für diese Berechnung zusammen. Ergebnisse vorheriger Berechnungen können Sie über ihren Speicherort in den Vorgangsdaten verwenden."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "weight", doubleValue = 12.0)
-        })
-        public NoCodeInputElementItem expression;
-    }
 }

@@ -270,6 +270,7 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
                                     >
                                         <ReplicatingContainerRowScope
                                             containerId={element.id}
+                                            rowIndex={valueIndex}
                                             authoredElementValues={rowValues}
                                             derivedData={rowDerivedData}
                                         >

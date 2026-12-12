@@ -1,3 +1,4 @@
+import {calculationReferencePrefix} from '../components/no-code-calculation-references-context';
 import {isNoCodeExpression, NoCodeOperand} from '../../../models/functions/no-code-expression';
 import {ElementWithParents} from '../../../utils/flatten-elements';
 import {
@@ -30,7 +31,8 @@ export function humanizeNoCode(operand: NoCodeOperand | null, allElements: Eleme
             case 'NoCodeReference': {
                 const element = allElements.find(({element}) => element.id === node.elementId)?.element;
                 return element != null ? `Wert von „${generateComponentTitle(element)}“`
-                    : node.elementId ? `Unbekanntes Formularelement (ID: ${node.elementId})` : 'Kein Formularelement ausgewählt';
+                    : node.elementId?.startsWith(calculationReferencePrefix) ? 'Berechnung nicht verfügbar'
+                        : node.elementId ? `Unbekanntes Formularelement (ID: ${node.elementId})` : 'Kein Formularelement ausgewählt';
             }
             case 'NoCodeProcessDataReference':
             case 'NoCodeInstanceDataReference':

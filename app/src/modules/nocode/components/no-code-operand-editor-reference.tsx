@@ -8,9 +8,10 @@ import MyLocation from '@aivot/mui-material-symbols-400-n25-outlined/MyLocation'
 import DatabaseSearch from '@aivot/mui-material-symbols-400-n25-outlined/DatabaseSearch';
 import {ElementWithParents} from '../../../utils/flatten-elements';
 import {SelectElementDialog} from '../../../dialogs/select-element-dialog/select-element-dialog';
-import {useMemo, useState} from 'react';
+import {useContext, useMemo, useState} from 'react';
 import {SelectFieldComponentOption} from '../../../components/select-field/select-field-component-option';
 import {elementMatchesDesiredNoCodeDataType} from '../data/no-code-data-type-map';
+import {calculationReferencePrefix, NoCodeCalculationReferencesContext} from './no-code-calculation-references-context';
 import Typography from '@mui/material/Typography';
 
 interface NoCodeOperandEditorReferenceProps {
@@ -36,6 +37,8 @@ export function NoCodeOperandEditorReference(props: NoCodeOperandEditorReference
         operandError,
     } = props;
 
+    const calculations = useContext(NoCodeCalculationReferencesContext);
+    const isCalculation = operand.elementId?.startsWith(calculationReferencePrefix) === true;
     const selectableElements = useMemo(() => {
         return allElements;
         // Remove this for now, because we have no current concept of how to limit this compatability.
@@ -52,6 +55,22 @@ export function NoCodeOperandEditorReference(props: NoCodeOperandEditorReference
     }, [selectableElements]);
 
     const [showSelectElementDialog, setShowSelectElementDialog] = useState(false);
+
+    if (isCalculation) {
+        return <SelectFieldComponent
+            label={label}
+            hint={hint}
+            value={operand.elementId}
+            onChange={(elementId) => onChange({...operand, elementId})}
+            options={calculations.map(({element}) => ({value: element.id, label: generateComponentTitle(element)}))}
+            error={operandError?.error ?? undefined}
+            emptyStatePlaceholder="Kein Berechnungsergebnis verfügbar"
+            endAction={[
+                {color: 'error', tooltip: 'Diesen Verweis löschen', icon: <Delete/>, onClick: () => onChange(undefined)},
+                {tooltip: 'Diesen Verweis mit einer Funktion verknüpfen', icon: <Functions/>, onClick: onAddEnclosingExpression},
+            ]}
+        />;
+    }
 
     return (
         <>
