@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerLayoutElementElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
@@ -26,19 +25,18 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
-import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
-import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -46,20 +44,21 @@ import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
-import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
 
 @Component
 public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig> {
     public static final String NODE_KEY = "data_type_validation";
 
-    private static final int MAX_EXAMPLE_ARRAY_LENGTH = 1000;
     private static final String PORT_NAME_VALID = "valid";
     private static final String PORT_NAME_INVALID = "invalid";
 
@@ -67,18 +66,11 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     private static final String RULE_PATH_FIELD_ID = "path";
     private static final String RULE_TYPE_FIELD_ID = "expectedType";
 
-    private static final String TYPE_ANY = "any";
-    private static final String TYPE_STRING = "string";
-    private static final String TYPE_NUMBER = "number";
-    private static final String TYPE_BOOLEAN = "boolean";
-    private static final String TYPE_OBJECT = "object";
-    private static final String TYPE_ARRAY = "array";
-    private static final String TYPE_NULL = "null";
-
     private static final String OUTPUT_NAME_VALIDATED_RULE_COUNT = "validatedRuleCount";
     private static final String OUTPUT_NAME_VALIDATED_VALUE_COUNT = "validatedValueCount";
     private static final String OUTPUT_NAME_IS_VALID = "isValid";
     private static final String OUTPUT_NAME_ERRORS = "errors";
+    // Earlier V1 executions did not provide a resolved path for missing values.
     private static final String OUTPUT_ERRORS_TYPE_DEFINITION =
             "Array<{ rowIndex: number; path: string; resolvedPath?: string; error: string; }>";
 
@@ -92,9 +84,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 .append(detail("Geprüfte Werte", summary.data(OUTPUT_NAME_VALIDATED_VALUE_COUNT)));
         for (var entry : list(summary.data(OUTPUT_NAME_ERRORS))) {
             var error = map(entry);
-            markdown.append("\n\n- ").append(text(error.get("path"))).append(": ").append(text(error.get("error")));
+            var path = error.get("resolvedPath") != null ? error.get("resolvedPath") : error.get("path");
+            var rowIndex = error.get("rowIndex");
+            var label = rowIndex == null ? String.valueOf(path) : "Regel %s · %s".formatted(rowIndex, path);
+            markdown.append(detail(label, error.get("error")));
         }
-        return markdown.toString();
+        return markdown.append(detail("Kurzbeschreibung", context.thisNode().getDescription())).toString();
     }
 
     @Nonnull
@@ -130,7 +125,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     @Nonnull
     @Override
     public String getName() {
-        return "Vorgangsdaten prüfen";
+        return "Struktur der Vorgangsdaten prüfen";
     }
 
     @Nonnull
@@ -145,49 +140,37 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         return """
                 # Wofür verwenden Sie dieses Prozesselement?
 
-                Mit diesem Prozesselement prüfen Sie automatisch, ob benötigte Werte in den Vorgangsdaten vorhanden sind und den erwarteten Datentyp haben, zum Beispiel Text, Zahl oder Liste. Anhand des Ergebnisses kann der Vorgang auf unterschiedlichen Wegen fortgesetzt werden.
-
-                Damit prüfen Sie die Struktur der ausgewählten Daten. Eine fachliche Prüfung oder Korrektur durch Mitarbeiter:innen ist damit nicht verbunden.
+                Prüfen Sie automatisch, ob ausgewählte Vorgangsdaten vorhanden sind und die erwarteten Datentypen haben. Das Ergebnis bestimmt, über welchen Ausgang der Vorgang fortgesetzt wird.
 
                 # Was richten Sie ein?
 
-                Legen Sie unter **„Prüfregeln“** die benötigten Prüfungen an. Für jede Regel geben Sie den **„Speicherort des Werts“** und den **„Erwarteten Datentyp“** an.
+                Legen Sie für jede **Prüfregel** einen **Datenschlüssel** und eine **Anforderung** fest. Wählen Sie **Nur Vorhandensein** oder einen Datentyp wie Text, Zahl oder Liste.
 
-                Ein Speicherort ist ein Datenpfad wie `person.name` oder `person.alter`. Mit `personen[0].name` prüfen Sie einen bestimmten Listeneintrag; die Zählung beginnt bei `0`. Mit `personen[*].name` prüfen Sie die Namen an den vorhandenen Listenpositionen. Der Präfix `$.` wird in der Oberfläche bereits angezeigt.
+                Beim Beispiel `personen[0].name` bezeichnet `[0]` den ersten Listeneintrag. Beim Beispiel `personen[*].name` steht `[*]` für alle vorhandenen Listeneinträge.
 
-                Wählen Sie **„Beliebig (nur Vorhandensein)“**, wenn der Wert vorhanden sein soll, sein Datentyp aber keine Rolle spielt. Für eine gezielte Typprüfung stehen **„Text“**, **„Zahl“**, **„Ja/Nein“**, **„Objekt“**, **„Liste“** und **„Nullwert (null)“** bereit.
-
-                Verbinden Sie die Ausgänge **„Prüfregeln erfüllt“** und **„Prüfregeln nicht erfüllt“** mit den jeweils passenden nächsten Schritten.
+                Verbinden Sie die Ausgänge **Prüfregeln erfüllt** und **Prüfregeln nicht erfüllt** mit den jeweils passenden nächsten Schritten.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna liest die festgelegten Speicherorte und wertet die Regeln automatisch aus. Sind keine Abweichungen festgestellt worden, wird der Vorgang über **„Prüfregeln erfüllt“** fortgesetzt. Andernfalls geht es über **„Prüfregeln nicht erfüllt“** weiter.
-
-                Eine Abweichung in den Daten ist ein reguläres Prüfergebnis. Eine fehlerhaft konfigurierte Regel, etwa ein ungültiger Datenpfad, führt dagegen zu einer fehlgeschlagenen Aufgabe. Dieser Konfigurationsfehler verwendet keinen der beiden Prüfausgänge.
+                Prosuna wertet alle Regeln aus und hält jede Abweichung fest. Der Vorgang wird über **Prüfregeln erfüllt** fortgesetzt, wenn alle Regeln erfüllt sind. Sobald mindestens eine Abweichung vorliegt, wählt Prosuna **Prüfregeln nicht erfüllt**. Eine ungültige Regel, etwa mit einem fehlerhaften Datenschlüssel, führt zu einer fehlgeschlagenen Aufgabe.
 
                 # Welches Ergebnis steht danach bereit?
 
-                In den Elementdaten stehen das Prüfergebnis, die Anzahl ausgewerteter Regeln, die Anzahl geprüfter Werte und die festgestellten Abweichungen mit Regelnummer und Speicherort bereit. Über die Ausgangsdatenzuordnung können Sie diese Ergebnisse zusätzlich in die Vorgangsdaten übernehmen.
-
-                Das Element selbst korrigiert oder ergänzt keine Vorgangsdaten. Der Vorgangsverlauf zeigt das Ergebnis der festgelegten Prüfregeln und die gespeicherten Abweichungen.
-
-                Im Testbereich steht ein JSON-Beispiel zu den konfigurierten Regeln zur Verfügung. Es dient der Orientierung und ersetzt keinen Testdurchlauf mit Ihren tatsächlichen Daten.
+                Die Elementdaten enthalten das Prüfergebnis, die Anzahl ausgewerteter Regeln und geprüfter Werte sowie die Abweichungen mit Regelnummer und konkreter Position. Der Vorgangsverlauf zeigt ebenfalls das Ergebnis. Über die Ausgangsdatenzuordnung können Sie die Ergebnisse für weitere Schritte in die Vorgangsdaten übernehmen.
 
                 # Wie sieht ein Beispiel aus?
 
-                Vor der weiteren automatischen Bearbeitung sollen `person.name` als Text und `person.alter` als Zahl vorliegen. Legen Sie dafür zwei Prüfregeln an.
+                Vor einem automatischen Export soll `person.name` als Text und `person.alter` als Zahl vorliegen. Legen Sie für jeden Wert eine Prüfregel an. Fehlt der Name oder ist das Alter als Text gespeichert, wird der Vorgang über **Prüfregeln nicht erfüllt** fortgesetzt.
 
-                Bei `person.name: "Ada"` und `person.alter: 37` sind beide Regeln erfüllt. Steht das Alter dagegen als Text `"37"` in den Daten oder fehlt der Name, wird der Vorgang über **„Prüfregeln nicht erfüllt“** fortgesetzt. Dort können Sie beispielsweise „Vorgangsdaten bearbeiten“ oder „Angaben anfordern“ anschließen.
+                Im Testbereich finden Sie zu den gespeicherten Regeln Beispieldaten im JSON-Format, sofern Prosuna ein passendes Beispiel erzeugen kann.
 
                 # Was ist zu beachten?
 
-                Ein vorhandener Nullwert (`null`) ist etwas anderes als ein fehlendes Feld. Er erfüllt **„Beliebig (nur Vorhandensein)“** und **„Nullwert (null)“**, aber zum Beispiel nicht **„Text“** oder **„Zahl“**.
+                Ein vorhandener Nullwert (`null`) erfüllt **Nur Vorhandensein** und **Nullwert (null)**. Ein fehlender Wert erfüllt keine Regel. Ein leerer Text gilt als Text.
 
-                Leerer Text ist weiterhin Text. Eine leere Liste kann eine Regel mit `[*]` erfüllen, ohne dass Werte geprüft werden. Eine Mindestanzahl von Einträgen oder vollständig ausgefüllte Angaben werden damit nicht sichergestellt.
+                Bei einer leeren Liste ist eine Regel mit `[*]` ohne geprüfte Listeneinträge erfüllt. Mit **Objekt** oder **Liste** prüfen Sie den Strukturtyp. Legen Sie für enthaltene Werte eigene Regeln an.
 
-                Die Auswahl **„Objekt“** oder **„Liste“** prüft nur den jeweiligen Strukturtyp. Für einzelne enthaltene Felder benötigen Sie eigene Regeln. Zahlen werden nicht aus Text umgewandelt, und fachliche Richtigkeit oder Plausibilität werden nicht bewertet.
-
-                Ein Wert kann durch mehrere Regeln mehrfach gezählt werden. Die Zahl geprüfter Werte ist deshalb keine Anzahl unterschiedlicher oder fehlerfreier Datenfelder.
+                Dieselben Daten können bei mehreren Regeln mehrfach gezählt werden. Die Prüfung umfasst das Vorhandensein und die Datentypen der ausgewählten Werte.
                 """;
     }
 
@@ -207,16 +190,10 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 .ifPresent(expectedTypeInput -> {
                     expectedTypeInput.setValue(new ElementValueFunctions()
                             .setType(ValueFunctionType.NoCode)
-                            .setNoCode(new NoCodeStaticValue(TYPE_ANY)));
-                    expectedTypeInput.setOptions(List.of(
-                            SelectInputElementOption.of(TYPE_ANY, typeLabel(TYPE_ANY)),
-                            SelectInputElementOption.of(TYPE_STRING, typeLabel(TYPE_STRING)),
-                            SelectInputElementOption.of(TYPE_NUMBER, typeLabel(TYPE_NUMBER)),
-                            SelectInputElementOption.of(TYPE_BOOLEAN, typeLabel(TYPE_BOOLEAN)),
-                            SelectInputElementOption.of(TYPE_OBJECT, typeLabel(TYPE_OBJECT)),
-                            SelectInputElementOption.of(TYPE_ARRAY, typeLabel(TYPE_ARRAY)),
-                            SelectInputElementOption.of(TYPE_NULL, typeLabel(TYPE_NULL))
-                    ));
+                            .setNoCode(new NoCodeStaticValue(ValueType.ANY.key)));
+                    expectedTypeInput.setOptions(Arrays.stream(ValueType.values())
+                            .map(type -> SelectInputElementOption.of(type.key, type.label))
+                            .toList());
                 });
 
         return layout;
@@ -258,19 +235,19 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 new ProcessNodeOutput(
                         OUTPUT_NAME_VALIDATED_VALUE_COUNT,
                         "Geprüfte Werte",
-                        "Anzahl der Werte, die nach vollständigem Lesen der zugehörigen Regel ausgewertet wurden. Auch Werte mit abweichendem Typ und mehrfach geprüfte Werte werden gezählt. Bei „Beliebig“ wird nur das Vorhandensein geprüft.",
+                        "Anzahl der erreichten Werte, einschließlich Nullwerten und Werten mit abweichendem Typ. Ein Wert kann durch mehrere Regeln mehrfach gezählt werden.",
                         "number"
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_IS_VALID,
                         "Prüfregeln erfüllt",
-                        "true, wenn keine Abweichungen von den festgelegten Prüfregeln festgestellt wurden; andernfalls false.",
+                        "Der Wert ist true, wenn alle Prüfregeln erfüllt sind. Bei Abweichungen ist er false.",
                         "boolean"
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_ERRORS,
                         "Festgestellte Abweichungen",
-                        "Liste der festgestellten Abweichungen mit Regelnummer ab 1, konfiguriertem Speicherort und Meldung. Bei Typabweichungen am Endwert enthält resolvedPath zusätzlich den konkreten Speicherort.",
+                        "Jede Abweichung enthält die Regelnummer ab 1, den konfigurierten Datenschlüssel, die konkrete Position und eine Meldung.",
                         OUTPUT_ERRORS_TYPE_DEFINITION
                 )
         );
@@ -283,7 +260,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         groupLayout.setId("layout");
 
         var introduction = new RichTextContentElement().setContent("""
-                Führen Sie einen Testvorgang bis zu diesem Prozesselement aus, um die gespeicherten Prüfregeln zu erproben. Im Vorgangsverlauf sehen Sie, ob die Regeln erfüllt wurden und an welchen Speicherorten Abweichungen aufgetreten sind.
+                Führen Sie einen Testvorgang bis zu diesem Prozesselement aus, um die gespeicherten Prüfregeln zu erproben. Im Vorgangsverlauf sehen Sie, ob die Regeln erfüllt wurden und wo Abweichungen aufgetreten sind.
                 """);
         introduction.setId("test-introduction");
         groupLayout.addChild(introduction);
@@ -300,7 +277,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 return groupLayout;
             }
 
-            var examplePayload = createExamplePayloadFromRules(rules);
+            validateFixedRequirements(rules);
+            var builder = new ExamplePayloadBuilder();
+            var examplePayload = builder.buildValue(rules, 0, "$");
+            if (!evaluateRules(examplePayload, rules).errors().isEmpty()) {
+                throw new ExampleUnavailableException("Das erzeugte Beispiel erfüllt die gespeicherten Prüfregeln nicht.");
+            }
             var exampleJson = JsonMapperFactory
                     .getInstance()
                     .writerWithDefaultPrettyPrinter()
@@ -309,7 +291,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             var example = new RichTextContentElement().setContent("""
                     ##### Beispieldaten
 
-                    Verwenden Sie das JSON als Vorlage. Stellen Sie die Beispielwerte in einem vorherigen Prozesselement in den Vorgangsdaten bereit. Ändern Sie für einen weiteren Testvorgang einen Wert so, dass er vom erwarteten Datentyp abweicht, und prüfen Sie den anschließenden Prozesspfad.
+                    Stellen Sie die Beispielwerte in einem vorherigen Prozesselement in den Vorgangsdaten bereit. Wenn Sie auch den Ausgang **Prüfregeln nicht erfüllt** testen möchten, lassen Sie zum Beispiel einen benötigten Wert weg.
 
                     ```json
                     %s
@@ -317,10 +299,18 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                     """.formatted(exampleJson));
             example.setId("example-data");
             groupLayout.addChild(example);
-        } catch (ProcessNodeExecutionExceptionInvalidConfiguration | JacksonException e) {
-            var message = e instanceof ProcessNodeExecutionExceptionInvalidConfiguration
-                    ? text(e.getMessage())
-                    : "Prüfen Sie die gespeicherten Prüfregeln.";
+            if (builder.usedEmptyListFallback) {
+                var hint = new AlertContentElement()
+                        .setAlertType(AlertType.Info)
+                        .setTitle("Leere Listen im Beispiel")
+                        .setText("Für einige Listen verlangen die Regeln mit [*] unterschiedliche Datentypen am selben Datenschlüssel. Die leeren Listen erfüllen diese Regeln, weil dort keine Einträge zu prüfen sind.");
+                hint.setId("example-empty-lists");
+                groupLayout.addChild(hint);
+            }
+        } catch (ProcessNodeExecutionExceptionInvalidConfiguration | ExampleUnavailableException | JacksonException e) {
+            var message = e instanceof JacksonException
+                    ? "Prüfen Sie die gespeicherten Prüfregeln."
+                    : e.getMessage();
             var warning = new AlertContentElement()
                     .setAlertType(AlertType.Warning)
                     .setTitle("Die Beispieldaten konnten nicht erstellt werden.")
@@ -332,68 +322,56 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         return groupLayout;
     }
 
-    // TODO: Add node-specific authoring checks through validateConfiguration(context).
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<DataTypeValidationControlNodeConfig> context) {
+        if (context.isRuntime()) {
+            return null;
+        }
+        try {
+            readConfiguredRules(context.configuration());
+            return null;
+        } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
+            return Map.of(RULES_FIELD_ID, List.of(e.getMessage()));
+        }
+    }
 
     @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<DataTypeValidationControlNodeConfig> context) throws ProcessNodeExecutionException {
-        var sourceRoot = context.getCurrentProcessExecutionData().get("$");
-        if (!(sourceRoot instanceof Map<?, ?> sourceRootRawMap)) {
+        var executionData = context.getCurrentProcessExecutionData();
+        if (!(executionData.get("$") instanceof Map<?, ?> sourceRoot)) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die Vorgangsdaten haben ein ungültiges Format. Für die Prüfung wird am Wurzelpfad ($) ein Objekt erwartet."
+                    "Für die Prüfung müssen die Vorgangsdaten unter $ als Objekt vorliegen."
             );
         }
 
-        var sourceRootMap = castStringObjectMap(sourceRootRawMap);
-        var rules = parseRules(context.getConfigurationOfExecutingNode());
-
-        var checkedValuesCount = 0;
-        var errors = new ArrayList<Map<String, Object>>();
-        for (int i = 0; i < rules.size(); i++) {
-            var rowIndex = i + 1;
-            var rule = rules.get(i);
-            var path = parsePath(rule.path(), rowIndex);
-            var matchedValues = new ArrayList<MatchedValue>();
-
-            try {
-                collectMatchedValues(sourceRootMap, path, 0, "$", rowIndex, rule.path(), matchedValues);
-            } catch (ProcessNodeExecutionExceptionMissingValue | ProcessNodeExecutionExceptionInvalidDataType e) {
-                errors.add(Map.of(
-                        "rowIndex", rowIndex,
-                        "path", rule.path(),
-                        "error", e.getMessage()
-                ));
-                continue;
-            }
-
-            for (var matchedValue : matchedValues) {
-                try {
-                    validateDataType(matchedValue.path(), matchedValue.value(), rule.expectedType(), rowIndex);
-                } catch (ProcessNodeExecutionExceptionInvalidDataType e) {
-                    errors.add(Map.of(
-                            "rowIndex", rowIndex,
-                            "path", rule.path(),
-                            "resolvedPath", matchedValue.path(),
-                            "error", e.getMessage()
-                    ));
-                }
-            }
-            checkedValuesCount += matchedValues.size();
-        }
-
-        var isValid = errors.isEmpty();
+        var rules = readConfiguredRules(context.getConfigurationOfExecutingNode());
+        var result = evaluateRules(sourceRoot, rules);
+        var isValid = result.errors().isEmpty();
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(isValid ? PORT_NAME_VALID : PORT_NAME_INVALID)
+                .setProcessData(executionData.getProcessData())
                 .setNodeData(Map.of(
                         OUTPUT_NAME_VALIDATED_RULE_COUNT, rules.size(),
-                        OUTPUT_NAME_VALIDATED_VALUE_COUNT, checkedValuesCount,
+                        OUTPUT_NAME_VALIDATED_VALUE_COUNT, result.checkedValueCount(),
                         OUTPUT_NAME_IS_VALID, isValid,
-                        OUTPUT_NAME_ERRORS, errors
+                        OUTPUT_NAME_ERRORS, result.errors()
                 ));
     }
 
     @Nonnull
-    private List<ValidationRule> parseRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+    private static List<ValidationRule> readConfiguredRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var rules = parseRules(configuration);
+        if (rules.isEmpty()) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration("Legen Sie mindestens eine Prüfregel an.");
+        }
+        validateFixedRequirements(rules);
+        return rules;
+    }
+
+    @Nonnull
+    private static List<ValidationRule> parseRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         if (configuration.rules == null) {
             return List.of();
         }
@@ -402,87 +380,29 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         for (int i = 0; i < configuration.rules.size(); i++) {
             var rowIndex = i + 1;
             var row = configuration.rules.get(i);
-
             var path = row == null ? null : StringUtils.toNullableTrimmedString(row.path);
             if (path == null) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                        "Regel %d: Geben Sie den Speicherort des zu prüfenden Werts an.",
-                        rowIndex
-                );
+                        "Geben Sie in Regel %d einen Datenschlüssel an.", rowIndex);
             }
 
-            var expectedType = row == null
-                    ? TYPE_ANY
-                    : StringUtils.toNullableTrimmedString(row.expectedType);
-            if (expectedType == null) {
-                expectedType = TYPE_ANY;
-            }
+            var typeKey = StringUtils.toNullableTrimmedString(row.expectedType);
+            var type = typeKey == null ? ValueType.ANY : Arrays.stream(ValueType.values())
+                    .filter(candidate -> candidate.key.equals(typeKey))
+                    .findFirst()
+                    .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Der Datentyp %s in Regel %d wird nicht unterstützt. Wählen Sie eine der angebotenen Anforderungen.",
+                            StringUtils.quote(typeKey), rowIndex));
 
-            validateExpectedType(expectedType, rowIndex);
-            result.add(new ValidationRule(path, expectedType));
+            result.add(new ValidationRule(rowIndex, path, parsePath(path, rowIndex), type));
         }
-
         return result;
     }
 
     @Nonnull
-    private static Map<String, Object> createExamplePayloadFromRules(@Nonnull List<ValidationRule> rules) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var root = new LinkedHashMap<String, Object>();
-        for (int i = 0; i < rules.size(); i++) {
-            var rowIndex = i + 1;
-            var rule = rules.get(i);
-            var pathParts = parsePath(rule.path(), rowIndex);
-            // Preview generation must not allocate enormous sparse arrays merely to display a valid read path.
-            if (pathParts.stream().anyMatch(part -> part instanceof IndexPathPart index && index.index() >= MAX_EXAMPLE_ARRAY_LENGTH)) {
-                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                        "Für das JSON-Beispiel sind höchstens %d Einträge pro Liste möglich.", MAX_EXAMPLE_ARRAY_LENGTH);
-            }
-            var exampleValue = createExampleValueForType(rule.expectedType());
-            // A wildcard needs one representative row; concrete indices keep their configured position.
-            var segments = pathParts.stream().map(part -> switch (part) {
-                case ObjectPathPart object -> object.key();
-                case IndexPathPart index -> Integer.toString(index.index());
-                case WildcardPathPart ignored -> "0";
-            }).toList();
-            var examplePath = ProcessDataValueUtils.formatDestinationKeySegments(segments);
-            if (ProcessDataValueUtils.resolveDestinationKeyValue(root, examplePath) == null) {
-                try {
-                    ProcessDataValueUtils.writeDestinationKeyValue(root, examplePath, exampleValue);
-                } catch (IllegalStateException e) {
-                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                            e, "Regel %d erwartet eine andere Datenstruktur als eine vorherige Regel. Prüfen Sie die konfigurierten Speicherorte.", rowIndex);
-                }
-            }
-        }
-        return root;
-    }
-
-    @Nonnull
-    private static Object createExampleValueForType(@Nonnull String expectedType) {
-        return switch (expectedType) {
-            case TYPE_STRING -> "example";
-            case TYPE_NUMBER -> 123;
-            case TYPE_BOOLEAN -> true;
-            case TYPE_OBJECT -> new LinkedHashMap<String, Object>();
-            case TYPE_ARRAY -> new ArrayList<>();
-            case TYPE_NULL -> null;
-            case TYPE_ANY -> "any-value";
-            default -> "value";
-        };
-    }
-
-    @Nonnull
     private static List<PathPart> parsePath(@Nonnull String path, int rowIndex) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var trimmedPath = path.trim();
-        if (trimmedPath.isEmpty()) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Regel %d: Geben Sie den Speicherort des zu prüfenden Werts an.",
-                    rowIndex
-            );
-        }
-
         try {
-            return ProcessDataValueUtils.parseDestinationKeySegments(trimmedPath, false).stream()
+            return ProcessDataValueUtils.parseDestinationKeySegments(path, false).stream()
                     .<PathPart>map(segment -> {
                         if ("*".equals(segment)) {
                             return new WildcardPathPart();
@@ -492,204 +412,281 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                         }
                         return new ObjectPathPart(segment);
                     }).toList();
-        } catch (IllegalArgumentException exception) {
-            throw invalidPathException(trimmedPath, rowIndex,
-                    "Verwenden Sie einen Datenpfad wie person.name, personen[0].name oder personen[*].name.");
+        } catch (IllegalArgumentException e) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    "Der Datenschlüssel %s in Regel %d ist ungültig. Gültige Beispiele sind person.name, personen[0].name und personen[*].name.",
+                    StringUtils.quote(path), rowIndex);
         }
     }
 
-    private static void collectMatchedValues(Object currentValue,
-                                             @Nonnull List<PathPart> pathParts,
-                                             int partIndex,
-                                             @Nonnull String currentPath,
-                                             int rowIndex,
-                                             @Nonnull String configuredPath,
-                                             @Nonnull List<MatchedValue> target) throws ProcessNodeExecutionException {
-        if (partIndex >= pathParts.size()) {
-            target.add(new MatchedValue(currentPath, currentValue));
-            return;
-        }
+    private static void validateFixedRequirements(@Nonnull List<ValidationRule> rules) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var requirements = new HashMap<List<PathPart>, TypeRequirement>();
+        for (var rule : rules) {
+            var path = "$";
+            for (int depth = 0; depth <= rule.parts().size(); depth++) {
+                var requiredType = rule.requiredTypeAt(depth);
+                if (requiredType != ValueType.ANY) {
+                    var current = new TypeRequirement(rule.rowIndex(), requiredType);
+                    var previous = requirements.putIfAbsent(rule.parts().subList(0, depth), current);
+                    if (previous != null && previous.type() != current.type()) {
+                        throw new ProcessNodeExecutionExceptionInvalidConfiguration(conflictMessage(path, previous, current));
+                    }
+                }
+                if (depth == rule.parts().size()) {
+                    break;
+                }
 
-        var currentPart = pathParts.get(partIndex);
-        if (currentPart instanceof ObjectPathPart objectPathPart) {
-            if (!(currentValue instanceof Map<?, ?> currentMap)) {
-                throw new ProcessNodeExecutionExceptionInvalidDataType(
-                        "Der Speicherort %s in Regel %d kann nicht gelesen werden. Für das Feld %s wird unter %s ein Objekt erwartet.",
-                        StringUtils.quote(configuredPath),
-                        rowIndex,
-                        StringUtils.quote(objectPathPart.key()),
-                        StringUtils.quote(currentPath)
-                );
+                // At a wildcard the list itself is required. Its entries are only checked if they exist.
+                var next = rule.parts().get(depth);
+                if (next instanceof WildcardPathPart) {
+                    break;
+                }
+                path = appendPath(path, next);
             }
-
-            if (!currentMap.containsKey(objectPathPart.key())) {
-                throw new ProcessNodeExecutionExceptionMissingValue(
-                        "Der Speicherort %s aus Regel %d ist nicht vollständig vorhanden. Das Feld %s fehlt unter %s.",
-                        StringUtils.quote(configuredPath),
-                        rowIndex,
-                        StringUtils.quote(objectPathPart.key()),
-                        StringUtils.quote(currentPath)
-                );
-            }
-
-            collectMatchedValues(
-                    currentMap.get(objectPathPart.key()),
-                    pathParts,
-                    partIndex + 1,
-                    currentPath + "." + objectPathPart.key(),
-                    rowIndex,
-                    configuredPath,
-                    target
-            );
-            return;
         }
-
-        if (!(currentValue instanceof List<?> currentList)) {
-            throw new ProcessNodeExecutionExceptionInvalidDataType(
-                    "Der Speicherort %s aus Regel %d kann nicht gelesen werden. Unter %s wird eine Liste erwartet.",
-                    StringUtils.quote(configuredPath),
-                    rowIndex,
-                    StringUtils.quote(currentPath)
-            );
-        }
-
-        if (currentPart instanceof IndexPathPart index && index.index() >= currentList.size()) {
-            throw new ProcessNodeExecutionExceptionMissingValue(
-                    "Der Speicherort %s aus Regel %d ist nicht vorhanden. Ein Eintrag mit dem Index %d fehlt unter %s.",
-                    StringUtils.quote(configuredPath), rowIndex, index.index(), StringUtils.quote(currentPath)
-            );
-        }
-        var firstIndex = currentPart instanceof IndexPathPart index ? index.index() : 0;
-        var endIndex = currentPart instanceof IndexPathPart ? firstIndex + 1 : currentList.size();
-        for (int i = firstIndex; i < endIndex; i++) {
-            collectMatchedValues(
-                    currentList.get(i),
-                    pathParts,
-                    partIndex + 1,
-                    String.format("%s[%d]", currentPath, i),
-                    rowIndex,
-                    configuredPath,
-                    target
-            );
-        }
-    }
-
-    private static void validateExpectedType(@Nonnull String expectedType,
-                                             int rowIndex) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        if (
-                TYPE_ANY.equals(expectedType) ||
-                        TYPE_STRING.equals(expectedType) ||
-                        TYPE_NUMBER.equals(expectedType) ||
-                        TYPE_BOOLEAN.equals(expectedType) ||
-                        TYPE_OBJECT.equals(expectedType) ||
-                        TYPE_ARRAY.equals(expectedType) ||
-                        TYPE_NULL.equals(expectedType)
-        ) {
-            return;
-        }
-
-        throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                "Regel %d: Der Datentyp %s wird nicht unterstützt. Wählen Sie einen angebotenen Datentyp.",
-                rowIndex,
-                StringUtils.quote(expectedType)
-        );
-    }
-
-    private static void validateDataType(@Nonnull String resolvedPath,
-                                         Object value,
-                                         @Nonnull String expectedType,
-                                         int rowIndex) throws ProcessNodeExecutionExceptionInvalidDataType {
-        if (TYPE_ANY.equals(expectedType)) {
-            return;
-        }
-
-        var matches = switch (expectedType) {
-            case TYPE_STRING -> value instanceof String;
-            case TYPE_NUMBER -> value instanceof Number;
-            case TYPE_BOOLEAN -> value instanceof Boolean;
-            case TYPE_OBJECT -> value instanceof Map<?, ?>;
-            case TYPE_ARRAY -> value instanceof List<?>;
-            case TYPE_NULL -> value == null;
-            default -> false;
-        };
-
-        if (matches) {
-            return;
-        }
-
-        throw new ProcessNodeExecutionExceptionInvalidDataType(
-                "Regel %d: Der Wert unter %s hat nicht den erwarteten Datentyp. Erwartet: %s; vorhanden: %s.",
-                rowIndex,
-                StringUtils.quote(resolvedPath),
-                StringUtils.quote(typeLabel(expectedType)),
-                StringUtils.quote(typeLabel(describeType(value)))
-        );
     }
 
     @Nonnull
-    private static ProcessNodeExecutionExceptionInvalidConfiguration invalidPathException(@Nonnull String path,
-                                                                                          int rowIndex,
-                                                                                          @Nonnull String detail) {
-        return new ProcessNodeExecutionExceptionInvalidConfiguration(
-                "Regel %d: Der Speicherort ist ungültig. %s Angegebener Pfad: %s",
-                rowIndex,
-                detail,
-                StringUtils.quote(path)
-        );
-    }
-
-    @Nonnull
-    private static String typeLabel(@Nonnull String type) {
-        return switch (type) {
-            case TYPE_ANY -> "Beliebig (nur Vorhandensein)";
-            case TYPE_STRING -> "Text";
-            case TYPE_NUMBER -> "Zahl";
-            case TYPE_BOOLEAN -> "Ja/Nein";
-            case TYPE_OBJECT -> "Objekt";
-            case TYPE_ARRAY -> "Liste";
-            case TYPE_NULL -> "Nullwert (null)";
-            default -> type;
+    private static String appendPath(@Nonnull String path, @Nonnull PathPart next) {
+        return switch (next) {
+            case ObjectPathPart object -> path + "." + object.key();
+            case IndexPathPart index -> path + "[" + index.index() + "]";
+            case WildcardPathPart ignored -> path + "[*]";
         };
     }
 
     @Nonnull
-    private static String describeType(Object value) {
-        if (value == null) {
-            return TYPE_NULL;
-        }
-        if (value instanceof String) {
-            return TYPE_STRING;
-        }
-        if (value instanceof Number) {
-            return TYPE_NUMBER;
-        }
-        if (value instanceof Boolean) {
-            return TYPE_BOOLEAN;
-        }
-        if (value instanceof List<?>) {
-            return TYPE_ARRAY;
-        }
-        if (value instanceof Map<?, ?>) {
-            return TYPE_OBJECT;
-        }
-        return value.getClass().getSimpleName();
+    private static String conflictMessage(@Nonnull String path, @Nonnull TypeRequirement first, @Nonnull TypeRequirement second) {
+        return "Die Regeln %d und %d verlangen für %s unterschiedliche Datentypen (%s und %s).".formatted(
+                first.rowIndex(), second.rowIndex(), StringUtils.quote(path),
+                StringUtils.quote(first.type().label), StringUtils.quote(second.type().label)
+        );
     }
 
     @Nonnull
-    private static Map<String, Object> castStringObjectMap(@Nonnull Map<?, ?> map) {
-        var result = new java.util.HashMap<String, Object>();
-        for (var entry : map.entrySet()) {
-            if (entry.getKey() instanceof String key) {
-                result.put(key, entry.getValue());
-            }
+    private static Evaluation evaluateRules(@Nullable Object source, @Nonnull List<ValidationRule> rules) {
+        var errors = new ArrayList<Map<String, Object>>();
+        int checkedValueCount = 0;
+        for (var rule : rules) {
+            checkedValueCount += evaluatePath(source, rule, 0, "$", errors);
         }
-        return result;
+        return new Evaluation(checkedValueCount, errors);
     }
 
-    private record ValidationRule(@Nonnull String path, @Nonnull String expectedType) {
+    private static int evaluatePath(@Nullable Object value,
+                                    @Nonnull ValidationRule rule,
+                                    int depth,
+                                    @Nonnull String resolvedPath,
+                                    @Nonnull List<Map<String, Object>> errors) {
+        var actualType = ValueType.of(value);
+        var requiredType = rule.requiredTypeAt(depth);
+        if (requiredType != ValueType.ANY && requiredType != actualType) {
+            errors.add(rule.errorAt(resolvedPath, "Erwartet wurde %s. Vorhanden ist %s.".formatted(
+                    StringUtils.quote(requiredType.label),
+                    StringUtils.quote(actualType == null ? "Anderer Datentyp" : actualType.label))));
+            return depth == rule.parts().size() ? 1 : 0;
+        }
+        if (depth == rule.parts().size()) {
+            return 1;
+        }
+
+        return switch (rule.parts().get(depth)) {
+            case ObjectPathPart property -> {
+                var object = (Map<?, ?>) value;
+                var childPath = appendPath(resolvedPath, property);
+                if (!object.containsKey(property.key())) {
+                    errors.add(rule.errorAt(childPath, "Der Wert fehlt."));
+                    yield 0;
+                }
+                yield evaluatePath(object.get(property.key()), rule, depth + 1, childPath, errors);
+            }
+            case IndexPathPart index -> {
+                var array = (List<?>) value;
+                var childPath = appendPath(resolvedPath, index);
+                if (index.index() >= array.size()) {
+                    errors.add(rule.errorAt(childPath, "Der Listeneintrag fehlt."));
+                    yield 0;
+                }
+                yield evaluatePath(array.get(index.index()), rule, depth + 1, childPath, errors);
+            }
+            case WildcardPathPart ignored -> {
+                var array = (List<?>) value;
+                int checkedValueCount = 0;
+                int i = 0;
+                for (var entry : array) {
+                    var childPath = resolvedPath + "[" + i + "]";
+                    checkedValueCount += evaluatePath(entry, rule, depth + 1, childPath, errors);
+                    i++;
+                }
+                yield checkedValueCount;
+            }
+        };
     }
 
-    private record MatchedValue(@Nonnull String path, Object value) {
+    private record Evaluation(int checkedValueCount, @Nonnull List<Map<String, Object>> errors) {
+    }
+
+    private record TypeRequirement(int rowIndex, @Nonnull ValueType type) {
+    }
+
+    private record ValidationRule(int rowIndex,
+                                  @Nonnull String path,
+                                  @Nonnull List<PathPart> parts,
+                                  @Nonnull ValueType expectedType) {
+        @Nonnull
+        ValueType requiredTypeAt(int depth) {
+            if (depth == parts.size()) {
+                return expectedType;
+            }
+            return parts.get(depth) instanceof ObjectPathPart ? ValueType.OBJECT : ValueType.ARRAY;
+        }
+
+        @Nonnull
+        Map<String, Object> errorAt(@Nonnull String resolvedPath, @Nonnull String message) {
+            return Map.of("rowIndex", rowIndex, "path", path, "resolvedPath", resolvedPath, "error", message);
+        }
+    }
+
+    private enum ValueType {
+        ANY("any", "Nur Vorhandensein"),
+        STRING("string", "Text"),
+        NUMBER("number", "Zahl"),
+        BOOLEAN("boolean", "Ja/Nein"),
+        OBJECT("object", "Objekt"),
+        ARRAY("array", "Liste"),
+        NULL("null", "Nullwert (null)");
+
+        private final String key;
+        private final String label;
+
+        ValueType(@Nonnull String key, @Nonnull String label) {
+            this.key = key;
+            this.label = label;
+        }
+
+        @Nullable
+        static ValueType of(@Nullable Object value) {
+            return switch (value) {
+                case String ignored -> STRING;
+                case Number ignored -> NUMBER;
+                case Boolean ignored -> BOOLEAN;
+                case Map<?, ?> ignored -> OBJECT;
+                case List<?> ignored -> ARRAY;
+                case null -> NULL;
+                default -> null;
+            };
+        }
+    }
+
+    private static class ExampleUnavailableException extends Exception {
+        ExampleUnavailableException(@Nonnull String message) {
+            super(message);
+        }
+    }
+
+    private static class ExampleTypeConflictException extends ExampleUnavailableException {
+        ExampleTypeConflictException(@Nonnull String message) {
+            super(message);
+        }
+    }
+
+    private static class ExamplePayloadBuilder {
+        private static final int MAX_ARRAY_LENGTH = 1000;
+        private static final int MAX_VALUES = 10_000;
+
+        private int remainingValues = MAX_VALUES;
+        private boolean usedEmptyListFallback;
+
+        @Nullable
+        Object buildValue(@Nonnull List<ValidationRule> rules, int depth, @Nonnull String path) throws ExampleUnavailableException {
+            if (--remainingValues < 0) {
+                throw new ExampleUnavailableException("Die gespeicherten Regeln ergeben ein zu großes JSON-Beispiel.");
+            }
+            if (rules.isEmpty()) {
+                // A fixed index may leave earlier list positions without requirements.
+                return null;
+            }
+
+            TypeRequirement requirement = null;
+            var children = new LinkedHashMap<PathPart, List<ValidationRule>>();
+            for (var rule : rules) {
+                var type = rule.requiredTypeAt(depth);
+                if (type != ValueType.ANY) {
+                    var current = new TypeRequirement(rule.rowIndex(), type);
+                    if (requirement != null && requirement.type() != type) {
+                        throw new ExampleTypeConflictException(conflictMessage(path, requirement, current));
+                    }
+                    requirement = current;
+                }
+                if (depth < rule.parts().size()) {
+                    var part = rule.parts().get(depth);
+                    children.computeIfAbsent(part, ignored -> new ArrayList<>()).add(rule);
+                }
+            }
+
+            var type = requirement == null ? ValueType.ANY : requirement.type();
+            return switch (type) {
+                case OBJECT -> buildObject(children, depth, path);
+                case ARRAY -> buildArray(children, depth, path);
+                case STRING -> "example";
+                case NUMBER -> 123;
+                case BOOLEAN -> true;
+                case NULL -> null;
+                case ANY -> "any-value";
+            };
+        }
+
+        @Nonnull
+        private Map<String, Object> buildObject(@Nonnull Map<PathPart, List<ValidationRule>> children,
+                                               int depth,
+                                               @Nonnull String path) throws ExampleUnavailableException {
+            var object = new LinkedHashMap<String, Object>();
+            for (var entry : children.entrySet()) {
+                var part = (ObjectPathPart) entry.getKey();
+                object.put(part.key(), buildValue(entry.getValue(), depth + 1, appendPath(path, part)));
+            }
+            return object;
+        }
+
+        @Nonnull
+        private List<Object> buildArray(@Nonnull Map<PathPart, List<ValidationRule>> children,
+                                        int depth,
+                                        @Nonnull String path) throws ExampleUnavailableException {
+            var wildcardRules = children.getOrDefault(new WildcardPathPart(), List.of());
+            int length = 0;
+            for (var part : children.keySet()) {
+                if (part instanceof IndexPathPart index) {
+                    if (index.index() >= MAX_ARRAY_LENGTH) {
+                        throw new ExampleUnavailableException(
+                                "Für das JSON-Beispiel sind höchstens %d Einträge pro Liste möglich.".formatted(MAX_ARRAY_LENGTH));
+                    }
+                    length = Math.max(length, index.index() + 1);
+                }
+            }
+
+            if (length == 0) {
+                if (wildcardRules.isEmpty()) {
+                    return List.of();
+                }
+                try {
+                    return Collections.singletonList(buildValue(wildcardRules, depth + 1, path + "[0]"));
+                } catch (ExampleTypeConflictException e) {
+                    // A wildcard does not require the list to have entries.
+                    usedEmptyListFallback = true;
+                    return List.of();
+                }
+            }
+
+            var array = new ArrayList<Object>(length);
+            for (int i = 0; i < length; i++) {
+                var index = new IndexPathPart(i);
+                // Wildcard rules apply to every generated entry, including gaps before a fixed index.
+                var entryRules = new ArrayList<>(wildcardRules);
+                entryRules.addAll(children.getOrDefault(index, List.of()));
+                array.add(buildValue(entryRules, depth + 1, appendPath(path, index)));
+            }
+            return array;
+        }
     }
 
     private sealed interface PathPart permits ObjectPathPart, IndexPathPart, WildcardPathPart {
@@ -706,35 +703,36 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
 
     @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
     public static class DataTypeValidationControlNodeConfig {
+        /** Rules in authored order. Both a missing and an empty list are incomplete configurations. */
+        @Nullable
         public List<DataTypeValidationRuleConfig> rules;
     }
 
-    @ReplicatingContainerLayoutElementElementPOJOBinding(
-            id = RULES_FIELD_ID,
-            allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode},
-            properties = {
+    @ReplicatingContainerLayoutElementElementPOJOBinding(id = RULES_FIELD_ID, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Prüfregeln"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie fest, welche Vorgangsdaten vorhanden sein sollen und welche Datentypen Sie erwarten. Jede Regel enthält einen Speicherort und einen erwarteten Datentyp."),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie fest, welche Vorgangsdaten vorhanden sein sollen und welche Datentypen Sie erwarten."),
             @ElementPOJOBindingProperty(key = "required", boolValue = true),
             @ElementPOJOBindingProperty(key = "headlineTemplate", strValue = "#. Regel"),
             @ElementPOJOBindingProperty(key = "addLabel", strValue = "Regel hinzufügen"),
             @ElementPOJOBindingProperty(key = "removeLabel", strValue = "Regel entfernen")
     })
     public static class DataTypeValidationRuleConfig {
-        @InputElementPOJOBinding(id = RULE_PATH_FIELD_ID, type = ElementType.Text,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Speicherort des Werts"),
-                @ElementPOJOBindingProperty(key = "prefix", strValue = "$."),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie den Datenpfad ohne den bereits angezeigten Präfix $. ein, zum Beispiel person.name. personen[0].name prüft den ersten Listeneintrag; personen[*].name die vorhandenen Listenpositionen."),
+        /** Key relative to the process data root. A missing key marks the rule as incomplete. */
+        @Nullable
+        @InputElementPOJOBinding(id = RULE_PATH_FIELD_ID, type = ElementType.ProcessDataKeyInput, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Datenschlüssel"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie den Datenschlüssel für die Prüfung. Im Beispiel personen[*].name steht [*] für alle Einträge der Liste personen."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
+                @ElementPOJOBindingProperty(key = "disableWildCards", falseValue = true),
                 @ElementPOJOBindingProperty(key = "weight", doubleValue = 8.0)
         })
         public String path;
 
-        @InputElementPOJOBinding(id = RULE_TYPE_FIELD_ID, type = ElementType.Select,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Erwarteter Datentyp"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie den Typ, den der Wert haben soll. „Beliebig (nur Vorhandensein)“ prüft nur, ob der Speicherort vorhanden ist; auch ein ausdrücklich gesetzter Nullwert zählt als vorhanden."),
+        /** Required value type. Older rules without a type default to checking presence. */
+        @Nullable
+        @InputElementPOJOBinding(id = RULE_TYPE_FIELD_ID, type = ElementType.Select, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Anforderung"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Bei „Nur Vorhandensein“ zählt auch ein Nullwert als vorhanden."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
                 @ElementPOJOBindingProperty(key = "weight", doubleValue = 4.0)
         })

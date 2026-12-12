@@ -1,36 +1,103 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.flow;
 
-import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.AlertType;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
+import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import jakarta.annotation.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class DataTypeValidationControlNodeV1Test {
     private final DataTypeValidationControlNodeV1 node = new DataTypeValidationControlNodeV1();
+
+    @Test
+    void exposesTheFixedRuleFieldsAndPortsInV1() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), new ProcessNodeEntity()));
+        var key = layout.findChild("path", ProcessDataKeyInputElement.class).orElseThrow();
+        var type = layout.findChild("expectedType", SelectInputElement.class).orElseThrow();
+        assertEquals("Datenschlüssel", key.getLabel());
+        assertEquals(false, key.getDisableWildCards());
+        assertDoesNotThrow(() -> key.performValidation("people[*].name"));
+        assertEquals("Anforderung", type.getLabel());
+        assertEquals(List.of("any", "string", "number", "boolean", "object", "array", "null"),
+                type.getOptions().stream().map(SelectInputElementOption::getValue).toList());
+        assertEquals("1.0.0", node.getComponentVersion());
+        assertEquals(List.of("valid", "invalid"), node.getPorts(config()).stream().map(ProcessNodePort::key).toList());
+    }
+
+    @Test
+    void executesPreviouslyStoredLiteralRulesWithTheNewFields() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), new ProcessNodeEntity()));
+        var row = new ReplicatingContainerLayoutElementValue()
+                .setId("0190a6f2-1a2b-7c3d-8e4f-000000000001")
+                .setValues(new AuthoredElementValues()
+                        .putLiteral("path", "people[*].name")
+                        .putLiteral("expectedType", "string"));
+        var service = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of()),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperFactory.getInstance()),
+                new InputVariableResolver(),
+                mock(AssetSelectionValidationService.class)
+        );
+
+        var derived = service.derive(layout, new AuthoredElementValues().putLiteral("rules", List.of(row)));
+        assertFalse(derived.hasAnyError());
+        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), node.getNodeConfigurationClass());
+        var data = new ProcessExecutionData().addProcessData("people", List.of(Map.of("name", "Ada")));
+        assertEquals("valid", execute(data, config).getViaPort());
+    }
 
     @Test
     void shouldValidateConcreteIndicesAndNestedWildcards() throws Exception {
@@ -43,9 +110,80 @@ class DataTypeValidationControlNodeV1Test {
     @Test
     void shouldReportMissingIndicesAndWrongContainerTypes() throws Exception {
         var data = new ProcessExecutionData().addProcessData("people", List.of(Map.of("name", "Ada")));
-        assertEquals("invalid", execute(data, "people[1].name").getViaPort());
-        assertEquals("invalid", execute(data, "people[0].name[0]").getViaPort());
+        var missingIndex = execute(data, "people[1].name");
+        assertEquals("invalid", missingIndex.getViaPort());
+        assertEquals("$.people[1]", errors(missingIndex).getFirst().get("resolvedPath"));
+        var wrongContainer = execute(data, "people[0].name[0]");
+        assertEquals("invalid", wrongContainer.getViaPort());
+        assertEquals("$.people[0].name", errors(wrongContainer).getFirst().get("resolvedPath"));
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> execute(data, "people.0.name"));
+    }
+
+    @Test
+    void reportsAllListDeviationsInIndexOrderEvenWhenAnEntryLacksTheKey() throws Exception {
+        var data = new ProcessExecutionData().addProcessData("people",
+                List.of(Map.of("name", 123), Map.of("id", 2), Map.of("name", false)));
+        var result = execute(data, "people[*].name");
+
+        assertEquals("invalid", result.getViaPort());
+        assertEquals(data.getProcessData(), result.getProcessData());
+        assertEquals(node.getOutputs().stream().map(ProcessNodeOutput::key).collect(Collectors.toSet()),
+                result.getNodeData().keySet());
+        assertEquals(1, result.getNodeData().get("validatedRuleCount"));
+        assertEquals(2, result.getNodeData().get("validatedValueCount"));
+        assertEquals(List.of(
+                Map.of("rowIndex", 1, "path", "people[*].name", "resolvedPath", "$.people[0].name",
+                        "error", "Erwartet wurde „Text“. Vorhanden ist „Zahl“."),
+                Map.of("rowIndex", 1, "path", "people[*].name", "resolvedPath", "$.people[1].name",
+                        "error", "Der Wert fehlt."),
+                Map.of("rowIndex", 1, "path", "people[*].name", "resolvedPath", "$.people[2].name",
+                        "error", "Erwartet wurde „Text“. Vorhanden ist „Ja/Nein“.")), errors(result));
+        assertTrue(summary(result).contains("Regel 1 · $\\.people\\[1\\]\\.name\n:   Der Wert fehlt\\."));
+    }
+
+    @Test
+    void checksRemainingNestedBranchesAndRulesAfterAnInvalidContainer() throws Exception {
+        var data = new ProcessExecutionData().addProcessData(Map.of(
+                "matrix", List.of(List.of(Map.of("name", "Ada")), "falscher Datentyp", List.of(Map.of())),
+                "status", true
+        ));
+        var result = execute(data, config(rule("matrix[*][*].name", "string"), rule("status", "boolean")));
+        assertEquals("invalid", result.getViaPort());
+        assertEquals(2, result.getNodeData().get("validatedRuleCount"));
+        assertEquals(2, result.getNodeData().get("validatedValueCount"));
+        assertEquals(List.of("$.matrix[1]", "$.matrix[2][0].name"),
+                errors(result).stream().map(error -> error.get("resolvedPath")).toList());
+    }
+
+    @Test
+    void countsExplicitNullAsPresentAndDistinguishesItFromAMissingValue() throws Exception {
+        var data = new ProcessExecutionData().addProcessData("person", null);
+        assertEquals("valid", execute(data, "person", "any").getViaPort());
+        assertEquals("valid", execute(data, "person", "null").getViaPort());
+        var typeMismatch = execute(data, "person", "object");
+        assertEquals("invalid", typeMismatch.getViaPort());
+        assertEquals(1, typeMismatch.getNodeData().get("validatedValueCount"));
+        var missing = execute(data, "missing", "null");
+        assertEquals("invalid", missing.getViaPort());
+        assertEquals(0, missing.getNodeData().get("validatedValueCount"));
+    }
+
+    @Test
+    void reportsConflictingFixedRequirementsWhenAuthoringAndAbortsExecution() {
+        var config = config(rule("person.age", "string"), rule("person . age", "number"));
+
+        var validation = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                new ProcessNodeEntity(), config, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+        var message = "Die Regeln 1 und 2 verlangen für „$.person.age“ unterschiedliche Datentypen („Text“ und „Zahl“).";
+        assertEquals(Map.of("rules", List.of(message)), validation);
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> execute(new ProcessExecutionData(), config));
+        assertEquals(message, exception.getMessage());
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> execute(new ProcessExecutionData(), config(rule("people", "number"), rule("people[*].name", "string"))));
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> execute(new ProcessExecutionData(), config()));
     }
 
     @Test
@@ -66,7 +204,6 @@ class DataTypeValidationControlNodeV1Test {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void numericTextUsesTheInvalidBranchWithReadableTypeNames() throws Exception {
         var result = execute(
                 new ProcessExecutionData().addProcessData("person", Map.of("age", "37")),
@@ -78,18 +215,17 @@ class DataTypeValidationControlNodeV1Test {
         assertEquals(false, result.getNodeData().get("isValid"));
         assertEquals(1, result.getNodeData().get("validatedRuleCount"));
         assertEquals(1, result.getNodeData().get("validatedValueCount"));
-        var errors = (List<Map<String, Object>>) result.getNodeData().get("errors");
+        var errors = errors(result);
         assertEquals(1, errors.size());
         var error = errors.getFirst();
         assertEquals(1, error.get("rowIndex"));
         assertEquals("person.age", error.get("path"));
         assertEquals("$.person.age", error.get("resolvedPath"));
-        assertTrue(error.get("error").toString().contains("Erwartet: „Zahl“; vorhanden: „Text“"));
+        assertEquals("Erwartet wurde „Zahl“. Vorhanden ist „Text“.", error.get("error"));
 
         var markdown = summary(result);
         assertTrue(markdown.startsWith("Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben."), markdown);
-        assertTrue(markdown.contains("person\\.age"), markdown);
-        assertTrue(markdown.contains("Erwartet: „Zahl“; vorhanden: „Text“"), markdown);
+        assertTrue(markdown.contains("Regel 1 · $\\.person\\.age\n:   Erwartet wurde „Zahl“\\. Vorhanden ist „Text“\\."), markdown);
         assertFalse(markdown.contains("number"), markdown);
         assertFalse(markdown.contains("string"), markdown);
     }
@@ -97,9 +233,9 @@ class DataTypeValidationControlNodeV1Test {
     @ParameterizedTest
     @NullAndEmptySource
     void showsHowToGetExampleDataWhenNoRulesAreConfigured(
-            @Nullable List<DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig> rules
+            @Nullable List<DataTypeValidationRuleConfig> rules
     ) throws Exception {
-        var config = new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig();
+        var config = new DataTypeValidationControlNodeConfig();
         config.rules = rules;
 
         var layout = node.getTestingLayout(testingContext(config));
@@ -114,8 +250,7 @@ class DataTypeValidationControlNodeV1Test {
 
     @Test
     void showsTheSpecificWarningForAnIncompleteRule() throws Exception {
-        var config = new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig();
-        config.rules = List.of(new DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig());
+        var config = config(new DataTypeValidationRuleConfig());
 
         var layout = node.getTestingLayout(testingContext(config));
 
@@ -124,25 +259,20 @@ class DataTypeValidationControlNodeV1Test {
         assertEquals(2, layout.getChildren().size());
         assertEquals(AlertType.Warning, warning.getAlertType());
         assertEquals("Die Beispieldaten konnten nicht erstellt werden.", warning.getTitle());
-        assertTrue(warning.getText().contains("Regel 1: Geben Sie den Speicherort des zu prüfenden Werts an"));
+        assertEquals("Geben Sie in Regel 1 einen Datenschlüssel an.", warning.getText());
     }
 
     @Test
     void shouldBuildExamplesForNestedArraysAndBoundPreviewAllocation() throws Exception {
-        var rule = new DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig();
-        rule.path = "matrix[1][*].name";
-        rule.expectedType = "string";
-        var config = new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig();
-        config.rules = List.of(rule);
+        var rule = rule("matrix[1][*].name", "string");
+        var config = config(rule);
         var context = testingContext(config);
         var layout = node.getTestingLayout(context);
         var introduction = assertInstanceOf(RichTextContentElement.class, layout.getChildren().getFirst());
         assertTrue(introduction.getContent().startsWith("Führen Sie einen Testvorgang"));
-        var content = layout.findChild("example-data", RichTextContentElement.class).orElseThrow().getContent();
-        var json = content.substring(content.indexOf("```json\n") + 8, content.lastIndexOf("```")).trim();
-        var example = JsonMapperFactory.getInstance().readValue(json, Map.class);
-        assertEquals("example", ProcessDataValueUtils
-                .resolveDestinationKeyValue(example, "matrix[1][0].name"));
+        var example = example(config);
+        assertEquals("example", ProcessDataValueUtils.resolveDestinationKeyValue(example, "matrix[1][0].name"));
+        assertEquals("valid", execute(new ProcessExecutionData().addProcessData(example), config).getViaPort());
 
         rule.path = "matrix[2147483647].name";
         var warning = node.getTestingLayout(context).findChild("example-data-warning", AlertContentElement.class).orElseThrow();
@@ -150,8 +280,81 @@ class DataTypeValidationControlNodeV1Test {
         assertTrue(warning.getText().contains("1000 Einträge"));
     }
 
-    private ProcessNodeDefinitionTestingLayoutContext<DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig> testingContext(
-            DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig config
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void showsExamplesThatMeetPresenceAndTypeRequirementsInEitherOrder(boolean reversed) throws Exception {
+        var rules = new ArrayList<>(List.of(
+                rule("amount", "any"), rule("amount", "number"),
+                rule("notice", "null"), rule("notice", "any")
+        ));
+        var config = new DataTypeValidationControlNodeConfig();
+        config.rules = reversed ? rules.reversed() : rules;
+
+        var example = example(config);
+        assertInstanceOf(Number.class, example.get("amount"));
+        assertTrue(example.containsKey("notice"));
+        assertNull(example.get("notice"));
+        assertEquals("valid", execute(new ProcessExecutionData().addProcessData(example), config).getViaPort());
+    }
+
+    @Test
+    void showsExamplesThatApplyWildcardRulesToGapsAndFixedEntries() throws Exception {
+        var config = config(
+                rule("people", "array"),
+                rule("people[*].name", "any"),
+                rule("people[*].name", "string"),
+                rule("people[2]", "object"),
+                rule("people[2].age", "number")
+        );
+
+        var example = example(config);
+        assertEquals(List.of(Map.of("name", "example"), Map.of("name", "example"), Map.of("name", "example", "age", 123)),
+                example.get("people"));
+        assertEquals("valid", execute(new ProcessExecutionData().addProcessData(example), config).getViaPort());
+    }
+
+    @Test
+    void showsAnEmptyListWhenWildcardRulesCanOnlyBeSatisfiedWithoutEntries() throws Exception {
+        var config = config(rule("people[*].name", "string"), rule("people[*].name", "number"));
+
+        var example = example(config);
+        assertEquals(Map.of("people", List.of()), example);
+        var result = execute(new ProcessExecutionData().addProcessData(example), config);
+        assertEquals("valid", result.getViaPort());
+        assertEquals(0, result.getNodeData().get("validatedValueCount"));
+
+        var layout = node.getTestingLayout(testingContext(config));
+        var hint = layout.findChild("example-empty-lists", AlertContentElement.class).orElseThrow();
+        assertEquals(AlertType.Info, hint.getAlertType());
+        assertTrue(hint.getText().contains("keine Einträge zu prüfen"));
+    }
+
+    @Test
+    void includesAnExplicitNullListEntryInTheExample() throws Exception {
+        var config = config(rule("items[*]", "any"), rule("items[*]", "null"));
+
+        var example = example(config);
+        var items = assertInstanceOf(List.class, example.get("items"));
+        assertEquals(1, items.size());
+        assertNull(items.getFirst());
+        var result = execute(new ProcessExecutionData().addProcessData(example), config);
+        assertEquals("valid", result.getViaPort());
+        assertEquals(2, result.getNodeData().get("validatedValueCount"));
+    }
+
+    @Test
+    void warnsWhenWildcardRulesConflictOnARequiredListEntry() throws Exception {
+        var config = config(rule("people[*].name", "string"), rule("people[*].name", "number"), rule("people[0]", "any"));
+
+        var layout = node.getTestingLayout(testingContext(config));
+        assertTrue(layout.findChild("example-data", RichTextContentElement.class).isEmpty());
+        var warning = layout.findChild("example-data-warning", AlertContentElement.class).orElseThrow();
+        assertEquals("Die Regeln 1 und 2 verlangen für „$.people[0].name“ unterschiedliche Datentypen („Text“ und „Zahl“).",
+                warning.getText());
+    }
+
+    private ProcessNodeDefinitionTestingLayoutContext<DataTypeValidationControlNodeConfig> testingContext(
+            DataTypeValidationControlNodeConfig config
     ) {
         return new ProcessNodeDefinitionTestingLayoutContext<>(
                 new UserEntity(), new ProcessEntity(), new ProcessVersionEntity(), new ProcessNodeEntity(),
@@ -163,23 +366,47 @@ class DataTypeValidationControlNodeV1Test {
         return execute(data, path, "string");
     }
 
-    @SuppressWarnings("unchecked")
     private ProcessNodeExecutionResultTaskCompleted execute(ProcessExecutionData data, String path, String expectedType) throws Exception {
-        var rule = new DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig();
-        rule.path = path;
-        rule.expectedType = expectedType;
-        var config = new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig();
-        config.rules = List.of(rule);
-        ProcessNodeExecutionInitContext<DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig> context =
-                mock(ProcessNodeExecutionInitContext.class);
+        return execute(data, config(rule(path, expectedType)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private ProcessNodeExecutionResultTaskCompleted execute(ProcessExecutionData data, DataTypeValidationControlNodeConfig config) throws Exception {
+        ProcessNodeExecutionInitContext<DataTypeValidationControlNodeConfig> context = mock(ProcessNodeExecutionInitContext.class);
         when(context.getCurrentProcessExecutionData()).thenReturn(data);
         when(context.getConfigurationOfExecutingNode()).thenReturn(config);
         return assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context));
     }
 
+    private static DataTypeValidationRuleConfig rule(String path, String expectedType) {
+        var rule = new DataTypeValidationRuleConfig();
+        rule.path = path;
+        rule.expectedType = expectedType;
+        return rule;
+    }
+
+    private static DataTypeValidationControlNodeConfig config(DataTypeValidationRuleConfig... rules) {
+        var config = new DataTypeValidationControlNodeConfig();
+        config.rules = List.of(rules);
+        return config;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> example(DataTypeValidationControlNodeConfig config) throws Exception {
+        var layout = node.getTestingLayout(testingContext(config));
+        var content = layout.findChild("example-data", RichTextContentElement.class).orElseThrow().getContent();
+        var json = content.substring(content.indexOf("```json\n") + 8, content.lastIndexOf("```")).trim();
+        return JsonMapperFactory.getInstance().readValue(json, Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> errors(ProcessNodeExecutionResultTaskCompleted result) {
+        return (List<Map<String, Object>>) result.getNodeData().get("errors");
+    }
+
     private String summary(ProcessNodeExecutionResultTaskCompleted result) {
         return node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
-                new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig(),
+                new DataTypeValidationControlNodeConfig(),
                 new ProcessNodeEntity(),
                 new ProcessInstanceEntity(),
                 new ProcessInstanceTaskEntity().setNodeData(result.getNodeData()),
