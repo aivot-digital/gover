@@ -277,11 +277,27 @@ class NoCodeActionNodeV1Test {
         assertEquals(
                 "Die No-Code-Verarbeitung wurde abgeschlossen."
                         + "\n\nGespeicherte Ergebnisse\n:   3"
-                        + "\n\n- Berechnung 1 · Speicherort result\\.first\\_value · Ergebnis (Text) \"Beispiel\""
-                        + "\n\n- Berechnung 2 · Speicherort result\\.second\\_value · Ergebnis (Text) \"Beispiel\""
-                        + "\n\n- Berechnung 3 · Speicherort result\\.second\\_value · Ergebnis (Text) \"Beispiel\""
+                        + "\n\nBerechnung 1\n:   Ergebnis (Text) \"Beispiel\"\n    \n    Speicherort result\\.first\\_value"
+                        + "\n\nBerechnung 2\n:   Ergebnis (Text) \"Beispiel\"\n    \n    Speicherort result\\.second\\_value"
+                        + "\n\nBerechnung 3\n:   Ergebnis (Text) \"Beispiel\"\n    \n    Speicherort result\\.second\\_value"
                         + "\n\nKurzbeschreibung\n:   Ergebnis \\*bereitstellen\\*",
                 markdown
+        );
+    }
+
+    @Test
+    void summaryKeepsStructuredValuesInsideTheirResultDetail() throws Exception {
+        var result = init(named("row-1", "bestell_positionen", "bestellung.positionen",
+                new NoCodeStaticValue(Map.of("anzahl", 4))));
+
+        assertEquals(
+                "Die No-Code-Verarbeitung wurde abgeschlossen."
+                        + "\n\nGespeicherte Ergebnisse\n:   1"
+                        + "\n\nBerechnung 1 · bestell\\_positionen\n:   Ergebnis (Objekt)"
+                        + "\n    \n    ~~~json\n    {\n      \"anzahl\" : 4\n    }\n    ~~~"
+                        + "\n    \n    Speicherort bestellung\\.positionen"
+                        + "\n\nKurzbeschreibung\n:   Bestellung auswerten",
+                summary(result, "Bestellung auswerten")
         );
     }
 

@@ -60,6 +60,7 @@ import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActio
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 
 @Component
@@ -105,32 +106,33 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
         markdown.append(detail("Gespeicherte Ergebnisse", summary.data(OUTPUT_NAME_VARIABLE_COUNT)));
         for (var entry : list(summary.data(OUTPUT_NAME_VARIABLES))) {
             var result = map(entry);
-            markdown.append("\n\n- Berechnung ").append(text(result.get("rowIndex")));
+            var title = "Berechnung " + Objects.toString(result.get("rowIndex"), "");
             var resultName = result.get("resultName");
             if (resultName != null) {
-                markdown.append(" · ").append(text(resultName));
+                title += " · " + resultName;
             }
-            markdown.append(" · Speicherort ").append(text(result.get("resolvedPath")));
-            appendResultValue(markdown, result.get("value"));
+            var value = formatResultValue(result.get("value"));
+            markdown.append(section(title, value + "\n\nSpeicherort " + text(result.get("resolvedPath"))));
         }
         return markdown.append(detail("Kurzbeschreibung", context.thisNode().getDescription())).toString();
     }
 
-    private void appendResultValue(@Nonnull StringBuilder markdown, @Nullable Object value) {
-        markdown.append(" · Ergebnis (").append(value == null ? "Nullwert" : text(valueTypeLabel(value))).append(")");
+    @Nonnull
+    private String formatResultValue(@Nullable Object value) {
+        var label = "Ergebnis (" + (value == null ? "Nullwert" : text(valueTypeLabel(value))) + ")";
         try {
             var structured = value instanceof Map<?, ?> || value instanceof Collection<?> || (value != null && value.getClass().isArray());
             var json = structured ? jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(value) : jsonMapper.writeValueAsString(value);
             if (json.length() > MAX_SUMMARY_VALUE_LENGTH) {
-                markdown.append(" · Vollständiger Wert in den Elementdaten.");
-            } else if (structured) {
-                markdown.append("\n\n  ~~~json\n  ").append(json.replace("\n", "\n  ")).append("\n  ~~~");
-            } else {
-                markdown.append(" ").append(text(json));
+                return label + " · Vollständiger Wert in den Elementdaten.";
             }
+            if (structured) {
+                return label + "\n\n~~~json\n" + json + "\n~~~";
+            }
+            return label + " " + text(json);
         } catch (RuntimeException exception) {
             // The execution summary must still identify the calculation if its value cannot be rendered as JSON.
-            markdown.append(" kann hier nicht angezeigt werden.");
+            return label + " kann hier nicht angezeigt werden.";
         }
     }
 
