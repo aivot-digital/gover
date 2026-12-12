@@ -51,6 +51,7 @@ export const ElementIsInput: Record<ElementType, boolean> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: true,
     [ElementType.ProcessIdentityIdInput]: true,
     [ElementType.SecretSelectInput]: true,
+    [ElementType.IconSelectInput]: true,
     [ElementType.AssetSelectInput]: true,
     [ElementType.DepartmentSelectInput]: true,
     [ElementType.HtmlTemplateInput]: true,

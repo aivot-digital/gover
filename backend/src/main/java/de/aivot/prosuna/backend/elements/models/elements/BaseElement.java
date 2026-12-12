@@ -90,6 +90,7 @@ import java.util.function.Function;
         @JsonSubTypes.Type(value = ProcessIdentityIdInputElement.class, name = ElementType.ID_ProcessIdentityIdInput),
         @JsonSubTypes.Type(value = SecretSelectInputElement.class, name = ElementType.ID_SecretSelectInput),
         @JsonSubTypes.Type(value = AssetSelectInputElement.class, name = ElementType.ID_AssetSelectInput),
+        @JsonSubTypes.Type(value = IconSelectInputElement.class, name = ElementType.ID_IconSelectInput),
         @JsonSubTypes.Type(value = DepartmentSelectInputElement.class, name = ElementType.ID_DepartmentSelectInput),
         @JsonSubTypes.Type(value = HtmlTemplateInputElement.class, name = ElementType.ID_HtmlTemplateInput),
         @JsonSubTypes.Type(value = StoragePathSelectorInputElement.class, name = ElementType.ID_StoragePathSelector),

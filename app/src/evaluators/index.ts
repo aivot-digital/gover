@@ -75,6 +75,7 @@ export const evaluators: {
     [ElementType.ProcessInstanceAttachmentSetSelect]: ChipInputEvaluator,
     [ElementType.ProcessIdentityIdInput]: SelectEvaluator,
     [ElementType.SecretSelectInput]: SelectEvaluator,
+    [ElementType.IconSelectInput]: SelectEvaluator,
     [ElementType.AssetSelectInput]: SelectEvaluator,
     [ElementType.DepartmentSelectInput]: NumberEvaluator,
     [ElementType.HtmlTemplateInput]: HtmlTemplateInputEvaluator,
