@@ -22,7 +22,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActi
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
@@ -137,10 +138,19 @@ class ProcessNodeInputModePolicyTest {
         // Dedicated expression nodes already model their dynamic behavior and must not be wrapped in another mode.
         assertLiteralOnlyFields(LowCodeActionNodeV1.LowCodeActionNodeConfig.class, "js_code");
         assertLiteralOnlyFields(
-                IfFlowControlNodeV1.IfFlowControlNodeConfig.class,
+                IfFlowControlNodeV1Config.class,
                 "conditionType",
                 "condition",
                 "conditionNoCode"
+        );
+        assertLiteralOnlyFields(
+                SwitchFlowControlNodeV1Config.class,
+                "cases",
+                "caseLabel",
+                "conditionType",
+                "condition",
+                "conditionNoCode",
+                "defaultPortLabel"
         );
 
         // Trigger routing and retention are operational configuration, not values derived from running process data.
