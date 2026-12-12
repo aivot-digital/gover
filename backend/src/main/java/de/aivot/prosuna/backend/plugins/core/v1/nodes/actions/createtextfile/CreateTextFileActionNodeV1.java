@@ -60,7 +60,10 @@ import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.nio.charset.StandardCharsets;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +80,8 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     static final String LEGACY_USE_TEXT_TEMPLATE_FIELD_ID = "useTextTemplate";
     static final String LEGACY_JSON_INDENT_FIELD_ID = "jsonIndent";
     private static final String JSON_EXTENSION = ".json";
+    private static final String DEFAULT_TEXT_ENCODING = "UTF-8";
+    private static final List<String> TEXT_ENCODINGS = List.of(DEFAULT_TEXT_ENCODING, "Windows-1252", "ISO-8859-1");
     private static final int MAX_FILE_NAME_LENGTH = 255;
     private static final String DEFAULT_JSON_LOW_CODE = """
             // Ergänzen Sie die Felder, die Sie in der JSON-Datei benötigen.
@@ -166,13 +171,15 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
 
                 Über den Eingabemodus können Sie den fertigen Text auch aus einer Variablen übernehmen oder mit einem No-Code-Ausdruck oder Low-Code-Skript erzeugen. Das Skript muss den Dateiinhalt als Text liefern.
 
+                Unter **„Zeichenkodierung“** wählen Sie, wie Prosuna die Textdatei speichert. Standardmäßig verwendet Prosuna UTF-8. Wählen Sie Windows-1252 oder ISO-8859-1, wenn das empfangende System diese Kodierung erwartet.
+
                 Im JSON-Modus wählen Sie unter **„Datenquelle“** die gesamten Vorgangsdaten, einen einzelnen Wert oder **„Daten mit Low-Code zusammenstellen“**. Für einen einzelnen Wert geben Sie seinen **„Datenschlüssel“** an. Beim **„Low-Code-Skript (JavaScript)“** muss der letzte Ausdruck ein Objekt oder eine Liste ergeben. Standardmäßig speichert Prosuna die Datei mit Einrückungen und Zeilenumbrüchen. Aktivieren Sie **„JSON minimieren“** für eine kompakte Ausgabe.
 
                 Fügen Sie im Skript über **„Variable referenzieren“** einen JavaScript-Ausdruck wie `$.brief.nachricht` ein. Die Schreibweise `{{ … }}` gehört zu Textvorlagen. Setzen Sie ein Objekt als letzten Ausdruck in runde Klammern, etwa `({ betreff: $.brief.nachricht })`.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna erstellt eine UTF-8-Datei und speichert sie als Anlage in einem neuen Anlagensatz. Der Satz trägt den Namen des Prozesselements. Danach wird der Vorgang am Ausgang **„Datei erstellt“** fortgesetzt.
+                Prosuna speichert die Datei als Anlage in einem neuen Anlagensatz, der den Namen des Prozesselements trägt. Textdateien verwenden die gewählte Zeichenkodierung. JSON-Dateien werden in UTF-8 gespeichert. Danach wird der Vorgang am Ausgang **„Datei erstellt“** fortgesetzt.
 
                 # Welches Ergebnis steht danach bereit?
 
@@ -186,7 +193,7 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
 
                 # Was ist zu beachten?
 
-                Prosuna erhält Leerzeichen und Zeilenumbrüche im Text. Richten Sie Spalten, Trennzeichen und Maskierung der CSV-Datei so ein, wie das empfangende Fachsystem sie erwartet. Die Auswahl „Gesamte Vorgangsdaten“ umfasst den aktuellen fachlichen Datenstand unter `$`. Fehlt die ausgewählte Datenquelle oder kann die Datei nicht gespeichert werden, schlägt die Aufgabe fehl.
+                Prosuna erhält Leerzeichen und Zeilenumbrüche im Text. Richten Sie Spalten, Trennzeichen und Maskierung der CSV-Datei so ein, wie das empfangende Fachsystem sie erwartet. Enthält der Text Zeichen, die sich mit der gewählten Zeichenkodierung nicht darstellen lassen, schlägt die Aufgabe fehl. Die Auswahl „Gesamte Vorgangsdaten“ umfasst den aktuellen fachlichen Datenstand unter `$`. Fehlt die ausgewählte Datenquelle oder kann die Datei nicht gespeichert werden, schlägt die Aufgabe fehl.
                 """;
     }
 
@@ -201,6 +208,7 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     public AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues()
                 .putLiteral(MODE_FIELD_ID, MODE_TEXT)
+                .putLiteral(TEXT_ENCODING_FIELD_ID, DEFAULT_TEXT_ENCODING)
                 .putLiteral(JSON_SOURCE_FIELD_ID, JSON_SOURCE_PATH)
                 .putLiteral(JSON_LOW_CODE_FIELD_ID, DEFAULT_JSON_LOW_CODE);
     }
@@ -226,6 +234,11 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         layout.findChild(textField, CodeInputElement.class).ifPresent(field -> field.setVisibility(
                 ElementVisibilityFunctions.of(isSelected(MODE_FIELD_ID, MODE_TEXT)).recalculateReferencedIds()
         ));
+        layout.findChild(TEXT_ENCODING_FIELD_ID, SelectInputElement.class).ifPresent(field -> {
+            field.setOptions(TEXT_ENCODINGS.stream().map(encoding -> SelectInputElementOption.of(encoding, encoding)).toList());
+            field.setVisibility(ElementVisibilityFunctions.of(isSelected(MODE_FIELD_ID, MODE_TEXT)).recalculateReferencedIds());
+            field.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(DEFAULT_TEXT_ENCODING)));
+        });
         layout.findChild(JSON_SOURCE_FIELD_ID, SelectInputElement.class).ifPresent(field -> {
             field.setOptions(List.of(
                     SelectInputElementOption.of(JSON_SOURCE_PATH, "Ein Wert aus den Vorgangsdaten"),
@@ -418,6 +431,10 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     private byte[] encodeText(@Nonnull ProcessNodeEntity node,
                               @Nonnull CreateTextFileActionNodeV1Config configuration,
                               @Nonnull ProcessExecutionData processData) throws ProcessNodeExecutionException {
+        var encoding = configuration.textEncoding == null ? DEFAULT_TEXT_ENCODING : configuration.textEncoding;
+        if (!TEXT_ENCODINGS.contains(encoding)) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration("Wählen Sie eine der angebotenen Zeichenkodierungen für die Textdatei.");
+        }
         var textField = textFieldId(node);
         var text = textContent(configuration, textField);
         if (text == null) {
@@ -430,7 +447,20 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, "Die Textvorlage für die Datei konnte nicht verarbeitet werden.");
             }
         }
-        return text.getBytes(StandardCharsets.UTF_8);
+
+        var encoder = Charset.forName(encoding).newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            var encoded = encoder.encode(CharBuffer.wrap(text));
+            var bytes = new byte[encoded.remaining()];
+            encoded.get(bytes);
+            return bytes;
+        } catch (CharacterCodingException e) {
+            throw new ProcessNodeExecutionExceptionInvalidDataType(e,
+                    "Der Dateiinhalt enthält Zeichen, die sich mit der Zeichenkodierung %s nicht speichern lassen. Passen Sie den Text an oder wählen Sie eine andere Zeichenkodierung, die das empfangende System unterstützt.",
+                    StringUtils.quote(encoding));
+        }
     }
 
     @Nonnull

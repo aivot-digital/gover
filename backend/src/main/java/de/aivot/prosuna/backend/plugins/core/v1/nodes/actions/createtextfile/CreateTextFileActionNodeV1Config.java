@@ -14,6 +14,7 @@ public class CreateTextFileActionNodeV1Config {
     public static final String FILE_NAME_FIELD_ID = "fileName";
     public static final String TEXT_FIELD_ID = "text";
     public static final String TEXT_TEMPLATE_FIELD_ID = "textTemplate";
+    public static final String TEXT_ENCODING_FIELD_ID = "textEncoding";
     public static final String JSON_SOURCE_FIELD_ID = "jsonSource";
     public static final String JSON_PATH_FIELD_ID = "jsonPath";
     public static final String JSON_LOW_CODE_FIELD_ID = "jsonLowCode";
@@ -77,6 +78,15 @@ public class CreateTextFileActionNodeV1Config {
     })
     @Nullable
     public String textTemplate;
+
+    /** Encoding of the text file. Configurations without an encoding use UTF-8. */
+    @InputElementPOJOBinding(id = TEXT_ENCODING_FIELD_ID, type = ElementType.Select, properties = {
+            @ElementPOJOBindingProperty(key = "label", strValue = "Zeichenkodierung"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie die Zeichenkodierung, die das empfangende System erwartet. Standardmäßig verwendet Prosuna UTF-8."),
+            @ElementPOJOBindingProperty(key = "required", boolValue = true)
+    })
+    @Nullable
+    public String textEncoding;
 
     /** Chooses a single value or the process data root. A source is required in JSON mode. */
     @InputElementPOJOBinding(id = JSON_SOURCE_FIELD_ID, type = ElementType.Select, properties = {

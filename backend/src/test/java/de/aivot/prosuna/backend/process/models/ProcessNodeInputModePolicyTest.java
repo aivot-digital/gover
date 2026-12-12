@@ -112,6 +112,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(
                 CreateTextFileActionNodeV1Config.class,
                 CreateTextFileActionNodeV1Config.MODE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.TEXT_ENCODING_FIELD_ID,
                 CreateTextFileActionNodeV1Config.JSON_SOURCE_FIELD_ID,
                 CreateTextFileActionNodeV1Config.JSON_PATH_FIELD_ID,
                 CreateTextFileActionNodeV1Config.JSON_LOW_CODE_FIELD_ID,

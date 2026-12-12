@@ -61,6 +61,7 @@ import java.time.Clock;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -121,6 +122,65 @@ class CreateTextFileActionNodeV1Test {
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
 
         assertArrayEquals(CSV_CONTENT.getBytes(StandardCharsets.UTF_8), render(config, "buchungen-4711.csv"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "default", value = {
+            "default | Größe € | 20204772c3b6c39f6520e282ac0d0a",
+            "UTF-8 | Größe € | 20204772c3b6c39f6520e282ac0d0a",
+            "Windows-1252 | Größe € | 20204772f6df6520800d0a",
+            "ISO-8859-1 | Größe £ | 20204772f6df6520a30d0a",
+    })
+    void encodesTheRenderedTemplateWithTheSelectedOrDefaultEncoding(String encoding, String value, String expectedHex) throws Exception {
+        data.addProcessData("wert", value);
+        var authored = definition.getInitialConfiguration()
+                .putLiteral(FILE_NAME_FIELD_ID, "export.txt")
+                .putLiteral(TEXT_TEMPLATE_FIELD_ID, "  {{ $.wert }}\r\n");
+        assertEquals("UTF-8", authored.getLiteral(TEXT_ENCODING_FIELD_ID));
+        if (encoding == null) {
+            authored.remove(TEXT_ENCODING_FIELD_ID);
+        } else {
+            authored.putLiteral(TEXT_ENCODING_FIELD_ID, encoding);
+        }
+
+        var runtime = derive(authored);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        assertTrue(runtime.getElementStates().get(TEXT_ENCODING_FIELD_ID).getVisible());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+
+        assertEquals(encoding == null ? "UTF-8" : encoding, config.textEncoding);
+        assertArrayEquals(HexFormat.of().parseHex(expectedHex), render(config, "export.txt"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"Windows-1252 | 😀", "ISO-8859-1 | €"})
+    void reportsUnmappableCharactersFromLowCodeBeforeWriting(String encoding, String value) throws Exception {
+        data.addProcessData("wert", value);
+        var authored = definition.getInitialConfiguration()
+                .putLiteral(FILE_NAME_FIELD_ID, "export.txt")
+                .putLiteral(TEXT_ENCODING_FIELD_ID, encoding);
+        authored.put(TEXT_TEMPLATE_FIELD_ID, new LowCodeAuthoredInputValue("$.wert"));
+        var runtime = derive(authored);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> definition.init(context(config)));
+        assertTrue(error.getMessage().contains("Zeichenkodierung „" + encoding + "“"));
+        verifyNoInteractions(writer);
+    }
+
+    @Test
+    void rejectsEncodingsOutsideTheOfferedOptions() throws Exception {
+        var authored = definition.getInitialConfiguration()
+                .putLiteral(FILE_NAME_FIELD_ID, "export.txt")
+                .putLiteral(TEXT_TEMPLATE_FIELD_ID, "Text")
+                .putLiteral(TEXT_ENCODING_FIELD_ID, "US-ASCII");
+        var runtime = derive(authored);
+        assertNotNull(runtime.getElementStates().get(TEXT_ENCODING_FIELD_ID).getError());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> definition.init(context(config)));
+        verifyNoInteractions(writer);
     }
 
     @Test
@@ -224,6 +284,7 @@ class CreateTextFileActionNodeV1Test {
     void jsonModeSerializesTheSelectedValueAndAddsTheExtension() throws Exception {
         var authored = definition.getInitialConfiguration()
                 .putLiteral(MODE_FIELD_ID, MODE_JSON)
+                .putLiteral(TEXT_ENCODING_FIELD_ID, "Windows-1252")
                 .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
                 .putLiteral(FILE_NAME_FIELD_ID, "buchungen");
         var runtime = derive(authored);
@@ -231,6 +292,7 @@ class CreateTextFileActionNodeV1Test {
         assertFalse(runtime.getElementStates().containsKey(TEXT_FIELD_ID));
         assertFalse(runtime.getElementStates().containsKey(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID));
         assertFalse(runtime.getElementStates().get(TEXT_TEMPLATE_FIELD_ID).getVisible());
+        assertFalse(runtime.getElementStates().get(TEXT_ENCODING_FIELD_ID).getVisible());
         assertTrue(runtime.getElementStates().get(JSON_SOURCE_FIELD_ID).getVisible());
         assertTrue(runtime.getElementStates().get(JSON_PATH_FIELD_ID).getVisible());
         assertFalse(runtime.getElementStates().get(JSON_LOW_CODE_FIELD_ID).getVisible());
