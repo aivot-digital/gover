@@ -351,6 +351,12 @@ class PdfServiceTest {
         asset.setId("asset");
         step.addChild(asset);
 
+        var legacy = new ImageContentElement()
+                .setSrc("/api/public/assets/1/files/Logo {neu}.png")
+                .setAlt("Bestandsbild");
+        legacy.setId("legacy");
+        step.addChild(legacy);
+
         var remote = new ImageContentElement().setSrc("https://media.example/image.png").setAlt("Externes Bild");
         remote.setId("remote");
         step.addChild(remote);
@@ -362,6 +368,8 @@ class PdfServiceTest {
         var indexHtml = captureSubmittedHtml("index.html");
         assertTrue(indexHtml.contains("src=\"https://prosuna.example" + assetPath + "\""));
         assertTrue(indexHtml.contains("alt=\"Prosuna-Bild\""));
+        assertTrue(indexHtml.contains("src=\"https://prosuna.example/api/public/assets/1/files/Logo%20%7Bneu%7D.png\""));
+        assertTrue(indexHtml.contains("alt=\"Bestandsbild\""));
         assertFalse(indexHtml.contains("https://media.example/image.png"));
         assertFalse(indexHtml.contains("Externes Bild"));
     }

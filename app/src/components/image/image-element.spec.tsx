@@ -1,23 +1,29 @@
 import {fireEvent, render, screen} from '@testing-library/react';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../../models/element-data';
 import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
+import {AssetsApiService} from '../../modules/assets/assets-api-service';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {ViewDispatcherContextProvider, ViewDispatcherMode} from '../view-dispatcher/view-dispatcher.context';
 import {ImageEditor} from './image-editor';
 import {ImageView} from './image-view';
 
-const {assetKey, dispatch, dialog} = vi.hoisted(() => ({
+const {assetKey, dispatch, dialog, canReadAssets} = vi.hoisted(() => ({
     assetKey: '07fa75a1-e1ef-4f94-9f75-7681b899866c',
     dispatch: vi.fn(),
     dialog: vi.fn(),
+    canReadAssets: vi.fn(),
 }));
 const assetPath = `/api/public/assets/${assetKey}/`;
 const assetUrl = `http://localhost${assetPath}`;
 
 vi.mock('../../hooks/use-app-dispatch', () => ({
     useAppDispatch: () => dispatch,
+}));
+
+vi.mock('../../modules/permissions/hooks/use-permissions', () => ({
+    useHasSystemPermission: () => canReadAssets(),
 }));
 
 vi.mock('../../dialogs/select-asset-dialog/select-asset-dialog', () => ({
@@ -28,6 +34,15 @@ vi.mock('../../dialogs/select-asset-dialog/select-asset-dialog', () => ({
 }));
 
 describe('ImageEditor', () => {
+    beforeEach(() => {
+        canReadAssets.mockReturnValue(true);
+        dispatch.mockClear();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('replaces a stored remote image through the public image picker', () => {
         const element = {
             ...generateElementWithDefaultValues(ElementType.Image),
@@ -49,6 +64,38 @@ describe('ImageEditor', () => {
         }));
         fireEvent.click(screen.getByRole('button', {name: 'Testbild übernehmen'}));
         expect(onPatch).toHaveBeenCalledWith({src: assetPath});
+    });
+
+    it.each([true, false])('keeps the public preview without metadata access (editable=%s)', editable => {
+        canReadAssets.mockReturnValue(false);
+        const retrieveByKey = vi.spyOn(AssetsApiService.prototype, 'retrieveByKey');
+        const element = {...generateElementWithDefaultValues(ElementType.Image), src: assetPath};
+        render(<ImageEditor element={element} onPatch={vi.fn()} editable={editable}
+            hasSummaryLayoutParent={false} scope="application"/>);
+
+        const picker = screen.getByRole('button', {name: /^Bilddatei.*Bild ausgewählt/});
+        expect(picker).toBeDisabled();
+        if (editable) {
+            expect(picker).toHaveAccessibleDescription(/Berechtigung „Dateien und Medien anzeigen“/);
+        }
+        expect(screen.getByAltText('')).toHaveAttribute('src', assetUrl);
+        expect(retrieveByKey).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('keeps the preview when a metadata request is denied', async () => {
+        vi.spyOn(AssetsApiService.prototype, 'retrieveByKey').mockRejectedValue({
+            status: 403,
+            message: 'Forbidden',
+            displayableToUser: false,
+        });
+        const element = {...generateElementWithDefaultValues(ElementType.Image), src: assetPath};
+        render(<ImageEditor element={element} onPatch={vi.fn()} editable
+            hasSummaryLayoutParent={false} scope="application"/>);
+
+        expect(await screen.findByText('Metadaten nicht verfügbar')).toBeInTheDocument();
+        expect(screen.getByAltText('')).toHaveAttribute('src', assetUrl);
+        expect(dispatch).not.toHaveBeenCalled();
     });
 });
 
@@ -82,10 +129,13 @@ describe('ImageView', () => {
         expect(screen.getByText('Bildbeschreibung')).toBeInTheDocument();
     });
 
-    it('keeps a legacy link copied from an asset’s details', () => {
-        renderImage('/api/public/assets/1/files/Test bild.png');
+    it.each([
+        ['Test bild.png', 'Test%20bild.png'],
+        ['Logo%20{neu}\u00a0<1>.png', 'Logo%20%7Bneu%7D%C2%A0%3C1%3E.png'],
+    ])('keeps a legacy link copied from an asset’s details (%s)', (filename, encodedFilename) => {
+        renderImage('/api/public/assets/1/files/' + filename);
         expect(screen.getByRole('img', {name: 'Testbild'})).toHaveAttribute(
-            'src', 'http://localhost/api/public/assets/1/files/Test%20bild.png',
+            'src', 'http://localhost/api/public/assets/1/files/' + encodedFilename,
         );
     });
 

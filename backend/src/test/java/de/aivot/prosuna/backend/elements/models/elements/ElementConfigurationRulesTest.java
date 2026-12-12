@@ -261,6 +261,14 @@ class ElementConfigurationRulesTest {
         assertEquals(origin + assetPath, image.setSrc(origin + ":443" + assetPath).resolveImageSource(origin));
         assertEquals(origin + "/api/public/assets/1/files/Test%20bild.png",
                 image.setSrc("/api/public/assets/1/files/Test bild.png").resolveImageSource(origin));
+        var legacyPath = "/api/public/assets/1/files/Logo {neu}.png";
+        assertEquals(origin + "/api/public/assets/1/files/Logo%20%7Bneu%7D.png",
+                image.setSrc(legacyPath).resolveImageSource(origin));
+        assertEquals(Map.of(), image.validateConfiguration());
+        var mixedPath = "/api/public/assets/1/files/Logo%20{neu}\u00a0<1>.png";
+        assertEquals(origin + "/api/public/assets/1/files/Logo%20%7Bneu%7D%C2%A0%3C1%3E.png",
+                image.setSrc(origin + ":443" + mixedPath).resolveImageSource(origin));
+        assertEquals(Map.of(), image.validateConfiguration());
         assertNull(image.setSrc(origin + ":8443" + assetPath).resolveImageSource(origin));
         assertNull(image.setSrc("https://media.example" + assetPath).resolveImageSource(origin));
         assertNull(image.setSrc("https://media.example/image.png").resolveImageSource(origin));

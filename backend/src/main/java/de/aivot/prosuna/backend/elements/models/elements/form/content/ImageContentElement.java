@@ -4,8 +4,10 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.web.util.UriUtils;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -15,6 +17,8 @@ public class ImageContentElement extends BaseFormElement {
     private static final Pattern ASSET_KEY_PATH = Pattern.compile(
             "/api/public/assets/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/?");
     private static final Pattern ASSET_FILE_PATH = Pattern.compile("/api/public/assets/[0-9]+/files/.+");
+    private static final Pattern ASSET_REFERENCE = Pattern.compile("((?:(?i:https?):)?//[^/?#]+)?(/[^?#]*)");
+    private static final Pattern ENCODED_PERCENT_ESCAPE = Pattern.compile("%25(?=[0-9a-fA-F]{2})");
     private static final Pattern INLINE_PNG = Pattern.compile("data:image/png;base64,[A-Za-z0-9+/]+={0,2}");
 
     @Nullable
@@ -85,11 +89,20 @@ public class ImageContentElement extends BaseFormElement {
             return null;
         }
 
+        var reference = ASSET_REFERENCE.matcher(src.trim());
+        if (!reference.matches()) {
+            return null;
+        }
+
         try {
-            var source = URI.create(src.trim().replace(" ", "%20")).normalize();
+            // Legacy file links can mix raw filename characters with existing URL escapes.
+            var encodedPath = UriUtils.encodePath(reference.group(2), StandardCharsets.UTF_8);
+            var pathWithEscapes = ENCODED_PERCENT_ESCAPE.matcher(encodedPath).replaceAll("%");
+            var prefix = Objects.requireNonNullElse(reference.group(1), "");
+            var source = URI.create(prefix + pathWithEscapes).normalize();
             var path = source.getRawPath();
-            if (source.getRawUserInfo() == null && source.getRawQuery() == null && source.getRawFragment() == null
-                    && path != null && (ASSET_KEY_PATH.matcher(path).matches() || ASSET_FILE_PATH.matcher(path).matches())) {
+            if (source.getRawUserInfo() == null && path != null
+                    && (ASSET_KEY_PATH.matcher(path).matches() || ASSET_FILE_PATH.matcher(path).matches())) {
                 return source;
             }
         } catch (IllegalArgumentException ignored) {

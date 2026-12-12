@@ -4,12 +4,14 @@ import {TextFieldComponent} from '../text-field/text-field-component';
 import {isStringNotNullOrEmpty, isStringNullOrEmpty} from '../../utils/string-utils';
 import {Alert, AlertTitle, Grid, Typography} from '@mui/material';
 import AccessibilityNewIcon from '@aivot/mui-material-symbols-400-n25-outlined/AccessibilityNew';
-import {AssetSelector} from '../../modules/assets/components/asset-selector';
+import {ImageSelector} from '../../modules/assets/components/image-selector';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
-import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
+import {Permission} from '../../data/permissions/permission';
+import {useHasSystemPermission} from '../../modules/permissions/hooks/use-permissions';
 import {getImageAssetKey} from './image-source';
 
 export function ImageEditor(props: BaseEditorProps<ImageElement>) {
+    const canReadAssets = useHasSystemPermission(Permission.ASSET_READ);
     const imageAssetKey = getImageAssetKey(props.element.src);
     const imageError = imageAssetKey == null && isStringNotNullOrEmpty(props.element.src)
         ? 'Wählen Sie eine öffentliche Bilddatei aus „Dateien und Medien“ aus, um die Verknüpfung zu aktualisieren.'
@@ -17,20 +19,21 @@ export function ImageEditor(props: BaseEditorProps<ImageElement>) {
 
     return (
         <>
-            <AssetSelector
+            <ImageSelector
                 value={imageAssetKey}
                 label="Bilddatei"
                 selectLabel="Bild auswählen"
-                hint="Wählen Sie ein öffentliches Bild aus „Dateien und Medien“ aus."
+                hint={props.editable && !canReadAssets
+                    ? 'Für die Bildauswahl benötigen Sie die Berechtigung „Dateien und Medien anzeigen“.'
+                    : 'Wählen Sie ein öffentliches Bild aus „Dateien und Medien“ aus.'}
                 error={imageError}
                 onChange={(key) => props.onPatch({
                     src: key == null ? null : AssetsApiService.getPublicAssetPath(key),
                 })}
                 disabled={!props.editable}
+                readOnly={!canReadAssets}
                 required={props.element.override?.type == null}
-                mimetype="image"
-                visibility={AssetVisibility.Public}
-                placeholder="Kein Bild ausgewählt"
+                size={{aspectRatio: 1.5}}
             />
             <Grid
                 container
