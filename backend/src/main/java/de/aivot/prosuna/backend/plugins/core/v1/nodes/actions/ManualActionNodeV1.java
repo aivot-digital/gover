@@ -10,7 +10,6 @@ import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -156,31 +155,31 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     @Override
     public String getDescription() {
         return """
-                ### Wofür verwenden Sie dieses Prozesselement?
+                # Wofür verwenden Sie dieses Prozesselement?
 
                 Lassen Sie einen frei beschriebenen Arbeitsschritt erledigen und seine Erledigung im Vorgang bestätigen. Das eignet sich beispielsweise für einen Ortstermin, ein Telefonat oder eine Bearbeitung in einem Fachsystem.
 
-                ### Was richten Sie ein?
+                # Was richten Sie ein?
 
-                Beschreiben Sie, was erledigt werden soll, und wählen Sie den verantwortlichen Personenkreis aus. Legen Sie bei Bedarf unter „Angaben zur Aufgabe“ eine UI-Definition fest. Sie bestimmt, welche Angaben bei der Bearbeitung angezeigt oder erfasst werden. Über Datenschlüssel verbinden Sie Eingabeelemente mit den zugehörigen Vorgangsdaten. Optional können Sie eine Bearbeitungsfrist einstellen.
+                Beschreiben Sie unter **„Aufgabenbeschreibung“**, was erledigt werden soll, und wählen Sie unter **„Verantwortlicher Personenkreis“** aus, wem die Aufgabe zugewiesen werden kann. Legen Sie bei Bedarf unter **„Angaben zur Aufgabe“** eine UI-Definition fest. Sie bestimmt, welche Angaben bei der Bearbeitung angezeigt oder erfasst werden. Über Datenschlüssel verbinden Sie Eingabeelemente mit den zugehörigen Vorgangsdaten. Optional können Sie eine Bearbeitungsfrist einstellen.
 
-                ### Was passiert bei der Ausführung?
+                # Was passiert bei der Ausführung?
 
                 Prosuna weist die Aufgabe einer berechtigten Person aus dem ausgewählten Personenkreis zu. Der Vorgang wartet auf den Abschluss der Aufgabe. Die Bearbeitungsansicht zeigt die Aufgabenbeschreibung und die optional eingerichteten Angaben. Felder mit Datenschlüssel werden mit den entsprechenden Vorgangsdaten vorbelegt.
 
                 Eingaben und ein optionaler Vermerk werden automatisch als Entwurf gespeichert. Mit „Erledigung bestätigen“ bestätigt die bearbeitende Person, dass der beschriebene Arbeitsschritt erledigt wurde. Dabei werden Pflichtangaben und Eingaberegeln geprüft. Anschließend wird der Vorgang über „Erledigung bestätigt“ fortgesetzt.
 
-                ### Welches Ergebnis steht danach bereit?
+                # Welches Ergebnis steht danach bereit?
 
-                Die Bestätigung wird mit Person, Zeitpunkt, Aufgabenbeschreibung und gegebenenfalls Vermerk im Vorgangsverlauf festgehalten. Angaben aus Feldern mit Datenschlüssel werden beim Abschluss in die Vorgangsdaten übernommen. Ohne eingerichtete UI-Definition bleiben die Vorgangsdaten unverändert.
+                Die Bestätigung wird mit Person, Zeitpunkt, Aufgabenbeschreibung und gegebenenfalls Vermerk im Vorgangsverlauf festgehalten. Beim Abschluss übernimmt Prosuna die Angaben aus Feldern mit Datenschlüssel in die Vorgangsdaten.
 
-                In den Elementdaten stehen zusätzlich die übernommenen Angaben, der Vermerk, die Kennung der bestätigenden Person, der Zeitpunkt und die Werte nach Element-ID für weitere Schritte bereit. Änderungen an den Vorgangsdaten können Sie über „Datenänderungen“ nachvollziehen.
+                In den Elementdaten stehen die übernommenen Angaben, der Vermerk, die Kennung der bestätigenden Person, der Zeitpunkt und die Werte nach Element-ID für weitere Schritte bereit. Über einen Zielpfad unter **„Ausgangsdaten“** können Sie einzelne dieser Werte zusätzlich in den Vorgangsdaten bereitstellen, etwa den Vermerk bei einer Aufgabe ohne UI-Definition. Änderungen an den Vorgangsdaten können Sie über „Datenänderungen“ nachvollziehen.
 
-                ### Wie sieht ein Beispiel aus?
+                # Wie sieht ein Beispiel aus?
 
                 Die Aufgabenbeschreibung lautet „Führen Sie einen Ortstermin durch und halten Sie das Ergebnis fest.“ Unter „Angaben zur Aufgabe“ richten Sie ein Eingabeelement „Ergebnis des Ortstermins“ mit einem Datenschlüssel ein. Nach dem Termin trägt die bearbeitende Person „Keine Mängel festgestellt“ ein und bestätigt die Erledigung. Das Ergebnis wird in die Vorgangsdaten übernommen; im Verlauf ist erkennbar, wer die Erledigung wann bestätigt hat.
 
-                ### Was ist zu beachten?
+                # Was ist zu beachten?
 
                 Mit der Bestätigung dokumentiert eine Person die Erledigung des Arbeitsschritts. Die tatsächliche Durchführung einer Arbeit außerhalb von Prosuna wird dabei nicht automatisch geprüft.
 
@@ -336,6 +335,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                 .of(assigneeUserId)
                 .setNewDeadlineKey(PROCESSING_DEADLINE.key())
                 .setProcessData(workingProcessData)
+                .setNodeData(Map.of())
                 .setRuntimeData(Map.of());
     }
 
@@ -363,11 +363,8 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException {
-        var config = loadConfigurationForUi(context);
-        var derivedUiUpdate = deriveUiUpdate(config, update);
-
         return switch (event) {
-            case EVENT_COMPLETE -> Optional.of(completeTask(context, config, derivedUiUpdate, update));
+            case EVENT_COMPLETE -> Optional.of(completeTask(context, update));
             default -> throw unavailableStaffTaskEvent(event, update);
         };
     }
@@ -522,7 +519,8 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
 
     @Nonnull
     private DerivedRuntimeElementData deriveUiUpdate(@Nonnull ResolvedConfiguration config,
-                                                     @Nonnull AuthoredElementValues update) {
+                                                     @Nonnull AuthoredElementValues update,
+                                                     @Nonnull ProcessExecutionData processExecutionData) {
         if (config.uiDefinition() == null) {
             return new DerivedRuntimeElementData();
         }
@@ -530,7 +528,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         var derivationRequest = new ElementDerivationRequest(
                 config.uiDefinition(),
                 update,
-                new ElementDerivationOptions()
+                processExecutionData
         );
         return elementDerivationService
                 .derive(derivationRequest);
@@ -538,9 +536,13 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
 
     @Nonnull
     private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeConfig> context,
-                                                                 @Nonnull ResolvedConfiguration config,
-                                                                 @Nonnull DerivedRuntimeElementData derivedUiUpdate,
                                                                  @Nonnull AuthoredElementValues update) throws ResponseException {
+        var config = loadConfigurationForUi(context);
+        var derivedUiUpdate = deriveUiUpdate(config, update, context.getCurrentProcessExecutionData());
+        if (derivedUiUpdate.hasAnyError()) {
+            throw ResponseException.badRequest(derivedUiUpdate);
+        }
+
         var effectiveUiUpdate = derivedUiUpdate.getEffectiveValues();
         var payloadUpdate = config.uiDefinition() != null
                 ? elementDataTransformService.buildPayload(config.uiDefinition(), effectiveUiUpdate, derivedUiUpdate.getElementStates())
@@ -595,6 +597,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         public static final String UI_DEFINITION_FIELD_ID = "ui_definition";
         public static final String ASSIGNMENT_CONTEXT_FIELD_ID = "assignment_context";
 
+        /** Instructions shown in the staff task view. A missing runtime value makes the configuration invalid. */
         @InputElementPOJOBinding(id = TASK_DESCRIPTION_FIELD_ID, type = ElementType.RichTextInput,
                 dynamicText = true,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
@@ -602,20 +605,25 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Beschreiben Sie den Arbeitsschritt, dessen Erledigung mit dem Abschluss dieser Aufgabe bestätigt werden soll."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true)
         })
+        @Nullable
         public String taskDescription;
 
+        /** Configurable content and inputs for the staff task view. If null, the view has only the built-in content and remark field. */
         @InputElementPOJOBinding(id = UI_DEFINITION_FIELD_ID, type = ElementType.UiDefinitionInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Angaben zur Aufgabe"),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie optional fest, welche Angaben bei der Bearbeitung angezeigt oder erfasst werden sollen. Eingabeelemente mit Datenschlüssel werden mit Vorgangsdaten vorbelegt; ihre Werte werden beim Abschluss in die Vorgangsdaten übernommen."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = false)
         })
+        @Nullable
         public GroupLayoutElement uiDefinition;
 
+        /** Eligible group and preferences for task assignment. A missing runtime value makes the configuration invalid. */
         @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
                 @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true)
         })
+        @Nullable
         public Object assignmentContext;
     }
 }

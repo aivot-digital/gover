@@ -5,7 +5,9 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
@@ -19,6 +21,7 @@ import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -211,6 +214,7 @@ class ManualActionNodeV1Test {
 
         var taskAssigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, result);
         assertEquals("user-1", taskAssigned.getAssignedUserId());
+        assertEquals(Map.of(), taskAssigned.getNodeData());
         assertEquals(
                 Map.of(
                         "applicant", Map.of("name", "Ada"),
@@ -445,6 +449,34 @@ class ManualActionNodeV1Test {
     }
 
     @Test
+    void onEventFromStaffTaskView_CompleteStoresValuesMadeVisibleByProcessData() throws Exception {
+        var result = node.onEventFromStaffTaskView(
+                staffContextWithConditionalRequiredField(),
+                authored("applicantName", "Grace"),
+                "complete"
+        );
+
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, result.orElseThrow());
+        assertEquals("output", completed.getViaPort());
+        assertEquals(Map.of("requiresApplicantName", true, "applicant", Map.of("name", "Grace")), completed.getProcessData());
+        assertEquals(Map.of("applicant", Map.of("name", "Grace")), completed.getNodeData().get("data"));
+        assertEquals(Map.of("applicantName", "Grace"), completed.getNodeData().get("unmapped"));
+    }
+
+    @Test
+    void onEventFromStaffTaskView_CompleteRejectsMissingRequiredValueWhenVisibleByProcessData() throws Exception {
+        var context = staffContextWithConditionalRequiredField();
+
+        var error = assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(
+                context, new AuthoredElementValues(), "complete"
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails());
+        assertNotNull(details.getElementStates().get("applicantName").getError());
+    }
+
+    @Test
     void onEventFromStaffTaskView_CompleteKeepsEquivalentTemporalValuesStable() throws Exception {
         var processData = Map.<String, Object>of(
                 "date", "2026-05-09",
@@ -572,6 +604,22 @@ class ManualActionNodeV1Test {
         assertEquals(Map.of(), completed.getNodeData().get("data"));
         assertFalse(completed.getNodeData().containsKey("diff"));
         assertEquals("<p>Telefonisch bestätigt.</p>", completed.getNodeData().get("remark"));
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1.ManualActionNodeConfig> staffContextWithConditionalRequiredField()
+            throws ElementDataConversionException {
+        var configuration = configuration();
+        var config = nodeConfiguration(configuration);
+        var field = config.uiDefinition.findChild("applicantName", TextInputElement.class).orElseThrow();
+        field.setRequired(true);
+        field.setVisibility(ElementVisibilityFunctions.of(new NoCodeProcessDataReference("requiresApplicantName")));
+
+        var processData = Map.<String, Object>of("requiresApplicantName", true);
+        return new ProcessNodeExecutionContextUIStaff<>(
+                logger(), processNode(configuration), processInstance("process-owner"),
+                task(77, Map.of(), Map.of(), processData), null, user("staff-1"),
+                config, currentProcessData(processData)
+        );
     }
 
     private static AuthoredElementValues configuration() {
