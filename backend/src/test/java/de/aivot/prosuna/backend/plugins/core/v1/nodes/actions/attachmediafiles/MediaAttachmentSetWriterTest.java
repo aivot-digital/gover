@@ -101,7 +101,7 @@ class MediaAttachmentSetWriterTest {
         nextTask.setStatus(ProcessTaskStatus.Completed);
         beforeCommit();
         verifyNoInteractions(setRepository);
-        verify(attachments, never()).deleteRemovedUploadsOfTask(any(), any());
+        verify(attachments, never()).deleteRemovedAttachmentsOfFailedTask(any());
     }
 
     @Test
@@ -119,7 +119,8 @@ class MediaAttachmentSetWriterTest {
         beforeCommit();
         var cleanup = inOrder(attachments);
         cleanup.verify(attachments).updateRemovedUploadsOfTask(5L, List.of(1), Set.of(), Map.of());
-        cleanup.verify(attachments).deleteRemovedUploadsOfTask(task, null);
+        cleanup.verify(attachments).deleteRemovedAttachmentsOfFailedTask(task);
+        verify(attachments, never()).deleteRemovedUploadsOfTask(any(), any());
         verifyNoInteractions(setRepository);
         assertEquals(1, createdAttachments.size());
 
@@ -140,7 +141,7 @@ class MediaAttachmentSetWriterTest {
         task.setStatus(ProcessTaskStatus.Failed);
         beforeCommit();
         verify(setRepository).delete(createdSets.getFirst());
-        verify(attachments, never()).deleteRemovedUploadsOfTask(any(), any());
+        verify(attachments, never()).deleteRemovedAttachmentsOfFailedTask(any());
     }
 
     @Test
@@ -159,7 +160,7 @@ class MediaAttachmentSetWriterTest {
         assertEquals(Map.of("existing", 42), task.getProcessData());
         assertNull(task.getExecutionSummaryMarkdown());
         verify(attachments).updateRemovedUploadsOfTask(5L, List.of(1), Set.of(), Map.of());
-        verify(attachments).deleteRemovedUploadsOfTask(task, null);
+        verify(attachments).deleteRemovedAttachmentsOfFailedTask(task);
     }
 
     @Test

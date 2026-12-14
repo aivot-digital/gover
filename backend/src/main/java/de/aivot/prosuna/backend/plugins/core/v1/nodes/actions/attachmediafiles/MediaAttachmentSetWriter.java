@@ -129,7 +129,7 @@ class MediaAttachmentSetWriter {
                     return;
                 }
                 attachments.updateRemovedUploadsOfTask(task.getId(), setIds, Set.of(), Map.of());
-                attachments.deleteRemovedUploadsOfTask(task, null);
+                attachments.deleteRemovedAttachmentsOfFailedTask(task);
             }
 
             @Override

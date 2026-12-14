@@ -381,6 +381,24 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
      */
     public void deleteRemovedUploadsOfTask(@Nonnull ProcessInstanceTaskEntity task,
                                            @Nullable String userId) {
+        scheduleRemovedAttachmentDeletion(task, userId,
+                "Anhang gelöscht",
+                "Der Anhang %s wurde gelöscht, weil er vor dem Ende der Aufgabe aus dem Anlagen-Feld entfernt wurde.");
+    }
+
+    /**
+     * Schedules deletion of attachments marked as removed during cleanup of a failed task.
+     */
+    public void deleteRemovedAttachmentsOfFailedTask(@Nonnull ProcessInstanceTaskEntity task) {
+        scheduleRemovedAttachmentDeletion(task, null,
+                "Anlage zur Löschung vorgemerkt",
+                "Die Anlage %s wurde zur Löschung vorgemerkt, weil die Aufgabe fehlgeschlagen ist.");
+    }
+
+    private void scheduleRemovedAttachmentDeletion(@Nonnull ProcessInstanceTaskEntity task,
+                                                   @Nullable String userId,
+                                                   @Nonnull String eventTitle,
+                                                   @Nonnull String eventMessageTemplate) {
         var removedAttachments = processInstanceAttachmentRepository
                 .findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(task.getId());
         if (removedAttachments.isEmpty()) {
@@ -390,7 +408,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         var now = Instant.now();
         for (var attachment : removedAttachments) {
             processInstanceAttachmentRepository.save(attachment.setDeletionDueAt(now));
-            logAttachmentDeletionEvent(attachment, userId);
+            logAttachmentDeletionEvent(attachment, userId, eventTitle, eventMessageTemplate);
         }
 
         var keys = removedAttachments
@@ -456,7 +474,9 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     private void logAttachmentDeletionEvent(@Nonnull ProcessInstanceAttachmentEntity attachment,
-                                            @Nullable String userId) {
+                                            @Nullable String userId,
+                                            @Nonnull String eventTitle,
+                                            @Nonnull String eventMessageTemplate) {
         if (processNodeExecutionLoggerFactory == null) {
             return;
         }
@@ -477,11 +497,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                         userId == null,
                         true,
                         true,
-                        "Anhang gelöscht",
-                        String.format(
-                                "Der Anhang %s wurde gelöscht, weil er vor dem Ende der Aufgabe aus dem Anlagen-Feld entfernt wurde.",
-                                StringUtils.quote(attachment.getFileName())
-                        ),
+                        eventTitle,
+                        eventMessageTemplate.formatted(StringUtils.quote(attachment.getFileName())),
                         details,
                         Instant.now(),
                         null,
