@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.av.services;
 
 import de.aivot.prosuna.backend.av.exceptions.AVCheckFailedException;
+import de.aivot.prosuna.backend.av.exceptions.AVFileTooLargeException;
 import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
@@ -74,7 +75,7 @@ class AVServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"stream: OK,clean", "stream: Eicar-Test-Signature FOUND,infected", "stream: Size limit ERROR,error"})
+    @CsvSource({"stream: OK,clean", "stream: Eicar-Test-Signature FOUND,infected", "stream: Size limit ERROR,error", "INSTREAM size limit exceeded. ERROR,error"})
     void testFileShouldCountScanResult(String scannerResponse, String expectedResult) throws Exception {
         var meterRegistry = new SimpleMeterRegistry();
 
@@ -116,6 +117,52 @@ class AVServiceTest {
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
         assertTrue(String.valueOf(exception.getDetails()).contains("keine verwertbare Antwort"));
+    }
+
+    @Test
+    void validateScannerResponseShouldReportStreamsAboveTheScannerLimitAsTooLarge() {
+        var exception = assertThrows(AVFileTooLargeException.class, () ->
+                AVService.validateScannerResponse("INSTREAM size limit exceeded. ERROR", "gross.pdf")
+        );
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("Die Datei ist zu groß, um sie auf Schadsoftware zu prüfen. Verwenden Sie eine kleinere Datei.", exception.getTitle());
+        assertEquals("Der Virenscanner hat die Datei „gross.pdf“ wegen ihrer Größe nicht geprüft.", exception.getDetails());
+    }
+
+    @Test
+    void testFileShouldReportStreamsAboveTheScannerLimitWhenTheScannerClosesTheConnectionEarly() throws Exception {
+        try (var scanner = new ServerSocket(0)) {
+            var scannerTask = startScannerTask(scanner, socket -> {
+                var input = new DataInputStream(socket.getInputStream());
+                input.readNBytes("zINSTREAM\0".length());
+                input.readNBytes(input.readInt());
+                // Like clamd above StreamMaxLength: reply and close the connection without reading the rest.
+                socket.getOutputStream().write("INSTREAM size limit exceeded. ERROR\0".getBytes(StandardCharsets.US_ASCII));
+                socket.getOutputStream().flush();
+            });
+
+            // Larger than the socket buffers, so sending fails once the scanner has closed the connection.
+            var content = new ByteArrayInputStream(new byte[64 * 1024 * 1024]);
+            var exception = assertThrows(AVFileTooLargeException.class, () -> createService(scanner).testFile(content, "gross.pdf"));
+
+            assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+            scannerTask.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void testFileShouldReportAClosedConnectionWithoutReplyAsCheckFailure() throws Exception {
+        try (var scanner = new ServerSocket(0)) {
+            var scannerTask = startScannerTask(scanner, socket -> socket.getInputStream().readNBytes("zINSTREAM\0".length()));
+
+            var content = new ByteArrayInputStream(new byte[64 * 1024 * 1024]);
+            var exception = assertThrows(AVCheckFailedException.class, () -> createService(scanner).testFile(content, "datei.pdf"));
+
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+            assertTrue(String.valueOf(exception.getDetails()).startsWith("Die Verbindung zum Virenscanner ist fehlgeschlagen"));
+            scannerTask.get(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test

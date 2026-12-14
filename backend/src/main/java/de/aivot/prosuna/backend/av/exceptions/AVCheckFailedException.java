@@ -12,6 +12,10 @@ public class AVCheckFailedException extends ResponseException {
         );
     }
 
+    protected AVCheckFailedException(HttpStatus status, String title, String details) {
+        super(status, title, details);
+    }
+
     public AVCheckFailedException(String details, Throwable cause) {
         super(
                 HttpStatus.INTERNAL_SERVER_ERROR,

@@ -1,11 +1,14 @@
 package de.aivot.prosuna.backend.av.services;
 
 import de.aivot.prosuna.backend.av.exceptions.AVCheckFailedException;
+import de.aivot.prosuna.backend.av.exceptions.AVFileTooLargeException;
 import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
@@ -21,6 +24,7 @@ import java.util.Locale;
 
 @Component
 public class AVService {
+    private static final Logger logger = LoggerFactory.getLogger(AVService.class);
     private static final byte[] PING_COMMAND = "zPING\0".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] INSTREAM_COMMAND = "zINSTREAM\0".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] STREAM_END = new byte[]{0, 0, 0, 0};
@@ -125,23 +129,33 @@ public class AVService {
     }
 
     private void scanFile(InputStream fileInputStream, String filename) throws AVCheckFailedException, AVVirusFoundException {
+        var resolvedFilename = resolveFilename(filename);
         try (var clamAvSocket = openScannerSocket();
              var uploadStream = new BufferedOutputStream(clamAvSocket.getOutputStream());
              var responseStream = clamAvSocket.getInputStream()) {
-            uploadStream.write(INSTREAM_COMMAND);
+            try {
+                uploadStream.write(INSTREAM_COMMAND);
 
-            var buffer = new byte[CHUNK_SIZE];
-            int readBytes;
-            while ((readBytes = fileInputStream.read(buffer)) != -1) {
-                writeChunkLength(uploadStream, readBytes);
-                uploadStream.write(buffer, 0, readBytes);
+                var buffer = new byte[CHUNK_SIZE];
+                int readBytes;
+                while ((readBytes = fileInputStream.read(buffer)) != -1) {
+                    writeChunkLength(uploadStream, readBytes);
+                    uploadStream.write(buffer, 0, readBytes);
+                }
+
+                uploadStream.write(STREAM_END);
+                uploadStream.flush();
+            } catch (IOException ex) {
+                // ClamAV replies and closes the connection as soon as a stream exceeds its StreamMaxLength, so sending
+                // the rest fails. Only a reply that has already arrived is read: other failures, such as an unreadable
+                // file, get no reply, and waiting for one would only delay the error.
+                if (isStreamSizeLimitResponse(readAvailableScannerResponse(responseStream))) {
+                    throw createFileTooLargeException(resolvedFilename);
+                }
+                throw ex;
             }
 
-            uploadStream.write(STREAM_END);
-            uploadStream.flush();
-
             var response = readScannerResponse(responseStream);
-            var resolvedFilename = resolveFilename(filename);
             validateScannerResponse(response, resolvedFilename);
         } catch (IOException ex) {
             throw new AVCheckFailedException(
@@ -197,6 +211,10 @@ public class AVService {
             );
         }
 
+        if (isStreamSizeLimitResponse(response)) {
+            throw createFileTooLargeException(filename);
+        }
+
         if (response.toUpperCase(Locale.ROOT).contains("ERROR")) {
             throw new AVCheckFailedException(
                     String.format("Der Virenscanner konnte die Datei \"%s\" nicht prüfen: %s", filename, response)
@@ -204,6 +222,25 @@ public class AVService {
         }
 
         throw new AVVirusFoundException(filename, response);
+    }
+
+    // clamd replies "INSTREAM size limit exceeded. ERROR" when a stream exceeds its StreamMaxLength.
+    private static boolean isStreamSizeLimitResponse(String response) {
+        return response != null && response.toUpperCase(Locale.ROOT).contains("INSTREAM SIZE LIMIT EXCEEDED");
+    }
+
+    private static AVFileTooLargeException createFileTooLargeException(String filename) {
+        // The person uploading the file only learns that it is too large; operators have to fix the configuration.
+        logger.warn("ClamAV did not scan a file because it exceeds StreamMaxLength. Set StreamMaxLength and MaxFileSize of ClamAV to at least PROSUNA_MAX_UPLOAD_FILE.");
+        return new AVFileTooLargeException(filename);
+    }
+
+    private static String readAvailableScannerResponse(InputStream responseStream) {
+        try {
+            return responseStream.available() > 0 ? readScannerResponse(responseStream) : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private static String readScannerResponse(InputStream responseStream) throws IOException {
