@@ -323,8 +323,6 @@ export function Submitted(props: SubmittedProps) {
                             >
                                 <p>
                                     Für diesen Vorgang ist eine Zahlung erforderlich.
-                                    Die Zahlung wird durch den
-                                    Dienstleister <strong>{status.paymentProviderName}</strong> abgewickelt.
                                     Bitte achten Sie darauf, dass Sie die Zahlungs&shy;informationen korrekt eingeben
                                     und den Bezahlvorgang vollständig abschließen.
                                 </p>
