@@ -40,6 +40,16 @@ class PermissionProviderTest {
     }
 
     @Test
+    void shouldExposeInstanceExportForDomainRoles() {
+        var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
+        assertTrue(json.get("supportsDomainRoleAssignment").asBoolean());
+        assertTrue(StreamSupport.stream(json.get("permissions").spliterator(), false)
+                .anyMatch(node -> ProcessInstancePermissionProvider.PROCESS_INSTANCE_EXPORT.equals(node.get("permission").asText())));
+        assertTrue(StreamSupport.stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
+                .noneMatch(node -> ProcessInstancePermissionProvider.PROCESS_INSTANCE_EXPORT.equals(node.asText())));
+    }
+
+    @Test
     void shouldAllowDomainRoleAssignmentOfFailedProcessInstanceRestarts() {
         var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
 
