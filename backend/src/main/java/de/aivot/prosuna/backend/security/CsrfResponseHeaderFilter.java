@@ -19,6 +19,7 @@ public class CsrfResponseHeaderFilter extends OncePerRequestFilter {
         // API key requests need no CSRF token, and API clients usually keep no cookies, so every request would store
         // another unused token.
         return SecurityConfiguration.MONITORING_REQUESTS.matches(request)
+                || SecurityConfiguration.CSP_REPORT_REQUEST.matches(request)
                 || ApiKeyJwtDecoder.resolveApiKey(request) != null;
     }
 

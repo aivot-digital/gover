@@ -99,6 +99,9 @@ services:
       PROSUNA_TIMEZONE: Europe/Berlin
       PROSUNA_FROM_MAIL: ${PROSUNA_FROM_MAIL}
       PROSUNA_REPORT_MAIL: ${PROSUNA_REPORT_MAIL}
+      # Optional native CSP reporting. An empty Sentry URL keeps the reports local.
+      PROSUNA_CSP_REPORTING_ENABLED: ${PROSUNA_CSP_REPORTING_ENABLED:-false}
+      PROSUNA_CSP_REPORTING_SENTRY_URL: ${PROSUNA_CSP_REPORTING_SENTRY_URL:-}
       # The first matching staff user receives the highest system role when no active
       # user has that role yet. This is not a Keycloak administrator address.
       PROSUNA_BOOTSTRAP_ADMIN_MAIL: ${PROSUNA_BOOTSTRAP_ADMIN_MAIL}
@@ -130,6 +133,7 @@ services:
         restart: true
     environment:
       PROSUNA_HOSTNAME: ${PROSUNA_HOSTNAME}
+      PROSUNA_CSP_REPORTING_ENABLED: ${PROSUNA_CSP_REPORTING_ENABLED:-false}
     networks:
       - proxy
 

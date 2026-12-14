@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.security;
 
+import de.aivot.prosuna.backend.security.reporting.CspReportController;
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -73,6 +74,10 @@ public class SecurityConfiguration {
                     ))
                     .toList()
     );
+
+    // Same-origin browser reports can carry a stale access cookie. Collect them without involving the session.
+    static final RequestMatcher CSP_REPORT_REQUEST = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, CspReportController.PATH);
 
     private final RedisCsrfTokenRepository csrfTokenRepository;
     private final CsrfResponseHeaderFilter csrfResponseHeaderFilter;
@@ -172,6 +177,10 @@ public class SecurityConfiguration {
                                   @Nonnull JwtDecoder decoder) implements BearerTokenResolver {
         @Override
         public String resolve(@Nonnull HttpServletRequest request) {
+            if (CSP_REPORT_REQUEST.matches(request)) {
+                return null;
+            }
+
             // An API key in the header wins over the access cookie, so the CSRF exemption of API key requests can
             // never apply to a request that is authenticated by the cookie
             var apiKey = ApiKeyJwtDecoder.resolveApiKey(request);

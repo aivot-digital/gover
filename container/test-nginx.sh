@@ -20,6 +20,10 @@ node /tests/compress-assets.mjs /app/www/assets
 node /tests/compress-assets.mjs /app/www/staff/assets
 cp /app/www/assets/index-Ab12_-34.js /app/www/assets/plain-Ab12_-34.js
 cp /app/www/assets/index-Ab12_-34.js.br /app/www/assets/orphan-Ab12_-34.js.br
+if [ "${PROSUNA_CSP_REPORTING_ENABLED:-false}" = true ]; then
+    mkdir -p /etc/nginx/csp-reporting
+    cp /tests/csp-reporting.conf /etc/nginx/csp-reporting/enabled.conf
+fi
 nginx -t
 nginx
 
@@ -142,6 +146,7 @@ for route_path in / /form/example/details /process/example/tasks/details /staff 
 done
 fetch http://127.0.0.1:8080/assets/runtime.js
 if grep -qi 'Content-Security-Policy' /tmp/headers; then exit 1; fi
+if grep -qi '^Reporting-Endpoints:' /tmp/headers; then exit 1; fi
 
 for route_path in /sbom/manifest.json /sbom/app.cdx.json; do
     fetch "http://127.0.0.1:8080$route_path"
@@ -169,6 +174,16 @@ for route_path in /assets/runtime.js /assets/index-Ab12_-34.js / /staff; do
     fetch "http://127.0.0.1:8080$route_path"
     grep -q 'HTTP/1.1 200' /tmp/headers
     if grep -qi 'Access-Control-Allow-Origin' /tmp/headers; then exit 1; fi
+done
+
+for route_path in / /staff; do
+    fetch "http://127.0.0.1:8080$route_path"
+    if [ "${PROSUNA_CSP_REPORTING_ENABLED:-false}" = true ]; then
+        has_header 'Reporting-Endpoints: prosuna="/api/public/csp-reports/"'
+        grep -q '^Content-Security-Policy-Report-Only: .*; report-uri /api/public/csp-reports/; report-to prosuna' /tmp/headers
+    elif grep -Ei 'report-uri|report-to|^Reporting-Endpoints:' /tmp/headers; then
+        exit 1
+    fi
 done
 
 # Redirects must stay relative so clients never see the internal scheme and port.
