@@ -190,6 +190,7 @@ logging:
 
 # Set the properties for the Sentry error reporting. An empty DSN disables the SDK.
 # With a DSN, every error log with an exception is reported, which covers scheduled jobs and the servlet filter chain.
+# Without one, these errors are mailed to the report addresses (PROSUNA_REPORT_MAIL) instead.
 sentry:
   dsn: "${PROSUNA_SENTRY_SERVER:}"
   environment: "${PROSUNA_ENVIRONMENT:}"
