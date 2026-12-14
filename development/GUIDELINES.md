@@ -137,9 +137,9 @@ The editor previews available deadlines from unsaved configuration and updates g
 
 # Customer Task Invitations and Hand-offs
 
-Use `ProcessNodeExecutionResultTaskAssignedCustomer.invite(identityId, message, taskLinkLabel)` to invite an existing process identity. To transfer an active customer task to a different existing identity, return `handOffTo(identityId, message, taskLinkLabel, receipt)` with the node and process data to keep. The runtime validates the assignment and builds the task link from the target it will persist. A hand-off installs a new access key after the invitation is sent. If dispatch fails, the customer submission can be retried using the current assignment and link.
+Use `ProcessNodeExecutionResultTaskAssignedCustomer.invite(identityId, message, taskLinkLabel)` to invite an existing process identity through the synchronous communication path. To transfer an active customer task to a different existing identity, return `handOffTo(identityId, message, taskLinkLabel, receipt)` with the node and process data to keep.
 
-Dispatch uses the synchronous communication path. If delivery succeeds and saving the new assignment fails, retrying may send another invitation.
+The runtime commits the hand-off data, new access key and pending invitation together. After commit, the worker sends the invitation if that assignment is still active. A failed delivery leaves the work pending for retry with the committed link. If the provider accepts the message before reporting a failure, a retry can send the same link again.
 
 The assigned identity governs access to the active task and its attachments. Hand-off supports tasks with no attachment records of their own, because upload fields manage attachments by task. A node can display attachments of earlier tasks as trusted read-only references. The runtime clears the previous recipient's draft and returns the node's receipt to that recipient with the submission response. Keep the sequence of recipients and any domain results in the node. Set a deadline phase explicitly only when the hand-off should change it.
 

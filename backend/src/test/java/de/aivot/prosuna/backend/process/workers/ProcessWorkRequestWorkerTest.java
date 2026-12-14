@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepository;
@@ -247,6 +248,42 @@ class ProcessWorkRequestWorkerTest {
 
         verifyNoInteractions(processWorker);
         verify(requests, never()).deleteById(any());
+    }
+
+    @Test
+    void failedHandoffInvitationRemainsPendingUntilDeliverySucceeds() throws Exception {
+        var invitation = invitation();
+        stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        var task = task(5L, 1L, 4, ProcessTaskStatus.AwaitingCustomer);
+        when(requests.existsById(10L)).thenReturn(true, true, false);
+        doThrow(new IllegalStateException("delivery failed")).doNothing()
+                .when(processWorker).deliverHandoffInvitationLocked(instance, task, invitation);
+
+        worker.consume(10L);
+
+        verify(requests, never()).deleteById(any());
+        verify(processWorker, never()).recordFailedExecution(any(), any(), any());
+        assertEquals(1, workRuns("HandoffInvitation", "retry"));
+
+        worker.consume(10L);
+        worker.consume(10L);
+
+        verify(execution, times(3)).executeBackground(eq(1L), eq(5L), any());
+        verify(processWorker, times(2)).deliverHandoffInvitationLocked(instance, task, invitation);
+        verify(requests).deleteById(10L);
+    }
+
+    @Test
+    void invitationForAnExpiredTaskIsDiscarded() throws Exception {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        doReturn(false).when(execution).executeBackground(eq(1L), eq(5L), any());
+        task(5L, 1L, 4, ProcessTaskStatus.DeadlineExceeded);
+
+        worker.consume(10L);
+
+        verifyNoInteractions(processWorker);
+        verify(requests).delete(request);
     }
 
     @Test
@@ -505,6 +542,11 @@ class ProcessWorkRequestWorkerTest {
             return null;
         }).when(requests).delete(request);
         return request;
+    }
+
+    private ProcessTaskHandoffInvitation invitation() {
+        return new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+                "Betreff", "Text", "Text", List.of(), now, List.of(), null, 3, null, null);
     }
 
     private ProcessInstanceTaskEntity task(Long id, Long instanceId, Integer nodeId, ProcessTaskStatus status) {

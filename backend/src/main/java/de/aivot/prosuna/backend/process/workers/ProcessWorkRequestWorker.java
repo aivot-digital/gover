@@ -33,6 +33,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -40,8 +41,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>The database rows are the only record of the work; RabbitMQ only carries their IDs. The consumer never hands
  * a failure back to the broker: a request whose work cannot run yet, e.g. because the database is temporarily
- * unavailable, stays pending and is published again by the dispatcher, and any other failure fails the instance, so
- * staff decide whether to restart it.
+ * unavailable, stays pending and is published again by the dispatcher. Hand-off invitations also stay pending on
+ * delivery failure because their task assignments are already committed. Other execution failures fail the instance.
  */
 @Service
 public class ProcessWorkRequestWorker {
@@ -157,8 +158,8 @@ public class ProcessWorkRequestWorker {
                 outcome = "discarded";
                 return;
             }
-            if (request.getKind() == ProcessWorkRequestKind.Resume) {
-                consumeResume(request);
+            if (request.getKind() == ProcessWorkRequestKind.Resume || request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
+                consumeTaskWork(request);
             } else {
                 consumeLocked(requestId, request.getProcessInstanceId());
             }
@@ -166,6 +167,13 @@ public class ProcessWorkRequestWorker {
             // The instance or task no longer exists; its requests were deleted with it.
             outcome = "discarded";
         } catch (RuntimeException exception) {
+            if (request != null && request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
+                // Retry the invitation independently of the already committed hand-off. Provider exceptions can
+                // contain addresses or message content, so only the request ID goes into the application log.
+                logger.warn("Could not deliver hand-off invitation for process work request {}; it remains pending", requestId);
+                outcome = "retry";
+                return;
+            }
             // The work rolled back, so the request remains pending. A temporarily unavailable database, e.g. a lost
             // connection or a failed commit, only delays the work until the request is published again.
             if (request == null || DatabaseFailureUtils.isTransient(exception)) {
@@ -204,7 +212,7 @@ public class ProcessWorkRequestWorker {
                 case Start -> start(instance);
                 case Transition -> transition(instance, request);
                 case Restart -> restart(instance, request);
-                case Resume -> throw new IllegalStateException("Resume requests are run as task executions.");
+                case Resume, HandoffInvitation -> throw new IllegalStateException("This work request requires a task execution.");
             };
             // Keep the request if the target definition failed before a task could be created; the failed instance
             // holds it until it is restarted.
@@ -255,24 +263,30 @@ public class ProcessWorkRequestWorker {
     }
 
     /**
-     * Resumes as a task execution, which applies due deadlines first. It is not nested in another instance
+     * Runs work on an existing task after applying due deadlines. It is not nested in another instance
      * transaction, because a failing participant would mark that outer transaction rollback-only.
      */
-    private void consumeResume(@Nonnull ProcessWorkRequestEntity request) throws ResponseException {
+    private void consumeTaskWork(@Nonnull ProcessWorkRequestEntity request) throws ResponseException {
         var requestId = request.getId();
         var instanceId = request.getProcessInstanceId();
         var taskId = request.getTaskId();
-        var resumed = execution.executeBackground(instanceId, taskId, () -> {
+        var executed = execution.executeBackground(instanceId, taskId, () -> {
             // A concurrent consumer may have run this request while this consumer waited for the lock.
             if (!requests.existsById(requestId)) return null;
-            worker.resumeLocked(instanceId, taskId);
+            if (request.getKind() == ProcessWorkRequestKind.Resume) {
+                worker.resumeLocked(instanceId, taskId);
+            } else {
+                var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
+                var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
+                worker.deliverHandoffInvitationLocked(instance, task, Objects.requireNonNull(request.getHandoffInvitation()));
+            }
             requests.deleteById(requestId);
             return null;
         });
-        if (!resumed) settleDeclinedResume(requestId, instanceId, taskId);
+        if (!executed) settleDeclinedTaskWork(requestId, instanceId, taskId);
     }
 
-    private void settleDeclinedResume(@Nonnull Long requestId, @Nonnull Long instanceId, @Nonnull Long taskId)
+    private void settleDeclinedTaskWork(@Nonnull Long requestId, @Nonnull Long instanceId, @Nonnull Long taskId)
             throws ResponseException {
         execution.inInstance(instanceId, () -> {
             var request = requests.findById(requestId).orElse(null);
@@ -280,7 +294,9 @@ public class ProcessWorkRequestWorker {
             var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
             var task = tasks.findById(taskId).orElse(null);
             if (task != null && task.getStatus() == ProcessTaskStatus.DeadlineExceeded) {
-                worker.recordResumeAfterDeadline(instanceId, taskId);
+                if (request.getKind() == ProcessWorkRequestKind.Resume) {
+                    worker.recordResumeAfterDeadline(instanceId, taskId);
+                }
                 requests.delete(request);
             } else if (task == null || task.getStatus().isTerminal()
                     || instance.getStatus() == ProcessInstanceStatus.Completed

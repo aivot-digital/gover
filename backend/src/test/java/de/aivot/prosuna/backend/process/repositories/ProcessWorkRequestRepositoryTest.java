@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.repositories;
 
+import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
+
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
@@ -53,7 +56,7 @@ class ProcessWorkRequestRepositoryTest {
                 create table process_work_requests (
                     id bigint primary key, kind smallint, process_instance_id bigint, task_id bigint,
                     via_port varchar(96), to_node_id int, created timestamp with time zone,
-                    last_dispatched timestamp with time zone
+                    last_dispatched timestamp with time zone, handoff_invitation json
                 )
                 """);
         sql("create sequence process_work_requests_id_seq start with 100");
@@ -62,7 +65,8 @@ class ProcessWorkRequestRepositoryTest {
         // Task statuses: 1 Paused, 2 Completed, 5 Restarted, 6 AwaitingPayment.
         sql("insert into process_instance_tasks values (100, 2), (101, 5), (102, 6), (104, 2), (105, 2), (106, 2), (108, 1)");
         sql("""
-                insert into process_work_requests values
+                insert into process_work_requests
+                    (id, kind, process_instance_id, task_id, via_port, to_node_id, created, last_dispatched) values
                     (10, 1, 1, 100, 'next', 2, '2030-05-01 11:00:00+00', null),
                     (11, 2, 1, 101, null, null, '2030-05-01 11:00:00+00', '2030-05-01 11:59:00+00'),
                     (12, 3, 1, 102, null, null, '2030-05-01 11:00:00+00', '2030-05-01 11:55:00+00'),
@@ -128,6 +132,27 @@ class ProcessWorkRequestRepositoryTest {
                 .getSingleResult()).intValue());
         em.clear();
         assertEquals(ProcessWorkRequestKind.Restart, requests.findById(11L).orElseThrow().getKind());
+    }
+
+    @Test
+    void persistsTheInvitationWithItsAssignmentAndMessage() {
+        var action = new CommunicationMessageCallToAction("Information", "https://example.test/info");
+        var attachment = new ProcessTaskHandoffInvitation.Attachment("file.txt", "text/plain", new byte[]{1, 2});
+        var invitation = new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+                "Betreff", "Text", "**Text**", List.of(action), NOW, List.of(attachment), null, 3, null, "case");
+        var request = requests.saveAndFlush(ProcessWorkRequestEntity.handoffInvitation(1L, 102L, invitation, NOW));
+        em.clear();
+
+        var restored = requests.findById(request.getId()).orElseThrow();
+        assertEquals(ProcessWorkRequestKind.HandoffInvitation, restored.getKind());
+        var snapshot = restored.getHandoffInvitation();
+        assertNotNull(snapshot);
+        assertEquals("recipient", snapshot.recipientIdentityId());
+        assertEquals("access", snapshot.accessKey());
+        assertEquals(invitation.markdownBody(), snapshot.markdownBody());
+        assertEquals(NOW, snapshot.timestamp());
+        assertEquals(List.of(action), snapshot.callToActions());
+        assertArrayEquals(attachment.bytes(), snapshot.attachments().getFirst().bytes());
     }
 
     private void sql(String statement) {

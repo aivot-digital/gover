@@ -2,12 +2,14 @@ package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
+import de.aivot.prosuna.backend.communication.models.CommunicationMessageAttachment;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -43,6 +45,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
 
@@ -65,6 +68,7 @@ public class ProcessNodeExecutionResultHandler {
     private final ProcessNodeService processNodeService;
     private final BusinessTime businessTime;
     private final DepartmentService departmentService;
+    private final VDepartmentShadowedService shadowedDepartmentService;
     private final ProcessInstanceMailService processInstanceMailService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final UserDeputyService deputyService;
@@ -88,7 +92,8 @@ public class ProcessNodeExecutionResultHandler {
                                              BusinessTime businessTime,
                                              ProcessInstanceAttachmentService processInstanceAttachmentService,
                                              UserDeputyService deputyService,
-                                             ProsunaConfig prosunaConfig) {
+                                             ProsunaConfig prosunaConfig,
+                                             VDepartmentShadowedService shadowedDepartmentService) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
         this.communicationService = communicationService;
@@ -104,6 +109,7 @@ public class ProcessNodeExecutionResultHandler {
         this.processNodeService = processNodeService;
         this.businessTime = businessTime;
         this.departmentService = departmentService;
+        this.shadowedDepartmentService = shadowedDepartmentService;
         this.processInstanceMailService = processInstanceMailService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.deputyService = deputyService;
@@ -229,7 +235,7 @@ public class ProcessNodeExecutionResultHandler {
 
         // Customer assignments validate the new assignee before dispatching any communication.
         if (!(executionResult instanceof ProcessNodeExecutionResultTaskAssignedCustomer)) {
-            handleCommunicationRequest(context, null);
+            handleCommunicationRequest(context);
         }
 
         switch (executionResult) {
@@ -437,7 +443,7 @@ public class ProcessNodeExecutionResultHandler {
         processIdentities.putAll(additionalIdentities);
     }
 
-    private void handleCommunicationRequest(@Nonnull HandlerContext<?, ?> context, @Nullable String replacementAccessKey) throws ProcessNodeExecutionException {
+    private void handleCommunicationRequest(@Nonnull HandlerContext<?, ?> context) throws ProcessNodeExecutionException {
         var communicationRequest = context.result.getCommunicationRequest();
         if (communicationRequest == null) {
             return;
@@ -461,25 +467,11 @@ public class ProcessNodeExecutionResultHandler {
             }
         }
 
-        var originalMessage = communicationRequest.message();
-        var callToActions = new ArrayList<>(originalMessage.callToActions());
+        var callToActions = new ArrayList<>(communicationRequest.message().callToActions());
         if (context.result instanceof ProcessNodeExecutionResultTaskAssignedCustomer assignment && assignment.getTaskLinkLabel() != null) {
-            var accessKey = replacementAccessKey == null ? context.processInstanceTask.getAccessKey() : replacementAccessKey;
-            var taskUrl = prosunaConfig.createUrl("/process/", context.processInstance.getAccessKey(), "tasks", accessKey);
-            callToActions.addFirst(new CommunicationMessageCallToAction(assignment.getTaskLinkLabel(), taskUrl));
+            callToActions.addFirst(taskLink(context.processInstance, context.processInstanceTask, assignment.getTaskLinkLabel()));
         }
-        var message = new CommunicationMessage.Builder()
-                .subject(originalMessage.subject())
-                .body(originalMessage.body())
-                .markdownBody(originalMessage.markdownBody())
-                .callToActions(callToActions)
-                .timestamp(originalMessage.timestamp())
-                .attachments(originalMessage.attachments())
-                .sendingUser(context.triggeringUser)
-                .sendingDepartment(resolveSendingDepartment(context, originalMessage.signatureDepartment()))
-                .signatureDepartment(originalMessage.signatureDepartment())
-                .referenceId(context.processInstance.getCaseNumber())
-                .build();
+        var message = prepareCommunicationMessage(context, communicationRequest.message(), callToActions);
 
         final Map<String, Object> sendResult;
         try {
@@ -510,13 +502,11 @@ public class ProcessNodeExecutionResultHandler {
             );
         }
 
-        var receipt = new LinkedHashMap<String, Object>();
-        receipt.put(ExecutionSummaryMarkdown.SENT_AT, Instant.now());
-        receipt.put(ExecutionSummaryMarkdown.DELIVERY_CHANNEL, communicationService.describeDeliveryChannel(recipientIdentity));
         context.result.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(
-                ExecutionSummaryMarkdown.preserveMetadata(context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData()), receipt));
+                ExecutionSummaryMarkdown.preserveMetadata(context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData()),
+                communicationReceipt(recipientIdentity)));
 
-        logCommunicationSent(context, recipientIdentity, communicationRequest.recipientEmailAddress(), message, sendResult);
+        logCommunicationSent(context.logger, context.processInstance, recipientIdentity, communicationRequest.recipientEmailAddress(), message, sendResult);
 
         if (communicationRequest.nodeDataOutputKey() == null) {
             return;
@@ -529,16 +519,88 @@ public class ProcessNodeExecutionResultHandler {
         context.result.setNodeData(nodeData);
     }
 
-    private void logCommunicationSent(@Nonnull HandlerContext<?, ?> context,
+    @Nonnull
+    private CommunicationMessage prepareCommunicationMessage(@Nonnull HandlerContext<?, ?> context,
+                                                             @Nonnull CommunicationMessage original,
+                                                             @Nonnull List<CommunicationMessageCallToAction> callToActions)
+            throws ProcessNodeExecutionException {
+        return new CommunicationMessage.Builder()
+                .subject(original.subject())
+                .body(original.body())
+                .markdownBody(original.markdownBody())
+                .callToActions(callToActions)
+                .timestamp(original.timestamp())
+                .attachments(original.attachments())
+                .sendingUser(context.triggeringUser)
+                .sendingDepartment(resolveSendingDepartment(context, original.signatureDepartment()))
+                .signatureDepartment(original.signatureDepartment())
+                .referenceId(context.processInstance.getCaseNumber())
+                .build();
+    }
+
+    @Nonnull
+    private CommunicationMessageCallToAction taskLink(@Nonnull ProcessInstanceEntity instance,
+                                                      @Nonnull ProcessInstanceTaskEntity task, @Nonnull String label) {
+        var taskUrl = prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey());
+        return new CommunicationMessageCallToAction(label, taskUrl);
+    }
+
+    @Nonnull
+    private Map<String, Object> communicationReceipt(@Nullable IdentityData recipient) {
+        var receipt = new LinkedHashMap<String, Object>();
+        receipt.put(ExecutionSummaryMarkdown.SENT_AT, Instant.now());
+        receipt.put(ExecutionSummaryMarkdown.DELIVERY_CHANNEL, communicationService.describeDeliveryChannel(recipient));
+        return receipt;
+    }
+
+    /** Delivers the invitation for the current committed assignment under the instance lock. */
+    void deliverHandoffInvitation(@Nonnull ProcessNodeExecutionLogger executionLogger, @Nonnull ProcessInstanceEntity instance,
+                                  @Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessTaskHandoffInvitation invitation) {
+        if (!invitation.matches(task)) return;
+
+        var identities = instance.getIdentities();
+        var recipient = identities == null ? null : identities.get(invitation.recipientIdentityId());
+        if (recipient == null) throw new IllegalStateException("The assigned invitation recipient is missing");
+        var callToActions = new ArrayList<>(invitation.callToActions());
+        callToActions.addFirst(taskLink(instance, task, invitation.taskLinkLabel()));
+        try {
+            var message = new CommunicationMessage.Builder()
+                    .subject(invitation.subject())
+                    .body(invitation.body())
+                    .markdownBody(invitation.markdownBody())
+                    .callToActions(callToActions)
+                    .timestamp(invitation.timestamp())
+                    .attachments(invitation.attachments().stream().<CommunicationMessageAttachment>map(
+                            ProcessTaskHandoffInvitation.Attachment::toMessageAttachment).toList())
+                    .sendingUser(invitation.sendingUserId() == null ? null : userService.retrieve(invitation.sendingUserId()).orElse(null))
+                    .sendingDepartment(departmentService.retrieve(invitation.sendingDepartmentId()).orElseThrow())
+                    .signatureDepartment(invitation.signatureDepartmentId() == null ? null
+                            : shadowedDepartmentService.retrieve(invitation.signatureDepartmentId()).orElseThrow())
+                    .referenceId(invitation.referenceId())
+                    .build();
+            var result = communicationService.sendMessage(recipient, message);
+            var nodeData = new LinkedHashMap<>(task.getNodeData());
+            nodeData.put(invitation.nodeDataOutputKey(), result);
+            task.setNodeData(nodeData);
+            task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(task.getRuntimeData(), communicationReceipt(recipient)));
+            processInstanceTaskRepository.save(task);
+            logCommunicationSent(executionLogger, instance, recipient, null, message, result);
+        } catch (CommunicationException | ResponseException exception) {
+            throw new IllegalStateException("The hand-off invitation could not be sent", exception);
+        }
+    }
+
+    private void logCommunicationSent(@Nonnull ProcessNodeExecutionLogger executionLogger,
+                                      @Nonnull ProcessInstanceEntity instance,
                                       @Nullable IdentityData recipientIdentity,
                                       @Nullable String recipientEmailAddress,
                                       @Nonnull CommunicationMessage message,
                                       @Nonnull Map<String, Object> sendResult) {
         var processInstanceDetails = new LinkedHashMap<String, Object>();
-        processInstanceDetails.put("id", context.processInstance.getId());
-        processInstanceDetails.put("caseNumber", context.processInstance.getCaseNumber());
-        processInstanceDetails.put("processId", context.processInstance.getProcessId());
-        processInstanceDetails.put("initialProcessVersion", context.processInstance.getInitialProcessVersion());
+        processInstanceDetails.put("id", instance.getId());
+        processInstanceDetails.put("caseNumber", instance.getCaseNumber());
+        processInstanceDetails.put("processId", instance.getProcessId());
+        processInstanceDetails.put("initialProcessVersion", instance.getInitialProcessVersion());
 
         var messageDetails = new LinkedHashMap<String, Object>();
         messageDetails.put("subject", message.subject());
@@ -567,7 +629,7 @@ public class ProcessNodeExecutionResultHandler {
         eventDetails.put("sendResult", sendResult);
 
         if (recipientIdentity != null) {
-            context.logger.logf(
+            executionLogger.logf(
                     ProcessNodeExecutionLogLevel.Info,
                     false,
                     true,
@@ -582,7 +644,7 @@ public class ProcessNodeExecutionResultHandler {
                     StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientIdentity.identityId(), recipientIdentity.title()))
             );
         } else {
-            context.logger.logf(
+            executionLogger.logf(
                     ProcessNodeExecutionLogLevel.Info,
                     false,
                     true,
@@ -1128,7 +1190,7 @@ public class ProcessNodeExecutionResultHandler {
                 );
             }
 
-            handleCommunicationRequest(context, null);
+            handleCommunicationRequest(context);
             context.processInstanceTask.setAssignedCustomerIdentityId(null);
             context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingCustomer);
             assignAndSaveDataLayersAndStatusOverride(context, false);
@@ -1163,8 +1225,7 @@ public class ProcessNodeExecutionResultHandler {
             );
         }
 
-        // Publish the replacement key only after dispatch succeeds. A failed invitation leaves the active link valid.
-        String newAccessKey = null;
+        ProcessTaskHandoffInvitation invitation = null;
         if (context.result.isHandoff()) {
             // Upload references are scoped to the task, so changing only the recipient cannot isolate its uploads.
             if (processInstanceAttachmentService.hasAttachmentsOfTask(task.getId())) {
@@ -1172,18 +1233,26 @@ public class ProcessNodeExecutionResultHandler {
                         "Für die Weitergabe einer Aufgabe mit eigenen Anlagen ist eine neue Aufgabe erforderlich."
                 );
             }
-            newAccessKey = RandomUtils.generateRandomString(ProcessInstanceTaskEntity.ACCESS_KEY_LENGTH);
-        }
-        handleCommunicationRequest(context, newAccessKey);
-        if (newAccessKey != null) {
+            var newAccessKey = RandomUtils.generateRandomString(ProcessInstanceTaskEntity.ACCESS_KEY_LENGTH);
+            var request = Objects.requireNonNull(communicationRequest);
+            var message = prepareCommunicationMessage(context, request.message(), request.message().callToActions());
+            try {
+                invitation = ProcessTaskHandoffInvitation.of(identityId, newAccessKey,
+                        Objects.requireNonNull(context.result.getTaskLinkLabel()), request.nodeDataOutputKey(), message);
+            } catch (IOException exception) {
+                throw new ProcessNodeExecutionExceptionIO(exception, "Die Dateien der Einladung konnten nicht gelesen werden.");
+            }
             task.setAccessKey(newAccessKey);
+        } else {
+            handleCommunicationRequest(context);
         }
         context.processInstanceTask.setAssignedCustomerIdentityId(assignedCustomer.identityId());
         context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingCustomer);
 
         assignAndSaveDataLayersAndStatusOverride(context, false);
 
-        if (context.result.isHandoff()) {
+        if (invitation != null) {
+            workRequestService.enqueueHandoffInvitation(context.processInstance.getId(), task.getId(), invitation);
             var details = new LinkedHashMap<String, Object>();
             details.put("previousIdentityId", previousIdentityId);
             details.put("assignedIdentityId", assignedCustomer.identityId());

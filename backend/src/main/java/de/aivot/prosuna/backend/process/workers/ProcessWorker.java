@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -149,6 +150,12 @@ public class ProcessWorker {
             return;
         }
         resumeWorkOnCurrentNodeLocked(new ResumeWorkWorkerPayload(instanceId, taskId, task.getProcessNodeId()));
+    }
+
+    void deliverHandoffInvitationLocked(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
+                                        @Nonnull ProcessTaskHandoffInvitation invitation) {
+        var logger = processNodeExecutionLoggerFactory.create(instance.getId(), task.getId(), null, null);
+        processNodeExecutionResultHandler.deliverHandoffInvitation(logger, instance, task, invitation);
     }
 
     /**
