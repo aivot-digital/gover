@@ -6,8 +6,11 @@ import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerLayoutElementElementPOJOBinding;
+import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
@@ -15,6 +18,10 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.AuthoredInputValue;
+import de.aivot.prosuna.backend.elements.models.input.InputModePolicy;
+import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.enums.ElementType;
@@ -47,9 +54,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.IntPredicate;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
@@ -65,6 +75,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     private static final String RULES_FIELD_ID = "rules";
     private static final String RULE_PATH_FIELD_ID = "path";
     private static final String RULE_TYPE_FIELD_ID = "expectedType";
+    private static final InputModePolicy LEGACY_RULE_INPUT_MODES = new InputModePolicy(
+            List.of(InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode), InputMode.Literal);
 
     private static final String OUTPUT_NAME_VALIDATED_RULE_COUNT = "validatedRuleCount";
     private static final String OUTPUT_NAME_VALIDATED_VALUE_COUNT = "validatedValueCount";
@@ -185,6 +197,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             throw ResponseException.internalServerError(e, "Die Einstellungen für die Datenprüfung konnten nicht geladen werden.");
         }
 
+        // Keep the earlier input modes available for fields that already use them in a saved V1 configuration.
+        for (var field : dynamicRuleFields(context.thisNode().getConfiguration())) {
+            layout.findChild(field, BaseInputElement.class)
+                    .ifPresent(input -> input.setInputModePolicy(LEGACY_RULE_INPUT_MODES));
+        }
+
         layout
                 .findChild(RULE_TYPE_FIELD_ID, SelectInputElement.class)
                 .ifPresent(expectedTypeInput -> {
@@ -197,6 +215,44 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 });
 
         return layout;
+    }
+
+    @Nonnull
+    private static Set<String> dynamicRuleFields(@Nullable AuthoredElementValues configuration) {
+        if (configuration == null) {
+            return Set.of();
+        }
+        var rules = configuration.get(RULES_FIELD_ID);
+        if (isDynamic(rules)) {
+            return Set.of(RULES_FIELD_ID);
+        }
+
+        var fields = new HashSet<String>();
+        try {
+            var rows = ReplicatingContainerLayoutElement._formatValue(configuration.getLiteral(RULES_FIELD_ID));
+            if (rows != null) {
+                for (var row : rows) {
+                    var values = row.getValues();
+                    if (values == null) {
+                        continue;
+                    }
+                    if (isDynamic(values.get(RULE_PATH_FIELD_ID))) {
+                        fields.add(RULE_PATH_FIELD_ID);
+                    }
+                    if (isDynamic(values.get(RULE_TYPE_FIELD_ID))) {
+                        fields.add(RULE_TYPE_FIELD_ID);
+                    }
+                }
+            }
+        } catch (IllegalArgumentException | JacksonException e) {
+            // Derivation reports malformed rule rows. The configuration editor can still load its layout.
+            return Set.of();
+        }
+        return fields;
+    }
+
+    private static boolean isDynamic(@Nullable AuthoredInputValue value) {
+        return value != null && !(value instanceof LiteralAuthoredInputValue);
     }
 
     @Nonnull
@@ -265,6 +321,16 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         introduction.setId("test-introduction");
         groupLayout.addChild(introduction);
 
+        if (!dynamicRuleFields(context.thisNode().getConfiguration()).isEmpty()) {
+            var hint = new AlertContentElement()
+                    .setAlertType(AlertType.Info)
+                    .setTitle("Dynamische Prüfregeln")
+                    .setText("Prosuna löst dynamische Eingaben erst bei der Ausführung auf. Automatische Beispieldaten gibt es für feste Prüfregeln.");
+            hint.setId("example-data-dynamic-rules");
+            groupLayout.addChild(hint);
+            return groupLayout;
+        }
+
         try {
             var rules = parseRules(context.configuration());
             if (rules.isEmpty()) {
@@ -325,11 +391,15 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     @Nullable
     @Override
     public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<DataTypeValidationControlNodeConfig> context) {
-        if (context.isRuntime()) {
+        if (context.isRuntime() || context.isDeferred(RULES_FIELD_ID)) {
             return null;
         }
         try {
-            readConfiguredRules(context.configuration());
+            requireConfiguredRules(context.configuration());
+            var rules = parseRules(context.configuration(), row ->
+                    context.isDeferred(RULES_FIELD_ID, row, RULE_PATH_FIELD_ID)
+                            || context.isDeferred(RULES_FIELD_ID, row, RULE_TYPE_FIELD_ID));
+            validateFixedRequirements(rules);
             return null;
         } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
             return Map.of(RULES_FIELD_ID, List.of(e.getMessage()));
@@ -345,7 +415,13 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             );
         }
 
-        var rules = readConfiguredRules(context.getConfigurationOfExecutingNode());
+        var configuration = context.getConfigurationOfExecutingNode();
+        requireConfiguredRules(configuration);
+        var rules = parseRules(configuration);
+        // Dynamic V1 rules report deviations on the invalid port, including conflicting requirements at runtime.
+        if (dynamicRuleFields(context.getThisNode().getConfiguration()).isEmpty()) {
+            validateFixedRequirements(rules);
+        }
         var result = evaluateRules(sourceRoot, rules);
         var isValid = result.errors().isEmpty();
 
@@ -360,24 +436,29 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 ));
     }
 
-    @Nonnull
-    private static List<ValidationRule> readConfiguredRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var rules = parseRules(configuration);
-        if (rules.isEmpty()) {
+    private static void requireConfiguredRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        if (configuration.rules == null || configuration.rules.isEmpty()) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration("Legen Sie mindestens eine Prüfregel an.");
         }
-        validateFixedRequirements(rules);
-        return rules;
     }
 
     @Nonnull
     private static List<ValidationRule> parseRules(@Nonnull DataTypeValidationControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        return parseRules(configuration, row -> false);
+    }
+
+    @Nonnull
+    private static List<ValidationRule> parseRules(@Nonnull DataTypeValidationControlNodeConfig configuration,
+                                                   @Nonnull IntPredicate isDeferred) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         if (configuration.rules == null) {
             return List.of();
         }
 
         var result = new ArrayList<ValidationRule>(configuration.rules.size());
         for (int i = 0; i < configuration.rules.size(); i++) {
+            if (isDeferred.test(i)) {
+                continue;
+            }
             var rowIndex = i + 1;
             var row = configuration.rules.get(i);
             var path = row == null ? null : StringUtils.toNullableTrimmedString(row.path);

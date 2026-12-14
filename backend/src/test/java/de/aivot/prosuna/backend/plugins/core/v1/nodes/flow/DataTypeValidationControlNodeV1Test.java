@@ -1,14 +1,23 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.flow;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.InputMode;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
+import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.models.input.NoCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
@@ -17,6 +26,7 @@ import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig;
@@ -27,9 +37,11 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
@@ -61,8 +73,12 @@ class DataTypeValidationControlNodeV1Test {
     void exposesTheFixedRuleFieldsAndPortsInV1() throws Exception {
         var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
                 null, new ProcessEntity(), new ProcessVersionEntity(), new ProcessNodeEntity()));
+        var rules = layout.findChild("rules", ReplicatingContainerLayoutElement.class).orElseThrow();
         var key = layout.findChild("path", ProcessDataKeyInputElement.class).orElseThrow();
         var type = layout.findChild("expectedType", SelectInputElement.class).orElseThrow();
+        assertNull(rules.getInputModePolicy());
+        assertNull(key.getInputModePolicy());
+        assertNull(type.getInputModePolicy());
         assertEquals("Datenschlüssel", key.getLabel());
         assertEquals(false, key.getDisableWildCards());
         assertDoesNotThrow(() -> key.performValidation("people[*].name"));
@@ -82,21 +98,100 @@ class DataTypeValidationControlNodeV1Test {
                 .setValues(new AuthoredElementValues()
                         .putLiteral("path", "people[*].name")
                         .putLiteral("expectedType", "string"));
-        var service = new ElementDerivationService(
-                new JavascriptEngineFactoryService(List.of()),
-                new NoCodeEvaluationService(List.of()),
-                new ElementDataTransformService(),
-                new CodeListElementOptionsService(null, null),
-                new AuthoredInputValueService(JsonMapperFactory.getInstance()),
-                new InputVariableResolver(),
-                mock(AssetSelectionValidationService.class)
-        );
-
-        var derived = service.derive(layout, new AuthoredElementValues().putLiteral("rules", List.of(row)));
+        var derived = derivationService().derive(layout, new AuthoredElementValues().putLiteral("rules", List.of(row)));
         assertFalse(derived.hasAnyError());
         var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), node.getNodeConfigurationClass());
         var data = new ProcessExecutionData().addProcessData("people", List.of(Map.of("name", "Ada")));
         assertEquals("valid", execute(data, config).getViaPort());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rules", "path", "expectedType"})
+    void derivesAndExecutesPreviouslyStoredDynamicRules(String dynamicField) throws Exception {
+        var row = new AuthoredElementValues().putLiteral("path", "people[*].name").putLiteral("expectedType", "string");
+        var authored = new AuthoredElementValues().putLiteral("rules", List.of(new ReplicatingContainerLayoutElementValue()
+                .setId("0190a6f2-1a2b-7c3d-8e4f-000000000001").setValues(row)));
+        switch (dynamicField) {
+            case "rules" -> authored.put("rules", new VariableAuthoredInputValue(
+                    new InputVariableReference(InputVariableSource.ProcessData, "savedRules", null, false)));
+            case "path" -> row.put("path", new NoCodeAuthoredInputValue(NoCodeStaticValue.of("people[*].name")));
+            case "expectedType" -> row.put("expectedType", new LowCodeAuthoredInputValue("$.requiredType"));
+            default -> throw new IllegalArgumentException(dynamicField);
+        }
+        var mapper = JsonMapperFactory.getInstance();
+        var stored = new ProcessNodeEntity().setConfiguration(mapper.readValue(mapper.writeValueAsString(authored), AuthoredElementValues.class));
+        var process = new ProcessEntity();
+        var version = new ProcessVersionEntity().setStatus(ProcessVersionStatus.Published);
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(null, process, version, stored));
+        var service = derivationService();
+
+        var authoring = service.derive(new ElementDerivationRequest(layout, stored.getConfiguration()), InputModeEvaluationContext.Authoring);
+        assertFalse(authoring.hasAnyError(), () -> authoring.getElementStates().toString());
+        var authoringConfig = ElementPOJOMapper.mapToPOJO(authoring.getEffectiveValues(), node.getNodeConfigurationClass());
+        var validation = new ProcessNodeConfigurationValidationContext<>(
+                stored, authoringConfig, authoring, ProcessNodeConfigurationValidationPhase.Authoring);
+        assertTrue("rules".equals(dynamicField) ? validation.isDeferred("rules") : validation.isDeferred("rules", 0, dynamicField));
+        assertNull(node.validateConfiguration(validation));
+
+        var testLayout = node.getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
+                new UserEntity(), process, version, stored, new ProcessTestClaimEntity(), authoringConfig));
+        assertTrue(testLayout.findChild("example-data", RichTextContentElement.class).isEmpty());
+        assertEquals(AlertType.Info, testLayout.findChild("example-data-dynamic-rules", AlertContentElement.class).orElseThrow().getAlertType());
+
+        var rules = layout.findChild("rules", ReplicatingContainerLayoutElement.class).orElseThrow();
+        var path = layout.findChild("path", ProcessDataKeyInputElement.class).orElseThrow();
+        var type = layout.findChild("expectedType", SelectInputElement.class).orElseThrow();
+        var policies = Map.of("rules", rules, "path", path, "expectedType", type);
+        var policy = policies.get(dynamicField).getInputModePolicy();
+        assertNotNull(policy);
+        assertEquals(List.of(InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode), policy.allowedModes());
+        policies.forEach((field, input) -> {
+            if (!field.equals(dynamicField)) {
+                assertNull(input.getInputModePolicy(), field);
+            }
+        });
+
+        var data = new ProcessExecutionData()
+                .addProcessData("savedRules", List.of(Map.of("path", "people[*].name", "expectedType", "string")))
+                .addProcessData("requiredType", "string")
+                .addProcessData("people", List.of(Map.of("name", "Ada")));
+        var request = new ElementDerivationRequest(layout, stored.getConfiguration(), data);
+        var runtime = service.derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertEquals("valid", execute(stored, data, config).getViaPort());
+
+        data.addProcessData("people", List.of(Map.of("name", 42)));
+        var invalidRuntime = service.derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(invalidRuntime.hasAnyError(), () -> invalidRuntime.getElementStates().toString());
+        var invalidConfig = ElementPOJOMapper.mapToPOJO(invalidRuntime.getEffectiveValues(), node.getNodeConfigurationClass());
+        var invalid = execute(stored, data, invalidConfig);
+        assertEquals("invalid", invalid.getViaPort());
+        assertEquals("$.people[0].name", errors(invalid).getFirst().get("resolvedPath"));
+    }
+
+    @Test
+    void conflictingRequirementsFromStoredDynamicRulesUseTheInvalidPort() throws Exception {
+        var dynamicRow = new AuthoredElementValues().putLiteral("path", "person.age");
+        dynamicRow.put("expectedType", new LowCodeAuthoredInputValue("$.requiredType"));
+        var fixedRow = new AuthoredElementValues().putLiteral("path", "person.age").putLiteral("expectedType", "number");
+        var authored = new AuthoredElementValues().putLiteral("rules", List.of(
+                new ReplicatingContainerLayoutElementValue().setValues(dynamicRow),
+                new ReplicatingContainerLayoutElementValue().setValues(fixedRow)));
+        var stored = new ProcessNodeEntity().setConfiguration(authored);
+        var data = new ProcessExecutionData().addProcessData(Map.of("person", Map.of("age", 42), "requiredType", "string"));
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), stored));
+        var request = new ElementDerivationRequest(layout, authored, data);
+        var runtime = derivationService().derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), node.getNodeConfigurationClass());
+
+        var result = execute(stored, data, config);
+
+        assertEquals("invalid", result.getViaPort());
+        assertEquals(2, result.getNodeData().get("validatedValueCount"));
+        assertEquals(List.of("$.person.age"), errors(result).stream().map(error -> error.get("resolvedPath")).toList());
     }
 
     @Test
@@ -370,12 +465,27 @@ class DataTypeValidationControlNodeV1Test {
         return execute(data, config(rule(path, expectedType)));
     }
 
-    @SuppressWarnings("unchecked")
     private ProcessNodeExecutionResultTaskCompleted execute(ProcessExecutionData data, DataTypeValidationControlNodeConfig config) throws Exception {
-        ProcessNodeExecutionInitContext<DataTypeValidationControlNodeConfig> context = mock(ProcessNodeExecutionInitContext.class);
-        when(context.getCurrentProcessExecutionData()).thenReturn(data);
-        when(context.getConfigurationOfExecutingNode()).thenReturn(config);
+        return execute(new ProcessNodeEntity(), data, config);
+    }
+
+    private ProcessNodeExecutionResultTaskCompleted execute(ProcessNodeEntity stored, ProcessExecutionData data,
+                                                           DataTypeValidationControlNodeConfig config) throws Exception {
+        var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), stored,
+                new ProcessInstanceEntity(), new ProcessInstanceTaskEntity(), null, data, config);
         return assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context));
+    }
+
+    private static ElementDerivationService derivationService() {
+        return new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of()),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperFactory.getInstance()),
+                new InputVariableResolver(),
+                mock(AssetSelectionValidationService.class)
+        );
     }
 
     private static DataTypeValidationRuleConfig rule(String path, String expectedType) {
