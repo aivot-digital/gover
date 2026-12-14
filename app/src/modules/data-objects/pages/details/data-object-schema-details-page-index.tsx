@@ -70,12 +70,21 @@ const idGenSchema = yup.string().typeError('Bitte geben Sie einen Text ein.')
         return message === undefined || context.createError({message});
     });
 
+const dataModelKeyLength = {min: 3, max: 64};
+const dataModelKeyFormatHint = 'Beginnen Sie mit einem Buchstaben (A–Z oder a–z). Danach sind zusätzlich Ziffern und Unterstriche erlaubt.';
+const dataModelKeyHint = [
+    'Dient dem Zugriff auf die Datenobjekte dieses Datenmodells.',
+    `Verwenden Sie ${dataModelKeyLength.min} bis ${dataModelKeyLength.max} Zeichen.`,
+    dataModelKeyFormatHint,
+    'Der Schlüssel muss eindeutig sein und wird beim Anlegen des Datenmodells dauerhaft festgelegt.',
+].join(' ');
+
 export const YupSchema: ObjectSchema<Omit<DataObjectSchema, 'created' | 'updated' | 'displayFields'>> = yup.object({
     key: yup.string().typeError('Bitte geben Sie einen Text ein.')
         .trim()
-        .min(3, 'Der Schlüssel des Datenmodells muss mindestens 3 Zeichen lang sein.')
-        .max(64, 'Der Schlüssel des Datenmodells darf maximal 64 Zeichen lang sein.')
-        .matches(/^[a-zA-Z][a-zA-Z0-9_]{2,}$/, 'Der Schlüssel darf nur alphanumerische Zeichen und Unterstriche (_) enthalten und muss mit einem Buchstaben beginnen.')
+        .min(dataModelKeyLength.min, `Der Schlüssel des Datenmodells muss mindestens ${dataModelKeyLength.min} Zeichen lang sein.`)
+        .max(dataModelKeyLength.max, `Der Schlüssel des Datenmodells darf maximal ${dataModelKeyLength.max} Zeichen lang sein.`)
+        .matches(/^[a-zA-Z][a-zA-Z0-9_]*$/, {message: dataModelKeyFormatHint, excludeEmptyString: true})
         .required('Der Schlüssel des Datenmodells ist ein Pflichtfeld.'),
     name: yup.string().typeError('Bitte geben Sie einen Text ein.')
         .trim()
@@ -315,13 +324,9 @@ export function DataObjectSchemaDetailsPageIndex() {
                 onBlur={handleInputBlur('key')}
                 disabled={!isNewItem || isBusy || !isEditable}
                 error={errors.key}
-                maxCharacters={64}
-                minCharacters={3}
-                hint="Dient dem Zugriff auf die Objekte dieses Datenmodells. Der Schlüssel muss eindeutig sein und darf nur alphanumerische Zeichen und Unterstriche (_) enthalten. Der Schlüssel darf nicht mit einer Zahl beginnen. Der Schlüssel kann nicht geändert werden, nachdem das Datenmodell erstellt wurde."
-                pattern={{
-                    regex: '^[a-z_][a-z0-9_]+$',
-                    message: 'Der Schlüssel darf nur kleine alphanumerische Zeichen und Unterstriche (_) enthalten und darf nicht mit einer Zahl beginnen.',
-                }}
+                maxCharacters={dataModelKeyLength.max}
+                minCharacters={dataModelKeyLength.min}
+                hint={dataModelKeyHint}
             />
 
             <TextFieldComponent
