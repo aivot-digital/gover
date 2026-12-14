@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.utils.DatabaseFailureUtils;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
@@ -554,13 +555,24 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     /** Delivers the invitation for the current committed assignment under the instance lock. */
-    void deliverHandoffInvitation(@Nonnull ProcessNodeExecutionLogger executionLogger, @Nonnull ProcessInstanceEntity instance,
-                                  @Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessTaskHandoffInvitation invitation) {
-        if (!invitation.matches(task)) return;
-
+    @Nullable
+    HandoffInvitationFailure deliverHandoffInvitation(@Nonnull ProcessNodeExecutionLogger executionLogger,
+                                                       @Nonnull ProcessInstanceEntity instance,
+                                                       @Nonnull ProcessInstanceTaskEntity task,
+                                                       @Nonnull ProcessTaskHandoffInvitation invitation) {
         var identities = instance.getIdentities();
         var recipient = identities == null ? null : identities.get(invitation.recipientIdentityId());
-        if (recipient == null) throw new IllegalStateException("The assigned invitation recipient is missing");
+        if (recipient == null) return HandoffInvitationFailure.RecipientMissing;
+
+        var sendingDepartment = departmentService.retrieve(invitation.sendingDepartmentId()).orElse(null);
+        if (sendingDepartment == null) return HandoffInvitationFailure.SendingDepartmentMissing;
+        var signatureDepartmentId = invitation.signatureDepartmentId();
+        var signatureDepartment = signatureDepartmentId == null ? null
+                : shadowedDepartmentService.retrieve(signatureDepartmentId).orElse(null);
+        if (signatureDepartmentId != null && signatureDepartment == null) {
+            return HandoffInvitationFailure.SendingDepartmentMissing;
+        }
+
         var callToActions = new ArrayList<>(invitation.callToActions());
         callToActions.addFirst(taskLink(instance, task, invitation.taskLinkLabel()));
         try {
@@ -573,9 +585,8 @@ public class ProcessNodeExecutionResultHandler {
                     .attachments(invitation.attachments().stream().<CommunicationMessageAttachment>map(
                             ProcessTaskHandoffInvitation.Attachment::toMessageAttachment).toList())
                     .sendingUser(invitation.sendingUserId() == null ? null : userService.retrieve(invitation.sendingUserId()).orElse(null))
-                    .sendingDepartment(departmentService.retrieve(invitation.sendingDepartmentId()).orElseThrow())
-                    .signatureDepartment(invitation.signatureDepartmentId() == null ? null
-                            : shadowedDepartmentService.retrieve(invitation.signatureDepartmentId()).orElseThrow())
+                    .sendingDepartment(sendingDepartment)
+                    .signatureDepartment(signatureDepartment)
                     .referenceId(invitation.referenceId())
                     .build();
             var result = communicationService.sendMessage(recipient, message);
@@ -585,8 +596,14 @@ public class ProcessNodeExecutionResultHandler {
             task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(task.getRuntimeData(), communicationReceipt(recipient)));
             processInstanceTaskRepository.save(task);
             logCommunicationSent(executionLogger, instance, recipient, null, message, result);
-        } catch (CommunicationException | ResponseException exception) {
-            throw new IllegalStateException("The hand-off invitation could not be sent", exception);
+            return null;
+        } catch (CommunicationException exception) {
+            if (DatabaseFailureUtils.isTransient(exception)) {
+                throw new IllegalStateException("The database was unavailable while sending the hand-off invitation", exception);
+            }
+            return HandoffInvitationFailure.DeliveryFailed;
+        } catch (ResponseException exception) {
+            throw new IllegalStateException("The sender of the hand-off invitation could not be loaded", exception);
         }
     }
 

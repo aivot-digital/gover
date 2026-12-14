@@ -56,7 +56,8 @@ class ProcessWorkRequestRepositoryTest {
                 create table process_work_requests (
                     id bigint primary key, kind smallint, process_instance_id bigint, task_id bigint,
                     via_port varchar(96), to_node_id int, created timestamp with time zone,
-                    last_dispatched timestamp with time zone, handoff_invitation json
+                    last_dispatched timestamp with time zone, handoff_invitation json,
+                    handoff_delivery_failures int not null default 0
                 )
                 """);
         sql("create sequence process_work_requests_id_seq start with 100");
@@ -141,10 +142,13 @@ class ProcessWorkRequestRepositoryTest {
         var invitation = new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
                 "Betreff", "Text", "**Text**", List.of(action), NOW, List.of(attachment), null, 3, null, "case");
         var request = requests.saveAndFlush(ProcessWorkRequestEntity.handoffInvitation(1L, 102L, invitation, NOW));
+        assertEquals(1, request.countHandoffDeliveryFailure());
+        requests.saveAndFlush(request);
         em.clear();
 
         var restored = requests.findById(request.getId()).orElseThrow();
         assertEquals(ProcessWorkRequestKind.HandoffInvitation, restored.getKind());
+        assertEquals(1, restored.getHandoffDeliveryFailures());
         var snapshot = restored.getHandoffInvitation();
         assertNotNull(snapshot);
         assertEquals("recipient", snapshot.recipientIdentityId());

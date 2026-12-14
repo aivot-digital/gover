@@ -50,6 +50,8 @@ public class ProcessWorkRequestEntity {
     @Nullable
     @JdbcTypeCode(SqlTypes.JSON)
     private ProcessTaskHandoffInvitation handoffInvitation;
+    @Column(nullable = false)
+    private int handoffDeliveryFailures;
 
     protected ProcessWorkRequestEntity() {
     }
@@ -111,4 +113,16 @@ public class ProcessWorkRequestEntity {
     @Nonnull public Instant getCreated() { return created; }
     @Nullable public Instant getLastDispatched() { return lastDispatched; }
     @Nullable public ProcessTaskHandoffInvitation getHandoffInvitation() { return handoffInvitation; }
+
+    public int getHandoffDeliveryFailures() {
+        return handoffDeliveryFailures;
+    }
+
+    public int countHandoffDeliveryFailure() {
+        return ++handoffDeliveryFailures;
+    }
+
+    public void resetHandoffDeliveryFailures() {
+        handoffDeliveryFailures = 0;
+    }
 }

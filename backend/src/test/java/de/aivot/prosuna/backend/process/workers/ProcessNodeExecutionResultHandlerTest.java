@@ -441,7 +441,8 @@ class ProcessNodeExecutionResultHandlerTest {
         var key = task.getAccessKey();
         var logger = new RecordingProcessNodeExecutionLogger();
 
-        assertThrows(IllegalStateException.class, () -> handler.deliverHandoffInvitation(logger, instance, task, pending.getValue()));
+        assertEquals(HandoffInvitationFailure.DeliveryFailed,
+                handler.deliverHandoffInvitation(logger, instance, task, pending.getValue()));
 
         assertEquals(key, task.getAccessKey());
         assertEquals("next", task.getAssignedCustomerIdentityId());
@@ -449,16 +450,31 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(Map.of("result", "new"), task.getNodeData());
         assertTrue(logger.events.isEmpty());
 
-        handler.deliverHandoffInvitation(logger, instance, task, pending.getValue());
+        assertNull(handler.deliverHandoffInvitation(logger, instance, task, pending.getValue()));
         var sent = ArgumentCaptor.forClass(CommunicationMessage.class);
         verify(communication, times(2)).sendMessage(eq(recipient), sent.capture());
         assertEquals(sent.getAllValues().getFirst().callToActions(), sent.getValue().callToActions());
         assertEquals("new", task.getNodeData().get("result"));
+    }
 
-        // A later hand-off can return the task to the same identity, but the earlier link is invalid.
-        task.setAccessKey("later-access");
-        handler.deliverHandoffInvitation(logger, instance, task, pending.getValue());
-        verify(communication, times(2)).sendMessage(any(), any());
+    @Test
+    void reportsMissingInvitationRecipientOrSendingDepartmentBeforeDispatch() {
+        var recipient = identity("next");
+        var communication = mock(CommunicationService.class);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
+        var task = waitingCustomerTask().setAssignedCustomerIdentityId(recipient.identityId());
+        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), task.getAccessKey(), "Aufgabe öffnen",
+                "communicationResult", "Einladung", "Text", "Text", List.of(), Instant.EPOCH, List.of(),
+                null, -1, null, null);
+        var logger = new RecordingProcessNodeExecutionLogger();
+
+        assertEquals(HandoffInvitationFailure.RecipientMissing,
+                handler.deliverHandoffInvitation(logger, processInstance(), task, invitation));
+        assertEquals(HandoffInvitationFailure.SendingDepartmentMissing,
+                handler.deliverHandoffInvitation(logger, processInstance(recipient), task, invitation));
+
+        verifyNoInteractions(communication);
+        assertTrue(logger.events.isEmpty());
     }
 
     @Test

@@ -103,16 +103,17 @@ class ProcessInstanceRestartServiceTest {
         verify(instances, never()).save(any());
     }
 
-    @Test
-    void restartReleasesHeldWorkWhenTheLatestTaskDidNotFail() throws Exception {
-        task.setStatus(ProcessTaskStatus.Completed);
+    @ParameterizedTest
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Completed", "AwaitingCustomer"})
+    void restartReleasesHeldWorkWhenTheLatestTaskDidNotFail(ProcessTaskStatus status) throws Exception {
+        task.setStatus(status);
         when(tasks.findFirstByProcessInstanceIdOrderByStartedDescIdDesc(7L)).thenReturn(Optional.of(task));
         when(requests.findIdsByProcessInstanceId(7L)).thenReturn(List.of(3L));
 
         service.restartFailedInstance(7L, "actor", () -> {});
 
         assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
-        assertEquals(ProcessTaskStatus.Completed, task.getStatus());
+        assertEquals(status, task.getStatus());
         verify(workRequests).redispatchAfterCommit(List.of(3L));
         verify(workRequests, never()).enqueueRestart(any(), any());
         verify(logger).logf(ProcessNodeExecutionLogLevel.Info, true, true, "Fortsetzung des Vorgangs angefordert", details(),
