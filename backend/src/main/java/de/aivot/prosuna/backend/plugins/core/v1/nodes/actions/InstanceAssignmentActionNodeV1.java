@@ -396,7 +396,7 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
                         instanceId,
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         assignmentContext,
                         permissions,
