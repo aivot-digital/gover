@@ -133,6 +133,7 @@ const ElementPropertyLabels = {
     teaserText: 'Kurzbeschreibung',
     technical: 'Verborgenes Feld',
     testProtocolSet: 'Testprotokolle',
+    templateVariables: 'Variablenauswahl',
     text: 'Text',
     textPostSubmit: 'Text nach der Übermittlung',
     textPreSubmit: 'Text vor der Übermittlung',

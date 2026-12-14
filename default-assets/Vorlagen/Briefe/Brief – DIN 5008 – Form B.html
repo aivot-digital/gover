@@ -1,0 +1,242 @@
+<!doctype html>
+<!--
+    Eigene Briefvorlagen
+    - Kopieren Sie die Datei als UTF-8-HTML und laden Sie sie unter „Dateien & Medien“ hoch.
+      Wählen Sie die Datei anschließend in der PDF-Aktion aus.
+    - data-slot ist der technische Schlüssel eines bearbeitbaren Inhalts. Lassen Sie die
+      Schlüssel bei Änderungen am Layout bestehen. Gleiche Schlüssel mit gleichem Typ
+      können einen Inhalt in mehreren Abschnitten wiederverwenden. Verwenden Sie
+      dabei auch dieselben Einstellungen für Zeilenumbrüche und leere Werte.
+    - data-slot-type legt die Bearbeitung fest. text steht für Text, richtext für formatierten
+      Text und image für ein Bild aus „Dateien & Medien“.
+      Verwenden Sie für ein austauschbares Bild ein img-Element. data-slot-label und
+      data-slot-hint steuern die Bezeichnung und den Hinweis im Editor. data-slot-multiline
+      erlaubt bei Text die Eingabe mehrerer Zeilen. data-slot-allow-empty lässt einen
+      eingesetzten Textwert leer bleiben, wie beim Datum.
+    - Der Inhalt zwischen den Tags eines Slots ist seine Vorgabe. Prosuna gibt sie
+      standardmäßig als HTML aus. Mit data-slot-markdown-default verarbeitet Prosuna
+      die Vorgabe eines richtext-Slots als Markdown. Der Brieftext zeigt das mit
+      der Variablen $.brief.nachricht. Im Editor werden Anpassungen an einem
+      richtext-Slot immer als Markdown verarbeitet.
+    - Die Vorgaben verwenden die Vorgangsdaten unter $.brief, $.person und $.anschrift.
+      Die Vorgangskennung kommt aus $$.caseNumber. Rücksendeangabe und Datum werden
+      über Low-Code-Funktionen ermittelt. Passen Sie die Pfade an Ihren Prozess an.
+    - Prüfen Sie in der Druckvorschau auch lange Anschriften, leere optionale Felder
+      und einen mehrseitigen Brief. Dort lassen sich die Testdaten in Feldern oder als JSON bearbeiten.
+
+    Drucklayout der Form B
+    - Das Anschriftfeld beginnt 45 mm unter dem oberen Blattrand und ist 80 mm breit.
+      Die Falzmarken liegen bei 105 mm und 210 mm, die Lochmarke bei 148,5 mm.
+    - Das Meta-Element prosuna-letter-layout aktiviert die Druckprüfung. Lassen Sie
+      data-prosuna-letter-return, data-prosuna-letter-address sowie die Klassen
+      letterhead und contact bestehen, wenn Ihre Vorlage diese Prüfung verwenden soll.
+      Die Prüfung verlangt zwei bis sechs Anschriftzeilen ohne Leerzeilen und genügend
+      Platz für Briefkopf, Anschrift und Kontaktblock. Eine Rücksendeangabe muss auf eine Zeile passen.
+    - Der Briefkopf steht im Dokumentinhalt und erscheint auf der ersten Seite. Die
+      Fußzeile nach dem Abschnittstrenner FUSSZEILE wiederholt sich auf jeder Seite.
+      Setzen Sie KOPFZEILE wie FUSSZEILE in einen eigenen HTML-Kommentar. Das HTML-Dokument
+      vor KOPFZEILE bildet dann die wiederholte Kopfzeile. Kopf- und Fußzeile brauchen
+      eigene Styles. Stimmen Sie bei Änderungen deren Höhe und die Seitenränder aufeinander ab.
+-->
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="prosuna-letter-layout" content="din-5008">
+    <title>Brief – DIN 5008 – Form B</title>
+    <style>
+        @page { size: A4; margin: 25mm 0; }
+        @page :first { margin-top: 10mm; }
+
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font: 11pt/5mm Arial, Helvetica, sans-serif;
+            color: #000;
+        }
+        @media print {
+            body { padding-inline: 25mm 20mm; }
+            .letterhead { width: 165mm; }
+        }
+
+        .first-sheet { position: relative; }
+        .letterhead {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 5mm;
+            height: 35mm;
+            padding-bottom: 3mm;
+        }
+        .organisation {
+            margin: 0;
+            font-weight: bold;
+            overflow-wrap: anywhere;
+        }
+        .logo {
+            flex: 0 0 44mm;
+            width: 44mm;
+            height: 100%;
+            object-fit: contain;
+            object-position: right center;
+        }
+        .logo:not([src]) { visibility: hidden; }
+
+        /* Im Druck bleiben Anschriftfeld und Kontaktblock in ihren festen Spalten. */
+        .letter-details {
+            position: relative;
+            display: grid;
+            grid-template-columns: 80mm minmax(0, 1fr);
+            column-gap: 20mm;
+            min-height: 45mm;
+        }
+        @media print { .letter-details { grid-template-columns: 80mm 75mm; } }
+        .return-zone {
+            display: flex;
+            height: 17.7mm;
+            flex-direction: column;
+            justify-content: flex-end;
+            padding-bottom: 1mm;
+        }
+        .return-line {
+            font: 8pt/3.3mm Arial, Helvetica, sans-serif;
+            letter-spacing: -0.025em;
+            white-space: pre;
+        }
+        .delivery-address {
+            height: 27.3mm;
+            font: 11pt/4.55mm Arial, Helvetica, sans-serif;
+            white-space: pre;
+            white-space-collapse: preserve-breaks;
+        }
+        .contact {
+            display: grid;
+            align-content: start;
+            row-gap: 1.25mm;
+            margin: 5mm 0 0;
+            height: 40mm;
+            font: 10pt/4.5mm Arial, Helvetica, sans-serif;
+        }
+        .contact-row {
+            display: grid;
+            grid-template-columns: 30mm minmax(0, 1fr);
+            gap: 2mm;
+        }
+        .contact-row:has(dd:empty) { display: none; }
+        .contact dd { margin: 0; overflow-wrap: anywhere; }
+
+        .marks { pointer-events: none; }
+        .mark { position: absolute; left: -17mm; }
+        .fold-top { top: 95mm; }
+        .punch { top: 138.5mm; }
+        .fold-bottom { top: 200mm; }
+
+        /* Die Inline-Vorschau darf bei sichtbaren Ausdrücken mitwachsen. */
+        @media screen {
+            body { padding: 10mm clamp(5mm, 9.5vw, 20mm) 5mm clamp(20mm, 12vw, 25mm); }
+            .letter-details {
+                grid-template-columns: minmax(0, 80fr) minmax(0, 75fr);
+                column-gap: min(18mm, 9.5vw);
+            }
+            .mark { height: 1px; }
+            .return-zone { height: auto; min-height: 17.7mm; padding-bottom: 2.25mm; }
+            .delivery-address { height: auto; min-height: 27.3mm; }
+            .contact { height: auto; min-height: 40mm; row-gap: 2.25mm; }
+            .return-line, .delivery-address {
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+            }
+        }
+
+        h1 {
+            font: bold 11pt/5mm Arial, Helvetica, sans-serif;
+            margin: 8.46mm 0 5mm;
+            break-after: avoid;
+        }
+        main { overflow-wrap: anywhere; }
+        main p { margin: 0 0 5mm; widows: 2; orphans: 2; }
+        .closing { break-inside: avoid; margin-top: 5mm; }
+        .closing p:last-child { margin-bottom: 0; }
+    </style>
+</head>
+<body>
+    <section class="first-sheet" aria-label="Briefkopf">
+        <!-- Die Druckfläche beginnt auf Blatt 1 bei 10 mm. Alle Marken sind darauf bezogen. -->
+        <div class="marks" aria-hidden="true">
+            <svg class="mark fold-top" width="4mm" height="0.2mm"><rect width="100%" height="100%"/></svg>
+            <svg class="mark punch" width="5mm" height="0.2mm"><rect width="100%" height="100%"/></svg>
+            <svg class="mark fold-bottom" width="4mm" height="0.2mm"><rect width="100%" height="100%"/></svg>
+        </div>
+
+        <div class="letterhead">
+            <p class="organisation" data-slot="org" data-slot-type="text" data-slot-label="Versendende Stelle">{{ $.brief?.versendendeStelle ?? '' }}</p>
+            <img class="logo" data-slot="logo" data-slot-type="image" data-slot-label="Logo" data-slot-hint="Das Logo wird proportional an den vorgesehenen Bereich angepasst." alt="">
+        </div>
+
+        <div class="letter-details">
+            <div aria-label="Anschriftfeld">
+                <!-- Die Vorgabe nutzt die Postanschrift der Organisationseinheit mit der ID 1. -->
+                <div class="return-zone">
+                    <div class="return-line" data-prosuna-letter-return data-slot="absender_overline" data-slot-type="text" data-slot-label="Rücksendeangabe" data-slot-hint="Die Vorlage verwendet die Postanschrift der Organisationseinheit mit der ID 1. Geben Sie eine eigene Rücksendeangabe in einer Zeile an.">{{ (_org_v1.getPostalAddress(1) ?? '').trim().replace(/\s*[\r\n]+\s*/g, ', ') }}</div>
+                </div>
+                <div class="delivery-address" data-prosuna-letter-address data-slot="anschrift" data-slot-type="text" data-slot-multiline data-slot-label="Empfängeranschrift" data-slot-hint="Geben Sie die Anschrift in zwei bis sechs Zeilen ohne Leerzeilen ein."><span data-prosuna-letter-default-address>{{ $.person?.vorname ?? '' }} {{ $.person?.nachname ?? '' }}
+{{ $.anschrift?.strasse ?? '' }} {{ $.anschrift?.hausnummer ?? '' }}
+{{ $.anschrift?.plz ?? '' }} {{ $.anschrift?.ort ?? '' }}</span></div>
+            </div>
+
+            <dl class="contact" aria-label="Kontakt und Bezug">
+                <div class="contact-row">
+                    <dt>Ansprechperson</dt>
+                    <dd data-slot="contact_name" data-slot-type="text" data-slot-label="Ansprechperson">{{ $.brief?.kontakt ?? '' }}</dd>
+                </div>
+                <div class="contact-row">
+                    <dt>Telefon</dt>
+                    <dd data-slot="contact_phone" data-slot-type="text" data-slot-label="Telefonnummer">{{ $.brief?.telefon ?? '' }}</dd>
+                </div>
+                <div class="contact-row">
+                    <dt>E-Mail</dt>
+                    <dd data-slot="contact_mail" data-slot-type="text" data-slot-label="E-Mail-Adresse">{{ $.brief?.email ?? '' }}</dd>
+                </div>
+                <div class="contact-row">
+                    <dt>Vorgangskennung</dt>
+                    <dd data-slot="vorgangskennung" data-slot-type="text" data-slot-label="Vorgangskennung">{{ $$.caseNumber ?? '' }}</dd>
+                </div>
+                <div class="contact-row">
+                    <dt>Datum</dt>
+                    <dd data-slot="datum" data-slot-type="text" data-slot-allow-empty data-slot-label="Datum" data-slot-hint="Lassen Sie das Feld leer, um das Datum auszublenden.">{{ _date_v1.today() }}</dd>
+                </div>
+            </dl>
+        </div>
+    </section>
+
+    <main>
+        <h1 data-slot="betreff" data-slot-type="text" data-slot-label="Betreff">{{ $.brief?.betreff ?? '' }}</h1>
+        <div data-slot="nachricht" data-slot-type="richtext" data-slot-markdown-default data-slot-label="Brieftext" data-slot-hint="Tragen Sie hier Anrede und Brieftext ein.">{! $.brief?.nachricht ?? '' !}</div>
+        <div class="closing" data-slot="signatur" data-slot-type="richtext" data-slot-label="Grußformel und Unterzeichnung">
+            <p>Mit freundlichen Grüßen</p>
+        </div>
+    </main>
+</body>
+</html>
+
+<!-- FUSSZEILE -->
+
+<!doctype html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <style>
+        body { margin: 0; }
+        .page-count {
+            box-sizing: border-box;
+            width: 100%;
+            padding: 0 20mm 5mm 25mm;
+            text-align: right;
+            font: 10pt Arial, Helvetica, sans-serif;
+        }
+    </style>
+</head>
+<body>
+    <!-- Chromium setzt die Werte von pageNumber und totalPages beim Druck ein. -->
+    <div class="page-count">Seite <span class="pageNumber">X</span> von <span class="totalPages">X</span></div>
+</body>
+</html>

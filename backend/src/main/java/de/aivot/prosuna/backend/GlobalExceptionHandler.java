@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.models.dtos.ApiErrorDto;
 import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import io.sentry.Sentry;
+import jakarta.annotation.Nullable;
 import jakarta.persistence.OptimisticLockException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -74,8 +75,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(ResponseException.class)
     public ResponseEntity<Object> handleBaseResponseException(ResponseException e) {
-        if (e.getStatus().is5xxServerError() && e.getCause() != null) {
-            logger.error("API request failed with a server error", e);
+        if (e.getStatus().is5xxServerError()) {
+            if (e.getCause() != null) {
+                // The Sentry Logback appender reports this error.
+                logger.error("API request failed with a server error", e);
+            } else {
+                // Server errors without a cause stay out of the log, but they still need to reach error reporting.
+                Sentry.captureException(e);
+            }
         }
         var apiError = new ApiErrorDto(
                 e.getStatus(),
@@ -124,6 +131,22 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         var apiError = new ApiErrorDto(HttpStatus.CONTENT_TOO_LARGE, message, null, true);
 
         return handleExceptionInternal(ex, apiError, headers, status, request);
+    }
+
+    // Spring's own exceptions, such as a ResponseStatusException with a 5xx status, are answered here without a log
+    // entry, so neither the exception handler above nor the Logback appender reports them.
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(
+            Exception ex,
+            @Nullable Object body,
+            HttpHeaders headers,
+            HttpStatusCode statusCode,
+            WebRequest request
+    ) {
+        if (statusCode.is5xxServerError()) {
+            Sentry.captureException(ex);
+        }
+        return super.handleExceptionInternal(ex, body, headers, statusCode, request);
     }
 
     @Override

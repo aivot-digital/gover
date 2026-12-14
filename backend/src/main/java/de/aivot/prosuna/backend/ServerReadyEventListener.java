@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.plugin.models.Plugin;
 import de.aivot.prosuna.backend.system.properties.BuildProperties;
-import io.sentry.Sentry;
 import jakarta.annotation.Nonnull;
 import jakarta.validation.constraints.NotNull;
 import org.slf4j.Logger;
@@ -38,7 +37,7 @@ public class ServerReadyEventListener implements ApplicationListener<Application
     public void onApplicationEvent(@Nonnull @NotNull final ApplicationReadyEvent event) {
         logBuildInfo();
         logPlugins();
-        initializeSentry();
+        logSentryStatus();
     }
 
     private void logBuildInfo() {
@@ -59,7 +58,8 @@ public class ServerReadyEventListener implements ApplicationListener<Application
                 .log();
     }
 
-    private void initializeSentry() {
+    // The Sentry Spring Boot starter initializes the SDK from the sentry.* properties.
+    private void logSentryStatus() {
         if (!prosunaConfig.getSentryServer().isBlank()) {
             logger
                     .atInfo()
@@ -68,14 +68,6 @@ public class ServerReadyEventListener implements ApplicationListener<Application
                     .addKeyValue("sentryServerDSN", prosunaConfig.getSentryServer())
                     .addKeyValue("sentryWebAppDSN", prosunaConfig.getSentryWebApp())
                     .log();
-
-            Sentry.init(options -> {
-                options.setDsn(prosunaConfig.getSentryServer());
-                options.setEnvironment(prosunaConfig.getEnvironment());
-                options.setServerName(prosunaConfig.getProsunaHostname());
-                options.setRelease(buildProperties.getBuildVersion() + "." + buildProperties.getBuildNumber());
-                options.setTracesSampleRate(0.1);
-            });
         } else {
             logger
                     .atWarn()

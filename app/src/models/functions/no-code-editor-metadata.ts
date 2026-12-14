@@ -1,7 +1,7 @@
 import {NoCodeDataType} from '../../data/no-code-data-type';
 
 export type NoCodeTestSource = 'processData' | 'instanceData' | 'nodeData';
-export type NoCodeTestValueMode = 'value' | 'json' | 'missing' | 'null' | 'empty';
+export type NoCodeTestValueMode = 'value' | 'markdown' | 'json' | 'missing' | 'null' | 'empty';
 
 export interface NoCodeTestValueDraft {
     text: string;

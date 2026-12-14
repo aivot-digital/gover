@@ -244,8 +244,10 @@ public class HttpService {
         } catch (RestClientResponseException e) {
             return new HttpResponseImpl<>(
                     e.getStatusCode().value(),
-                    null
+                    e.getResponseBodyAsByteArray()
             );
+        } catch (RestClientException e) {
+            throw new HttpConnectionException(e);
         }
 
         return new HttpResponseImpl<>(200, responseBody);

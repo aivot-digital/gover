@@ -28,6 +28,55 @@ public class JavascriptResult {
         return value == null || value.isNull();
     }
 
+    /**
+     * Whether the result is an ordinary object whose own properties {@link #asMap()} can read, such as an object literal, a parsed
+     * JSON object or a map passed in from Java. Arrays, functions and built-in objects like Date, Map or Promise do not count,
+     * because {@link #asMap()} would turn them into an index-keyed or empty map.
+     */
+    public boolean isPlainObject() {
+        if (isNull()) {
+            return false;
+        }
+
+        // Maps passed in from Java, such as the process data, are proxies whose meta object has no name.
+        if (value.isProxyObject()) {
+            return value.hasMembers() && !value.hasArrayElements() && !value.canExecute();
+        }
+
+        // Objects from literals, spread or JSON.parse have the constructor Object; Object.create(null) has none.
+        var metaObject = value.getMetaObject();
+        return metaObject == null ? value.hasMembers() : "Object".equals(metaObject.getMetaSimpleName());
+    }
+
+    /**
+     * Names the kind of the result for messages shown to process authors, such as Text or Liste. It never contains the value
+     * itself, because the value can be process data.
+     */
+    @Nonnull
+    public String describeType() {
+        if (isNull()) {
+            return "null";
+        }
+        if (value.isString()) {
+            return "Text";
+        }
+        if (value.isNumber()) {
+            return "Zahl";
+        }
+        if (value.isBoolean()) {
+            return "Wahrheitswert";
+        }
+        if (value.hasArrayElements()) {
+            return "Liste";
+        }
+        if (value.canExecute()) {
+            return "Funktion";
+        }
+        // Built-in objects keep their JavaScript name, such as Date, Map or Promise.
+        var metaObject = value.getMetaObject();
+        return metaObject == null ? "Objekt" : metaObject.getMetaSimpleName();
+    }
+
     @Nullable
     public Number asNumber() {
         if (value == null || isNull()) {

@@ -48,11 +48,11 @@ class CaseNumberGeneratorServiceTest {
                 anyInt(),
                 anyInt(),
                 anyInt()
-        )).thenReturn(41);
+        )).thenReturn(41L);
 
         var service = new CaseNumberGeneratorService(repository);
         var result = service.generateCaseNumber(
-                "AZ-%YYY-%M-%D-%h-%m-%I(4)",
+                "AZ-%YYYY-%M-%D-%h-%m-%I(4)",
                 ZonedDateTime.of(2026, 5, 29, 14, 7, 0, 0, ZoneId.of("Europe/Berlin"))
         );
 
@@ -70,11 +70,11 @@ class CaseNumberGeneratorServiceTest {
                 anyInt(),
                 anyInt(),
                 anyInt()
-        )).thenReturn(6);
+        )).thenReturn(6L);
 
         var service = new CaseNumberGeneratorService(repository);
         var result = service.generateCaseNumber(
-                "AZ-%Y-%I(4)",
+                "AZ-%YY-%I(4)",
                 ZonedDateTime.of(2026, 5, 29, 14, 7, 0, 0, ZoneId.of("Europe/Berlin"))
         );
 
@@ -92,7 +92,7 @@ class CaseNumberGeneratorServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals(
-                "Die Formatvorlage für die Vorgangskennung enthält einen unbekannten Platzhalter an Position 4. Unterstützt werden %YYY, %Y, %M, %D, %h, %m und %I(n).",
+                "Unbekannter Platzhalter in der Formatvorlage an Position 4. Unterstützt werden %YYYY, %YY, %M, %D, %h, %m und %I(n).",
                 exception.getTitle()
         );
     }
@@ -103,12 +103,12 @@ class CaseNumberGeneratorServiceTest {
 
         var exception = assertThrows(
                 ResponseException.class,
-                () -> service.validateCaseNumberTemplate("AZ-%YYY-%M-%D")
+                () -> service.validateCaseNumberTemplate("AZ-%YYYY-%M-%D")
         );
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals(
-                "Die Formatvorlage für die Vorgangskennung muss genau einen Zählerplatzhalter im Format %I(n) enthalten.",
+                "Verwenden Sie genau einen Zählerplatzhalter im Format %I(n).",
                 exception.getTitle()
         );
     }
@@ -124,7 +124,7 @@ class CaseNumberGeneratorServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals(
-                "Die Zählerbreite in der Formatvorlage für die Vorgangskennung muss zwischen 4 und 12 Stellen liegen.",
+                "Die Zählerbreite muss zwischen 4 und 12 Stellen liegen.",
                 exception.getTitle()
         );
     }
@@ -135,12 +135,12 @@ class CaseNumberGeneratorServiceTest {
 
         var exception = assertThrows(
                 ResponseException.class,
-                () -> service.validateCaseNumberTemplate("VERFAHREN-2026-LANDKREIS-NORD-%YYY-%I(12)")
+                () -> service.validateCaseNumberTemplate("VERFAHREN-2026-LANDKREIS-NORD-%YYYY-%I(12)")
         );
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals(
-                "Die erzeugte Vorgangskennung würde das Limit von 36 Zeichen überschreiten.",
+                "Die erzeugte Vorgangskennung darf höchstens 36 Zeichen lang sein.",
                 exception.getTitle()
         );
     }

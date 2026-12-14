@@ -20,6 +20,7 @@ const TEMPLATE_VARIABLE_SOURCES: InputVariableSource[] = [
     InputVariableSource.ProcessData,
     InputVariableSource.ProtectedProcessData,
 ];
+const DOCUMENT_TEMPLATE_VARIABLE_SOURCES = [...TEMPLATE_VARIABLE_SOURCES, InputVariableSource.ElementData];
 
 export interface TemplateVariablePicker {
     variableMetadata: DynamicTextVariableMetadata[];
@@ -33,15 +34,16 @@ export interface TemplateVariablePicker {
  */
 export function useTemplateVariablePicker(
     inputRef: RefObject<DynamicTextInputMethods | null>,
-    options: {offerFormattedInsertion?: boolean; readOnly: boolean},
+    options: {offerFormattedInsertion?: boolean; includeElementData?: boolean; readOnly: boolean},
 ): TemplateVariablePicker {
     const {inputModeVariables} = useViewDispatcherContext();
     const [pickerOpen, setPickerOpen] = useState(false);
+    const sources = options.includeElementData ? DOCUMENT_TEMPLATE_VARIABLE_SOURCES : TEMPLATE_VARIABLE_SOURCES;
 
     const variables = useMemo<InputModeVariable[]>(() => (
         (inputModeVariables ?? [])
-            .filter((variable) => TEMPLATE_VARIABLE_SOURCES.includes(variable.source))
-    ), [inputModeVariables]);
+            .filter((variable) => sources.includes(variable.source))
+    ), [inputModeVariables, sources]);
     const variableMetadata = useMemo(() => variables.map((variable) => ({
         reference: getInputModeVariableReference(variable),
         label: variable.label,
@@ -61,7 +63,7 @@ export function useTemplateVariablePicker(
             <VariablePickerDialog
                 open={pickerOpen}
                 variables={variables}
-                allowedSources={TEMPLATE_VARIABLE_SOURCES}
+                allowedSources={sources}
                 selectedReference={null}
                 allowClear={false}
                 offerFormattedInsertion={options.offerFormattedInsertion}

@@ -203,6 +203,7 @@ public class ProcessController {
     @Operation(
             summary = "Import Process Definition",
             description = "Import a process definition from exported data. " +
+                    "Validate the process version settings before creating the process. " +
                     "Requires the permission `" + ProcessPermissionProvider.PROCESS_DEFINITION_CREATE +
                     "` for the target organisation unit or at system level."
     )
@@ -224,6 +225,7 @@ public class ProcessController {
                 ProcessPermissionProvider.PROCESS_DEFINITION_CREATE
         );
 
+        processDefinitionVersionService.validateConfiguration(exportData.version());
         processDefinitionNodeService.validateNewProcessNodeBatch(exportData.nodes());
 
         for (var node : exportData.nodes()) {

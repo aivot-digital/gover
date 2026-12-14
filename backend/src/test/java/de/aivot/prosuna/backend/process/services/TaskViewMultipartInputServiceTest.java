@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -19,6 +20,7 @@ import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -248,6 +250,42 @@ class FileUploadMultipartInputServiceTest {
         var documents = (List<Map<String, Object>>) normalized.getLiteral("documents");
         assertEquals("evidence.pdf", documents.getFirst().get("name"));
         assertEquals("evidence.pdf", attachmentService.createdAttachments().getFirst().getFileName());
+    }
+
+    @Test
+    void normalizeInputs_UsesSubmittedFileNameOfTheDynamicStructure() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(
+                attachmentService,
+                new TestProcessInstanceAttachmentSetService(),
+                new TestAVService()
+        );
+        var upload = createUpload("documents", "evidence");
+        upload.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of(
+                "(function(){ return {...element, submittedFileName: 'Dynamische Anlage'}; })();"
+        )));
+        var layout = createLayout(upload);
+
+        var inputs = new AuthoredElementValues();
+        inputs.putLiteral("documents", List.of(createFileItem("report.pdf", "blob:report", 3)));
+
+        var normalized = service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "report.pdf", "application/pdf", "pdf".getBytes(StandardCharsets.UTF_8))
+                },
+                List.of("blob:report"),
+                42L,
+                9L,
+                "staff-user"
+        ).inputs();
+
+        @SuppressWarnings("unchecked")
+        var documents = (List<Map<String, Object>>) normalized.getLiteral("documents");
+        assertEquals("Dynamische Anlage.pdf", documents.getFirst().get("name"));
+        assertEquals("Dynamische Anlage.pdf", attachmentService.createdAttachments().getFirst().getFileName());
     }
 
     @Test
