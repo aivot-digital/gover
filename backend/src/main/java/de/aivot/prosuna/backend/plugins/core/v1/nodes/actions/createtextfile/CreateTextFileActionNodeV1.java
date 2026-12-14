@@ -292,7 +292,9 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         var configuration = context.configuration();
         var errors = new LinkedHashMap<String, List<String>>();
         var fileName = StringUtils.toNullableTrimmedString(configuration.fileName);
-        if (fileName != null && !context.isDeferred(FILE_NAME_FIELD_ID)) {
+        // Literal templates retain their authored text here, including dots inside expressions.
+        if (fileName != null && !context.isDeferred(FILE_NAME_FIELD_ID)
+                && (!context.isAuthoring() || fileName.equals(TemplateRenderService.extractLiteralText(fileName)))) {
             var error = invalidFileName(fileName, configuration.contentMode);
             if (error != null) {
                 errors.put(FILE_NAME_FIELD_ID, List.of(error));

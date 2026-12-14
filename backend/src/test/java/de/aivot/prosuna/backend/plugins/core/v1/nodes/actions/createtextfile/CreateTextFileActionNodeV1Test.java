@@ -550,6 +550,55 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @Test
+    void jsonFileNameTemplatePassesAuthoringAndAddsTheExtensionAfterRendering() throws Exception {
+        data.getProcessMetadata().put("caseNumber", "4711");
+        var authored = definition.getInitialConfiguration()
+                .putLiteral(MODE_FIELD_ID, MODE_JSON)
+                .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
+                .putLiteral(FILE_NAME_FIELD_ID, "vorgang-{{ $$.caseNumber }}");
+
+        var authoring = derive(authored, InputModeEvaluationContext.Authoring);
+        assertFalse(authoring.hasAnyError(), () -> authoring.getElementStates().toString());
+        var authoredConfig = ElementPOJOMapper.mapToPOJO(authoring.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+        assertEquals("vorgang-{{ $$.caseNumber }}", authoredConfig.fileName);
+        assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                node, authoredConfig, authoring, ProcessNodeConfigurationValidationPhase.Authoring)));
+
+        var runtime = derive(authored);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+        assertEquals("vorgang-4711", config.fileName);
+        assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                node, config, runtime, ProcessNodeConfigurationValidationPhase.Runtime)));
+        render(config, "vorgang-4711.json");
+    }
+
+    @Test
+    void textFileNameTemplateWithoutARenderedExtensionFailsBeforeWriting() throws Exception {
+        data.addProcessData("nr", "4711");
+        var authored = definition.getInitialConfiguration()
+                .putLiteral(FILE_NAME_FIELD_ID, "export-{{ $.nr }}")
+                .putLiteral(TEXT_TEMPLATE_FIELD_ID, CSV_CONTENT);
+        var authoring = derive(authored, InputModeEvaluationContext.Authoring);
+        assertFalse(authoring.hasAnyError(), () -> authoring.getElementStates().toString());
+        var authoredConfig = ElementPOJOMapper.mapToPOJO(authoring.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+        assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                node, authoredConfig, authoring, ProcessNodeConfigurationValidationPhase.Authoring)));
+
+        var runtime = derive(authored);
+        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
+        assertEquals("export-4711", config.fileName);
+        var errors = definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                node, config, runtime, ProcessNodeConfigurationValidationPhase.Runtime));
+        assertNotNull(errors);
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> definition.init(context(config)));
+        assertEquals(List.of(exception.getMessage()), errors.get(FILE_NAME_FIELD_ID));
+        verifyNoInteractions(writer);
+    }
+
+    @Test
     void deferredNamesAreCheckedOnlyAfterDerivationAndLengthsIncludeTheJsonExtension() {
         var config = jsonConfig("buchungen");
         config.fileName = "x".repeat(251);
@@ -594,6 +643,10 @@ class CreateTextFileActionNodeV1Test {
     }
 
     private DerivedRuntimeElementData derive(AuthoredElementValues authored) throws Exception {
+        return derive(authored, InputModeEvaluationContext.Runtime);
+    }
+
+    private DerivedRuntimeElementData derive(AuthoredElementValues authored, InputModeEvaluationContext evaluationContext) throws Exception {
         node.setConfiguration(authored);
         var layout = definition.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
                 null, new ProcessEntity(), new ProcessVersionEntity(), node
@@ -609,7 +662,7 @@ class CreateTextFileActionNodeV1Test {
                 new InputVariableResolver(),
                 mock(AssetSelectionValidationService.class)
         );
-        return service.derive(new ElementDerivationRequest(layout, authored, data), InputModeEvaluationContext.Runtime);
+        return service.derive(new ElementDerivationRequest(layout, authored, data), evaluationContext);
     }
 
     private byte[] render(CreateTextFileActionNodeV1Config config, String expectedName) throws Exception {
