@@ -188,6 +188,18 @@ logging:
     format:
       console: "${PROSUNA_LOG_FORMAT:}"
 
+# Set the properties for the Sentry error reporting. An empty DSN disables the SDK.
+# With a DSN, every error log with an exception is reported, which covers scheduled jobs and the servlet filter chain.
+sentry:
+  dsn: "${PROSUNA_SENTRY_SERVER:}"
+  environment: "${PROSUNA_ENVIRONMENT:}"
+  server-name: "${PROSUNA_HOSTNAME}"
+  release: "${build.buildVersion}.${build.buildNumber}"
+  traces-sample-rate: 0.1
+  in-app-includes: "de.aivot.prosuna"
+  # Breadcrumbs would attach earlier log messages, which can contain personal data, to every event.
+  max-breadcrumbs: 0
+
 # Set the properties for the ClamAV server
 clam:
   host: "${PROSUNA_CLAM_HOST}"
