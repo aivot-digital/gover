@@ -20,6 +20,13 @@ Before starting the stack, make sure that:
 - You have SMTP credentials for outbound mail.
 
 Use a real HTTPS hostname. Do not use `localhost` or an IP address for this setup.
+Caddy defaults to an HSTS lifetime of one year for the Prosuna hostname. For a new
+hostname that still needs HTTPS verification, set `PROSUNA_HSTS_POLICY=max-age=300`
+in `.env` before first exposing it to browsers. After verifying the public
+HTTPS endpoint, remove the override and run `docker compose up -d caddy` to
+apply the one-year policy. Enable
+`includeSubDomains` only after confirming that every affected subdomain supports
+HTTPS. For an existing hostname, follow the [upgrade instructions](#preserve-the-existing-hsts-policy).
 
 ## 2. Create `.env`
 
@@ -148,6 +155,39 @@ docker compose down
 ## 7. Updates
 
 All images are pinned to specific versions, so `docker compose pull` only fetches new versions after you take the image versions of the current example configuration into your `compose.yml`.
+
+### Preserve the existing HSTS policy
+
+Before switching to a Caddyfile that sets its own HSTS policy, check the header
+already served at the public HTTPS endpoint, including a Keycloak realm response
+under `/idp`. If the host already sends HSTS, set `PROSUNA_HSTS_POLICY` in `.env`
+to the full existing header value before applying the new configuration. Include
+`includeSubDomains` if it was already set. For example, a realm using the
+standard Keycloak policy may already serve the following value:
+
+```dotenv
+PROSUNA_HSTS_POLICY='max-age=31536000; includeSubDomains'
+```
+
+After updating, check that Prosuna and Keycloak HTTPS responses each carry exactly
+one HSTS header with the intended value.
+
+To check the example policy in isolation, run the regression test from the
+repository root. Each test uses a disposable container with no published ports.
+
+```sh
+(
+  set -e
+  for policy in default empty test existing; do
+    docker run --rm --network none \
+      --mount "type=bind,src=$PWD/examples/server/Caddyfile,dst=/etc/caddy/Caddyfile,readonly" \
+      --mount "type=bind,src=$PWD/examples/server/test-caddy-hsts.sh,dst=/test-caddy-hsts.sh,readonly" \
+      --entrypoint sh caddy:2.11.9-alpine /test-caddy-hsts.sh "$policy"
+  done
+)
+```
+
+### Keycloak deployment client
 
 Since Keycloak 26.8.2, the Admin REST API only accepts tokens with the `kc-admin-api` client scope.
 Keycloak creates this scope during the update, but stacks set up with an older version lack it on the deployment client, so `keycloak_setup` fails with `401 Unauthorized` after the first update to 26.8.2 or later.

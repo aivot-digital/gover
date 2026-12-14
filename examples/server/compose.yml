@@ -292,6 +292,7 @@ services:
     restart: unless-stopped
     environment:
       PROSUNA_HOSTNAME: ${PROSUNA_HOSTNAME}
+      PROSUNA_HSTS_POLICY:
     volumes:
       # caddy_data contains ACME account data and certificates; caddy_config stores
       # Caddy's runtime configuration. Persist and back up both volumes.
