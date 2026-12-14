@@ -65,9 +65,9 @@ class MediaAttachmentSetWriter {
             throw new ProcessNodeExecutionExceptionBrokenImplementation("Der Anlagensatz konnte nicht in der Aufgabe gespeichert werden.");
         }
 
-        var storageLimit = attachments.getMaxFileSizeInBytes();
+        var attachmentLimit = attachments.getEffectiveMaxFileSizeInBytes();
         // Attachment content is stored as a byte array and the file reference uses an integer size.
-        var sizeLimit = (int) (storageLimit > 0 ? Math.min(storageLimit, Integer.MAX_VALUE - 1L) : Integer.MAX_VALUE - 1L);
+        var sizeLimit = (int) (attachmentLimit > 0 ? Math.min(attachmentLimit, Integer.MAX_VALUE - 1L) : Integer.MAX_VALUE - 1L);
         for (var file : files) {
             requireWithinSizeLimit(file, file.getSizeInBytes(), sizeLimit);
         }

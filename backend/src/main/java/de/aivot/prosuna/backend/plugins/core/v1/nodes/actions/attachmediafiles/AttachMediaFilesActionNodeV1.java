@@ -7,6 +7,8 @@ import de.aivot.prosuna.backend.asset.services.VStorageIndexItemWithAssetService
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
@@ -28,15 +30,17 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,6 +49,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config.FILES_FIELD_ID;
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 
 /** Copies the selected assets into a task-owned attachment set. */
@@ -58,16 +63,13 @@ public class AttachMediaFilesActionNodeV1 implements ProcessNodeDefinition<Attac
     private final VStorageIndexItemWithAssetService assets;
     private final MediaAttachmentSetWriter writer;
     private final PermissionService permissions;
-    private final ProcessNodeRepository nodes;
 
     public AttachMediaFilesActionNodeV1(@Nonnull VStorageIndexItemWithAssetService assets,
                                         @Nonnull MediaAttachmentSetWriter writer,
-                                        @Nonnull PermissionService permissions,
-                                        @Nonnull ProcessNodeRepository nodes) {
+                                        @Nonnull PermissionService permissions) {
         this.assets = assets;
         this.writer = writer;
         this.permissions = permissions;
-        this.nodes = nodes;
     }
 
     @Nonnull
@@ -152,7 +154,6 @@ public class AttachMediaFilesActionNodeV1 implements ProcessNodeDefinition<Attac
     @Override
     @JsonIgnore
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
-        requireReadableSelection(context);
         try {
             return ElementPOJOMapper.createFromPOJO(AttachMediaFilesActionNodeV1Config.class);
         } catch (ElementDataConversionException e) {
@@ -271,30 +272,62 @@ public class AttachMediaFilesActionNodeV1 implements ProcessNodeDefinition<Attac
         return configuration;
     }
 
-    private void requireReadableSelection(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
-        var user = context.user();
-        if (user == null) {
+    @Override
+    public void requireConfigurationWritePermission(@Nonnull UserEntity user,
+                                                     @Nonnull AuthoredElementValues configuration,
+                                                     @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
+        var selection = configuration.get(FILES_FIELD_ID);
+        if (selection == null || selection instanceof LiteralAuthoredInputValue literal
+                && (literal.value() == null || literal.value() instanceof Collection<?> rows && rows.isEmpty())) {
             return;
         }
-        var node = context.thisNode();
-        var selection = node.getConfiguration().getLiteral(FILES_FIELD_ID);
-        if (selection == null
-                || (selection instanceof Collection<?> rows && rows.isEmpty())
-                || permissions.hasSystemPermission(user.getId(), AssetPermissionProvider.ASSET_READ)) {
+        if (permissions.hasSystemPermission(user.getId(), AssetPermissionProvider.ASSET_READ)) {
             return;
         }
 
-        // The layout is also resolved for create, update and import before the candidate is saved.
-        // Keep existing node configurations readable without allowing an unprivileged author to introduce file references.
-        var alreadyConfigured = node.getId() != null && nodes.findById(node.getId())
-                .filter(stored -> getKey().equals(stored.getProcessNodeDefinitionKey()))
-                .filter(stored -> Objects.equals(stored.getProcessId(), node.getProcessId())
-                        && Objects.equals(stored.getProcessVersion(), node.getProcessVersion()))
-                .map(stored -> stored.getConfiguration().getLiteral(FILES_FIELD_ID))
-                .filter(selection::equals)
-                .isPresent();
-        if (!alreadyConfigured) {
+        var requested = countSelectedAssets(configuration);
+        var stored = existingConfiguration == null ? Map.<UUID, Integer>of() : countSelectedAssets(existingConfiguration);
+        if (requested == null || stored == null || !requested.entrySet().stream()
+                .allMatch(entry -> entry.getValue() <= stored.getOrDefault(entry.getKey(), 0))) {
             throw ResponseException.forbidden("Sie haben keine Berechtigung, Dateien aus „Dateien und Medien“ auszuwählen.");
+        }
+    }
+
+    @Nullable
+    private static Map<UUID, Integer> countSelectedAssets(@Nonnull AuthoredElementValues configuration) {
+        var selection = configuration.get(FILES_FIELD_ID);
+        if (selection == null || selection instanceof LiteralAuthoredInputValue literal && literal.value() == null) {
+            return Map.of();
+        }
+        if (!(selection instanceof LiteralAuthoredInputValue literal && literal.value() instanceof Collection<?> rows)) {
+            return null;
+        }
+        try {
+            var files = ReplicatingContainerLayoutElement._formatValue(rows);
+            if (files == null) {
+                return Map.of();
+            }
+            var counts = new HashMap<UUID, Integer>();
+            for (var file : files) {
+                var asset = file.getValues() == null ? null : file.getValues().get(ASSET_KEY_FIELD_ID);
+                if (asset == null || asset instanceof LiteralAuthoredInputValue input && input.value() == null) {
+                    continue;
+                }
+                if (!(asset instanceof LiteralAuthoredInputValue input && input.value() instanceof String value)) {
+                    return null;
+                }
+                if (StringUtils.isNullOrEmpty(value)) {
+                    continue;
+                }
+                var key = parseKey(value);
+                if (key == null) {
+                    return null;
+                }
+                counts.merge(key, 1, Integer::sum);
+            }
+            return counts;
+        } catch (IllegalArgumentException | JacksonException e) {
+            return null;
         }
     }
 

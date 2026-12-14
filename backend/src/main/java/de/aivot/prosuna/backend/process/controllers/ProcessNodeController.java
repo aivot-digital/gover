@@ -52,6 +52,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @RestController
@@ -192,7 +193,7 @@ public class ProcessNodeController {
                 ProcessPermissionProvider.PROCESS_DEFINITION_UPDATE
         );
 
-        processDefinitionNodeService.requireReadableDepartmentSelections(execUser, newNode);
+        processDefinitionNodeService.requireWritableConfiguration(execUser, newNode);
 
         var result = processDefinitionNodeService
                 .create(newNode);
@@ -285,6 +286,10 @@ public class ProcessNodeController {
 
         var existingMap = objectMapper
                 .convertValue(existing, Map.class);
+        // Partial saves can replace the loaded node's configuration before permission checks.
+        var storedConfiguration = existing.getConfiguration();
+        var storedProviderKey = existing.getProcessNodeDefinitionKey();
+        var storedProviderVersion = existing.getProcessNodeDefinitionVersion();
 
         if (onlyConfigSave != null) {
             // The request is replaced by the loaded node below, so its lock version is checked here.
@@ -313,8 +318,14 @@ public class ProcessNodeController {
             }
         }
 
-        processDefinitionNodeService.requireReadableDepartmentSelections(execUser, updateDTO);
+        var sameProvider = Objects.equals(storedProviderKey, updateDTO.getProcessNodeDefinitionKey())
+                && Objects.equals(storedProviderVersion, updateDTO.getProcessNodeDefinitionVersion());
+        processDefinitionNodeService.requireWritableConfiguration(execUser, updateDTO, sameProvider ? storedConfiguration : null);
 
+        // The authorized configuration is based on this version even if the request omitted its lock version.
+        if (updateDTO.getLockVersion() == null) {
+            updateDTO.setLockVersion(existing.getLockVersion());
+        }
         var result = processDefinitionNodeService
                 .update(id, updateDTO);
 
@@ -477,7 +488,7 @@ public class ProcessNodeController {
                 .setRequirements(sourceNode.getRequirements())
                 .setNotes(sourceNode.getNotes());
 
-        processDefinitionNodeService.requireReadableDepartmentSelections(execUser, importedNodeCandidate);
+        processDefinitionNodeService.requireWritableConfiguration(execUser, importedNodeCandidate);
 
         var importedNode = processDefinitionNodeService.create(importedNodeCandidate);
 

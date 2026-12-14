@@ -11,9 +11,8 @@ import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.util.unit.DataSize;
 
 import java.util.regex.Pattern;
 
@@ -26,7 +25,7 @@ import static org.mockito.Mockito.when;
 class AppConfigControllerTest {
     @Test
     void getAppConfigJsExposesMissingSystemThemeMediaAsNull() throws Exception {
-        var body = createController(mock(ProsunaConfig.class), 0L, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
+        var body = createController(mock(ProsunaConfig.class), 0L).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         assertTrue(body.contains("\"faviconUrl\":null"));
@@ -35,26 +34,14 @@ class AppConfigControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            // The storage provider for attachments sets the limit.
-            "50000000, 104857600, 50000000",
-            // Without a provider limit, the system-wide upload limit still rejects larger files.
-            "0, 104857600, 104857600",
-            // A provider limit above the system-wide limit cannot be reached.
-            "200000000, 104857600, 104857600",
-            "50000000, -1, 50000000",
-            // 0 tells upload fields that no limit applies.
-            "0, -1, 0",
-    })
-    void getAppConfigJsExposesTheLargestFileThatUploadFieldsAccept(long providerLimit,
-                                                                  long systemLimit,
-                                                                  long expected) throws Exception {
-        var body = createController(mock(ProsunaConfig.class), providerLimit, DataSize.ofBytes(systemLimit)).getAppConfigJs(null).getBody();
+    @ValueSource(longs = {0, 104857600})
+    void getAppConfigJsExposesTheEffectiveAttachmentLimit(long effectiveLimit) throws Exception {
+        var body = createController(mock(ProsunaConfig.class), effectiveLimit).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         var limit = Pattern.compile("\"maxAttachmentFileSizeInBytes\":(-?\\d+)").matcher(body);
         assertTrue(limit.find(), body);
-        assertEquals(expected, Long.parseLong(limit.group(1)));
+        assertEquals(effectiveLimit, Long.parseLong(limit.group(1)));
     }
 
     @Test
@@ -62,15 +49,14 @@ class AppConfigControllerTest {
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getEnvironment()).thenReturn("staging");
 
-        var body = createController(prosunaConfig, 0L, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
+        var body = createController(prosunaConfig, 0L).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         assertTrue(body.contains("\"environment\":\"staging\""));
     }
 
     private static AppConfigController createController(ProsunaConfig prosunaConfig,
-                                                        long providerLimit,
-                                                        DataSize systemLimit) throws Exception {
+                                                        long effectiveLimit) throws Exception {
         var systemService = mock(SystemService.class);
         when(systemService.retrieveDefaultTheme()).thenReturn(new ThemeEntity(
                 1,
@@ -91,7 +77,7 @@ class AppConfigControllerTest {
                         .setPublicConfig(true)
         );
         var processInstanceAttachmentService = mock(ProcessInstanceAttachmentService.class);
-        when(processInstanceAttachmentService.getMaxFileSizeInBytes()).thenReturn(providerLimit);
+        when(processInstanceAttachmentService.getEffectiveMaxFileSizeInBytes()).thenReturn(effectiveLimit);
 
         var controller = new AppConfigController(
                 prosunaConfig,
@@ -99,8 +85,7 @@ class AppConfigControllerTest {
                 mock(AssetService.class),
                 systemService,
                 mock(KnownExtensionsService.class),
-                processInstanceAttachmentService,
-                systemLimit
+                processInstanceAttachmentService
         );
         ReflectionTestUtils.setField(controller, "oidcIssuerURI", "https://identity.example");
         ReflectionTestUtils.setField(controller, "oidcClientId", "prosuna");

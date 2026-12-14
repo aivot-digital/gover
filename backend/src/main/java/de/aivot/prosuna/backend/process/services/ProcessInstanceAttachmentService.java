@@ -22,6 +22,7 @@ import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -32,6 +33,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
@@ -64,6 +66,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private final ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository;
     @Nullable
     private final TransactionTemplate fileDeletionTransaction;
+    private final DataSize maxUploadFileSize;
 
     @Autowired
     public ProcessInstanceAttachmentService(ProcessInstanceAttachmentRepository processInstanceAttachmentRepository,
@@ -72,13 +75,15 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                                             ProcessInstanceRepository processInstanceRepository,
                                             @Nullable ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
                                             @Nullable ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository,
-                                            @Nullable PlatformTransactionManager transactionManager) {
+                                            @Nullable PlatformTransactionManager transactionManager,
+                                            @Nonnull @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize) {
         this.processInstanceAttachmentRepository = processInstanceAttachmentRepository;
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.storageService = storageService;
         this.systemConfigRepository = systemConfigRepository;
         this.processInstanceRepository = processInstanceRepository;
         this.processInstanceAttachmentSetRepository = processInstanceAttachmentSetRepository;
+        this.maxUploadFileSize = maxUploadFileSize;
         if (transactionManager != null) {
             // Files are deleted after the commit, when data access would otherwise join the committed transaction.
             this.fileDeletionTransaction = new TransactionTemplate(transactionManager);
@@ -92,7 +97,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                                                StorageService storageService,
                                                SystemConfigRepository systemConfigRepository,
                                                ProcessInstanceRepository processInstanceRepository) {
-        this(processInstanceAttachmentRepository, storageService, systemConfigRepository, processInstanceRepository, null, null, null);
+        this(processInstanceAttachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
+                null, null, null, DataSize.ofBytes(0));
     }
 
     /**
@@ -113,11 +119,20 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     /**
-     * The size limit of the storage provider for attachments for each file in bytes, or 0 if it sets none.
+     * The effective size limit per attachment in bytes, shared by upload fields and copies from the media library.
+     * A nonpositive limit disables that cap.
      */
-    public long getMaxFileSizeInBytes() {
+    public long getEffectiveMaxFileSizeInBytes() {
         var defaultStorageProviderId = resolveDefaultStorageProviderId();
-        return defaultStorageProviderId != null ? storageService.getMaxFileSizeInBytes(defaultStorageProviderId) : 0L;
+        var providerLimit = defaultStorageProviderId == null ? 0L : storageService.getMaxFileSizeInBytes(defaultStorageProviderId);
+        var systemLimit = maxUploadFileSize.toBytes();
+        if (systemLimit <= 0) {
+            return providerLimit;
+        }
+        if (providerLimit <= 0) {
+            return systemLimit;
+        }
+        return Math.min(providerLimit, systemLimit);
     }
 
     @Nullable

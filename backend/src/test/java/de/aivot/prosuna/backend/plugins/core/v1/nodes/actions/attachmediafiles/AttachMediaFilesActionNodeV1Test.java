@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectI
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
@@ -29,17 +30,19 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
-import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config.FILES_FIELD_ID;
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID;
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -48,8 +51,7 @@ class AttachMediaFilesActionNodeV1Test {
     private final VStorageIndexItemWithAssetService assets = mock(VStorageIndexItemWithAssetService.class);
     private final MediaAttachmentSetWriter writer = mock(MediaAttachmentSetWriter.class);
     private final PermissionService permissions = mock(PermissionService.class);
-    private final ProcessNodeRepository nodes = mock(ProcessNodeRepository.class);
-    private final AttachMediaFilesActionNodeV1 definition = new AttachMediaFilesActionNodeV1(assets, writer, permissions, nodes);
+    private final AttachMediaFilesActionNodeV1 definition = new AttachMediaFilesActionNodeV1(assets, writer, permissions);
     private final ProcessNodeEntity node = node(new AuthoredElementValues());
     private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(17L).setProcessInstanceId(8L);
     private final ProcessExecutionData processData = new ProcessExecutionData().addProcessData("existing", 42);
@@ -141,29 +143,43 @@ class AttachMediaFilesActionNodeV1Test {
     }
 
     @Test
-    void checksAssetReadWhenAnAuthorIntroducesOrChangesASelection() throws Exception {
+    void anAuthorCanReorderOrRemoveSavedReferencesWithoutAssetRead() {
         var author = new UserEntity().setId("author");
-        var oldNode = node(selection(first));
-        var changedNode = node(selection(second));
-        when(nodes.findById(4)).thenReturn(Optional.of(oldNode));
+        var stored = selection(first, first, second);
+        var reordered = new AuthoredElementValues().putLiteral(FILES_FIELD_ID, List.of(
+                row(second.toString()), row(first.toString().toUpperCase(Locale.ROOT)), row(first.toString())
+        ));
 
-        assertDoesNotThrow(() -> definition.getConfigurationLayout(layoutContext(author, oldNode)));
-        assertThrows(ResponseException.class, () -> definition.getConfigurationLayout(layoutContext(author, changedNode)));
-        assertThrows(ResponseException.class, () -> definition.getConfigurationLayout(layoutContext(author, changedNode.setId(null))));
+        assertDoesNotThrow(() -> definition.getConfigurationLayout(layoutContext(author, node(stored))));
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, reordered, stored));
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, selection(second, first), stored));
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, selection(second), stored));
+    }
+
+    @Test
+    void introducingAnAssetReferenceRequiresAssetRead() throws Exception {
+        var author = new UserEntity().setId("author");
+        var stored = selection(first);
+        var added = selection(first, second);
+
+        assertForbiddenSelection(author, added, stored);
+        assertForbiddenSelection(author, selection(second), stored);
+        assertForbiddenSelection(author, selection(first, first), stored);
+        assertForbiddenSelection(author, stored, null);
 
         when(permissions.hasSystemPermission("author", AssetPermissionProvider.ASSET_READ)).thenReturn(true);
-        assertDoesNotThrow(() -> definition.getConfigurationLayout(layoutContext(author, changedNode)));
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, added, stored));
     }
 
     @Test
     void anEmptyFileSelectionDoesNotRequireAssetRead() {
         var author = new UserEntity().setId("author");
-        var cleared = node(new AuthoredElementValues().putLiteral(FILES_FIELD_ID, null));
-        var empty = node(new AuthoredElementValues().putLiteral(FILES_FIELD_ID, List.of()));
+        var stored = selection(first);
+        var cleared = new AuthoredElementValues().putLiteral(FILES_FIELD_ID, null);
 
-        assertDoesNotThrow(() -> definition.getConfigurationLayout(layoutContext(author, cleared)));
-        assertDoesNotThrow(() -> definition.getConfigurationLayout(layoutContext(author, empty)));
-        verifyNoInteractions(permissions, nodes);
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, cleared, stored));
+        assertDoesNotThrow(() -> definition.requireConfigurationWritePermission(author, selection(), stored));
+        verifyNoInteractions(permissions);
     }
 
     private ProcessNodeEntity node(AuthoredElementValues configuration) {
@@ -185,10 +201,23 @@ class AttachMediaFilesActionNodeV1Test {
         return new ProcessNodeDefinitionConfigurationLayoutContext(user, new ProcessEntity(), new ProcessVersionEntity(), node);
     }
 
-    private static AuthoredElementValues selection(UUID key) {
-        return new AuthoredElementValues().putLiteral(FILES_FIELD_ID, List.of(
-                new AuthoredElementValues().putLiteral(AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID, key.toString())
-        ));
+    private void assertForbiddenSelection(UserEntity user, AuthoredElementValues selection, AuthoredElementValues stored) {
+        var exception = assertThrows(ResponseException.class,
+                () -> definition.requireConfigurationWritePermission(user, selection, stored));
+        assertEquals(HttpStatus.FORBIDDEN, exception.getStatus());
+    }
+
+    private static AuthoredElementValues selection(UUID... keys) {
+        var rows = java.util.Arrays.stream(keys)
+                .map(key -> new AuthoredElementValues().putLiteral(ASSET_KEY_FIELD_ID, key.toString()))
+                .toList();
+        return new AuthoredElementValues().putLiteral(FILES_FIELD_ID, rows);
+    }
+
+    private static ReplicatingContainerLayoutElementValue row(String key) {
+        return new ReplicatingContainerLayoutElementValue()
+                .setId(UUID.randomUUID().toString())
+                .setValues(new AuthoredElementValues().putLiteral(ASSET_KEY_FIELD_ID, key));
     }
 
     private static AttachMediaFilesActionNodeV1Config config(String... keys) {

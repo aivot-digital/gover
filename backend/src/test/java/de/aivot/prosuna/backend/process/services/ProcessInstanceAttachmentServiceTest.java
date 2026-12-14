@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.util.unit.DataSize;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -74,7 +75,8 @@ class ProcessInstanceAttachmentServiceTest {
     private final UUID processAccessKey = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private final ProcessInstanceAttachmentService service = new ProcessInstanceAttachmentService(
             attachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
-            new ProcessNodeExecutionLoggerFactory(eventRepository, null), attachmentSetRepository, transactionManager
+            new ProcessNodeExecutionLoggerFactory(eventRepository, null), attachmentSetRepository, transactionManager,
+            DataSize.ofMegabytes(100)
     );
 
     @Test
@@ -110,6 +112,24 @@ class ProcessInstanceAttachmentServiceTest {
                 .thenReturn(new StorageDocument("/proc-7/42/attachments/file.pdf", "file.pdf", 4L, StorageItemMetadata.empty()));
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "50000000, 104857600, 50000000",
+            "0, 104857600, 104857600",
+            "200000000, 104857600, 104857600",
+            "50000000, -1, 50000000",
+            "0, -1, 0",
+    })
+    void getEffectiveMaxFileSizeInBytesUsesTheLowerActiveLimit(long providerLimit, long systemLimit, long expected) {
+        when(storageService.getMaxFileSizeInBytes(5)).thenReturn(providerLimit);
+        var service = new ProcessInstanceAttachmentService(
+                attachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
+                null, null, null, DataSize.ofBytes(systemLimit)
+        );
+
+        assertEquals(expected, service.getEffectiveMaxFileSizeInBytes());
     }
 
     @ParameterizedTest

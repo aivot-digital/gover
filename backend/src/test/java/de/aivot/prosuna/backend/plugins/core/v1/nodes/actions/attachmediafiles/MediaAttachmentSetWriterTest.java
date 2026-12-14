@@ -174,7 +174,7 @@ class MediaAttachmentSetWriterTest {
 
     @Test
     void sizeLimitIsCheckedBeforeCopyingAndDuringTheRead() throws Exception {
-        when(attachments.getMaxFileSizeInBytes()).thenReturn(4L);
+        when(attachments.getEffectiveMaxFileSizeInBytes()).thenReturn(4L);
         assertThrows(ProcessNodeExecutionExceptionIO.class, () -> writer.write(task, "files", "Unterlagen",
                 List.of(file(12, "/large.pdf", "large.pdf", 5))));
         verifyNoInteractions(sets, storage);
@@ -184,6 +184,16 @@ class MediaAttachmentSetWriterTest {
         assertThrows(ProcessNodeExecutionExceptionIO.class, () -> writer.write(task, "files", "Unterlagen",
                 List.of(file(12, "/changed.pdf", "changed.pdf", 3))));
         verify(attachments, never()).create(any());
+    }
+
+    @Test
+    void copiesAFileAtTheEffectiveSizeLimit() throws Exception {
+        when(attachments.getEffectiveMaxFileSizeInBytes()).thenReturn(4L);
+        var file = source(12, "/limit.pdf", "limit.pdf", "1234");
+
+        var result = writer.write(task, "files", "Unterlagen", List.of(file));
+
+        assertEquals(4, result.getFirst().getSize());
     }
 
     @Test
