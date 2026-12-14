@@ -1,23 +1,34 @@
 package de.aivot.prosuna.backend.plugins.core.v1.payment;
 
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.audit.services.AuditLogService;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentMissingDataException;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPayCallbackResponse;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +57,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,7 +73,7 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
     // paypage/init returns the ID of the payment page; the result of the payment made on it carries another ID.
     private static final String PAYMENT_REFERENCE = "giro-payment-1";
     private static final String REDIRECT_URL = "https://prosuna.example/api/public/payment-transaction-callback/key-1/redirect/";
-    private static final String LEGACY_URL = "https://payment.girosolution.de/girocheckout/api/v2/transaction/start";
+    private static final String PRODUCTION_URL = "https://payment.girocheckout.de/girocheckout/v2/transaction/start";
 
     private JsonMapper previousMapper;
     private GirocheckoutPaymentProviderDefinitionV1 definition;
@@ -110,13 +122,32 @@ class GirocheckoutPaymentProviderDefinitionV1Test {
         assertEquals(XBezahldienstPaymentMethod.OTHER, result.getPaymentInformation().getPaymentMethod());
     }
 
+    @Test
+    void preselectsSettingsThatPassTheRequiredCheck() throws Exception {
+        var derived = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
+                new InputVariableResolver(),
+                new AssetSelectionValidationService(mock(AssetRepository.class))
+        ).derive(definition.getPaymentConfigLayout(), new AuthoredElementValues());
+
+        assertEquals("paymentMethod", derived.getEffectiveValues().get("connectionType"));
+        assertNull(derived.getElementStates().get("connectionType").getError());
+        assertEquals("v2", derived.getEffectiveValues().get("system"));
+        assertNull(derived.getElementStates().get("system").getError());
+    }
+
     @ParameterizedTest
     @CsvSource(value = {
-            "NULL,          NULL,    " + LEGACY_URL,
-            "paymentMethod, legacy,  " + LEGACY_URL,
-            "paymentMethod, v2,      https://payment.girocheckout.de/girocheckout/v2/transaction/start",
+            "NULL,          NULL,    " + PRODUCTION_URL,
+            // Saved with the previous system, which GiroCheckout shut down.
+            "paymentMethod, legacy,  " + PRODUCTION_URL,
+            "paymentMethod, v2,      " + PRODUCTION_URL,
             "paymentMethod, v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/transaction/start",
-            "paymentPage,   NULL,    https://payment.girosolution.de/girocheckout/api/v2/paypage/init",
+            "paymentPage,   NULL,    https://payment.girocheckout.de/girocheckout/v2/paypage/init",
             "paymentPage,   v2,      https://payment.girocheckout.de/girocheckout/v2/paypage/init",
             "paymentPage,   v2-test, https://preprod-payment.girocheckout.de/girocheckout/v2/paypage/init"
     }, nullValues = "NULL")

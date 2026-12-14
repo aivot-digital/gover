@@ -62,14 +62,10 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
     private final static String PAYMENT_PAGE_ID_FIELD = "paymentPageId";
     private final static String PROJECT_PASSWORD_FIELD = "projectPasswordSecret";
     private final static String SYSTEM_FIELD = "system";
-    private final static String LEGACY_SYSTEM = "legacy";
+    private final static String PRODUCTION_SYSTEM = "v2";
     private final static String TEST_SYSTEM = "v2-test";
-    // Merchants move to GiroCheckout 2.0 at different times, so the system is chosen per connection.
-    private final static Map<String, String> API_URLS = Map.of(
-            LEGACY_SYSTEM, "https://payment.girosolution.de/girocheckout/api/v2/",
-            "v2", "https://payment.girocheckout.de/girocheckout/v2/",
-            TEST_SYSTEM, "https://preprod-payment.girocheckout.de/girocheckout/v2/"
-    );
+    private final static String PRODUCTION_API_URL = "https://payment.girocheckout.de/girocheckout/v2/";
+    private final static String TEST_API_URL = "https://preprod-payment.girocheckout.de/girocheckout/v2/";
 
     private final SecretService secretService;
     private final ScopedAuditService auditService;
@@ -194,14 +190,14 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
 
         var systemInput = new SelectInputElement();
         systemInput.setId(SYSTEM_FIELD);
-        systemInput.setRequired(false);
+        systemInput.setRequired(true);
         systemInput.setLabel("GiroCheckout-System");
-        systemInput.setHint("Wählen Sie GiroCheckout 2.0, sobald Ihr Konto auf GiroCheckout 2.0 umgestellt ist. Ohne Auswahl wird das bisherige System verwendet.");
+        systemInput.setHint("Wählen Sie das Testsystem nur für Testzahlungen.");
         systemInput.setOptions(List.of(
-                SelectInputElementOption.of(LEGACY_SYSTEM, "Bisheriges System"),
-                SelectInputElementOption.of("v2", "GiroCheckout 2.0"),
-                SelectInputElementOption.of("v2-test", "GiroCheckout 2.0 (Testsystem)")
+                SelectInputElementOption.of(PRODUCTION_SYSTEM, "GiroCheckout 2.0"),
+                SelectInputElementOption.of(TEST_SYSTEM, "GiroCheckout 2.0 (Testsystem)")
         ));
+        systemInput.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(PRODUCTION_SYSTEM)));
         list.add(systemInput);
 
         var group = new GroupLayoutElement();
@@ -236,11 +232,9 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
 
         var passwordSecret = getPasswordSecret(paymentProviderEntity, config);
 
-        // Connections saved before GiroCheckout 2.0 have no system and keep using the legacy system.
-        // Map.of rejects null keys, so a missing value must not reach the lookup.
-        var system = Objects.requireNonNullElse(effectiveValues.get(SYSTEM_FIELD), LEGACY_SYSTEM);
-        var apiUrl = API_URLS.getOrDefault(system, API_URLS.get(LEGACY_SYSTEM));
-        var paymentUrl = apiUrl + (paymentPage ? PAYMENT_PAGE_PATH : "transaction/start");
+        // GiroCheckout shut down its previous system, so connections saved with it or without a system use GiroCheckout 2.0.
+        var testSystem = TEST_SYSTEM.equals(effectiveValues.get(SYSTEM_FIELD));
+        var paymentUrl = (testSystem ? TEST_API_URL : PRODUCTION_API_URL) + (paymentPage ? PAYMENT_PAGE_PATH : "transaction/start");
 
         var notifyUrl = paymentRequest
                 .getRedirectUrl()
@@ -248,7 +242,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
 
         var giroPayPaymentRequest = paymentPage
                 // The payment page shows its payment methods in test mode only on the test system, which is meant for test payments.
-                ? GiroPayPaymentRequest.forPaymentPage(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl, TEST_SYSTEM.equals(system))
+                ? GiroPayPaymentRequest.forPaymentPage(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl, testSystem)
                 : GiroPayPaymentRequest.forTransactionStart(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl);
 
         var xFormUrlEncoded = giroPayPaymentRequest.toApplicationXWwwFormUrlEncoded();
