@@ -221,6 +221,11 @@ captcha:
 
 # Set basic properties for the prosuna business case
 prosuna:
+  export:
+    # Combined size of all files before compression, including the PDF, metadata and checksums.
+    # Size for concurrent workers and staff downloads. Each ZIP is buffered in memory, and
+    # the process action also has to fit the finished ZIP within the storage provider's file limit.
+    max-uncompressed-size: "${PROSUNA_EXPORT_MAX_UNCOMPRESSED_SIZE:128MB}"
   process-task-deadlines:
     check-interval: "${PROSUNA_PROCESS_TASK_DEADLINES_CHECK_INTERVAL:PT30S}"
     batch-size: "${PROSUNA_PROCESS_TASK_DEADLINES_BATCH_SIZE:100}"
