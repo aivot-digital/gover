@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
@@ -112,6 +113,16 @@ class DataMappingActionNodeV1Test {
         var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), DataMappingActionNodeV1Config.class);
         assertEquals("copy", config.rules.getFirst().operation);
         assertEquals("copied[*].name", config.rules.getFirst().target);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {SOURCE_FIELD_ID, TARGET_FIELD_ID})
+    void explicitlyAllowsWildcardsInTheRulePathFields(String fieldId) throws Exception {
+        var layout = definition.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), node));
+
+        var field = layout.findChild(fieldId, ProcessDataKeyInputElement.class).orElseThrow();
+        assertEquals(Boolean.FALSE, field.getDisableWildCards());
     }
 
     @ParameterizedTest

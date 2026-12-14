@@ -69,7 +69,8 @@ public class DataMappingActionNodeV1Config {
         @InputElementPOJOBinding(id = SOURCE_FIELD_ID, type = ElementType.ProcessDataKeyInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Quelle"),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie den Datenschlüssel der Quelle. Im Beispiel personen[*].name steht [*] für alle Einträge der Liste personen."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
+                @ElementPOJOBindingProperty(key = "disableWildCards", falseValue = true)
         })
         @Nullable
         public String source;
@@ -78,7 +79,8 @@ public class DataMappingActionNodeV1Config {
         @InputElementPOJOBinding(id = TARGET_FIELD_ID, type = ElementType.ProcessDataKeyInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Ziel"),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Vorhandene Zielwerte werden ersetzt. Quelle und Ziel brauchen gleich viele Listenplatzhalter [*]."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
+                @ElementPOJOBindingProperty(key = "required", boolValue = true),
+                @ElementPOJOBindingProperty(key = "disableWildCards", falseValue = true)
         })
         @Nullable
         public String target;
