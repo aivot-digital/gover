@@ -389,7 +389,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         config.assignmentContext,
                         // The selected membership grants task editing. The resolver also checks both effective

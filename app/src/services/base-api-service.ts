@@ -130,7 +130,8 @@ export class BaseApiService {
             response = await fetch(this.combineUrl(path, options), {
                 method: method,
                 headers: this.combineHeaders(defaultHeaders, options),
-                signal: options?.abort ?? AbortSignal.timeout(DEFAULT_TIMEOUT),
+                // Uploads can take longer than any fixed limit on slow connections; a lost connection still ends them.
+                signal: options?.abort ?? (body instanceof FormData ? undefined : AbortSignal.timeout(DEFAULT_TIMEOUT)),
                 body: body,
             });
         } catch (error: any) {

@@ -175,7 +175,7 @@ class ApprovalActionNodeV1Test {
                 logger(),
                 processNode(dataModeConfiguration()),
                 processInstance("process-owner"),
-                task(77, Map.of(), Map.of("approvalValue", "Freizugebender Inhalt")),
+                task(77L, Map.of(), Map.of("approvalValue", "Freizugebender Inhalt")),
                 null,
                 processData,
                 nodeConfiguration(dataModeConfiguration())
@@ -190,7 +190,7 @@ class ApprovalActionNodeV1Test {
         assertEquals(PROCESS_ID, assigneeResolverService.processId);
         assertEquals(PROCESS_VERSION, assigneeResolverService.processVersion);
         assertEquals(PROCESS_INSTANCE_ID, assigneeResolverService.processInstanceId);
-        assertEquals(77, assigneeResolverService.previousProcessNodeId);
+        assertEquals(77L, assigneeResolverService.previousProcessInstanceTaskId);
         assertEquals("process-owner", assigneeResolverService.processInstanceAssignedUserId);
         assertEquals(assignmentContext(), assigneeResolverService.assignmentContext);
         assertEquals(List.of("process_instance.edit_task"), assigneeResolverService.requiredPermissions);
@@ -207,7 +207,7 @@ class ApprovalActionNodeV1Test {
                         logger(),
                         processNode(configurationWithPreferenceOnlyAssignmentContext()),
                         processInstance("process-owner"),
-                        task(77, Map.of(), Map.of("approvalValue", "Freizugebender Inhalt")),
+                        task(77L, Map.of(), Map.of("approvalValue", "Freizugebender Inhalt")),
                         null,
                         processData,
                         nodeConfiguration(configurationWithPreferenceOnlyAssignmentContext())
@@ -229,7 +229,7 @@ class ApprovalActionNodeV1Test {
                 logger(),
                 processNode(dataModeConfiguration()),
                 processInstance("process-owner"),
-                task(77, Map.of("approvalRemark", "<p>Schon geprüft</p>"), processData),
+                task(77L, Map.of("approvalRemark", "<p>Schon geprüft</p>"), processData),
                 null,
                 user("staff-1"),
                 nodeConfiguration(dataModeConfiguration()),
@@ -266,7 +266,7 @@ class ApprovalActionNodeV1Test {
                 processNode(dataModeConfiguration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(
                                 ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                 authored(
@@ -294,7 +294,7 @@ class ApprovalActionNodeV1Test {
         var processData = Map.<String, Object>of("approvalValue", "Current process value");
         var context = new ProcessNodeExecutionContextUIStaff(
                 logger(), processNode(configuration), processInstance("process-owner"),
-                task(77, Map.of("approvalValue", "Not a draft", "internalState", "waiting"), Map.of(), processData),
+                task(77L, Map.of("approvalValue", "Not a draft", "internalState", "waiting"), Map.of(), processData),
                 null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData)
         );
 
@@ -328,7 +328,7 @@ class ApprovalActionNodeV1Test {
                         logger(events::add),
                         processNode(dataModeConfiguration()),
                         processInstance("process-owner"),
-                        task(77, Map.of(), processData),
+                        task(77L, Map.of(), processData),
                         null,
                         user("staff-1"),
                         nodeConfiguration(dataModeConfiguration()),
@@ -371,7 +371,7 @@ class ApprovalActionNodeV1Test {
                 new NoCodeProcessDataReference("status"), NoCodeStaticValue.of("bereit"))));
         var processData = Map.<String, Object>of("status", "bereit", "approvalValue", "Vorher");
         var context = new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration),
-                processInstance("process-owner"), task(77, Map.of(), processData), null, user("staff-1"),
+                processInstance("process-owner"), task(77L, Map.of(), processData), null, user("staff-1"),
                 config, currentProcessData(processData));
 
         var result = node.onEventFromStaffTaskView(context, authored("approvalValue", "Geprüft"), "approve").orElseThrow();
@@ -677,7 +677,7 @@ class ApprovalActionNodeV1Test {
                         logger(),
                         processNode(configuration),
                         processInstance("process-owner"),
-                        task(77, Map.of(), processData),
+                        task(77L, Map.of(), processData),
                         null,
                         user("staff-1"),
                         nodeConfiguration(configuration),
@@ -733,7 +733,7 @@ class ApprovalActionNodeV1Test {
             throws ElementDataConversionException {
         var configuration = historyModeConfiguration(selectedKeys);
         return new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
-                task(77, Map.of(), Map.of()).setPreviousProcessInstanceTaskId(2L), null, user("staff-1"),
+                task(2L, Map.of(), Map.of()), null, user("staff-1"),
                 nodeConfiguration(configuration), new ProcessExecutionData());
     }
 
@@ -822,15 +822,15 @@ class ApprovalActionNodeV1Test {
     }
 
     private static ProcessInstanceTaskEntity task(
-            Integer previousProcessNodeId,
+            Long previousProcessInstanceTaskId,
             Map<String, Object> nodeData,
             Map<String, Object> processData
     ) {
-        return task(previousProcessNodeId, Map.of(), nodeData, processData);
+        return task(previousProcessInstanceTaskId, Map.of(), nodeData, processData);
     }
 
     private static ProcessInstanceTaskEntity task(
-            Integer previousProcessNodeId,
+            Long previousProcessInstanceTaskId,
             Map<String, Object> runtimeData,
             Map<String, Object> nodeData,
             Map<String, Object> processData
@@ -844,8 +844,7 @@ class ApprovalActionNodeV1Test {
                 .setProcessId(PROCESS_ID)
                 .setProcessVersion(PROCESS_VERSION)
                 .setProcessNodeId(NODE_ID)
-                .setPreviousProcessInstanceTaskId(null)
-                .setPreviousProcessNodeId(previousProcessNodeId)
+                .setPreviousProcessInstanceTaskId(previousProcessInstanceTaskId)
                 .setPreviousProcessNodePortKey(null)
                 .setStatus(ProcessTaskStatus.Running)
                 .setStarted(now)
@@ -892,7 +891,7 @@ class ApprovalActionNodeV1Test {
         private Integer processId;
         private Integer processVersion;
         private Long processInstanceId;
-        private Integer previousProcessNodeId;
+        private Long previousProcessInstanceTaskId;
         private String processInstanceAssignedUserId;
         private AssignmentContextInputElementValue assignmentContext;
         private List<String> requiredPermissions;
@@ -912,7 +911,7 @@ class ApprovalActionNodeV1Test {
                 Long processInstanceId,
                 Integer currentProcessNodeId,
                 Long currentProcessInstanceTaskId,
-                Integer previousProcessNodeId,
+                Long previousProcessInstanceTaskId,
                 String processInstanceAssignedUserId,
                 AssignmentContextInputElementValue assignmentContext,
                 List<String> requiredPermissions
@@ -920,7 +919,7 @@ class ApprovalActionNodeV1Test {
             this.processId = processId;
             this.processVersion = processVersion;
             this.processInstanceId = processInstanceId;
-            this.previousProcessNodeId = previousProcessNodeId;
+            this.previousProcessInstanceTaskId = previousProcessInstanceTaskId;
             this.processInstanceAssignedUserId = processInstanceAssignedUserId;
             this.assignmentContext = assignmentContext;
             this.requiredPermissions = requiredPermissions;
