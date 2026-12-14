@@ -26,7 +26,7 @@ import {ExpandableCodeBlock} from '../../../../components/expandable-code-block/
 import {NumberFieldComponent} from '../../../../components/number-field/number-field-component';
 import {TableFieldComponent2} from '../../../../components/table-field/table-field-component-2';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
-import {bytesToMegabytes, megabytesToBytes} from '../../../../utils/bytes-megabytes-conversion';
+import {bytesToMegabytes, formatMegabytes, megabytesToBytes} from '../../../../utils/bytes-megabytes-conversion';
 import {ConfirmDialog} from '../../../../dialogs/confirm-dialog/confirm-dialog';
 import {CheckboxFieldComponent} from '../../../../components/checkbox-field/checkbox-field-component';
 import {StatusTable} from '../../../../components/status-table/status-table';
@@ -129,6 +129,11 @@ export function StorageProviderDetailsPageIndex(): ReactNode {
     const [derivedElementData, setDerivedElementData] = useState<DerivedRuntimeElementData | null>(null);
     const [clientSideValidationErrors, setClientSideValidationErrors] = useState<ComputedElementErrors | null>(null);
     const [maxFileSizeApiError, setMaxFileSizeApiError] = useState<string | null>(null);
+    // A provider limit above the system-wide limit is rejected, so name the actual value.
+    const systemUploadLimitText = AppConfig.maxUploadFileSizeInBytes > 0
+        ? `Die systemweite Uploadgrenze von ${formatMegabytes(AppConfig.maxUploadFileSizeInBytes)} je Datei gilt weiterhin.`
+        : 'Systemweite Uploadgrenzen gelten weiterhin.';
+    const maxFileSizeHint = `Maximale Dateigröße pro Datei. 0 bedeutet: keine zusätzliche Größenbegrenzung durch diesen Speicheranbieter. ${systemUploadLimitText}`;
 
     const {
         item: originalStorageProvider,
@@ -649,10 +654,10 @@ export function StorageProviderDetailsPageIndex(): ReactNode {
                         error={errors.maxFileSizeInBytes ?? maxFileSizeApiError ?? undefined}
                         decimalPlaces={2}
                         suffix="MB"
-                        hint="Maximale Dateigröße pro Datei. 0 bedeutet: keine zusätzliche Größenbegrenzung durch diesen Speicheranbieter. Systemweite Uploadgrenzen gelten weiterhin."
+                        hint={maxFileSizeHint}
                         externalAction={
                             <Hint
-                                summary="Maximale Dateigröße pro Datei. 0 bedeutet: keine zusätzliche Größenbegrenzung durch diesen Speicheranbieter. Systemweite Uploadgrenzen gelten weiterhin."
+                                summary={maxFileSizeHint}
                                 detailsTitle="Maximale Dateigröße"
                                 details={
                                     <>
@@ -667,7 +672,8 @@ export function StorageProviderDetailsPageIndex(): ReactNode {
                                             Die Angabe der maximalen Dateigröße erfolgt in Megabyte* und gilt pro Datei,
                                             welche an den Speicheranbieter von Prosuna übertragen wird.
                                             0 bedeutet: keine zusätzliche Größenbegrenzung durch diesen Speicheranbieter.
-                                            Systemweite Uploadgrenzen gelten weiterhin.
+                                            {' '}
+                                            {systemUploadLimitText}
                                         </Typography>
                                         <Typography
                                             sx={{

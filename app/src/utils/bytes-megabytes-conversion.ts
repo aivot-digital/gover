@@ -6,6 +6,10 @@ export const bytesToMegabytes = (bytes?: number | null) => {
     return bytes / BYTES_PER_MB;
 };
 
+// Formats a size limit like the backend messages, for example „1,5 MB“.
+export const formatMegabytes = (bytes: number) =>
+    `${(bytes / BYTES_PER_MB).toLocaleString('de-DE', {maximumFractionDigits: 2})} MB`;
+
 export const megabytesToBytes = (mb?: number | null) => {
     if (mb == null) return 0;
     // 0 MB => keine Begrenzung

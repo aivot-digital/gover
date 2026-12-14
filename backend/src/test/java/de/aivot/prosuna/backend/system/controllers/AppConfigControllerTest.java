@@ -58,6 +58,17 @@ class AppConfigControllerTest {
     }
 
     @Test
+    void getAppConfigJsExposesEachUploadLimitForTheSystemInformation() throws Exception {
+        var body = createController(mock(ProsunaConfig.class), 50L * 1024 * 1024, DataSize.ofMegabytes(100)).getAppConfigJs(null).getBody();
+
+        assertNotNull(body);
+        assertTrue(body.contains("\"maxUploadFileSizeInBytes\":104857600"), body);
+        assertTrue(body.contains("\"maxUploadTotalSizeInBytes\":524288000"), body);
+        assertTrue(body.contains("\"maxAttachmentStorageProviderFileSizeInBytes\":52428800"), body);
+        assertTrue(body.contains("\"maxAttachmentFileSizeInBytes\":52428800"), body);
+    }
+
+    @Test
     void getAppConfigJsExposesTheEnvironmentForErrorReporting() throws Exception {
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getEnvironment()).thenReturn("staging");
@@ -100,7 +111,8 @@ class AppConfigControllerTest {
                 systemService,
                 mock(KnownExtensionsService.class),
                 processInstanceAttachmentService,
-                systemLimit
+                systemLimit,
+                DataSize.ofMegabytes(500)
         );
         ReflectionTestUtils.setField(controller, "oidcIssuerURI", "https://identity.example");
         ReflectionTestUtils.setField(controller, "oidcClientId", "prosuna");

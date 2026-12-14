@@ -3,7 +3,7 @@ import {FileUploadElement, FileUploadElementItem} from '../../models/elements/fo
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showApiErrorSnackbar, showErrorSnackbar} from '../../slices/snackbar-slice';
 import {humanizeFileSize} from '../../utils/humanization-utils';
-import {bytesToMegabytes} from '../../utils/bytes-megabytes-conversion';
+import {formatMegabytes} from '../../utils/bytes-megabytes-conversion';
 import {BaseViewProps} from '../../views/base-view';
 import {hasDerivableAspects} from '../../utils/has-derivable-aspects';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
@@ -123,8 +123,7 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
 
             // Rejecting the file here spares sending it with the whole submission only for the backend to reject it.
             if (maxFileSize > 0 && file.size > maxFileSize) {
-                const maxFileSizeLabel = bytesToMegabytes(maxFileSize)?.toLocaleString('de-DE', {maximumFractionDigits: 2});
-                dispatch(showErrorSnackbar(`Die Datei „${file.name}“ ist zu groß. Jede Datei darf höchstens ${maxFileSizeLabel} MB groß sein.`));
+                dispatch(showErrorSnackbar(`Die Datei „${file.name}“ ist zu groß. Jede Datei darf höchstens ${formatMegabytes(maxFileSize)} groß sein.`));
                 continue;
             }
 

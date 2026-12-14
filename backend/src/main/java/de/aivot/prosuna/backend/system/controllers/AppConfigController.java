@@ -38,6 +38,7 @@ public class AppConfigController {
     private final KnownExtensionsService knownExtensionsService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final DataSize maxUploadFileSize;
+    private final DataSize maxUploadTotalSize;
 
     @Value("${keycloak.hostname}")
     private String oidcIssuerURI;
@@ -55,7 +56,8 @@ public class AppConfigController {
                                SystemService systemService,
                                KnownExtensionsService knownExtensionsService,
                                ProcessInstanceAttachmentService processInstanceAttachmentService,
-                               @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize) {
+                               @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize,
+                               @Value("${spring.servlet.multipart.max-request-size}") DataSize maxUploadTotalSize) {
         this.prosunaConfig = prosunaConfig;
         this.systemConfigService = systemConfigService;
         this.assetService = assetService;
@@ -63,6 +65,7 @@ public class AppConfigController {
         this.knownExtensionsService = knownExtensionsService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.maxUploadFileSize = maxUploadFileSize;
+        this.maxUploadTotalSize = maxUploadTotalSize;
     }
 
     private static final String KNOWN_EXTENSIONS_CONFIG_KEY = "knownFileExtensions";
@@ -82,6 +85,9 @@ public class AppConfigController {
     private static final String MODULE_FLAGS_KEY = "moduleFlags";
     private static final String PROCESS_NODE_LIMITS_KEY = "processNodeLimits";
     private static final String MAX_ATTACHMENT_FILE_SIZE_KEY = "maxAttachmentFileSizeInBytes";
+    private static final String MAX_UPLOAD_FILE_SIZE_KEY = "maxUploadFileSizeInBytes";
+    private static final String MAX_UPLOAD_TOTAL_SIZE_KEY = "maxUploadTotalSizeInBytes";
+    private static final String MAX_ATTACHMENT_STORAGE_PROVIDER_FILE_SIZE_KEY = "maxAttachmentStorageProviderFileSizeInBytes";
 
     private static final String OIDC_KEY = "oidc";
     private static final String OIDC_REALM_KEY = "realm";
@@ -130,7 +136,12 @@ public class AppConfigController {
         appConfig.put(DEPARTMENT_LEVEL_LABELS_CONFIG_KEY, prosunaConfig.getDepartmentLevelLabels());
         appConfig.put(MODULE_FLAGS_KEY, prosunaConfig.getModuleFlags());
         appConfig.put(PROCESS_NODE_LIMITS_KEY, prosunaConfig.getProcessNodeLimits());
-        appConfig.put(MAX_ATTACHMENT_FILE_SIZE_KEY, getMaxAttachmentFileSizeInBytes());
+        // The limits are not sensitive: the messages for rejected uploads show them to everyone as well.
+        var attachmentProviderLimit = processInstanceAttachmentService.getMaxFileSizeInBytes();
+        appConfig.put(MAX_UPLOAD_FILE_SIZE_KEY, maxUploadFileSize.toBytes());
+        appConfig.put(MAX_UPLOAD_TOTAL_SIZE_KEY, maxUploadTotalSize.toBytes());
+        appConfig.put(MAX_ATTACHMENT_STORAGE_PROVIDER_FILE_SIZE_KEY, attachmentProviderLimit);
+        appConfig.put(MAX_ATTACHMENT_FILE_SIZE_KEY, getMaxAttachmentFileSizeInBytes(attachmentProviderLimit));
 
         // TODO: This data should not be required in the fronted because the backend handles the authentication flow
         var oidc = new HashMap<String, String>();
@@ -163,8 +174,7 @@ public class AppConfigController {
      * their files as attachments, and the system-wide upload limit applies before the storage provider sees a file.
      * A limit of 0 or less is unlimited. The backend enforces both limits regardless.
      */
-    private long getMaxAttachmentFileSizeInBytes() {
-        var providerLimit = processInstanceAttachmentService.getMaxFileSizeInBytes();
+    private long getMaxAttachmentFileSizeInBytes(long providerLimit) {
         var systemLimit = maxUploadFileSize.toBytes();
         if (systemLimit <= 0) {
             return providerLimit;
