@@ -7,6 +7,8 @@ import CircularProgress from '@mui/material/CircularProgress';
 import Tooltip from '@mui/material/Tooltip';
 import {AuthService} from '../../../services/auth-service';
 import Refresh from '@aivot/mui-material-symbols-400-n25-outlined/Refresh';
+import {useAppDispatch} from '../../../hooks/use-app-dispatch';
+import {showWarningSnackbar} from '../../../slices/snackbar-slice';
 
 const expirationThresholdSeconds = 2 * 60; // 2 minutes
 
@@ -17,15 +19,14 @@ function secondsToMinutesAndSeconds(seconds: number): string {
 }
 
 export function ShellSessionEndWarnPopup() {
+    const dispatch = useAppDispatch();
     const [secondsUntilExpiration, setSecondsUntilExpiration] = useState<number>(0);
     const [isRefreshing, setIsRefreshing] = useState(false);
-    const [isSessionEndReached, setIsSessionEndReached] = useState(false);
 
     useEffect(() => {
         const auth = AuthService;
 
         const interval = setInterval(() => {
-            setIsSessionEndReached(auth.isSessionEndReached());
             const expirationTimestampMS = auth.getExpirationTimestamp();
             if (expirationTimestampMS == null) {
                 setSecondsUntilExpiration(0);
@@ -43,6 +44,9 @@ export function ShellSessionEndWarnPopup() {
         setIsRefreshing(true);
         try {
             await AuthService.refresh();
+            if (AuthService.isSessionEndReached()) {
+                dispatch(showWarningSnackbar('Ihre Sitzung hat ihre maximale Dauer erreicht und kann nicht weiter verlängert werden. Melden Sie sich nach dem Ablauf der Sitzung erneut an.'));
+            }
         } finally {
             setIsRefreshing(false);
         }
@@ -70,7 +74,6 @@ export function ShellSessionEndWarnPopup() {
             <Typography
                 sx={{
                     ml: 1,
-                    mr: isSessionEndReached ? 1 : 0,
                 }}
             >
                 Ihre Sitzung läuft ab in <span
@@ -82,9 +85,8 @@ export function ShellSessionEndWarnPopup() {
                     fontVariantNumeric: 'tabular-nums',
                 }}
             >{secondsToMinutesAndSeconds(secondsUntilExpiration)}</span>
-                {isSessionEndReached && ' und kann nicht mehr verlängert werden, da die maximale Sitzungsdauer erreicht ist. Melden Sie sich nach Ablauf der Sitzung erneut an.'}
             </Typography>
-            {!isSessionEndReached && <Tooltip title="Sitzung erneuern und angemeldet bleiben" arrow>
+            <Tooltip title="Sitzung erneuern und angemeldet bleiben" arrow>
                 <span>
                     <IconButton
                         onClick={() => {
@@ -115,7 +117,7 @@ export function ShellSessionEndWarnPopup() {
                         </Box>
                     </IconButton>
                 </span>
-            </Tooltip>}
+            </Tooltip>
         </Paper>
     );
 }
