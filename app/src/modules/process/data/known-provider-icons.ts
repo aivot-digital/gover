@@ -8,6 +8,7 @@ import {NoCodeIcon} from '../../nocode/data/no-code-icon';
 import LineEndSquare from '@aivot/mui-material-symbols-400-n25-outlined/LineEndSquare';
 import Mail from '@aivot/mui-material-symbols-400-n25-outlined/Mail';
 import EditDocument from '@aivot/mui-material-symbols-400-n25-outlined/EditDocument';
+import FileExport from '@aivot/mui-material-symbols-400-n25-outlined/FileExport';
 import Api from '@aivot/mui-material-symbols-400-n25-outlined/Api';
 import RuleFolder from '@aivot/mui-material-symbols-400-n25-outlined/RuleFolder';
 import InputCircle from '@aivot/mui-material-symbols-400-n25-outlined/InputCircle';
@@ -40,6 +41,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'http_request': Api,
     'mail': Mail,
     'pdf': EditDocument,
+    'export_process_instance': FileExport,
     'data_type_validation': RuleFolder,
     'default-termination': LineEndSquare,
     'approval': ApprovalDelegation,

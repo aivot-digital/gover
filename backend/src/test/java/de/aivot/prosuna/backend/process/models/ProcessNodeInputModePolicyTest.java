@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationA
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -60,6 +61,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
         assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(ExportProcessInstanceActionNodeV1Config.class, "fileName");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -102,6 +104,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1.ManualActionNodeConfig.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(ExportProcessInstanceActionNodeV1Config.class, "scope", "firstDataKey");
         assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",
@@ -181,6 +184,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
         assertDynamicTextFields(PdfActionNodeV1.PdfActionNodeConfig.class, "file_name");
+        assertDynamicTextFields(ExportProcessInstanceActionNodeV1Config.class, "fileName");
         assertDynamicTextFields(WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class, "file_name");
     }
 
