@@ -112,6 +112,7 @@ RUN apk upgrade --no-cache && \
 
 # Copy nginx configs
 COPY container/nginx.conf /etc/nginx/http.d/default.conf
+COPY container/nginx-security-headers.conf /etc/nginx/snippets/prosuna-security-headers.conf
 
 # Copy default assets
 COPY default-assets /app/default-assets

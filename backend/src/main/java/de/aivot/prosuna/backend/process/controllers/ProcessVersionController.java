@@ -343,7 +343,7 @@ public class ProcessVersionController {
     @PutMapping("{processDefinitionId}/{processDefinitionVersion}/publish/")
     @Operation(
             summary = "Publish a Process Definition Version",
-            description = "Publish a process definition version by its composite ID."
+            description = "Publish a process definition version by its composite ID after validating the version and its case number configuration."
     )
     public ProcessVersionEntity publish(
             @Nullable @AuthenticationPrincipal Jwt jwt,

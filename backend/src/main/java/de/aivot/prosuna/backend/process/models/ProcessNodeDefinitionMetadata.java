@@ -531,8 +531,25 @@ public record ProcessNodeDefinitionMetadata(
             @Nullable
             CodeListValueMode codeListValueMode,
             // Values of Markdown inputs, which the variable picker inserts as plain text unless they keep their formatting.
-            boolean markdown
+            boolean markdown,
+            // Standalone TypeScript type expression of the value, if known. The code editor uses it for IntelliSense.
+            @Nullable
+            String typeDefinition
     ) {
+        public ForwardedProcessDataKey(@Nonnull String processDataKey,
+                                       @Nonnull String label,
+                                       @Nullable String subLabel,
+                                       @Nonnull ProcessNodeEntity origin,
+                                       @Nullable List<ValueOption> valueOptions,
+                                       @Nullable String codeListKey,
+                                       @Nullable String codeListValueColumnKey,
+                                       @Nullable String codeListLabelColumnKey,
+                                       @Nullable CodeListValueMode codeListValueMode,
+                                       boolean markdown) {
+            this(processDataKey, label, subLabel, origin, valueOptions, codeListKey, codeListValueColumnKey,
+                    codeListLabelColumnKey, codeListValueMode, markdown, null);
+        }
+
         public ForwardedProcessDataKey(@Nonnull String processDataKey,
                                        @Nonnull String label,
                                        @Nullable String subLabel,

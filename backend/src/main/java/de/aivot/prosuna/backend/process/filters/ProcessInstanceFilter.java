@@ -15,6 +15,7 @@ public class ProcessInstanceFilter extends EntityFilter<ProcessInstanceEntity> {
     private ProcessInstanceStatus statusIsNot;
     private String statusOverride;
     private String assignedFileNumber;
+    private String assignedUserId;
     private Integer createdForTestClaimId;
 
     public static ProcessInstanceFilter create() {
@@ -32,6 +33,7 @@ public class ProcessInstanceFilter extends EntityFilter<ProcessInstanceEntity> {
                 .withNotEquals("status", statusIsNot)
                 .withEquals("statusOverride", statusOverride)
                 .withArrayContains("assignedFileNumbers", assignedFileNumber)
+                .withEquals("assignedUserId", assignedUserId)
                 .withEquals("createdForTestClaimId", createdForTestClaimId);
     }
 
@@ -86,6 +88,15 @@ public class ProcessInstanceFilter extends EntityFilter<ProcessInstanceEntity> {
 
     public ProcessInstanceFilter setAssignedFileNumber(String assignedFileNumber) {
         this.assignedFileNumber = assignedFileNumber;
+        return this;
+    }
+
+    public String getAssignedUserId() {
+        return assignedUserId;
+    }
+
+    public ProcessInstanceFilter setAssignedUserId(String assignedUserId) {
+        this.assignedUserId = assignedUserId;
         return this;
     }
 

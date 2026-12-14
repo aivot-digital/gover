@@ -6,7 +6,7 @@ import {SelectElementDialog} from '../../../dialogs/select-element-dialog/select
 import {showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {ReferenceCheck} from '../../element-editor-code-tab/components/reference-check/reference-check';
-import {createLowCodeContextType} from '../../../utils/create-low-code-context-type';
+import {useElementCodeTypeHints} from './use-element-code-type-hints';
 import {ElementOverrideFunction} from '../../../models/elements/element-override-function';
 import {editor} from 'monaco-editor';
 import {copyToClipboardText} from '../../../utils/copy-to-clipboard';
@@ -35,8 +35,8 @@ export function ElementTreeEditorContentTabOverride<T extends AnyElement>() {
     const {
         currentElement,
         onChangeCurrentElement,
-        parents,
     } = useElementTreeEditorContext<T>();
+    const codeTypeHints = useElementCodeTypeHints();
 
     const {
         override: _override,
@@ -133,10 +133,7 @@ export function ElementTreeEditorContentTabOverride<T extends AnyElement>() {
                                 },
                             ] : []}
                             disabled={!editable}
-                            typeHints={[{
-                                name: 'Context',
-                                content: createLowCodeContextType(parents[0]),
-                            }]}
+                            typeHints={codeTypeHints}
                             onEditorMount={(mountedEditor) => {
                                 editorRef.current = mountedEditor;
                             }}

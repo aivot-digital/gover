@@ -60,7 +60,7 @@ class SimpleSignatureRequestActionNodeV1Test {
             .setAssignedUserId("owner").setIdentities(new IdentityDataMap());
     private final ProcessNodeEntity processNode = new ProcessNodeEntity().setId(4).setProcessId(1).setProcessVersion(2);
     private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L).setAccessKey("original-access")
-            .setPreviousProcessNodeId(8).setProcessData(PROCESS_DATA);
+            .setPreviousProcessNodeId(8).setPreviousProcessInstanceTaskId(80L).setProcessData(PROCESS_DATA);
     private final ProcessExecutionData executionData = new ProcessExecutionData().addProcessData(PROCESS_DATA);
     private final SimpleSignatureRequestActionNodeV1Config configuration = new SimpleSignatureRequestActionNodeV1Config();
     private final ProcessNodeExecutionLogger logger = mock(ProcessNodeExecutionLogger.class);
@@ -166,7 +166,7 @@ class SimpleSignatureRequestActionNodeV1Test {
         configuration.messageConfig.manualContent.assignmentContext = assignment;
         configuration.messageConfig.manualContent.subject = "Vorlage";
         configuration.messageConfig.manualContent.content = "Bitte unterzeichnen.";
-        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 8, "owner",
+        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 80L, "owner",
                 assignment, List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))).thenReturn(Optional.of("staff"));
 
         var assigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, node.init(initContext()));

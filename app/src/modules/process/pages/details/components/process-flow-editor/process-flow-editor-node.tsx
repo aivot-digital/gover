@@ -110,10 +110,13 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
         );
     }, [associatedTask, runtimeData]);
 
-    const problemMessages = useMemo(() => Array.from(new Set([
-        ...(nodeProblems.find((problem) => problem.node.id === node.id)?.problems ?? []),
-        ...node.portResolutionProblems,
-    ])), [node.id, node.portResolutionProblems, nodeProblems]);
+    const problemMessages = useMemo(() => {
+        const validation = nodeProblems.find((problem) => problem.node.id === node.id);
+        return Array.from(new Set([
+            ...(validation?.elementProblems ?? validation?.problems ?? []),
+            ...node.portResolutionProblems,
+        ]));
+    }, [node.id, node.portResolutionProblems, nodeProblems]);
 
     const performedPortKeys = useMemo(() => {
         if (runtimeData == null) {
@@ -520,6 +523,7 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
                                 problemMessages.length > 0 &&
                                 <Tooltip
                                     arrow
+                                    describeChild
                                     title={
                                         <Box>
                                             <Typography
@@ -551,12 +555,18 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
                                         </Box>
                                     }
                                 >
-                                    <Error
+                                    <Box
+                                        component="span"
+                                        role="img"
+                                        aria-label="Fehler des Prozesselements"
                                         sx={{
+                                            display: 'inline-flex',
                                             marginLeft: 'auto',
                                             color: 'error.main',
                                         }}
-                                    />
+                                    >
+                                        <Error/>
+                                    </Box>
                                 </Tooltip>
                             }
                         </Box>

@@ -41,6 +41,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -275,6 +276,54 @@ class StorageServiceTest {
                 exception.getTitle()
         );
         verifyNoInteractions(avService, storageIndexItemRepository, assetRepository);
+    }
+
+    @Test
+    void requireWithinMaxFileSizeRejectsFilesAboveTheProviderLimitLikeStoringThem() {
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_500_000L)));
+        var service = createServiceWithTotalUploadLimit();
+
+        var exception = assertThrows(ResponseException.class, () -> service.requireWithinMaxFileSize(1, 1_500_001L));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals(
+                "Eine Datei ist zu groß. Jede Datei darf höchstens 1,5 MB groß sein, alle Dateien zusammen höchstens 500 MB.",
+                exception.getTitle()
+        );
+    }
+
+    @Test
+    void requireWithinMaxFileSizeAcceptsFilesUpToTheProviderLimit() {
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_500_000L)));
+
+        assertDoesNotThrow(() -> createServiceWithTotalUploadLimit().requireWithinMaxFileSize(1, 1_500_000L));
+    }
+
+    @Test
+    void requireWithinMaxFileSizeAcceptsAnySizeWithoutAProviderLimit() {
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider()));
+
+        assertDoesNotThrow(() -> createServiceWithTotalUploadLimit().requireWithinMaxFileSize(1, Long.MAX_VALUE));
+    }
+
+    @Test
+    void requireWithinMaxFileSizeLeavesAnUnknownProviderToStoring() {
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.empty());
+
+        assertDoesNotThrow(() -> createServiceWithTotalUploadLimit().requireWithinMaxFileSize(1, Long.MAX_VALUE));
+    }
+
+    private StorageService createServiceWithTotalUploadLimit() {
+        return new StorageService(
+                storageProviderRepository,
+                storageProviderDefinitionService,
+                storageProviderConfigurationService,
+                storageIndexItemRepository,
+                assetRepository,
+                knownExtensionsService,
+                avService,
+                DataSize.ofMegabytes(500)
+        );
     }
 
     @ParameterizedTest

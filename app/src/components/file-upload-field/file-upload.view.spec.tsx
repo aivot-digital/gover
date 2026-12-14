@@ -1,6 +1,6 @@
 import React from 'react';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
-import {describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../../models/element-data';
 import type {FileUploadElement, FileUploadElementItem} from '../../models/elements/form/input/file-upload-element';
@@ -9,8 +9,10 @@ import {FileUploadAttachmentDownloadProvider} from './file-upload-attachment-dow
 import {FileUploadView} from './file-upload.view';
 import {RemovableFileUploadAttachmentsProvider} from './removable-file-upload-attachments-context';
 
+const dispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../hooks/use-app-dispatch', () => ({
-    useAppDispatch: () => vi.fn(),
+    useAppDispatch: () => dispatch,
 }));
 
 const earlierDocument = {name: 'antrag.pdf', size: 5, uri: 'process-instance-attachment:earlier'};
@@ -18,6 +20,38 @@ const ownUpload = {name: 'nachweis.pdf', size: 3, uri: 'process-instance-attachm
 const newUpload = {name: 'foto.png', size: 2, uri: 'blob:new'};
 
 describe('FileUploadView', () => {
+    afterEach(() => {
+        AppConfig.maxAttachmentFileSizeInBytes = 0;
+        vi.unstubAllGlobals();
+        dispatch.mockClear();
+    });
+
+    it('rejects files above the upload limit before they are added', () => {
+        AppConfig.maxAttachmentFileSizeInBytes = 1_500_000;
+        vi.stubGlobal('URL', {...URL, createObjectURL: () => 'blob:klein'});
+        const setValue = vi.fn();
+        const {container} = renderView([], setValue);
+
+        // The file input itself has no accessible name in this setup.
+        fireEvent.change(container.querySelector('input[type="file"]')!, {
+            target: {
+                files: [
+                    new File([new Uint8Array(1_500_001)], 'gross.pdf'),
+                    new File([new Uint8Array(1_500_000)], 'klein.pdf'),
+                ],
+            },
+        });
+
+        expect(setValue).toHaveBeenCalledWith([
+            {name: 'klein.pdf', originalFileName: 'klein.pdf', uri: 'blob:klein', size: 1_500_000},
+        ]);
+        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({
+                message: 'Die Datei „gross.pdf“ ist zu groß. Jede Datei darf höchstens 1,5 MB groß sein.',
+            }),
+        }));
+    });
+
     it('offers download and removal for the stored uploads of the task and protects other documents', () => {
         const setValue = vi.fn();
         renderView([earlierDocument, ownUpload, newUpload], setValue, new Set(['own']));

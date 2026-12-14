@@ -745,6 +745,8 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals("submitted", requests.get(0).authoredElementValues().getLiteral("field"));
         assertEquals("submitted", fixture.fileUploadMultipartInputService().receivedInputs.getLiteral("field"));
         assertSame(fixture.elementDerivationService().elementStates, fixture.fileUploadMultipartInputService().receivedElementStates);
+        // Uploaded files pass the file type, virus and size checks before they are stored.
+        assertTrue(fixture.fileUploadMultipartInputService().storedValidatedFiles);
         // The provider receives the derivation of the inputs that reference the stored attachments.
         assertSame(normalizedInputs, requests.get(1).authoredElementValues());
         assertTrue(requests.stream().allMatch(request -> request.derivationOptions().isIgnoreAuthoredValuesOfNonEditableInputs()));
@@ -1924,6 +1926,8 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     private static final class TestTaskViewMultipartInputService extends FileUploadMultipartInputService {
+        private boolean validatedFiles;
+        private boolean storedValidatedFiles;
         private final AuthoredElementValues normalizedInputs;
         private AuthoredElementValues receivedInputs;
         private ComputedElementStates receivedElementStates;
@@ -1937,6 +1941,11 @@ class CustomerProcessInstanceTaskViewControllerTest {
         }
 
         @Override
+        public void validateFiles(MultipartFile[] files) {
+            validatedFiles = true;
+        }
+
+        @Override
         public NormalizationResult normalizeInputs(BaseElement layout,
                                                    AuthoredElementValues inputs,
                                                    ComputedElementStates elementStates,
@@ -1945,6 +1954,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
                                                    Long processInstanceId,
                                                    Long processInstanceTaskId,
                                                    String uploadedByUserId) {
+            storedValidatedFiles = validatedFiles;
             receivedInputs = inputs;
             receivedElementStates = elementStates;
             return new NormalizationResult(normalizedInputs, List.of());

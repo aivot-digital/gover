@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.dtos.ThemeResponseDTO;
@@ -19,6 +20,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,6 +36,8 @@ public class AppConfigController {
     private final AssetService assetService;
     private final SystemService systemService;
     private final KnownExtensionsService knownExtensionsService;
+    private final ProcessInstanceAttachmentService processInstanceAttachmentService;
+    private final DataSize maxUploadFileSize;
 
     @Value("${keycloak.hostname}")
     private String oidcIssuerURI;
@@ -49,12 +53,16 @@ public class AppConfigController {
                                SystemConfigService systemConfigService,
                                AssetService assetService,
                                SystemService systemService,
-                               KnownExtensionsService knownExtensionsService) {
+                               KnownExtensionsService knownExtensionsService,
+                               ProcessInstanceAttachmentService processInstanceAttachmentService,
+                               @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize) {
         this.prosunaConfig = prosunaConfig;
         this.systemConfigService = systemConfigService;
         this.assetService = assetService;
         this.systemService = systemService;
         this.knownExtensionsService = knownExtensionsService;
+        this.processInstanceAttachmentService = processInstanceAttachmentService;
+        this.maxUploadFileSize = maxUploadFileSize;
     }
 
     private static final String KNOWN_EXTENSIONS_CONFIG_KEY = "knownFileExtensions";
@@ -73,6 +81,7 @@ public class AppConfigController {
     private static final String DEPARTMENT_LEVEL_LABELS_CONFIG_KEY = "departmentLevelLabels";
     private static final String MODULE_FLAGS_KEY = "moduleFlags";
     private static final String PROCESS_NODE_LIMITS_KEY = "processNodeLimits";
+    private static final String MAX_ATTACHMENT_FILE_SIZE_KEY = "maxAttachmentFileSizeInBytes";
 
     private static final String OIDC_KEY = "oidc";
     private static final String OIDC_REALM_KEY = "realm";
@@ -121,6 +130,7 @@ public class AppConfigController {
         appConfig.put(DEPARTMENT_LEVEL_LABELS_CONFIG_KEY, prosunaConfig.getDepartmentLevelLabels());
         appConfig.put(MODULE_FLAGS_KEY, prosunaConfig.getModuleFlags());
         appConfig.put(PROCESS_NODE_LIMITS_KEY, prosunaConfig.getProcessNodeLimits());
+        appConfig.put(MAX_ATTACHMENT_FILE_SIZE_KEY, getMaxAttachmentFileSizeInBytes());
 
         // TODO: This data should not be required in the fronted because the backend handles the authentication flow
         var oidc = new HashMap<String, String>();
@@ -146,6 +156,23 @@ public class AppConfigController {
                 .ok()
                 .contentType(MediaType.parseMediaType("text/javascript"))
                 .body(content);
+    }
+
+    /**
+     * The largest file that upload fields accept, so they can reject a larger file before it is sent. Upload fields store
+     * their files as attachments, and the system-wide upload limit applies before the storage provider sees a file.
+     * A limit of 0 or less is unlimited. The backend enforces both limits regardless.
+     */
+    private long getMaxAttachmentFileSizeInBytes() {
+        var providerLimit = processInstanceAttachmentService.getMaxFileSizeInBytes();
+        var systemLimit = maxUploadFileSize.toBytes();
+        if (systemLimit <= 0) {
+            return providerLimit;
+        }
+        if (providerLimit <= 0) {
+            return systemLimit;
+        }
+        return Math.min(providerLimit, systemLimit);
     }
 
     @Nullable

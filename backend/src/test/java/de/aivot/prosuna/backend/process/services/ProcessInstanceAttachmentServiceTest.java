@@ -27,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -49,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -192,6 +194,26 @@ class ProcessInstanceAttachmentServiceTest {
 
         verify(attachmentRepository).save(attachment);
         verify(eventRepository).save(any(ProcessInstanceEventEntity.class));
+    }
+
+    @Test
+    void requireWithinMaxFileSize_ChecksTheLargestFileAgainstTheAttachmentStorageProvider() throws Exception {
+        service.requireWithinMaxFileSize(List.of(
+                new MockMultipartFile("files", "small.pdf", "application/pdf", new byte[2]),
+                new MockMultipartFile("files", "large.pdf", "application/pdf", new byte[5])
+        ));
+
+        verify(storageService).requireWithinMaxFileSize(5, 5L);
+    }
+
+    @Test
+    void requireWithinMaxFileSize_LeavesAMissingStorageProviderToCreate() throws Exception {
+        when(systemConfigRepository.findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY))
+                .thenReturn(Optional.empty());
+
+        service.requireWithinMaxFileSize(List.of(new MockMultipartFile("files", "file.pdf", "application/pdf", new byte[1])));
+
+        verify(storageService, never()).requireWithinMaxFileSize(any(), anyLong());
     }
 
     @Test

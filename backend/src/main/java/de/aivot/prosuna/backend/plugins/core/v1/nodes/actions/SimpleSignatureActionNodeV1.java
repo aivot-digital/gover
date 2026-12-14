@@ -193,7 +193,7 @@ public class SimpleSignatureActionNodeV1 implements ProcessNodeDefinition<Simple
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
         var assignee = assigneeResolver.resolveAssignee(node.getProcessId(), node.getProcessVersion(), instance.getId(),
-                node.getId(), task.getId(), task.getPreviousProcessNodeId(), instance.getAssignedUserId(),
+                node.getId(), task.getId(), task.getPreviousProcessInstanceTaskId(), instance.getAssignedUserId(),
                 assignment, List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
         ).orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
                 "Im verantwortlichen Personenkreis wurde keine berechtigte Person gefunden. Prüfen Sie den Personenkreis und seine Berechtigungen."));

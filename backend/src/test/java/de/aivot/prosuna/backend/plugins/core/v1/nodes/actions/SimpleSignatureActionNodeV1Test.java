@@ -58,7 +58,8 @@ class SimpleSignatureActionNodeV1Test {
             new SimpleSignatureSupport(attachmentSets, attachments, storage));
     private final ProcessInstanceEntity instance = new ProcessInstanceEntity().setId(3L).setAssignedUserId("owner");
     private final ProcessNodeEntity processNode = new ProcessNodeEntity().setId(4).setProcessId(1).setProcessVersion(2);
-    private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L).setPreviousProcessNodeId(8);
+    private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L)
+            .setPreviousProcessNodeId(8).setPreviousProcessInstanceTaskId(80L);
     private final ProcessExecutionData executionData = new ProcessExecutionData().addProcessData(PROCESS_DATA);
     private final AssignmentContextInputElementValue assignment = new AssignmentContextInputElementValue()
             .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("user", "assigned-user")));
@@ -73,7 +74,7 @@ class SimpleSignatureActionNodeV1Test {
         var attachmentSet = new ProcessInstanceAttachmentSetEntity().setId(7);
         var file = new ProcessInstanceAttachmentEntity().setKey(FILE_KEY).setFileName("Vertrag.pdf")
                 .setProcessInstanceId(3L).setStorageProviderId(2).setStoragePathFromRoot("contract.pdf");
-        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 8, "owner",
+        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 80L, "owner",
                 assignment, List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)))
                 .thenReturn(Optional.of("assigned-user"));
         when(attachmentSets.findAllByProcessInstanceIdAndDataKey(3L, "contract")).thenReturn(List.of(attachmentSet));
@@ -170,7 +171,7 @@ class SimpleSignatureActionNodeV1Test {
         configuration.attachmentSetDataKeys = List.of();
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(initContext()));
 
-        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 8, "owner",
+        when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 80L, "owner",
                 assignment, List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)))
                 .thenReturn(Optional.empty());
         assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext()));

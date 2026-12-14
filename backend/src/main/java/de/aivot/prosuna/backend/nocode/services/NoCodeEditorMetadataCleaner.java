@@ -20,6 +20,7 @@ public class NoCodeEditorMetadataCleaner {
             "NoCodeExpression", "NoCodeReference", "NoCodeStaticValue", "NoCodeProcessDataReference",
             "NoCodeInstanceDataReference", "NoCodeNodeDataReference"
     );
+    private static final Set<String> HTML_TEMPLATE_VALUE_KEYS = Set.of("assetKey", "slots", "clearedSlots", "previewTestData");
     private final JsonMapper mapper;
 
     public NoCodeEditorMetadataCleaner(@Nonnull JsonMapper mapper) {
@@ -33,8 +34,15 @@ public class NoCodeEditorMetadataCleaner {
         pending.push(result);
         while (!pending.isEmpty()) {
             var node = pending.pop();
-            if (node instanceof ObjectNode object && OPERAND_TYPES.contains(object.path("type").asString(""))) {
-                object.remove("editorMetadata");
+            if (node instanceof ObjectNode object) {
+                if (OPERAND_TYPES.contains(object.path("type").asString(""))) {
+                    object.remove("editorMetadata");
+                }
+                if (object.path("assetKey").isString()
+                        && object.path("previewTestData").path("sourceValues").isObject()
+                        && HTML_TEMPLATE_VALUE_KEYS.containsAll(object.propertyNames())) {
+                    object.remove("previewTestData");
+                }
             }
             if (node.isObject() || node.isArray()) node.forEach(pending::push);
         }
