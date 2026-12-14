@@ -38,7 +38,9 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.process.controllers.ProcessController;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
@@ -50,6 +52,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
@@ -139,12 +142,17 @@ class ApprovalActionNodeV1Test {
         edges = mock(ProcessEdgeRepository.class);
         tasks = mock(ProcessInstanceTaskRepository.class);
         permissions = mock(PermissionService.class);
+        var form = mock(FormTriggerNodeV1.class);
+        when(form.getKey()).thenReturn("de.aivot.form.form");
+        when(form.getMajorVersion()).thenReturn(1);
+        when(form.getType()).thenReturn(ProcessNodeType.Trigger);
+        var nodeDefinitions = new ProcessNodeDefinitionService(List.of(form, new IfFlowControlNodeV1(null, null)));
         node = new ApprovalActionNodeV1(
                 assigneeResolverService,
                 new ElementDataTransformService(),
                 derivationService(),
                 new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
-                new ApprovalReviewHistory(nodes, edges, tasks, permissions)
+                new ApprovalReviewHistory(nodes, edges, tasks, permissions, nodeDefinitions)
         );
     }
 
@@ -610,6 +618,45 @@ class ApprovalActionNodeV1Test {
         var explicitSelection = node.getStaffTaskView(historyContext(List.of("check")));
         assertEquals("Für diese Ausführung liegt keine Zusammenfassung vor.", ((GroupLayoutElement) explicitSelection.layout())
                 .findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow().getMarkdown());
+    }
+
+    @Test
+    void historyModeSkipsFlowControlOnlyWhenNoStepsAreSelected() throws Exception {
+        var form = reviewNode(76, "form", "Formulareingang")
+                .setProcessNodeDefinitionKey("de.aivot.form.form").setProcessNodeDefinitionVersion(1);
+        var condition = reviewNode(77, "condition", "Bedingung prüfen")
+                .setProcessNodeDefinitionKey("de.aivot.core.if").setProcessNodeDefinitionVersion(1);
+        when(nodes.findAllByProcessId(PROCESS_ID)).thenReturn(List.of(form, condition));
+        when(tasks.findAllByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(List.of(
+                predecessor(1L, 76, null, "Das Formular wurde übermittelt."),
+                predecessor(2L, 77, 1L, "Für die Fortsetzung wurde der Ausgang „Bedingung erfüllt“ gewählt.")
+        ));
+        when(permissions.hasProcessPermission("staff-1", PROCESS_ID, "process_definition.read")).thenReturn(true);
+
+        var context = historyContext(List.of());
+        var layout = (GroupLayoutElement) node.getStaffTaskView(context).layout();
+
+        var summary = layout.findChild("approval-history-0", ProcessExecutionSummaryContentElement.class).orElseThrow();
+        assertEquals("Formulareingang", summary.getTitle());
+        assertEquals("Das Formular wurde übermittelt.", summary.getMarkdown());
+        assertEquals("/staff/process-instances/99/history?taskId=1", summary.getHistoryHref());
+        var result = node.onEventFromStaffTaskView(context, new AuthoredElementValues(), "approve").orElseThrow();
+        assertEquals(Map.of("reviewedNodes", List.of("Formulareingang")),
+                result.getRuntimeData().get(ExecutionSummaryMarkdown.RUNTIME_KEY));
+
+        when(edges.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(edge(76, 77), edge(77, NODE_ID)));
+        when(nodes.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(form, condition));
+        var explicit = historyContext(List.of("condition"));
+        var configurationLayout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(PROCESS_ID), new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION), explicit.getThisNode()
+        ));
+        assertTrue(configurationLayout.findChild("previousNodes", MultiCheckboxInputElement.class).orElseThrow().getOptions()
+                .stream().anyMatch(option -> option.getValue().equals("condition")));
+
+        var explicitLayout = (GroupLayoutElement) node.getStaffTaskView(explicit).layout();
+        assertEquals("Bedingung prüfen", explicitLayout.findChild("approval-history-0", ProcessExecutionSummaryContentElement.class)
+                .orElseThrow().getTitle());
     }
 
     @Test

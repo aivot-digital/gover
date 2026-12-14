@@ -5,14 +5,17 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
@@ -36,13 +39,17 @@ class ApprovalReviewHistory {
     private final ProcessEdgeRepository edges;
     private final ProcessInstanceTaskRepository tasks;
     private final PermissionService permissions;
+    private final ProcessNodeDefinitionService nodeDefinitions;
 
     ApprovalReviewHistory(@Nonnull ProcessNodeRepository nodes, @Nonnull ProcessEdgeRepository edges,
-                          @Nonnull ProcessInstanceTaskRepository tasks, @Nonnull PermissionService permissions) {
+                          @Nonnull ProcessInstanceTaskRepository tasks, @Nonnull PermissionService permissions,
+                          @Lazy @Nonnull ProcessNodeDefinitionService nodeDefinitions) {
         this.nodes = nodes;
         this.edges = edges;
         this.tasks = tasks;
         this.permissions = permissions;
+        // The registry itself depends on the approval node during initialization.
+        this.nodeDefinitions = nodeDefinitions;
     }
 
     @Nonnull
@@ -106,7 +113,7 @@ class ApprovalReviewHistory {
             }
             var markdown = predecessor.getExecutionSummaryMarkdown();
             var hasSummary = markdown != null && !markdown.isBlank();
-            if (selectLatestSummary && !hasSummary) {
+            if (selectLatestSummary && (!hasSummary || isFlowControl(node))) {
                 continue;
             }
             var historyHref = canOpenHistory
@@ -133,6 +140,12 @@ class ApprovalReviewHistory {
             items.add(new ReviewItem(namesByKey.getOrDefault(key, key), null, null, false));
         }
         return items;
+    }
+
+    private boolean isFlowControl(@Nonnull ProcessNodeEntity node) {
+        return nodeDefinitions.getProcessNodeDefinition(node)
+                .map(definition -> definition.getType() == ProcessNodeType.FlowControl)
+                .orElse(false);
     }
 
     @Nonnull

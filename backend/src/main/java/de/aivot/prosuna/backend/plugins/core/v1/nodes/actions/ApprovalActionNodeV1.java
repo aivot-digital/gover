@@ -193,7 +193,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
                 Unter **„Was soll zur Prüfung angezeigt werden?“** wählen Sie, welche Informationen die zuständige Person zusätzlich zu den Freigabekriterien in der Aufgabe sieht.
 
-                - **Auszug aus dem Vorgangsverlauf.** Wenn Sie das Prozesselement hinzufügen, ist diese Option vorausgewählt. Wenn Sie keine Prozesselemente auswählen, zeigt die Aufgabe die jüngste verfügbare Zusammenfassung auf dem durchlaufenen Prozesspfad. Unter **„Zu prüfende Prozesselemente“** können Sie vorangegangene Schritte auswählen. Ihre gespeicherten Zusammenfassungen erscheinen in der Reihenfolge der Ausführung. Bei wiederholten Schritten zählt für jedes ausgewählte Prozesselement die letzte Ausführung.
+                - **Auszug aus dem Vorgangsverlauf.** Wenn Sie das Prozesselement hinzufügen, ist diese Option vorausgewählt. Wenn Sie keine Prozesselemente auswählen, zeigt die Aufgabe die jüngste verfügbare Zusammenfassung auf dem durchlaufenen Prozesspfad. Dabei überspringt Prosuna Elemente der Ablaufsteuerung. Unter **„Zu prüfende Prozesselemente“** können Sie vorangegangene Schritte auswählen. Ihre gespeicherten Zusammenfassungen erscheinen in der Reihenfolge der Ausführung. Bei wiederholten Schritten zählt für jedes ausgewählte Prozesselement die letzte Ausführung.
                 - **Datenansicht.** Gestalten Sie unter **„Ansicht für die Prüfung“** eine UI-Definition mit Feldern und Hinweisen. Dort können Vorgangsdaten angezeigt, ergänzt oder geändert werden.
                 - **Eigener Text.** Beschreiben Sie unter **„Text für die Prüfung“** den Prüfgegenstand, etwa wenn die Prüfung in einem Fachsystem stattfindet.
 

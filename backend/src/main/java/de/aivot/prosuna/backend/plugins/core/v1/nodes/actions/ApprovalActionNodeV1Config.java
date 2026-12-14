@@ -63,11 +63,12 @@ public class ApprovalActionNodeV1Config {
     @Nullable
     public String customContent;
 
-    /** Data keys of earlier elements to review. An empty selection uses the latest available summary on the path. */
+    /** Data keys of earlier elements to review. An empty selection skips flow control when finding the latest summary. */
     @InputElementPOJOBinding(id = PREVIOUS_NODES_FIELD_ID, type = ElementType.MultiCheckbox, properties = {
             @ElementPOJOBindingProperty(key = "presentation", strValue = "combobox"),
             @ElementPOJOBindingProperty(key = "label", strValue = "Zu prüfende Prozesselemente"),
             @ElementPOJOBindingProperty(key = "hint", strValue = "Ohne Auswahl zeigt die Aufgabe die jüngste verfügbare Zusammenfassung auf dem durchlaufenen Prozesspfad. "
+                    + "Dabei überspringt Prosuna Elemente der Ablaufsteuerung. "
                     + "Wenn Sie Prozesselemente auswählen, erscheinen deren Zusammenfassungen in der Reihenfolge, in der die Schritte ausgeführt wurden.")
     })
     @Nullable
