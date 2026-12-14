@@ -5,11 +5,9 @@ import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
 import de.aivot.prosuna.backend.userRoles.entities.UserRoleAssignmentEntity;
 import de.aivot.prosuna.backend.userRoles.repositories.UserRoleAssignmentRepository;
-import de.aivot.prosuna.backend.utils.DatabaseConstraintUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -35,14 +33,7 @@ public class UserRoleAssignmentService implements EntityService<UserRoleAssignme
     @Override
     public UserRoleAssignmentEntity create(@Nonnull UserRoleAssignmentEntity entity) throws ResponseException {
         entity.setId(null);
-        try {
-            return repository.saveAndFlush(entity);
-        } catch (DataIntegrityViolationException e) {
-            if (DatabaseConstraintUtils.isUniqueViolation(e, "domain_role_assignments_department_membership_id_team_membe_key")) {
-                throw ResponseException.conflict("Die Domänenrolle ist dieser Mitgliedschaft bereits zugewiesen.");
-            }
-            throw e;
-        }
+        return repository.save(entity);
     }
 
     @Override

@@ -177,15 +177,10 @@ public class FileUploadMultipartInputService {
                 return;
             }
 
-            // Name and group the files by the dynamic structure of the field, as the submitted data does.
-            var runtimeElement = elementState.getOverride() instanceof FileUploadInputElement override
-                    ? override
-                    : fileUploadElement;
-
             values.putLiteral(
                     fileUploadElement.getId(),
                     normalizeFileUploadValue(
-                            runtimeElement,
+                            fileUploadElement,
                             literal.value(),
                             remainingFiles,
                             filesByUri,

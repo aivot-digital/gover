@@ -430,7 +430,7 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessInstanceTaskId(),
+                        context.getThisTask().getPreviousProcessNodeId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         manualContent.assignmentContext,
                         List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)

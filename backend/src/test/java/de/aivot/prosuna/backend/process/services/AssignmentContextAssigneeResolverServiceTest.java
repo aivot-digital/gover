@@ -19,9 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.thymeleaf.templateresolver.AbstractConfigurableTemplateResolver;
 
 import java.lang.reflect.Proxy;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -35,11 +33,11 @@ class AssignmentContextAssigneeResolverServiceTest {
     private static final Long PROCESS_INSTANCE_ID = 99L;
     private static final Integer CURRENT_NODE_ID = 88;
     private static final Long CURRENT_TASK_ID = 123L;
-    private static final Long PREVIOUS_TASK_ID = 77L;
+    private static final Integer PREVIOUS_NODE_ID = 77;
     private static final String REQUIRED_PERMISSION = "process_instance.edit_task";
 
     private List<Object[]> accessRows;
-    private Map<Long, ProcessInstanceTaskEntity> tasksById;
+    private ProcessInstanceTaskEntity previousTask;
     private ProcessInstanceTaskEntity previousIterationTask;
     private List<ProcessInstanceTaskEntity> processInstanceTasks;
     private List<ProcessInstanceTaskEntity> activeTasks;
@@ -50,7 +48,7 @@ class AssignmentContextAssigneeResolverServiceTest {
     @BeforeEach
     void setUp() {
         accessRows = List.of();
-        tasksById = new HashMap<>();
+        previousTask = null;
         previousIterationTask = null;
         processInstanceTasks = List.of();
         activeTasks = List.of();
@@ -181,12 +179,12 @@ class AssignmentContextAssigneeResolverServiceTest {
         );
         when(permissions.hasProcessInstancePermissionWithoutDeputies("user-1", PROCESS_INSTANCE_ID, PROCESS_INSTANCE_READ))
                 .thenReturn(false);
-        tasksById.put(PREVIOUS_TASK_ID, task("user-1"));
+        previousTask = task("user-1");
         activeTasks = List.of(activeTask("user-2"));
 
         var result = service.resolveAssignee(
                 PROCESS_ID, PROCESS_VERSION, PROCESS_INSTANCE_ID, CURRENT_NODE_ID, CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID, null, assignmentContext(List.of(orgUnit("10")))
+                PREVIOUS_NODE_ID, null, assignmentContext(List.of(orgUnit("10")))
                         .setGeneralAssigneePreference(AssignmentContextInputElementValue.GENERAL_ASSIGNEE_PREFERENCE_PREVIOUS_PROCESS_STEP_ASSIGNEE),
                 List.of(REQUIRED_PERMISSION)
         );
@@ -239,12 +237,12 @@ class AssignmentContextAssigneeResolverServiceTest {
                         List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
         );
         // Both have own instance rights, but only eligible-member qualifies through the selected group.
-        tasksById.put(PREVIOUS_TASK_ID, task("cross-member"));
+        previousTask = task("cross-member");
         activeTasks = List.of(activeTask("eligible-member"));
 
         var result = service.resolveAssignee(
                 PROCESS_ID, PROCESS_VERSION, PROCESS_INSTANCE_ID, CURRENT_NODE_ID, CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID, null,
+                PREVIOUS_NODE_ID, null,
                 assignmentContext(List.of(new DomainAndUserSelectInputElementValue(selectionType, "10")))
                         .setGeneralAssigneePreference(AssignmentContextInputElementValue.GENERAL_ASSIGNEE_PREFERENCE_PREVIOUS_PROCESS_STEP_ASSIGNEE),
                 List.of(REQUIRED_PERMISSION)
@@ -279,7 +277,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 userRow("user-1", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
                 userRow("user-2", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
         );
-        tasksById.put(PREVIOUS_TASK_ID, task("user-1"));
+        previousTask = task("user-1");
         activeTasks = List.of(
                 activeTask("user-1"),
                 activeTask("user-1"),
@@ -292,7 +290,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setGeneralAssigneePreference(AssignmentContextInputElementValue.GENERAL_ASSIGNEE_PREFERENCE_PREVIOUS_PROCESS_STEP_ASSIGNEE),
@@ -300,49 +298,6 @@ class AssignmentContextAssigneeResolverServiceTest {
         );
 
         assertEquals(Optional.of("user-1"), result);
-    }
-
-    @Test
-    void resolveAssignee_PrefersTheAssigneeOfTheLastStaffStepBeforeAutomatedSteps() {
-        accessRows = List.of(
-                userRow("user-1", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
-                userRow("user-2", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
-        );
-        // A conditional branch between both staff steps has a task without an assignee.
-        tasksById.put(PREVIOUS_TASK_ID, task(null).setPreviousProcessInstanceTaskId(50L));
-        tasksById.put(50L, task("user-1"));
-        activeTasks = List.of(activeTask("user-1"), activeTask("user-1"), activeTask("user-2"));
-
-        assertEquals(Optional.of("user-1"), resolveWithPreviousProcessStepPreference());
-    }
-
-    @Test
-    void resolveAssignee_FallsBackToLoadBalancingWhenNoPreviousTaskHasAnAssignee() {
-        accessRows = List.of(
-                userRow("user-1", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
-                userRow("user-2", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
-        );
-        // Inconsistent data must not keep the search going in circles.
-        tasksById.put(PREVIOUS_TASK_ID, task(null).setPreviousProcessInstanceTaskId(50L));
-        tasksById.put(50L, task(null).setPreviousProcessInstanceTaskId(PREVIOUS_TASK_ID));
-        activeTasks = List.of(activeTask("user-1"), activeTask("user-1"), activeTask("user-2"));
-
-        assertEquals(Optional.of("user-2"), resolveWithPreviousProcessStepPreference());
-    }
-
-    private Optional<String> resolveWithPreviousProcessStepPreference() {
-        return service.resolveAssignee(
-                PROCESS_ID,
-                PROCESS_VERSION,
-                PROCESS_INSTANCE_ID,
-                CURRENT_NODE_ID,
-                CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
-                null,
-                assignmentContext(List.of(orgUnit("10")))
-                        .setGeneralAssigneePreference(AssignmentContextInputElementValue.GENERAL_ASSIGNEE_PREFERENCE_PREVIOUS_PROCESS_STEP_ASSIGNEE),
-                List.of(REQUIRED_PERMISSION)
-        );
     }
 
     @Test
@@ -465,7 +420,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_PREVIOUS_ITERATION_ASSIGNEE),
@@ -491,7 +446,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_PREVIOUS_ITERATION_ASSIGNEE),
@@ -521,7 +476,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_DIFFERENT_FROM_PREVIOUS_ITERATION_ASSIGNEE),
@@ -545,7 +500,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_DIFFERENT_FROM_PREVIOUS_ITERATION_ASSIGNEE),
@@ -563,7 +518,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 userRow("user-3", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
         );
         previousIterationTask = task("user-1");
-        tasksById.put(PREVIOUS_TASK_ID, task("user-2"));
+        previousTask = task("user-2");
         activeTasks = List.of(
                 activeTask("user-2"),
                 activeTask("user-2"),
@@ -576,7 +531,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_DIFFERENT_FROM_PREVIOUS_ITERATION_ASSIGNEE)
@@ -593,7 +548,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 userRow("user-1", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION)),
                 userRow("user-2", 10, null, true, List.of(REQUIRED_PERMISSION), List.of(REQUIRED_PERMISSION))
         );
-        tasksById.put(PREVIOUS_TASK_ID, task("user-1"));
+        previousTask = task("user-1");
         previousIterationTask = task("user-2");
 
         var result = service.resolveAssignee(
@@ -602,7 +557,7 @@ class AssignmentContextAssigneeResolverServiceTest {
                 PROCESS_INSTANCE_ID,
                 CURRENT_NODE_ID,
                 CURRENT_TASK_ID,
-                PREVIOUS_TASK_ID,
+                PREVIOUS_NODE_ID,
                 null,
                 assignmentContext(List.of(orgUnit("10")))
                         .setRepeatExecutionAssigneePreference(AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_PREVIOUS_ITERATION_ASSIGNEE)
@@ -693,7 +648,7 @@ class AssignmentContextAssigneeResolverServiceTest {
 
     private ProcessInstanceTaskRepository createProcessInstanceTaskRepository() {
         return proxy(ProcessInstanceTaskRepository.class, (methodName, args) -> switch (methodName) {
-            case "findById" -> Optional.ofNullable(tasksById.get((Long) args[0]));
+            case "findFirstByProcessInstanceIdAndProcessNodeIdOrderByStartedDesc" -> Optional.ofNullable(previousTask);
             case "findFirstByProcessInstanceIdAndProcessNodeIdAndIdNotOrderByStartedDesc" -> {
                 capturedExcludedTaskId = (Long) args[2];
                 yield Optional.ofNullable(previousIterationTask);
