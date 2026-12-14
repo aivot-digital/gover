@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -77,15 +78,16 @@ class XBezahldiensteVersionTest {
     }
 
     @Test
-    void configFieldOffersEveryVersionAndIsOptional() {
+    void configFieldOffersEveryVersionAndPreselects100() {
         var field = XBezahldiensteVersion.createConfigField();
 
         assertEquals(XBezahldiensteVersion.CONFIG_FIELD, field.getId());
-        assertFalse(Boolean.TRUE.equals(field.getRequired()));
+        assertTrue(field.getRequired());
         assertEquals(
                 List.of("1.0.0", "1.1.0", "1.2.0"),
                 field.getOptions().stream().map(SelectInputElementOption::getValue).toList()
         );
+        assertEquals("1.0.0", ((NoCodeStaticValue) field.getValue().getNoCode()).getValue());
     }
 
     private static XBezahldienstePaymentRequest paymentRequest(String taxRate) throws Exception {

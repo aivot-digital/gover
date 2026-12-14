@@ -1,8 +1,10 @@
 package de.aivot.prosuna.backend.payment.models;
 
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import jakarta.annotation.Nonnull;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -54,8 +56,10 @@ public enum XBezahldiensteVersion {
         var field = new SelectInputElement();
         field.setId(CONFIG_FIELD);
         field.setLabel("XBezahldienste-Version");
-        field.setHint("Wählen Sie die Version, die Ihr Zahlungsdienstleister für diese Anbindung vorsieht. Ohne Auswahl wird Version 1.0.0 verwendet.");
-        field.setRequired(false);
+        field.setHint("Wählen Sie die Version, die Ihr Zahlungsdienstleister für diese Anbindung vorsieht.");
+        field.setRequired(true);
+        // Preselects 1.0.0 and gives it to connections saved before this setting existed.
+        field.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(V1_0_0.value)));
         field.setOptions(Arrays
                 .stream(values())
                 .map(version -> SelectInputElementOption.of(version.value, version.value))
