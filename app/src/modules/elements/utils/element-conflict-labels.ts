@@ -27,6 +27,7 @@ const ElementPropertyLabels = {
     codeListKey: 'System-Codeliste',
     codeListLabelColumnKey: 'Beschriftungs-Spalte',
     codeListValueColumnKey: 'Wert-Spalte',
+    collapseLongText: 'Langen Text kürzen',
     color: 'Farbe',
     content: 'Anzuzeigender Text',
     copyValueTemplate: 'Vorlage für den kopierten Wert',
