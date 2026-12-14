@@ -27,7 +27,7 @@ describe('FileUploadView', () => {
     });
 
     it('rejects files above the upload limit before they are added', () => {
-        AppConfig.maxAttachmentFileSizeInBytes = 1_500_000;
+        AppConfig.maxAttachmentFileSizeInBytes = 1.5 * 1024 * 1024;
         vi.stubGlobal('URL', {...URL, createObjectURL: () => 'blob:klein'});
         const setValue = vi.fn();
         const {container} = renderView([], setValue);
@@ -36,14 +36,14 @@ describe('FileUploadView', () => {
         fireEvent.change(container.querySelector('input[type="file"]')!, {
             target: {
                 files: [
-                    new File([new Uint8Array(1_500_001)], 'gross.pdf'),
-                    new File([new Uint8Array(1_500_000)], 'klein.pdf'),
+                    new File([new Uint8Array(1.5 * 1024 * 1024 + 1)], 'gross.pdf'),
+                    new File([new Uint8Array(1.5 * 1024 * 1024)], 'klein.pdf'),
                 ],
             },
         });
 
         expect(setValue).toHaveBeenCalledWith([
-            {name: 'klein.pdf', originalFileName: 'klein.pdf', uri: 'blob:klein', size: 1_500_000},
+            {name: 'klein.pdf', originalFileName: 'klein.pdf', uri: 'blob:klein', size: 1.5 * 1024 * 1024},
         ]);
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
             payload: expect.objectContaining({

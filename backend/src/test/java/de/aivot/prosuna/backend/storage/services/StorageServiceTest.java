@@ -249,7 +249,7 @@ class StorageServiceTest {
 
     @Test
     void storeDocumentRejectsFilesAboveTheProviderLimitWithoutNamingTheProvider() {
-        var provider = createWritableProvider().setMaxFileSizeInBytes(1_500_000L);
+        var provider = createWritableProvider().setMaxFileSizeInBytes(1_572_864L);
         when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
         when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
         var service = new StorageService(
@@ -266,7 +266,7 @@ class StorageServiceTest {
         var exception = assertThrows(ResponseException.class, () -> service.storeDocument(
                 1,
                 "/folder/large.pdf",
-                new ByteArrayInputStream(new byte[1_500_001]),
+                new ByteArrayInputStream(new byte[1_572_865]),
                 StorageItemMetadata.empty()
         ));
 
@@ -280,10 +280,10 @@ class StorageServiceTest {
 
     @Test
     void requireWithinMaxFileSizeRejectsFilesAboveTheProviderLimitLikeStoringThem() {
-        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_500_000L)));
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_572_864L)));
         var service = createServiceWithTotalUploadLimit();
 
-        var exception = assertThrows(ResponseException.class, () -> service.requireWithinMaxFileSize(1, 1_500_001L));
+        var exception = assertThrows(ResponseException.class, () -> service.requireWithinMaxFileSize(1, 1_572_865L));
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals(
@@ -294,9 +294,9 @@ class StorageServiceTest {
 
     @Test
     void requireWithinMaxFileSizeAcceptsFilesUpToTheProviderLimit() {
-        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_500_000L)));
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(createWritableProvider().setMaxFileSizeInBytes(1_572_864L)));
 
-        assertDoesNotThrow(() -> createServiceWithTotalUploadLimit().requireWithinMaxFileSize(1, 1_500_000L));
+        assertDoesNotThrow(() -> createServiceWithTotalUploadLimit().requireWithinMaxFileSize(1, 1_572_864L));
     }
 
     @Test

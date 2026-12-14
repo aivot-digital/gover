@@ -1,4 +1,5 @@
-const BYTES_PER_MB = 1000 * 1000;
+// Binary megabytes, like the system-wide upload limits (Spring), ClamAV and Windows Explorer.
+const BYTES_PER_MB = 1024 * 1024;
 
 export const bytesToMegabytes = (bytes?: number | null) => {
     if (!bytes || bytes === 0) return undefined;

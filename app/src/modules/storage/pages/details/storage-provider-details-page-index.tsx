@@ -691,7 +691,7 @@ export function StorageProviderDetailsPageIndex(): ReactNode {
                                             variant="caption"
                                             color="textSecondary"
                                         >
-                                            *1 Megabyte entspricht 1.000 Kilobytes oder 1.000.000 Bytes.
+                                            *1 Megabyte entspricht 1.024 Kilobytes oder 1.048.576 Bytes.
                                         </Typography>
                                     </>
                                 }
