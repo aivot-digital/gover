@@ -37,10 +37,10 @@ public class NoCodeActionNodeV1Config {
         @Nullable
         public String rowId;
 
-        /** Key under which this value is exposed in the element data. Existing path-only rows can still run. */
+        /** Key under which this value is exposed in the element data. May be omitted when a target path is set. */
         @InputElementPOJOBinding(id = RESULT_NAME_FIELD_ID, type = ElementType.Text, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Ergebnisname"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Schlüssel in den Elementdaten."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Schlüssel in den Elementdaten. Ohne Zielpfad erforderlich."),
                 @ElementPOJOBindingProperty(key = "weight", doubleValue = 8.0)
         })
         @Nullable

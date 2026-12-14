@@ -478,16 +478,28 @@ class NoCodeActionNodeV1Test {
     }
 
     @Test
-    void authoringRequiresTheResultNameEvenWithATargetPathAndKeepsSavedRowsExecutable() throws Exception {
+    void acceptsPathOnlyRowsInBothValidationPhases() throws Exception {
         var pathOnly = variable("rechnung.nettobetrag", new NoCodeStaticValue(60));
         var configuration = configuration(pathOnly);
-        var authoringErrors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
-                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring));
-        assertEquals(List.of("Berechnung 1: Geben Sie einen Ergebnisnamen an."), authoringErrors.get("variables"));
 
-        assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
-                processNode(), configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Runtime)));
+        for (var phase : ProcessNodeConfigurationValidationPhase.values()) {
+            assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                    processNode(), configuration, new DerivedRuntimeElementData(), phase)));
+        }
         assertEquals(Map.of("rechnung", Map.of("nettobetrag", 60)), init(pathOnly).getProcessData());
+    }
+
+    @Test
+    void requiresAResultNameWhenTheTargetPathIsMissing() {
+        var incomplete = variable(null, new NoCodeStaticValue(60));
+        var configuration = configuration(incomplete);
+
+        for (var phase : ProcessNodeConfigurationValidationPhase.values()) {
+            var problems = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                    processNode(), configuration, new DerivedRuntimeElementData(), phase));
+            assertEquals(List.of("Berechnung 1: Geben Sie einen Ergebnisnamen oder einen Zielpfad an."), problems.get("variables"));
+        }
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> init(incomplete));
     }
 
     @Test

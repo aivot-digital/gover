@@ -13,8 +13,6 @@ import {
 } from '../../../../../../../models/element-data';
 import {ProcessNodeApiService} from '../../../../../services/process-node-api-service';
 import {ElementEditorSectionHeader} from '../../../../../../../components/element-editor-section-header/element-editor-section-header';
-import {ElementType} from '../../../../../../../data/element-type/element-type';
-import {isReplicatingContainerLayout} from '../../../../../../../models/elements/form/layout/replicating-container-layout';
 import {generateUUIDv7} from '../../../../../../../utils/id-utils';
 
 export function ProcessNodeEditorConfigurationTab() {
@@ -39,24 +37,6 @@ export function ProcessNodeEditorConfigurationTab() {
             configuration: authoredElementValues,
         }, false);
     }, [localNode]);
-
-    const editableLayout = useMemo(() => {
-        if (!isEditableNoCodeAction) {
-            return layout;
-        }
-
-        // The backend requires a result name when validating a draft and still executes saved path-only rows.
-        return {
-            ...layout,
-            children: layout.children.map(container =>
-                container.id === 'variables' && isReplicatingContainerLayout(container) ? {
-                    ...container,
-                    children: container.children?.map(field => field.id === 'resultName' && field.type === ElementType.Text
-                        ? {...field, required: true}
-                        : field),
-                } : container),
-        };
-    }, [isEditableNoCodeAction, layout]);
 
     const editableConfiguration = useMemo(() => isEditableNoCodeAction
         ? assignMissingCalculationRowIds(localNode.configuration)
@@ -106,7 +86,7 @@ export function ProcessNodeEditorConfigurationTab() {
 
             <ElementDerivationContext
                 key={localNode.id}
-                element={editableLayout}
+                element={layout}
                 authoredElementValues={editableConfiguration}
                 onAuthoredElementValuesChange={handleAuthoredElementValuesChange}
                 computedErrors={problems?.derivedRuntimeElementData.elementStates}

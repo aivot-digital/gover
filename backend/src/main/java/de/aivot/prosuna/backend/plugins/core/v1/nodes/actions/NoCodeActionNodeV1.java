@@ -188,7 +188,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
 
                 # Was richten Sie ein?
 
-                Geben Sie unter **„Berechnungen“** für jedes Ergebnis einen **„Ergebnisnamen“** an und richten Sie einen **„No-Code-Ausdruck“** ein. Der Name ist der Schlüssel des Werts in den Elementdaten. Mit **„Ergebnisformat“** können Sie den Wert bei Bedarf umwandeln.
+                Richten Sie für jede Berechnung einen **„No-Code-Ausdruck“** ein. Mit **„Ergebnisname“** legen Sie den Schlüssel des Werts in den Elementdaten fest. Ohne Zielpfad ist der Ergebnisname erforderlich. Mit **„Ergebnisformat“** können Sie den Wert bei Bedarf umwandeln.
 
                 Über **„Berechnungsergebnis verwenden“** können Sie im Ausdruck ein benanntes Ergebnis aus einer Zeile weiter oben auswählen. Geben Sie unter **„Zielpfad in den Vorgangsdaten“** einen Pfad an, wenn der Wert zusätzlich in den Vorgangsdaten bereitstehen soll.
 
@@ -208,11 +208,9 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
 
                 # Was ist zu beachten?
 
-                Verwenden Sie für jede Berechnung einen eindeutigen Ergebnisnamen. Er beginnt mit einem Buchstaben und enthält bis zu 64 Buchstaben von A bis Z, Ziffern und Unterstriche. Verweise müssen auf eine Zeile weiter oben zeigen. Bei Zielpfaden mit Listen verwenden Sie konkrete Indizes wie `positionen[0].betrag`.
+                Ergebnisnamen müssen innerhalb dieses Prozesselements eindeutig sein. Ein Name beginnt mit einem Buchstaben und enthält bis zu 64 Buchstaben von A bis Z, Ziffern und Unterstriche. Verweise müssen auf eine Zeile weiter oben zeigen. Bei Zielpfaden mit Listen verwenden Sie konkrete Indizes wie `positionen[0].betrag`.
 
                 Ein Nullwert bleibt bei jedem Ergebnisformat ein Nullwert. Für die Umwandlung von Text in Zahlen verwenden Sie einen Dezimalpunkt. Zeitstempel werden anhand der Zeitzone der Anwendung verarbeitet. Wählen Sie **„Unverändert“**, um die Struktur von Objekten und Listen zu erhalten.
-
-                Bereits gespeicherte Berechnungen mit einem Zielpfad bleiben ausführbar. Ergänzen Sie bei der Bearbeitung einen Ergebnisnamen, damit Sie den Wert über **„Berechnungsergebnis verwenden“** auswählen können.
                 """;
     }
 
@@ -355,7 +353,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
     @Override
     public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<NoCodeActionNodeV1Config> context) {
         try {
-            parseVariableDefinitions(context.configuration(), true, context.isAuthoring());
+            parseVariableDefinitions(context.configuration(), true);
             return null;
         } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
             return Map.of(VARIABLES_FIELD_ID, List.of(e.getMessage()));
@@ -372,7 +370,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
         }
 
         var workingExecutionData = ProcessExecutionData.of(MapUtils.deepCopy(context.getCurrentProcessExecutionData()));
-        var variableDefinitions = parseVariableDefinitions(context.getConfigurationOfExecutingNode(), false, false);
+        var variableDefinitions = parseVariableDefinitions(context.getConfigurationOfExecutingNode(), false);
         var results = new LinkedHashMap<String, Object>();
         var previousResults = new LinkedHashMap<String, Object>();
         var variableValues = new ArrayList<Map<String, Object>>();
@@ -438,8 +436,7 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
 
     @Nonnull
     private static List<VariableDefinition> parseVariableDefinitions(@Nonnull NoCodeActionNodeV1Config configuration,
-                                                                     boolean allowIncompleteExpressions,
-                                                                     boolean requireResultNames) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+                                                                     boolean allowIncompleteExpressions) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         if (configuration.variables == null) {
             return List.of();
         }
@@ -453,9 +450,9 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             var targetPath = row == null ? null : StringUtils.toNullableTrimmedString(row.name);
             var resultName = row == null ? null : StringUtils.toNullableTrimmedString(row.resultName);
             var rowId = row == null ? null : StringUtils.toNullableTrimmedString(row.rowId);
-            if (resultName == null && (requireResultNames || targetPath == null)) {
+            if (resultName == null && targetPath == null) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                        "Berechnung %d: Geben Sie einen Ergebnisnamen an.",
+                        "Berechnung %d: Geben Sie einen Ergebnisnamen oder einen Zielpfad an.",
                         rowIndex
                 );
             }

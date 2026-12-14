@@ -192,7 +192,7 @@ describe('ProcessNodeEditor metadata loading', () => {
         Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
     });
 
-    it('requires the No-Code result name and can name older calculations without row IDs', async () => {
+    it('lets older No-Code calculations keep their target path or receive a result name', async () => {
         const layout = {
             ...generateElementWithDefaultValues(ElementType.GroupLayout),
             id: 'no-code',
@@ -224,14 +224,12 @@ describe('ProcessNodeEditor metadata loading', () => {
             expect.objectContaining({element: expect.objectContaining({
                 id: 'no-code',
                 children: [expect.objectContaining({children: [
-                    expect.objectContaining({id: 'resultName', required: true}),
+                    expect.objectContaining({id: 'resultName', required: false}),
                     expect.objectContaining({id: 'name', required: false}),
                 ]})],
             })}),
             undefined,
         ));
-        expect(layout.children[0].children[0].required).toBe(false);
-
         const props = vi.mocked(ViewDispatcherComponent).mock.lastCall![0];
         const rows = getLiteralElementValue<ReplicatingContainerElementValues>(props.authoredElementValues, 'variables')!;
         expect(rows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
