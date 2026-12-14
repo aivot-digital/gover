@@ -2,7 +2,10 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvailabilityService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -29,12 +32,14 @@ import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.process.controllers.ProcessController;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -42,9 +47,11 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -59,16 +66,32 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEvent
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.services.ProcessDefinitionCountService;
+import de.aivot.prosuna.backend.process.services.ProcessEdgeService;
+import de.aivot.prosuna.backend.process.services.ProcessExportService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAccessControlPresetService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolutionCache;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
+import de.aivot.prosuna.backend.process.services.ProcessNodeService;
+import de.aivot.prosuna.backend.process.services.ProcessService;
+import de.aivot.prosuna.backend.process.services.ProcessVersionDraftGuard;
+import de.aivot.prosuna.backend.process.services.ProcessVersionService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.user.services.UserService;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.data.domain.Page;
 
 import java.lang.reflect.Proxy;
 import java.time.Instant;
@@ -87,6 +110,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -360,8 +384,11 @@ class ApprovalActionNodeV1Test {
                 .map(SelectInputElementOption::getValue).toList());
         assertEquals(List.of("Auszug aus dem Vorgangsverlauf", "Datenansicht", "Eigener Text"), mode.getOptions().stream()
                 .map(SelectInputElementOption::getLabel).toList());
-        assertEquals("previousNodes", assertInstanceOf(NoCodeStaticValue.class, mode.getValue().getNoCode()).getValue());
-        assertEquals("previousNodes", node.getInitialConfiguration().getLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID));
+
+        var configuration = authored("criteria", "Unterlagen prüfen", "assignmentContext", assignmentContext());
+        var derived = derivationService().derive(new ElementDerivationRequest(layout, configuration), InputModeEvaluationContext.Authoring);
+        assertFalse(derived.hasAnyError());
+        assertEquals("previousNodes", derived.getEffectiveValues().get(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID));
     }
 
     @Test
@@ -410,6 +437,58 @@ class ApprovalActionNodeV1Test {
         assertFalse(derived.hasAnyError());
         assertEquals("data", derived.getEffectiveValues().get("contentMode"));
         assertInstanceOf(GroupLayoutElement.class, derived.getEffectiveValues().get("dataContent"));
+    }
+
+    @Test
+    void copyingAProcessVersionPreservesAnImplicitDataView() throws Exception {
+        var sourceConfiguration = dataModeConfiguration();
+        sourceConfiguration.remove(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID);
+        var sourceNode = processNode(sourceConfiguration);
+        when(nodes.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(sourceNode));
+        when(nodes.saveAndFlush(any(ProcessNodeEntity.class)))
+                .thenAnswer(invocation -> invocation.<ProcessNodeEntity>getArgument(0).setId(NODE_ID + 1));
+
+        var process = new ProcessEntity().setId(PROCESS_ID);
+        var sourceVersionId = ProcessVersionEntityId.of(PROCESS_ID, PROCESS_VERSION);
+        var sourceVersion = new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION).setStatus(ProcessVersionStatus.Published);
+        var processes = mock(ProcessRepository.class);
+        var versions = mock(ProcessVersionRepository.class);
+        var processService = mock(ProcessService.class);
+        var versionService = mock(ProcessVersionService.class);
+        when(processes.findById(PROCESS_ID)).thenReturn(Optional.of(process));
+        when(versions.maxVersionForProcessDefinition(PROCESS_ID)).thenReturn(Optional.of(PROCESS_VERSION));
+        when(processService.retrieve(PROCESS_ID)).thenReturn(Optional.of(process));
+        when(versionService.retrieve(sourceVersionId)).thenReturn(Optional.of(sourceVersion));
+        when(versionService.create(any(ProcessVersionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var userService = mock(UserService.class);
+        when(userService.fromJWT(null)).thenReturn(Optional.of(user("staff-1")));
+        var presets = mock(ProcessInstanceAccessControlPresetService.class);
+        when(presets.performList(any(), any(), any())).thenReturn(Page.empty());
+        var providers = new ProcessNodeDefinitionService(List.of(node));
+        var mapper = JsonMapperTestUtils.createMapper();
+        var nodeService = new ProcessNodeService(
+                nodes, providers, derivationService(), userService, processes, versions, edges,
+                new ProsunaConfig(), mock(IdentityCommunicationAvailabilityService.class), permissions, mock(ProcessNodePortResolver.class),
+                new ProcessNodePortResolutionCache(mapper), mock(ProcessVersionDraftGuard.class)
+        );
+        var controller = new ProcessController(
+                mock(AuditService.class), userService, processService, mock(DepartmentService.class), permissions,
+                mock(ProcessExportService.class), versions, versionService, nodeService, mock(ProcessEdgeService.class),
+                presets, providers, mapper, mock(ProcessDefinitionCountService.class)
+        );
+
+        var draft = controller.newVersionFromExisting(null, PROCESS_ID, PROCESS_VERSION);
+
+        var savedNode = ArgumentCaptor.forClass(ProcessNodeEntity.class);
+        verify(nodes).saveAndFlush(savedNode.capture());
+        assertEquals(draft.getProcessVersion(), savedNode.getValue().getProcessVersion());
+        when(versions.findById(ProcessVersionEntityId.of(PROCESS_ID, draft.getProcessVersion()))).thenReturn(Optional.of(draft));
+
+        var copiedConfig = nodeService.deriveConfiguration(savedNode.getValue(), node, user("staff-1"), false).configuration();
+        assertEquals("data", copiedConfig.contentMode);
+        assertEquals("approvalValue", copiedConfig.dataContent.findChild("approvalValue", TextInputElement.class)
+                .orElseThrow().getDestinationKey());
     }
 
     @Test

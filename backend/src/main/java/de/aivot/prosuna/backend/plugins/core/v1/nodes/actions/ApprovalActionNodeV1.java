@@ -241,12 +241,6 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
     @Nonnull
     @Override
-    public AuthoredElementValues getInitialConfiguration() {
-        return new AuthoredElementValues().putLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, MODE_PREVIOUS_NODES);
-    }
-
-    @Nonnull
-    @Override
     @JsonIgnore
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
@@ -601,7 +595,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
     @Nonnull
     private static String defaultContentMode(@Nullable AuthoredElementValues configuration) {
-        // Existing data views may predate the explicit mode value.
+        // Resolve the default from the configuration so version copies preserve data views with no explicit mode.
         return configuration != null && configuration.containsKey(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID)
                 ? MODE_DATA
                 : MODE_PREVIOUS_NODES;
