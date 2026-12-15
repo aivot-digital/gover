@@ -322,7 +322,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         config.assignmentContext(),
                         List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)

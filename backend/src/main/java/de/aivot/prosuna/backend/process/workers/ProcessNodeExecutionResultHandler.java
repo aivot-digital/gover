@@ -473,18 +473,25 @@ public class ProcessNodeExecutionResultHandler {
                     : communicationService.sendMessageToEmail(communicationRequest.recipientEmailAddress(), message);
         } catch (CommunicationException e) {
             markTaskFailed(context.processInstanceTask);
+            // Callers report the exception to Sentry, so only the history message names the recipient.
             if (recipientIdentity != null) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Beim Versand der Nachricht an die Identität %s ist ein Fehler aufgetreten.",
-                        StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientIdentity.identityId(), recipientIdentity.title()))
+                        "Beim Versand der Nachricht an eine Identität ist ein Fehler aufgetreten."
+                ).setHistoryMessage(
+                        "Beim Versand der Nachricht an die Identität %s ist ein Fehler aufgetreten.".formatted(
+                                StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientIdentity.identityId(), recipientIdentity.title()))
+                        )
                 );
             }
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Die Nachricht an die E-Mail-Adresse %s konnte nicht versendet werden: %s",
-                    StringUtils.quote(communicationRequest.recipientEmailAddress()),
-                    e.getMessage()
+                    "Die Nachricht an eine E-Mail-Adresse konnte nicht versendet werden."
+            ).setHistoryMessage(
+                    "Die Nachricht an die E-Mail-Adresse %s konnte nicht versendet werden: %s".formatted(
+                            StringUtils.quote(communicationRequest.recipientEmailAddress()),
+                            e.getMessage()
+                    )
             );
         }
 
@@ -821,8 +828,10 @@ public class ProcessNodeExecutionResultHandler {
         } catch (Exception e) {
             context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an %s konnte nicht versendet werden.",
-                    ProcessHistoryLabels.quotedUser(assignedUser)
+                    "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
+            ).setHistoryMessage(
+                    "Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an %s konnte nicht versendet werden."
+                            .formatted(ProcessHistoryLabels.quotedUser(assignedUser))
             ));
         }
 
@@ -839,8 +848,10 @@ public class ProcessNodeExecutionResultHandler {
             } catch (Exception e) {
                 context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Die E-Mail-Benachrichtigung über das Ende der Aufgabenzuweisung an %s konnte nicht versendet werden.",
-                        ProcessHistoryLabels.quotedUser(previousAssignedUser)
+                        "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über das Ende der Aufgabenzuweisung an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(previousAssignedUser))
                 ));
             }
         }
@@ -1006,8 +1017,10 @@ public class ProcessNodeExecutionResultHandler {
             } catch (Exception e) {
                 context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Die E-Mail-Benachrichtigung über den zugewiesenen Vorgang an %s konnte nicht versendet werden.",
-                        ProcessHistoryLabels.quotedUser(newlyAssignedUser.get())
+                        "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über den zugewiesenen Vorgang an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(newlyAssignedUser.get()))
                 ));
             }
         }
@@ -1023,8 +1036,10 @@ public class ProcessNodeExecutionResultHandler {
             } catch (Exception e) {
                 context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Die E-Mail-Benachrichtigung über das Ende der Vorgangszuweisung an %s konnte nicht versendet werden.",
-                        ProcessHistoryLabels.quotedUser(previousAssignedUser.get())
+                        "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über das Ende der Vorgangszuweisung an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(previousAssignedUser.get()))
                 ));
             }
         }
