@@ -189,7 +189,7 @@ class FileNumberAssignmentActionNodeV1Test {
 
     @Test
     void manualModeFailsWhenNobodyCanBeAssigned() {
-        when(resolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(), nullable(Integer.class),
+        when(resolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(), nullable(Long.class),
                 nullable(String.class), any(), anyList())).thenReturn(Optional.empty());
 
         assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext(config("manual"))));
