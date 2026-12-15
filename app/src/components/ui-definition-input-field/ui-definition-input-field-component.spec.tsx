@@ -288,6 +288,62 @@ describe('UiDefinitionInputFieldComponent', () => {
         }));
     });
 
+    it('previews the values of referenced structures in summaries and hints at missing sources', async () => {
+        const user = userEvent.setup();
+        const createReference = (id: string, sourceNodeDataKey: string) => ({
+            ...generateElementWithDefaultValues(ElementType.UiStructureReference),
+            id,
+            sourceNodeDataKey,
+            sourceFieldId: 'formLayout',
+        });
+        render(
+            <ProcessNodeEditorProvider
+                value={{
+                    incomingMetadata: {
+                        reusableUiDefinitions: [{
+                            label: 'Gesamtes Formular',
+                            uiDefinition: {
+                                ...generateElementWithDefaultValues(ElementType.GroupLayout),
+                                id: 'source',
+                                children: [{
+                                    ...generateElementWithDefaultValues(ElementType.Text),
+                                    id: 'referenced',
+                                    label: 'Feld der Quelle',
+                                }],
+                            },
+                            origin: {dataKey: 'form'},
+                            kind: ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm,
+                            fieldId: 'formLayout',
+                        }],
+                    },
+                } as any}
+            >
+                <UiDefinitionInputFieldComponent
+                    label="Testoberfläche"
+                    value={{
+                        ...generateElementWithDefaultValues(ElementType.GroupLayout),
+                        id: 'root',
+                        children: [{
+                            ...generateElementWithDefaultValues(ElementType.SummaryLayout),
+                            id: 'summary',
+                            children: [createReference('reference', 'form'), createReference('missing', 'removed')],
+                        }],
+                    }}
+                    onChange={vi.fn()}
+                    displayContext={ElementDisplayContext.StaffFacing}
+                    onDerive={async () => ({effectiveValues: {referenced: 'Wert der Quelle'}, elementStates: {}})}
+                />
+            </ProcessNodeEditorProvider>,
+        );
+
+        await user.click(screen.getByRole('button', {name: 'Bearbeiten'}));
+
+        expect(await screen.findByText('Wert der Quelle')).toBeInTheDocument();
+        expect(screen.getByText(/Feld der Quelle/)).toBeInTheDocument();
+        expect(screen.queryByRole('textbox', {name: /Feld der Quelle/})).not.toBeInTheDocument();
+        expect(screen.getAllByText(/Hier wird eine UI-Struktur übernommen/)).toHaveLength(1);
+    });
+
     it('validates current inputs and modeling only on request and clears edited errors in both places', async () => {
         const user = userEvent.setup();
         const value: GroupLayout = {

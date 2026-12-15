@@ -193,7 +193,7 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
                 '- **„Quelle“:** Wählen Sie das vorherige Prozesselement aus, dessen UI-Struktur Sie übernehmen möchten.',
                 '- **„Element“:** Wählen Sie bei Bedarf einen einzelnen Teil der Struktur aus. Ohne Auswahl wird die gesamte UI-Struktur übernommen.',
             ].join('\n')}
-            notes="Die übernommenen Elemente können Sie nur in der Quelle bearbeiten. Jedes Element darf in einer UI-Definition nur einmal enthalten sein. Möchten Sie eine Struktur unabhängig von der Quelle anpassen, kopieren Sie sie stattdessen über **„UI-Definitionen“**."
+            notes="Die übernommenen Elemente können Sie nur in der Quelle bearbeiten. Jedes Element darf in einer UI-Definition nur einmal enthalten sein. In einer **„Zusammenfassung“** erscheinen nur die Angaben, nicht aber Inhalte wie Überschriften, Hinweise oder Bilder. Möchten Sie eine Struktur unabhängig von der Quelle anpassen, kopieren Sie sie stattdessen über **„UI-Definitionen“**."
             technicalDetails="Das Element verweist auf den Datenschlüssel des Prozesselements. Wenn Sie diesen Datenschlüssel ändern, müssen Sie die Quelle neu auswählen. Abschnitte eines Formulars werden als Gruppierungen übernommen. Das Element erzeugt keinen eigenen Eingabewert."
         />
     ),

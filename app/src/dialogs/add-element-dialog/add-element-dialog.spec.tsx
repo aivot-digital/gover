@@ -104,6 +104,24 @@ describe('AddElementDialog', () => {
         }
     });
 
+    it.each([ElementDisplayContext.CustomerFacing, ElementDisplayContext.StaffFacing])(
+        'offers UI structure references in summaries and their groups in %s',
+        (displayContext) => {
+            for (const parents of [
+                [ElementType.GroupLayout, ElementType.SummaryLayout],
+                [ElementType.GroupLayout, ElementType.SummaryLayout, ElementType.GroupLayout],
+            ]) {
+                const {unmount} = render(<AddElementDialog show parentType={parents.at(-1)!}
+                    allParents={parents.map((type) => generateElementWithDefaultValues(type))}
+                    displayContext={displayContext}
+                    onClose={vi.fn()} onAddElements={vi.fn()}/>);
+
+                expect(screen.getByRole('button', {name: 'UI-Struktur übernehmen: Hinzufügen'})).toBeEnabled();
+                unmount();
+            }
+        },
+    );
+
     it('offers one single-choice element and creates it with radio presentation', async () => {
         const user = userEvent.setup();
         const onAddElements = vi.fn();

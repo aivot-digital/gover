@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -60,6 +61,22 @@ class UiStructureReferenceResolverTest {
                 ids(resolve(group("target", reference("ref", "source", "part"))).uiDefinition()));
         assertEquals(List.of("target", "ref", "second"),
                 ids(resolve(group("target", reference("ref", "source", "second"))).uiDefinition()));
+    }
+
+    @Test
+    void shouldResolveReferencesInSummariesButNotShowTheSameStructureTwice() {
+        source("source", () -> group("root", text("first")));
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(reference("ref", "source", null)));
+
+        var result = resolve(group("target", summary));
+        assertEquals(List.of(), result.problems());
+        assertEquals(List.of("target", "summary", "ref", "root", "first"), ids(result.uiDefinition()));
+
+        summary.setChildren(List.of(reference("ref", "source", null)));
+        var problems = resolve(group("target", reference("editable", "source", null), summary)).problems();
+        assertTrue(problems.stream().anyMatch(problem -> problem.contains("Das Element ist mehrfach enthalten.")), problems.toString());
     }
 
     @Test

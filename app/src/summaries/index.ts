@@ -30,6 +30,7 @@ import {AssignmentContextFieldSummary} from './assignment-context-field-summary'
 import {DataModelSelectFieldSummary} from './data-model-select-field-summary';
 import {DataObjectSelectFieldSummary} from './data-object-select-field-summary';
 import {RichTextInputSummary} from './rich-text-input-summary';
+import {UiStructureReferenceView} from '../views/ui-structure-reference-view';
 import {CodeInputSummary} from './code-input-summary';
 import {NoCodeInputSummary} from './no-code-input-summary';
 import {UiDefinitionInputSummary} from './ui-definition-input-summary';
@@ -96,5 +97,5 @@ export const summaries: ElementTypesMap<BaseSummary<any, any> | null> = {
     [ElementType.StoragePathSelector]: StoragePathSelectorInputSummary,
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
-    [ElementType.UiStructureReference]: null,
+    [ElementType.UiStructureReference]: UiStructureReferenceView,
 };

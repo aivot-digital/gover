@@ -1,14 +1,13 @@
-import React from 'react';
+import React, {useContext} from 'react';
 import {Alert} from '@mui/material';
-import type {BaseViewProps} from './base-view';
-import type {UiStructureReferenceElement} from '../models/elements/form/content/ui-structure-reference-element';
-import {useViewDispatcherContext, ViewDispatcherMode} from '../components/view-dispatcher/view-dispatcher.context';
+import {ViewDispatcherContext, ViewDispatcherMode} from '../components/view-dispatcher/view-dispatcher.context';
 
-/** Available structures replace the reference before rendering, so only references without a structure get here. */
-export function UiStructureReferenceView(_: BaseViewProps<UiStructureReferenceElement, void>): React.ReactNode {
-    const {mode} = useViewDispatcherContext();
-
-    if (mode !== ViewDispatcherMode.Editor) {
+/**
+ * Available structures replace the reference before rendering, so only references without a structure get here.
+ * Summaries use the same hint and can be rendered without a view dispatcher.
+ */
+export function UiStructureReferenceView(): React.ReactNode {
+    if (useContext(ViewDispatcherContext)?.mode !== ViewDispatcherMode.Editor) {
         return null;
     }
 
