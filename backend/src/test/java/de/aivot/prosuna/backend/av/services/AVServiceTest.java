@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +45,43 @@ class AVServiceTest {
             });
 
             assertTrue(createService(scanner).testServiceStatus());
+            scannerTask.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void testServiceStatusShouldNotUseTheScanTimeout() throws Exception {
+        try (var scanner = new ServerSocket(0)) {
+            var scannerTask = startScannerTask(scanner, socket -> {
+                socket.getInputStream().readNBytes("zPING\0".length());
+                Thread.sleep(300);
+                socket.getOutputStream().write("PONG\0".getBytes(StandardCharsets.US_ASCII));
+                socket.getOutputStream().flush();
+            });
+
+            assertTrue(createService(scanner, 50).testServiceStatus());
+            scannerTask.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void testFileShouldWaitForTheScanResultOnlyAsLongAsTheScanTimeout() throws Exception {
+        try (var scanner = new ServerSocket(0)) {
+            var scannerTask = startScannerTask(scanner, socket -> {
+                var input = new DataInputStream(socket.getInputStream());
+                input.readNBytes("zINSTREAM\0".length());
+                int chunkLength;
+                while ((chunkLength = input.readInt()) > 0) {
+                    input.readNBytes(chunkLength);
+                }
+                // Keep the connection open without replying, like a scanner that is still busy.
+                Thread.sleep(1000);
+            });
+
+            var content = new ByteArrayInputStream("content".getBytes(StandardCharsets.US_ASCII));
+            var exception = assertThrows(AVCheckFailedException.class, () -> createService(scanner, 100).testFile(content, "datei.pdf"));
+
+            assertInstanceOf(SocketTimeoutException.class, exception.getCause());
             scannerTask.get(5, TimeUnit.SECONDS);
         }
     }
@@ -200,10 +239,18 @@ class AVServiceTest {
     }
 
     private static AVService createService(ServerSocket scanner, SimpleMeterRegistry meterRegistry) {
+        return createService(scanner, meterRegistry, 2000);
+    }
+
+    private static AVService createService(ServerSocket scanner, int timeout) {
+        return createService(scanner, new SimpleMeterRegistry(), timeout);
+    }
+
+    private static AVService createService(ServerSocket scanner, SimpleMeterRegistry meterRegistry, int timeout) {
         var clamConfig = new ClamConfig();
         clamConfig.setHost("127.0.0.1");
         clamConfig.setPort(String.valueOf(scanner.getLocalPort()));
-        clamConfig.setTimeout(2000);
+        clamConfig.setTimeout(timeout);
         return new AVService(new ProsunaConfig(), clamConfig, meterRegistry);
     }
 

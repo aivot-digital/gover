@@ -30,6 +30,9 @@ public class AVService {
     private static final byte[] STREAM_END = new byte[]{0, 0, 0, 0};
     private static final int CHUNK_SIZE = 8192;
     private static final int MAX_SCANNER_RESPONSE_BYTES = 2048;
+    // Connecting and the PING of the health check keep a short timeout, so an unresponsive scanner is noticed quickly.
+    // Only the scan result may take as long as clam.timeout.
+    private static final int CONNECT_AND_PING_TIMEOUT_MILLIS = 20_000;
 
     private final ProsunaConfig prosunaConfig;
     private final ClamConfig clamConfig;
@@ -42,7 +45,7 @@ public class AVService {
     }
 
     public boolean testServiceStatus() throws IOException {
-        try (var clamAvSocket = openScannerSocket();
+        try (var clamAvSocket = openScannerSocket(CONNECT_AND_PING_TIMEOUT_MILLIS);
              var uploadStream = new BufferedOutputStream(clamAvSocket.getOutputStream());
              var responseStream = clamAvSocket.getInputStream()) {
             uploadStream.write(PING_COMMAND);
@@ -130,7 +133,7 @@ public class AVService {
 
     private void scanFile(InputStream fileInputStream, String filename) throws AVCheckFailedException, AVVirusFoundException {
         var resolvedFilename = resolveFilename(filename);
-        try (var clamAvSocket = openScannerSocket();
+        try (var clamAvSocket = openScannerSocket(resolveScannerTimeout(clamConfig.getTimeout()));
              var uploadStream = new BufferedOutputStream(clamAvSocket.getOutputStream());
              var responseStream = clamAvSocket.getInputStream()) {
             try {
@@ -266,17 +269,16 @@ public class AVService {
         return filename == null || filename.isBlank() ? "unbekannt" : filename;
     }
 
-    private Socket openScannerSocket() throws IOException {
+    private Socket openScannerSocket(int readTimeout) throws IOException {
         var host = clamConfig.getHost();
         if (host == null || host.isBlank()) {
             throw new IOException("Der ClamAV-Host ist nicht konfiguriert.");
         }
 
-        var timeout = resolveScannerTimeout(clamConfig.getTimeout());
         var socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(host, parseScannerPort(clamConfig.getPort())), timeout);
-            socket.setSoTimeout(timeout);
+            socket.connect(new InetSocketAddress(host, parseScannerPort(clamConfig.getPort())), CONNECT_AND_PING_TIMEOUT_MILLIS);
+            socket.setSoTimeout(readTimeout);
             return socket;
         } catch (IOException ex) {
             try {
