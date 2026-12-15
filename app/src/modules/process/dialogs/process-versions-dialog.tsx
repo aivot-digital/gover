@@ -39,6 +39,9 @@ import {
 } from '../services/process-node-provider-api-service';
 import {useRevokeProcessVersion} from '../hooks/use-revoke-process-version';
 import {ProcessTestClaimApiService} from '../services/process-test-claim-api-service';
+import {ProcessChangeApiService} from '../services/process-change-api-service';
+import {type ProcessVersionActors} from '../dtos/process-change-history';
+import {formatProcessChangeActor} from '../utils/process-change-texts';
 import {type ProcessTestClaimEntity} from '../entities/process-test-claim-entity';
 import {type User} from '../../users/models/user';
 import {UsersApiService} from '../../users/users-api-service';
@@ -105,6 +108,7 @@ export function ProcessVersionsDialog(props: ProcessVersionsDialogProps) {
     const [isBusy, setIsBusy] = useState(false);
 
     const [versions, setVersions] = useState<ProcessVersionEntity[]>([]);
+    const [versionActors, setVersionActors] = useState<Map<number, ProcessVersionActors>>(new Map());
     const [testClaims, setTestClaims] = useState<ProcessVersionTestClaim[]>([]);
     const [availableNodeProviders, setAvailableNodeProviders] = useState<ProcessNodeProvider[]>([]);
     const [hasLoadedNodeProviders, setHasLoadedNodeProviders] = useState(false);
@@ -159,11 +163,25 @@ export function ProcessVersionsDialog(props: ProcessVersionsDialogProps) {
             })
             .then(({content}) => {
                 setVersions(content);
+                // Every version change also changes who edited, published or revoked a version.
+                loadVersionActors();
                 return content;
             })
             .catch(error => {
                 dispatch(showApiErrorSnackbar(error, 'Fehler beim Laden der Prozessversionen'));
                 return versions;
+            });
+    };
+
+    const loadVersionActors = (): void => {
+        new ProcessChangeApiService()
+            .listVersionActors(process.id)
+            .then((actors) => {
+                setVersionActors(new Map(actors.map((entry) => [entry.processVersion, entry])));
+            })
+            .catch((error) => {
+                // The versions remain usable; their editors show as unknown.
+                console.error(error);
             });
     };
 
@@ -565,6 +583,7 @@ export function ProcessVersionsDialog(props: ProcessVersionsDialogProps) {
                                     <React.Fragment key={ver.processVersion}>
                                         <VersionListItem
                                             item={ver}
+                                            actors={versionActors.get(ver.processVersion)}
                                             currentOpenVersion={currentOpenVersion}
                                             testClaim={testClaimByVersion.get(ver.processVersion) ?? null}
                                             onMoreClick={(target, item) => {
@@ -630,6 +649,7 @@ export function ProcessVersionsDialog(props: ProcessVersionsDialogProps) {
 
 interface VersionListItemProps {
     item: ProcessVersionEntity;
+    actors?: ProcessVersionActors;
     currentOpenVersion?: number;
     testClaim: ProcessVersionTestClaim | null;
     onMoreClick: (target: HTMLButtonElement, item: ProcessVersionEntity) => void;
@@ -639,6 +659,7 @@ interface VersionListItemProps {
 function VersionListItem(props: VersionListItemProps) {
     const {
         item,
+        actors,
         currentOpenVersion,
         testClaim,
         onMoreClick,
@@ -654,7 +675,11 @@ function VersionListItem(props: VersionListItemProps) {
     } = item;
 
     const canUpdateProcess = useHasProcessPermission(processId, Permission.PROCESS_DEFINITION_UPDATE);
-    const editorFullName = undefined; // TODO: find out, who edited this version the last time
+    const editorFullName = formatProcessChangeActor(
+        status === ProcessStatus.Published ? actors?.published :
+            status === ProcessStatus.Revoked ? actors?.revoked :
+                actors?.lastChange,
+    );
     const testClaimOwnerName = useMemo(() => {
         if (testClaim == null) {
             return null;
@@ -673,13 +698,13 @@ function VersionListItem(props: VersionListItemProps) {
 
         switch (status) {
             case ProcessStatus.Drafted:
-                statusText = `Zuletzt bearbeitet: ${_format(updated)}\nBearbeitet von: ${editorFullName ?? 'Unbekannte Person'}`;
+                statusText = `Zuletzt bearbeitet: ${_format(updated)}\nBearbeitet von: ${editorFullName}`;
                 break;
             case ProcessStatus.Published:
-                statusText = `Veröffentlicht am: ${_format(published)}\nVeröffentlicht von: ${editorFullName ?? 'Unbekannte Person'}`;
+                statusText = `Veröffentlicht am: ${_format(published)}\nVeröffentlicht von: ${editorFullName}`;
                 break;
             case ProcessStatus.Revoked:
-                statusText = `Zurückgezogen am: ${_format(revoked)}\nZurückgezogen von: ${editorFullName ?? 'Unbekannte Person'}`;
+                statusText = `Zurückgezogen am: ${_format(revoked)}\nZurückgezogen von: ${editorFullName}`;
                 break;
         }
 

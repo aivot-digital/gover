@@ -30,6 +30,8 @@ import Edit from '@aivot/mui-material-symbols-400-n25-outlined/Edit';
 import Visibility from '@aivot/mui-material-symbols-400-n25-outlined/Visibility';
 import {ProcessEntity} from '../../entities/process-entity';
 import {ProcessDefinitionApiService} from '../../services/process-definition-api-service';
+import {ProcessChangeApiService} from '../../services/process-change-api-service';
+import {formatProcessChangeActor} from '../../utils/process-change-texts';
 import {NewProcessDialog} from '../../dialogs/new-process-dialog';
 import Route from '@aivot/mui-material-symbols-400-n25-outlined/Route';
 import {GenericPageHeaderProps} from '../../../../components/generic-page-header/generic-page-header-props';
@@ -363,12 +365,22 @@ export function ProcessListPage() {
                 isRevoked: options.filter === 'revoked',
             });
 
+        const latestChanges = processesPage.content.length === 0 ?
+            {} :
+            await new ProcessChangeApiService()
+                .findLatestChanges(processesPage.content.map(process => process.id))
+                .catch((error) => {
+                    // The list remains usable; the editors show as unknown.
+                    console.error(error);
+                    return {};
+                });
+
         const extendedProcessesPage: Page<ProcessListEntry> = {
             ...processesPage,
             content: processesPage.content.map(process => ({
                 ...process,
                 managingDepartmentName: departments.find(dep => dep.id === process.departmentId)?.name,
-                lastEditorName: '',
+                lastEditorName: formatProcessChangeActor(latestChanges[process.id]),
             })),
         };
 
