@@ -83,6 +83,7 @@ export const elementGroupMap: ElementTypesMap<ElementTypeGroups | null> = {
     [ElementType.TabLayout]: null,
     [ElementType.SummaryLayout]: ElementTypeGroups.Display,
     [ElementType.ProcessAttachmentDisplay]: ElementTypeGroups.Display,
+    [ElementType.UiStructureReference]: ElementTypeGroups.Display,
 };
 
 export const elementTypeDescriptions: Partial<Record<ElementType, string>> = {
@@ -131,6 +132,7 @@ export const elementTypeDescriptions: Partial<Record<ElementType, string>> = {
     [ElementType.PaymentConfigElement]: 'Legt Zahlungsanbieter, Verwendungszweck und Zahlungspositionen fest.',
     [ElementType.SummaryLayout]: 'Zeigt ausgewählte Angaben als kompakte Übersicht an.',
     [ElementType.ProcessAttachmentDisplay]: 'Zeigt vorhandene Anlagen eines Vorgangs zum Ansehen und Herunterladen an.',
+    [ElementType.UiStructureReference]: 'Übernimmt die jeweils aktuelle UI-Struktur eines vorherigen Prozesselements.',
     [ElementType.SummaryStep]: 'Zeigt die erfassten Formularangaben zur Prüfung und Bestätigung an.',
     [ElementType.IntroductionStep]: 'Zeigt einleitende Informationen und Datenschutzhinweise vor dem Ausfüllen an.',
     [ElementType.SubmitStep]: 'Zeigt abschließende Hinweise und prüft das Captcha vor der Übermittlung.',

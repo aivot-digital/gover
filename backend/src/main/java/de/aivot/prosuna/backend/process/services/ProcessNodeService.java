@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.process.dtos.ProcessDataStructureResponseDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessDataStructureResponseDTO.Category;
 import de.aivot.prosuna.backend.process.models.ProcessSystemDataFields;
 import de.aivot.prosuna.backend.process.utils.ProcessNodeDataKeyUtils;
+import de.aivot.prosuna.backend.process.utils.UiStructureReferenceResolver;
 import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvailabilityService;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
@@ -424,6 +425,9 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             );
         }
 
+        // The preview shows everything that can be resolved. Validating the node reports the remaining problems.
+        uiDefinition = resolveUiStructureReferences(entity, field, uiDefinition).uiDefinition();
+
         var request = new ElementDerivationRequest(uiDefinition, authoredElementValues, derivationOptions);
         return elementDerivationService.derive(request, identities, new ElementDerivationLogger());
     }
@@ -431,21 +435,103 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     @Nonnull
     private UiDefinitionInputElement findUiDefinitionField(@Nonnull ConfigLayoutElement layout,
                                                            @Nonnull String fieldId) throws ResponseException {
+        return getUiDefinitionFields(layout)
+                .stream()
+                .filter(field -> fieldId.equals(field.getId()))
+                .findFirst()
+                .orElseThrow(() -> ResponseException.badRequest(
+                        "Das Feld %s ist kein Feld für eine UI-Definition dieses Prozesselements.",
+                        StringUtils.quote(fieldId)
+                ));
+    }
+
+    @Nonnull
+    private static List<UiDefinitionInputElement> getUiDefinitionFields(@Nonnull ConfigLayoutElement layout) {
         var fields = new LinkedList<UiDefinitionInputElement>();
         ElementStreamUtils.applyAction(layout, element -> {
-            if (element instanceof UiDefinitionInputElement uiDefinitionInput && fieldId.equals(element.getId())) {
+            if (element instanceof UiDefinitionInputElement uiDefinitionInput) {
                 fields.add(uiDefinitionInput);
             }
         });
+        return fields;
+    }
 
-        if (fields.isEmpty()) {
-            throw ResponseException.badRequest(
-                    "Das Feld %s ist kein Feld für eine UI-Definition dieses Prozesselements.",
-                    StringUtils.quote(fieldId)
-            );
+    /**
+     * Replaces the UI structure references in the derived UI definitions, so nodes, tasks and metadata only see the
+     * structures themselves.
+     *
+     * @return the problems of references that could not be resolved, keyed by the ID of the UI definition field
+     */
+    @Nonnull
+    private Map<String, List<String>> resolveUiStructureReferences(@Nonnull ProcessNodeEntity entity,
+                                                                   @Nonnull ConfigLayoutElement layout,
+                                                                   @Nonnull DerivedRuntimeElementData derivedData) {
+        var problemsByFieldId = new LinkedHashMap<String, List<String>>();
+        for (var field : getUiDefinitionFields(layout)) {
+            if (!(derivedData.getEffectiveValues().get(field.getId()) instanceof BaseElement uiDefinition)) {
+                continue;
+            }
+            var result = resolveUiStructureReferences(entity, field, uiDefinition);
+            derivedData.getEffectiveValues().put(field.getId(), result.uiDefinition());
+            if (!result.problems().isEmpty()) {
+                problemsByFieldId.put(field.getId(), result.problems());
+            }
+        }
+        return problemsByFieldId;
+    }
+
+    @Nonnull
+    private UiStructureReferenceResolver.Result resolveUiStructureReferences(@Nonnull ProcessNodeEntity entity,
+                                                                            @Nonnull UiDefinitionInputElement field,
+                                                                            @Nonnull BaseElement uiDefinition) {
+        // Most UI definitions have no references and need no further queries.
+        if (!UiStructureReferenceResolver.containsReference(uiDefinition)) {
+            return new UiStructureReferenceResolver.Result(uiDefinition, List.of());
         }
 
-        return fields.getFirst();
+        var nodesById = new LinkedHashMap<Integer, ProcessNodeEntity>();
+        processNodeRepository
+                .findAllByProcessIdAndProcessVersion(entity.getProcessId(), entity.getProcessVersion())
+                .forEach(node -> nodesById.put(node.getId(), node));
+        var previousNodes = new ArrayList<ProcessNodeEntity>();
+        collectPreviousNodes(
+                entity.getId(),
+                entity.getId(),
+                buildIncomingEdgesByNodeId(processEdgeRepository
+                        .findAllByProcessIdAndProcessVersion(entity.getProcessId(), entity.getProcessVersion())),
+                nodesById,
+                new HashSet<>(),
+                new HashSet<>(),
+                previousNodes
+        );
+
+        return new UiStructureReferenceResolver(field.getDisplayContext(), (nodeDataKey, fieldId) -> nodesById
+                .values()
+                .stream()
+                .filter(node -> nodeDataKey.equals(node.getDataKey()))
+                .findFirst()
+                .map(node -> findUiStructureSource(node, fieldId, previousNodes.contains(node)))
+                .orElse(null))
+                .resolve(uiDefinition, entity.getDataKey(), field.getId());
+    }
+
+    @Nullable
+    private UiStructureReferenceResolver.Source findUiStructureSource(@Nonnull ProcessNodeEntity node,
+                                                                      @Nonnull String fieldId,
+                                                                      boolean precedesNode) {
+        try {
+            var provider = processNodeProviderService
+                    .getProcessNodeDefinition(node)
+                    .orElseThrow(ResponseException::badRequest);
+            var field = findUiDefinitionField(getConfigLayoutElement(node, provider, null), fieldId);
+            var uiDefinition = getStoredUiDefinition(node, field);
+            return uiDefinition == null
+                    ? null
+                    : new UiStructureReferenceResolver.Source(uiDefinition, field.getDisplayContext(), precedesNode);
+        } catch (ResponseException exception) {
+            logger.warn("Could not load the UI definition {} of process node {}.", fieldId, node.getId(), exception);
+            return null;
+        }
     }
 
     @Nullable
@@ -480,6 +566,11 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 processExecutionData
         );
         var derivedData = elementDerivationService.derive(edr, inputModeContext);
+
+        var referenceProblems = resolveUiStructureReferences(entity, layout, derivedData);
+        if (!skipErrors) {
+            applyProviderValidationErrors(layout, derivedData, referenceProblems, null);
+        }
 
         NodeConfig config;
         try {

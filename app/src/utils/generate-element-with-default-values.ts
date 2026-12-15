@@ -69,6 +69,7 @@ import {OptionsSourceType} from '../models/elements/form/input/options-source-ty
 import {SelectFieldPresentation} from '../models/elements/form/input/select-field-presentation';
 import {PaymentConfigElement} from '../models/elements/form/input/payment-config-element';
 import {LinkButtonElement} from '../models/elements/form/content/link-button-element';
+import {UiStructureReferenceElement} from '../models/elements/form/content/ui-structure-reference-element';
 
 function makeBase<T extends ElementType>(t: T, id: string): BaseElement<T> {
     return {
@@ -162,6 +163,7 @@ const elementConstructors: {
     [ElementType.PaymentConfigElement]: (id: string) => PaymentConfigElement;
     [ElementType.ProcessAttachmentDisplay]: (id: string) => ProcessAttachmentDisplayElement;
     [ElementType.LinkButton]: (id: string) => LinkButtonElement;
+    [ElementType.UiStructureReference]: (id: string) => UiStructureReferenceElement;
 } = {
     [ElementType.FormLayout]: (id) => ({
         ...makeBase(ElementType.FormLayout, id),
@@ -573,6 +575,12 @@ const elementConstructors: {
         customerTaskEvent: undefined,
         variant: 'contained',
         color: 'primary',
+    }),
+    [ElementType.UiStructureReference]: (id) => ({
+        ...makeFormBase(ElementType.UiStructureReference, id),
+        sourceNodeDataKey: undefined,
+        sourceFieldId: undefined,
+        sourceElementId: undefined,
     }),
 };
 

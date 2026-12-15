@@ -516,6 +516,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                             // The root of an element tree cannot have a dynamic structure.
                             !isRoot &&
                             displayContext != ElementDisplayContext.DataObjectSchema &&
+                            // The source defines the structure.
+                            shownElement.type !== ElementType.UiStructureReference &&
                             <Tab
                                 label="Dynamische Struktur"
                                 value={DefaultTabs.patch}

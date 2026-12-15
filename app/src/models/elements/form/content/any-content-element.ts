@@ -6,6 +6,7 @@ import {ImageElement} from './image-element';
 import {ProcessAttachmentDisplayElement} from './process-attachment-display-element';
 import {ElementType} from '../../../../data/element-type/element-type';
 import {LinkButtonElement} from './link-button-element';
+import {UiStructureReferenceElement} from './ui-structure-reference-element';
 
 export type AnyContentElement =
     AlertElement |
@@ -14,7 +15,8 @@ export type AnyContentElement =
     LinkButtonElement |
     ProcessAttachmentDisplayElement |
     RichtextElement |
-    SpacerElement;
+    SpacerElement |
+    UiStructureReferenceElement;
 
 export function isAnyContentElement(obj: any): obj is AnyContentElement {
     return obj != null && 'type' in obj && [
@@ -25,5 +27,6 @@ export function isAnyContentElement(obj: any): obj is AnyContentElement {
         ElementType.ProcessAttachmentDisplay,
         ElementType.RichText,
         ElementType.Spacer,
+        ElementType.UiStructureReference,
     ].includes(obj.type);
 }

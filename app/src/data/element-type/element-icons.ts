@@ -43,6 +43,7 @@ import KeyOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Key';
 import {type AnyElement} from '../../models/elements/any-element';
 import {type SvgIconComponent} from '../../types/svg-icon-component';
 import Dashboard2 from '@aivot/mui-material-symbols-400-n25-outlined/Dashboard2';
+import DatasetLinked from '@aivot/mui-material-symbols-400-n25-outlined/DatasetLinked';
 import Segment from '@aivot/mui-material-symbols-400-n25-outlined/Segment';
 import {getStepIcon} from '../step-icons';
 
@@ -104,6 +105,7 @@ const ElementIcons: Record<ElementType, SvgIconComponent> = {
     [ElementType.ProcessAttachmentDisplay]: AttachFileOutlinedIcon,
     [ElementType.PaymentConfigElement]: PaymentsOutlinedIcon,
     [ElementType.LinkButton]: TouchAppOutlinedIcon,
+    [ElementType.UiStructureReference]: DatasetLinked,
 };
 
 export function getElementIcon(element: AnyElement): SvgIconComponent {

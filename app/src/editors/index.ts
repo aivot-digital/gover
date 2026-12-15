@@ -48,6 +48,7 @@ import {
 import {StoragePathSelectorInputFieldEditor} from './storage-path-selector-input-field-editor';
 import {ProcessDataKeyInputFieldEditor} from './process-data-key-input-field-editor';
 import {LinkButtonEditor} from './link-button-editor';
+import {UiStructureReferenceEditor} from './ui-structure-reference-editor';
 import {ProcessIdentityIdInputFieldEditor} from './process-identity-id-input-field-editor';
 import {SecretSelectInputFieldEditor} from './secret-select-input-field-editor';
 import {AssetSelectInputFieldEditor} from './asset-select-input-field-editor';
@@ -203,5 +204,8 @@ export const editors: ElementTypesMap<EditorSet | null> = {
     },
     [ElementType.LinkButton]: {
         default: LinkButtonEditor,
+    },
+    [ElementType.UiStructureReference]: {
+        default: UiStructureReferenceEditor,
     },
 };

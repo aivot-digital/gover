@@ -108,6 +108,13 @@ export function cloneReusableUiDefinitionForImport(
 ): AnyElement[] {
     const clonedDefinition = cloneElement(option.definition.uiDefinition, true);
 
+    if (option.definition.kind === ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm && isGroupLayout(clonedDefinition)) {
+        // Copies of sections never had the visibility rules of the form, only references keep them.
+        clonedDefinition.children.forEach((section) => {
+            section.visibility = undefined;
+        });
+    }
+
     if (mode !== 'flat') {
         return [clonedDefinition];
     }

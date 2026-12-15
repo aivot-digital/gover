@@ -53,6 +53,7 @@ import {AssetSelectInputElement} from './form/input/asset-select-input-element';
 import {DepartmentSelectInputElement} from './form/input/department-select-input-element';
 import {PaymentConfigElement} from './form/input/payment-config-element';
 import {LinkButtonElement} from './form/content/link-button-element';
+import {UiStructureReferenceElement} from './form/content/ui-structure-reference-element';
 import {StepperLayoutElement} from './form/layout/stepper-layout-element';
 import {TabLayoutElement} from './form/layout/tab-layout-element';
 
@@ -124,4 +125,5 @@ export type AnyElementType<T extends ElementType> =
                                                                                                                                                                                                             T extends ElementType.SummaryLayout ? SummaryLayoutElement :
                                                                                                                                                                                                                 T extends ElementType.ConfigLayout ? ConfigLayoutElement :
                                                                                                                                                                                                                     T extends ElementType.StepperLayout ? StepperLayoutElement :
-                                                                                                                                                                                                                        T extends ElementType.TabLayout ? TabLayoutElement : never;
+                                                                                                                                                                                                                        T extends ElementType.TabLayout ? TabLayoutElement :
+                                                                                                                                                                                                                            T extends ElementType.UiStructureReference ? UiStructureReferenceElement : never;

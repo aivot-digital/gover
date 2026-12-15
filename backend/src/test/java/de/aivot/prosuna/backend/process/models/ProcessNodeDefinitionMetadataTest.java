@@ -81,6 +81,20 @@ class ProcessNodeDefinitionMetadataTest {
     private static final Pattern ELEMENT_ID_PATTERN = Pattern.compile("^[a-z][a-zA-Z0-9_]*$");
 
     @Test
+    void withLayout_ShouldExposeStableIdsAndTheFieldOfReferencedForms() {
+        var formLayout = new FormLayoutElement();
+        formLayout.setId("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        formLayout.setChildren(List.of(step("st_person", "Personendaten", textInput("tx_name"))));
+
+        var first = ProcessNodeDefinitionMetadata.empty().withLayout(formLayout, origin(), "formLayout").reusableUiDefinitions().getFirst();
+        var second = ProcessNodeDefinitionMetadata.empty().withLayout(formLayout, origin(), "formLayout").reusableUiDefinitions().getFirst();
+
+        assertEquals("formLayout", first.fieldId());
+        assertEquals("gp_7c9e6679_7425_40de_944b_e07fc1f90ae7", first.uiDefinition().getId());
+        assertEquals(first.uiDefinition(), second.uiDefinition());
+    }
+
+    @Test
     void withLayout_ShouldExposeCompleteFormAndIndividualSectionsAsReusableUiDefinitions() {
         var formLayout = new FormLayoutElement();
         formLayout.setId("rt_form");

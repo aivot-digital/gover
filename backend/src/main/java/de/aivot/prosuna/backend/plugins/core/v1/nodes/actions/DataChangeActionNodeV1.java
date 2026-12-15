@@ -311,7 +311,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         return ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.dataDefinition, processNodeEntity);
+                .withLayout(configuration.dataDefinition, processNodeEntity, DataChangeActionNodeConfig.DATA_DEFINITION_FIELD_ID);
     }
 
     @Override

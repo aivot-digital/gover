@@ -15,6 +15,8 @@ import {type GroupLayout} from '../../models/elements/form/layout/group-layout';
 import {type TextFieldElement} from '../../models/elements/form/input/text-field-element';
 import {SelectFieldPresentation} from '../../models/elements/form/input/select-field-presentation';
 import {ConditionSetOperator} from '../../data/condition-set-operator';
+import {ProcessNodeEditorProvider} from '../../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
+import {ProcessNodeDefinitionMetadataReusableUiDefinitionKind} from '../../modules/process/entities/process-node-definition-metadata';
 
 const recalculateReferencedIds = vi.hoisted(() => vi.fn(async (element: unknown) => element));
 const validateConfiguration = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({properties: {}, children: {}})));
@@ -207,6 +209,83 @@ describe('UiDefinitionInputFieldComponent', () => {
             })],
         }));
         expect(value.children![0].type).toBe(11);
+    });
+
+    it('previews referenced structures without offering to edit their elements and keeps the reference', async () => {
+        const user = userEvent.setup();
+        const value: GroupLayout = {
+            ...generateElementWithDefaultValues(ElementType.GroupLayout),
+            id: 'root',
+            children: [{
+                ...generateElementWithDefaultValues(ElementType.Text),
+                id: 'own',
+                label: 'Eigenes Feld',
+            }, {
+                ...generateElementWithDefaultValues(ElementType.UiStructureReference),
+                id: 'reference',
+                sourceNodeDataKey: 'form',
+                sourceFieldId: 'formLayout',
+            }, {
+                ...generateElementWithDefaultValues(ElementType.UiStructureReference),
+                id: 'missing',
+                sourceNodeDataKey: 'removed',
+                sourceFieldId: 'formLayout',
+            }],
+        };
+        const uiDefinition: GroupLayout = {
+            ...generateElementWithDefaultValues(ElementType.GroupLayout),
+            id: 'source',
+            children: [{...generateElementWithDefaultValues(ElementType.Text), id: 'referenced', label: 'Feld der Quelle'}],
+        };
+        const onChange = vi.fn();
+        const derive = vi.fn(async () => ({effectiveValues: {}, elementStates: {}}));
+        render(
+            <ProcessNodeEditorProvider
+                value={{
+                    incomingMetadata: {
+                        reusableUiDefinitions: [{
+                            label: 'Gesamtes Formular',
+                            uiDefinition,
+                            origin: {dataKey: 'form'},
+                            kind: ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm,
+                            fieldId: 'formLayout',
+                        }],
+                    },
+                } as any}
+            >
+                <UiDefinitionInputFieldComponent
+                    label="Testoberfläche"
+                    value={value}
+                    onChange={onChange}
+                    displayContext={ElementDisplayContext.StaffFacing}
+                    onDerive={derive}
+                />
+            </ProcessNodeEditorProvider>,
+        );
+
+        await user.click(screen.getByRole('button', {name: 'Bearbeiten'}));
+
+        const referenced = await screen.findByRole('textbox', {name: /Feld der Quelle/});
+        const own = screen.getByRole('textbox', {name: /Eigenes Feld/});
+        expect(own.closest('.editor-element-wrapper')!.querySelector('.editor-element-context-menu')).not.toBeNull();
+        expect(referenced.closest('.editor-element-wrapper')!.querySelector('.editor-element-context-menu')).toBeNull();
+        expect(screen.getAllByText(/Hier wird eine UI-Struktur übernommen/)).toHaveLength(1);
+        // The server resolves the reference itself, so the client never sends a copy of the structure.
+        expect(derive).toHaveBeenCalledWith(
+            expect.objectContaining({children: value.children}),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+        );
+
+        await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            children: [
+                expect.objectContaining({id: 'own'}),
+                expect.objectContaining({id: 'reference', type: ElementType.UiStructureReference, sourceNodeDataKey: 'form'}),
+                expect.objectContaining({id: 'missing', type: ElementType.UiStructureReference}),
+            ],
+        }));
     });
 
     it('validates current inputs and modeling only on request and clears edited errors in both places', async () => {

@@ -17,8 +17,10 @@ vi.mock('../../hooks/use-app-dispatch', () => ({
     useAppDispatch: () => vi.fn(),
 }));
 
+const processNodeEditor = vi.hoisted(() => ({available: true}));
+
 vi.mock('../../modules/process/pages/details/components/process-node-editor/process-node-editor-context', () => ({
-    useOptionalProcessNodeEditorContext: () => ({
+    useOptionalProcessNodeEditorContext: () => !processNodeEditor.available ? null : ({
         incomingMetadata: {
             reusableUiDefinitions: [{
                 label: 'Kontaktdaten',
@@ -82,6 +84,25 @@ describe('AddElementDialog', () => {
             expect(onAddElements).toHaveBeenCalledWith([expect.objectContaining({type: ElementType.MapPoint})]);
         },
     );
+
+    it.each([
+        {title: 'offers UI structure references in groups of process nodes', available: true, parents: [ElementType.GroupLayout], offered: true},
+        {title: 'does not offer UI structure references outside of process nodes', available: false, parents: [ElementType.GroupLayout], offered: false},
+        {title: 'does not offer UI structure references in rows', available: true, parents: [ElementType.GroupLayout, ElementType.ReplicatingContainer, ElementType.GroupLayout], offered: false},
+        {title: 'does not offer UI structure references in forms', available: true, parents: [ElementType.FormLayout, ElementType.Step, ElementType.GroupLayout], offered: false},
+    ])('$title', ({available, parents, offered}) => {
+        processNodeEditor.available = available;
+        try {
+            render(<AddElementDialog show parentType={ElementType.GroupLayout}
+                allParents={parents.map((type) => generateElementWithDefaultValues(type))}
+                displayContext={ElementDisplayContext.CustomerFacing}
+                onClose={vi.fn()} onAddElements={vi.fn()}/>);
+
+            expect(screen.queryAllByRole('button', {name: 'UI-Struktur übernehmen: Hinzufügen'})).toHaveLength(offered ? 1 : 0);
+        } finally {
+            processNodeEditor.available = true;
+        }
+    });
 
     it('offers one single-choice element and creates it with radio presentation', async () => {
         const user = userEvent.setup();

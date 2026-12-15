@@ -29,6 +29,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -75,6 +76,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.util.Pair;
 import org.springframework.http.HttpStatus;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -92,6 +94,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1486,6 +1489,108 @@ class ProcessNodeServiceTest {
         var request = ArgumentCaptor.forClass(ElementDerivationRequest.class);
         verify(elementDerivationService).derive(request.capture(), eq(identities), any(ElementDerivationLogger.class));
         assertSame(draftUiDefinition, request.getValue().element());
+    }
+
+    @Test
+    void deriveUiDefinitionForAuthoring_ShouldResolveUiStructureReferences() throws Exception {
+        useUiStructureSource(createEdge(1, 1, 2));
+        var identities = new IdentityDataMap();
+
+        service.deriveUiDefinitionForAuthoring(
+                createNode(2, "target"),
+                new UiDefinitionTestNodeDefinition(),
+                null,
+                UiDefinitionTestNodeDefinition.FIELD_ID,
+                createUiDefinitionWithReference(),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions(),
+                identities
+        );
+
+        var request = ArgumentCaptor.forClass(ElementDerivationRequest.class);
+        verify(elementDerivationService).derive(request.capture(), eq(identities), any(ElementDerivationLogger.class));
+        assertTrue(((GroupLayoutElement) request.getValue().element()).findChild("source_field").isPresent());
+    }
+
+    @Test
+    void deriveConfiguration_ShouldAlwaysUseTheCurrentStructureOfTheSource() throws Exception {
+        var source = useUiStructureSource(createEdge(1, 1, 2));
+        useDerivedUiDefinitionWithReference();
+
+        var result = deriveUiDefinitionTarget(false);
+        assertTrue(result.getSecond().findChild("source_field").isPresent());
+        assertFalse(result.getFirst().hasAnyError());
+
+        var changedField = new TextInputElement();
+        changedField.setId("changed_field");
+        var changedDefinition = new GroupLayoutElement();
+        changedDefinition.setId("source_root");
+        changedDefinition.setChildren(List.of(changedField));
+        source.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, changedDefinition);
+        useDerivedUiDefinitionWithReference();
+
+        result = deriveUiDefinitionTarget(false);
+        assertTrue(result.getSecond().findChild("changed_field").isPresent());
+        assertTrue(result.getSecond().findChild("source_field").isEmpty());
+    }
+
+    @Test
+    void deriveConfiguration_ShouldReportReferencesToNodesThatDoNotPrecedeTheNode() throws Exception {
+        useUiStructureSource(createEdge(1, 2, 1));
+        useDerivedUiDefinitionWithReference();
+
+        var error = deriveUiDefinitionTarget(false).getFirst()
+                .getElementStates().get(UiDefinitionTestNodeDefinition.FIELD_ID).getError();
+        assertTrue(error.contains("liegt im Ablauf nicht vor diesem Prozesselement"), error);
+
+        // Metadata of drafts must stay available without errors.
+        useDerivedUiDefinitionWithReference();
+        assertFalse(deriveUiDefinitionTarget(true).getFirst().hasAnyError());
+    }
+
+    private ProcessNodeEntity useUiStructureSource(ProcessEdgeEntity edge) {
+        service = createService(new ProcessNodeDefinitionService(List.of(new UiDefinitionTestNodeDefinition())), prosunaConfig);
+
+        var sourceField = new TextInputElement();
+        sourceField.setId("source_field");
+        var sourceDefinition = new GroupLayoutElement();
+        sourceDefinition.setId("source_root");
+        sourceDefinition.setChildren(List.of(sourceField));
+        var source = createNode(1, "source").setProcessNodeDefinitionKey("test.process.ui-definition-node");
+        source.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, sourceDefinition);
+
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(source, createNode(2, "target")));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(edge));
+        return source;
+    }
+
+    private GroupLayoutElement createUiDefinitionWithReference() {
+        var reference = new UiStructureReferenceElement()
+                .setSourceNodeDataKey("source")
+                .setSourceFieldId(UiDefinitionTestNodeDefinition.FIELD_ID);
+        reference.setId("reference");
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("target_root");
+        uiDefinition.setChildren(List.of(reference));
+        return uiDefinition;
+    }
+
+    private void useDerivedUiDefinitionWithReference() {
+        var derivedData = new DerivedRuntimeElementData();
+        derivedData.getEffectiveValues().put(UiDefinitionTestNodeDefinition.FIELD_ID, createUiDefinitionWithReference());
+        when(elementDerivationService.derive(any(), any(InputModeEvaluationContext.class))).thenReturn(derivedData);
+    }
+
+    private Pair<DerivedRuntimeElementData, GroupLayoutElement> deriveUiDefinitionTarget(boolean skipErrors) throws Exception {
+        var derivedData = service
+                .deriveConfiguration(createNode(2, "target"), new UiDefinitionTestNodeDefinition(), null, skipErrors)
+                .derivedRuntimeElementData();
+        return Pair.of(
+                derivedData,
+                (GroupLayoutElement) derivedData.getEffectiveValues().get(UiDefinitionTestNodeDefinition.FIELD_ID)
+        );
     }
 
     @Test

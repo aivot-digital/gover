@@ -340,7 +340,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         var pdm = ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.formLayout, processNodeEntity);
+                .withLayout(configuration.formLayout, processNodeEntity, FormTriggerConfigV1.FORM_LAYOUT);
 
         if (configuration.identities != null) {
             for (var identity : configuration.identities) {
