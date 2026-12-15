@@ -120,6 +120,9 @@ spring:
         jwt:
           issuer-uri: "${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}"
           jwk-set-uri: "${PROSUNA_KEYCLOAK_OIDC_INTERNAL_HOSTNAME:${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}/protocol/openid-connect/certs"
+          # Rejects tokens the realm issued to other clients. Staff logins request tokens for the frontend client,
+          # whose audience mapper in Keycloak adds its own client ID. API keys are not JWTs and skip this check.
+          audiences: "${PROSUNA_KEYCLOAK_OIDC_FRONTEND_CLIENT_ID}"
 
   rabbitmq:
     host: "${PROSUNA_RABBITMQ_HOST}"
