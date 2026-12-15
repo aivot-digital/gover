@@ -37,7 +37,7 @@ describe('SystemInformation', () => {
         render(<SystemInformation/>);
 
         expect(getUploadLimitRow('Systemweit je Datei')).toHaveTextContent('100 MB');
-        expect(getUploadLimitRow('Systemweit je Upload')).toHaveTextContent('500 MB für alle Dateien zusammen');
+        expect(getUploadLimitRow('Systemweit je Upload')).toHaveTextContent('500 MB für alle gemeinsam gesendeten Dateien');
         expect(getUploadLimitRow('Speicheranbieter für Vorgangsanlagen')).toHaveTextContent('1,5 MB je Datei');
         expect(getUploadLimitRow('Wirksam für Anlagen')).toHaveTextContent('1,5 MB je Datei');
     });

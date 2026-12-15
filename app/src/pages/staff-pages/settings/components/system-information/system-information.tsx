@@ -571,7 +571,7 @@ export function SystemInformation(): React.ReactElement {
                                 {
                                     [
                                         ['Systemweit je Datei', formatUploadLimit(AppConfig.maxUploadFileSizeInBytes, 'Keine Grenze')],
-                                        ['Systemweit je Upload', formatUploadLimit(AppConfig.maxUploadTotalSizeInBytes, 'Keine Grenze', ' für alle Dateien zusammen')],
+                                        ['Systemweit je Upload', formatUploadLimit(AppConfig.maxUploadTotalSizeInBytes, 'Keine Grenze', ' für alle gemeinsam gesendeten Dateien')],
                                         ['Speicheranbieter für Vorgangsanlagen', formatUploadLimit(AppConfig.maxAttachmentStorageProviderFileSizeInBytes, 'Keine zusätzliche Grenze', ' je Datei')],
                                         ['Wirksam für Anlagen', formatUploadLimit(AppConfig.maxAttachmentFileSizeInBytes, 'Keine Grenze', ' je Datei')],
                                     ].map(([label, value]) => (

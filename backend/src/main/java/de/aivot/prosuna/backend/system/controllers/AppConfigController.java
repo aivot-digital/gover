@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
 
 import java.util.HashMap;
+import java.util.stream.LongStream;
 
 @RestController
 @RequestMapping("/api/public/system/")
@@ -171,18 +172,14 @@ public class AppConfigController {
 
     /**
      * The largest file that upload fields accept, so they can reject a larger file before it is sent. Upload fields store
-     * their files as attachments, and the system-wide upload limit applies before the storage provider sees a file.
-     * A limit of 0 or less is unlimited. The backend enforces both limits regardless.
+     * their files as attachments, and the system-wide limits per file and per request apply before the storage provider
+     * sees a file. A limit of 0 or less is unlimited. The backend enforces all limits regardless.
      */
     private long getMaxAttachmentFileSizeInBytes(long providerLimit) {
-        var systemLimit = maxUploadFileSize.toBytes();
-        if (systemLimit <= 0) {
-            return providerLimit;
-        }
-        if (providerLimit <= 0) {
-            return systemLimit;
-        }
-        return Math.min(providerLimit, systemLimit);
+        return LongStream.of(providerLimit, maxUploadFileSize.toBytes(), maxUploadTotalSize.toBytes())
+                .filter(limit -> limit > 0)
+                .min()
+                .orElse(0);
     }
 
     @Nullable

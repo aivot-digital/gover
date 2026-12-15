@@ -37,19 +37,23 @@ class AppConfigControllerTest {
     @ParameterizedTest
     @CsvSource({
             // The storage provider for attachments sets the limit.
-            "50000000, 104857600, 50000000",
+            "50000000, 104857600, 524288000, 50000000",
             // Without a provider limit, the system-wide upload limit still rejects larger files.
-            "0, 104857600, 104857600",
+            "0, 104857600, 524288000, 104857600",
             // A provider limit above the system-wide limit cannot be reached.
-            "200000000, 104857600, 104857600",
-            "50000000, -1, 50000000",
+            "200000000, 104857600, 524288000, 104857600",
+            "50000000, -1, 524288000, 50000000",
+            // Spring also rejects a single file above the limit for the whole request.
+            "104857600, 104857600, 52428800, 52428800",
+            "0, -1, 52428800, 52428800",
             // 0 tells upload fields that no limit applies.
-            "0, -1, 0",
+            "0, -1, -1, 0",
     })
     void getAppConfigJsExposesTheLargestFileThatUploadFieldsAccept(long providerLimit,
                                                                   long systemLimit,
+                                                                  long totalLimit,
                                                                   long expected) throws Exception {
-        var body = createController(mock(ProsunaConfig.class), providerLimit, DataSize.ofBytes(systemLimit)).getAppConfigJs(null).getBody();
+        var body = createController(mock(ProsunaConfig.class), providerLimit, DataSize.ofBytes(systemLimit), DataSize.ofBytes(totalLimit)).getAppConfigJs(null).getBody();
 
         assertNotNull(body);
         var limit = Pattern.compile("\"maxAttachmentFileSizeInBytes\":(-?\\d+)").matcher(body);
@@ -82,6 +86,13 @@ class AppConfigControllerTest {
     private static AppConfigController createController(ProsunaConfig prosunaConfig,
                                                         long providerLimit,
                                                         DataSize systemLimit) throws Exception {
+        return createController(prosunaConfig, providerLimit, systemLimit, DataSize.ofMegabytes(500));
+    }
+
+    private static AppConfigController createController(ProsunaConfig prosunaConfig,
+                                                        long providerLimit,
+                                                        DataSize systemLimit,
+                                                        DataSize totalLimit) throws Exception {
         var systemService = mock(SystemService.class);
         when(systemService.retrieveDefaultTheme()).thenReturn(new ThemeEntity(
                 1,
@@ -112,7 +123,7 @@ class AppConfigControllerTest {
                 mock(KnownExtensionsService.class),
                 processInstanceAttachmentService,
                 systemLimit,
-                DataSize.ofMegabytes(500)
+                totalLimit
         );
         ReflectionTestUtils.setField(controller, "oidcIssuerURI", "https://identity.example");
         ReflectionTestUtils.setField(controller, "oidcClientId", "prosuna");
