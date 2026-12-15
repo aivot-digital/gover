@@ -226,10 +226,26 @@ Keycloak creates this scope during the update, but stacks set up with an older v
 Log into the Keycloak Admin Console of the `master` realm, open Clients → `deployment` → Client scopes → Add client scope, and add `kc-admin-api` as `Default`.
 `keycloak_setup` restarts after failures and completes once the scope is assigned.
 
-Back up the volumes first, then update the stack with:
+### Update the stack
+
+Finish the Keycloak setup before updating the backend.
+The backend only accepts staff access tokens that name the frontend client as audience, and `keycloak_setup` creates the audience mapper for it.
+Without this mapper, every staff request is rejected with `401 Unauthorized`.
+
+Back up the volumes first, then update Keycloak and run its setup:
 
 ```bash
 docker compose pull
-docker compose up -d
-docker compose logs -f prosuna_api keycloak_setup
+docker compose up -d keycloak_setup
+docker compose logs -f keycloak_setup
 ```
+
+Continue only after `keycloak_setup` has completed successfully, then update the remaining services:
+
+```bash
+docker compose up -d
+docker compose logs -f prosuna_api
+```
+
+Afterwards, log in as a staff user to confirm that the update works.
+Staff sessions that were active during the update can be rejected until their previous access token expires, which takes up to 5 minutes with the default realm settings.
