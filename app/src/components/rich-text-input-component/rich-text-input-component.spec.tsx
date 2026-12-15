@@ -173,6 +173,55 @@ describe('RichTextInputComponent', () => {
         expect(onInsertVariable).toHaveBeenCalledOnce();
     });
 
+    it('highlights raw delimiters and preserves the examples after editing and reopening the description', async () => {
+        const onChange = vi.fn();
+        const markdown = [
+            'Bitte prüfen',
+            '',
+            '{% raw %}{{ $.beispiel }}{% endraw %} und {{ $.name }}',
+            '',
+            '{% raw %}`{{ $.person[0].name }}`{% endraw %}',
+            '',
+            '{% raw %}',
+            '',
+            '```',
+            '{% if $.bedingung %}',
+            '{{ $.name }}',
+            '{% endif %}',
+            '```',
+            '',
+            '{% endraw %}',
+        ].join('\n');
+        const {unmount} = render(
+            <RichTextInputComponent label="Aufgabenbeschreibung" value={markdown} onChange={onChange} dynamicText/>,
+        );
+        const editor = await screen.findByRole('textbox', {name: 'Aufgabenbeschreibung – optional'});
+        const literalExample = '{% raw %}{{ $.beispiel }}{% endraw %} und ';
+        await waitFor(() => expect(editor).toHaveTextContent(literalExample.trimEnd()));
+        expect(Array.from(editor.querySelectorAll('.dynamic-text-token[data-dynamic-text-kind="directive"]'),
+            token => token.textContent)).toEqual([
+            '{% raw %}', '{% endraw %}',
+            '{% raw %}', '{% endraw %}',
+            '{% raw %}', '{% endraw %}',
+        ]);
+        expect(editor.querySelector('[data-dynamic-text-kind="output"]')).toHaveTextContent('{{ $.name }}');
+        expect(editor.querySelectorAll('[data-dynamic-text-kind="output"]')).toHaveLength(1);
+
+        await selectEditorText(editor, 'Bitte prüfen');
+        fireEvent.keyDown(editor, {key: 'b', code: 'KeyB', ctrlKey: true});
+
+        const savedMarkdown = markdown.replace('Bitte prüfen', '**Bitte prüfen**');
+        await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(savedMarkdown));
+        unmount();
+
+        onChange.mockClear();
+        render(<RichTextInputComponent label="Aufgabenbeschreibung" value={savedMarkdown} onChange={onChange} dynamicText/>);
+        const reopened = await screen.findByRole('textbox', {name: 'Aufgabenbeschreibung – optional'});
+        expect(reopened).toHaveTextContent(literalExample.trimEnd());
+        expect(reopened).toHaveTextContent('{{ $.person[0].name }}');
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
     it.each([
         ['editable', {}],
         ['disabled', {disabled: true}],

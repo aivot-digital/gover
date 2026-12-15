@@ -4,19 +4,21 @@ import {alpha, type Theme} from '@mui/material/styles';
 import {
     $applyNodeReplacement,
     $createTextNode,
+    $isElementNode,
     $isTextNode,
     type EditorConfig,
     type LexicalNode,
     type NodeKey,
+    RootNode,
     type SerializedTextNode,
     type Spread,
     TextNode,
 } from 'lexical';
 import {createCodeSyntaxColors} from '../expandable-code-block/code-syntax-theme';
 import {
-    findDynamicTextTokenMatch,
     getDynamicTextSyntaxSegments,
     getDynamicTextTokenKind,
+    scanDynamicText,
     type DynamicTextSyntaxRole,
 } from './dynamic-text-syntax';
 
@@ -212,56 +214,52 @@ export function $isDynamicTextTokenNode(node: LexicalNode | null | undefined): n
     return node instanceof DynamicTextTokenNode;
 }
 
-function transformPlainTextNode(node: TextNode) {
-    if ($isDynamicTextTokenNode(node) || !node.isSimpleText()) {
-        return;
+function transformDynamicText(node: LexicalNode, insideRawBlock: boolean): boolean {
+    if ($isElementNode(node)) {
+        // A raw block can span paragraphs, formatting, and code, which Lexical represents as separate nodes.
+        for (const child of node.getChildren()) {
+            insideRawBlock = transformDynamicText(child, insideRawBlock);
+        }
+        return insideRawBlock;
     }
 
-    const match = findDynamicTextTokenMatch(node.getTextContent());
-    if (match == null) {
-        return;
-    }
-
-    const splitNodes = match.start === 0
-        ? node.splitText(match.end)
-        : node.splitText(match.start, match.end);
-    const matchedNode = match.start === 0 ? splitNodes[0] : splitNodes[1];
-
-    matchedNode.replace(
-        $createDynamicTextTokenNode(matchedNode.getTextContent())
-            .setFormat(matchedNode.getFormat())
-            .setStyle(matchedNode.getStyle()),
-    );
-}
-
-function transformDynamicTextTokenNode(node: DynamicTextTokenNode) {
     const value = node.getTextContent();
-    const match = findDynamicTextTokenMatch(value);
-    if (match != null && match.start === 0 && match.end === value.length) {
-        return;
+    const scan = scanDynamicText(value, insideRawBlock);
+    if (!$isTextNode(node) || node.isComposing()) {
+        return scan.insideRawBlock;
     }
 
-    node.replace(
-        $createTextNode(value)
-            .setFormat(node.getFormat())
-            .setStyle(node.getStyle()),
-    );
+    if ($isDynamicTextTokenNode(node)) {
+        const [match] = scan.matches;
+        if (match?.start !== 0 || match.end !== value.length) {
+            node.replace($createTextNode(value).setFormat(node.getFormat()).setStyle(node.getStyle()));
+        }
+    } else if (node.isSimpleText() && scan.matches.length > 0) {
+        const parts = node.splitText(...scan.matches.flatMap(({start, end}) => [start, end]));
+        let offset = 0;
+        let matchIndex = 0;
+        for (const part of parts) {
+            const partEnd = offset + part.getTextContentSize();
+            if (scan.matches[matchIndex]?.start === offset) {
+                part.replace($createDynamicTextTokenNode(part.getTextContent())
+                    .setFormat(part.getFormat())
+                    .setStyle(part.getStyle()));
+                matchIndex += 1;
+            }
+            offset = partEnd;
+        }
+    }
+
+    return scan.insideRawBlock;
 }
 
 export function DynamicTextLexicalPlugin() {
     const [editor] = useLexicalComposerContext();
 
     useEffect(() => {
-        const unregisterTextTransform = editor.registerNodeTransform(TextNode, transformPlainTextNode);
-        const unregisterDynamicTextTransform = editor.registerNodeTransform(
-            DynamicTextTokenNode,
-            transformDynamicTextTokenNode,
-        );
-
-        return () => {
-            unregisterTextTransform();
-            unregisterDynamicTextTransform();
-        };
+        return editor.registerNodeTransform(RootNode, root => {
+            transformDynamicText(root, false);
+        });
     }, [editor]);
 
     return null;
