@@ -3,16 +3,32 @@ import {
     addToMarkdownExtension$,
     realmPlugin,
 } from '@mdxeditor/editor';
-import type {
-    Info,
-    Options as ToMarkdownExtension,
-    State,
+import type {Nodes, Text} from 'mdast';
+import {
+    defaultHandlers,
+    type Info,
+    type Options as ToMarkdownExtension,
+    type State,
 } from 'mdast-util-to-markdown';
 import {DynamicTextLexicalPlugin} from '../dynamic-text/dynamic-text-lexical';
-import {splitDynamicTextSegments} from '../dynamic-text/dynamic-text-syntax';
+import {scanDynamicText, splitDynamicTextSegments} from '../dynamic-text/dynamic-text-syntax';
 
-function serializeDynamicText(value: string, state: State, info: Info): string {
-    const segments = splitDynamicTextSegments(value);
+function collectRawTextNodes(node: Nodes, rawTextNodes: WeakSet<Text>, insideRawBlock = false): boolean {
+    if ('children' in node) {
+        for (const child of node.children) {
+            insideRawBlock = collectRawTextNodes(child, rawTextNodes, insideRawBlock);
+        }
+    } else if (node.type === 'text' || node.type === 'inlineCode' || node.type === 'code' || node.type === 'html') {
+        if (node.type === 'text' && insideRawBlock) {
+            rawTextNodes.add(node);
+        }
+        insideRawBlock = scanDynamicText(node.value, insideRawBlock).insideRawBlock;
+    }
+    return insideRawBlock;
+}
+
+function serializeDynamicText(value: string, state: State, info: Info, insideRawBlock: boolean): string {
+    const segments = splitDynamicTextSegments(value, insideRawBlock);
     if (segments.length === 0) {
         return '';
     }
@@ -47,10 +63,20 @@ function serializeDynamicText(value: string, state: State, info: Info): string {
     return serializedSegments.join('');
 }
 
+const rawTextNodesByExport = new WeakMap<State, WeakSet<Text>>();
+
 const dynamicTextToMarkdownExtension: ToMarkdownExtension = {
     handlers: {
+        root(node, parent, state, info) {
+            // Text handlers may be called out of order for lookahead. Determine their context in document order first.
+            const rawTextNodes = new WeakSet<Text>();
+            collectRawTextNodes(node, rawTextNodes);
+            rawTextNodesByExport.set(state, rawTextNodes);
+            return defaultHandlers.root(node, parent, state, info);
+        },
         text(node, _parent, state, info) {
-            return serializeDynamicText(node.value, state, info);
+            const insideRawBlock = rawTextNodesByExport.get(state)?.has(node) ?? false;
+            return serializeDynamicText(node.value, state, info, insideRawBlock);
         },
     },
 };

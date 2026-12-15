@@ -229,12 +229,14 @@ function transformDynamicText(node: LexicalNode, insideRawBlock: boolean): boole
         return scan.insideRawBlock;
     }
 
+    // MDXEditor exports each code-formatted node as a separate inline code span.
+    const isInlineCode = node.hasFormat('code');
     if ($isDynamicTextTokenNode(node)) {
         const [match] = scan.matches;
-        if (match?.start !== 0 || match.end !== value.length) {
+        if (isInlineCode || match?.start !== 0 || match.end !== value.length) {
             node.replace($createTextNode(value).setFormat(node.getFormat()).setStyle(node.getStyle()));
         }
-    } else if (node.isSimpleText() && scan.matches.length > 0) {
+    } else if (!isInlineCode && node.isSimpleText() && scan.matches.length > 0) {
         const parts = node.splitText(...scan.matches.flatMap(({start, end}) => [start, end]));
         let offset = 0;
         let matchIndex = 0;

@@ -306,11 +306,11 @@ export function scanDynamicText(value: string, insideRawBlock = false) {
     return {matches, insideRawBlock};
 }
 
-export function splitDynamicTextSegments(value: string): DynamicTextSegment[] {
+export function splitDynamicTextSegments(value: string, insideRawBlock = false): DynamicTextSegment[] {
     const segments: DynamicTextSegment[] = [];
     let offset = 0;
 
-    for (const match of scanDynamicText(value).matches) {
+    for (const match of scanDynamicText(value, insideRawBlock).matches) {
         if (match.start > offset) {
             segments.push({type: 'plain', value: value.slice(offset, match.start)});
         }
