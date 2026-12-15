@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -298,22 +299,36 @@ class FileNumberAssignmentActionNodeV1Test {
     }
 
     @Test
-    void validationRequiresAnInputWithTheDataKeyOutsideRepeatingGroups() {
+    void validationRequiresAnInputWithTheDataKey() {
         var config = uiDefinitionConfig();
         assertNull(node.validateConfiguration(validationContext(config)));
 
         config.fileNumberDataKey = "antrag.andere";
         var expected = Map.of("fileNumberDataKey", List.of(
-                "Die UI-Definition der Aufgabe enthält außerhalb von Wiederholungsgruppen kein Eingabeelement mit dem Datenschlüssel „antrag.andere“."));
+                "Die UI-Definition der Aufgabe enthält kein Eingabeelement mit dem Datenschlüssel „antrag.andere“."));
         assertEquals(expected, node.validateConfiguration(validationContext(config)));
+    }
 
-        config.fileNumberDataKey = "antrag.az";
+    @ParameterizedTest
+    @ValueSource(strings = {"aktenzeichen", "feldgruppe_fuer_mehrere_eintraege[*].aktenzeichen", "$.$.feldgruppe_fuer_mehrere_eintraege[*].aktenzeichen"})
+    void validationReportsOneFileNumberErrorForInputsInRepeatingGroups(String dataKey) throws Exception {
+        var config = uiDefinitionConfig();
+        config.fileNumberDataKey = dataKey;
+        var input = (TextInputElement) config.uiDefinition.getChildren().getFirst();
+        input.setDestinationKey("aktenzeichen");
         var repeating = new ReplicatingContainerLayoutElement();
         repeating.setId("rows");
-        repeating.setChildren(List.of(config.uiDefinition.getChildren().getFirst()));
+        repeating.setDestinationKey("feldgruppe_fuer_mehrere_eintraege");
+        repeating.setChildren(List.of(input));
         config.uiDefinition.setChildren(List.of(repeating));
+
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(42), new ProcessVersionEntity().setProcessVersion(3), processNode()));
+        var keyInput = layout.findChild("fileNumberDataKey", ProcessDataKeyInputElement.class).orElseThrow();
+        assertEquals(Boolean.FALSE, keyInput.getDisableWildCards());
+        assertDoesNotThrow(() -> keyInput.performValidation(dataKey));
         assertEquals(Map.of("fileNumberDataKey", List.of(
-                        "Die UI-Definition der Aufgabe enthält außerhalb von Wiederholungsgruppen kein Eingabeelement mit dem Datenschlüssel „antrag.az“.")),
+                        "Das Eingabeelement für das Aktenzeichen darf nicht in einer Feldgruppe für mehrere Einträge liegen.")),
                 node.validateConfiguration(validationContext(config)));
     }
 

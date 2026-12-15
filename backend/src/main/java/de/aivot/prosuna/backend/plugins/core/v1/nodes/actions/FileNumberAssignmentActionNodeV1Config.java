@@ -82,12 +82,12 @@ public class FileNumberAssignmentActionNodeV1Config {
     })
     public GroupLayoutElement uiDefinition;
 
-    /** Data key of the UI definition input that holds the file number. It must not be inside a repeating group. */
+    /** The node validates placement so a repeating field path gets a file-number-specific error. */
     @Nullable
     @InputElementPOJOBinding(id = FILE_NUMBER_DATA_KEY_FIELD_ID, type = ElementType.ProcessDataKeyInput, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Datenschlüssel des Aktenzeichens"),
             @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie den Datenschlüssel des Eingabeelements der UI-Definition an, in das das Aktenzeichen eingegeben wird, zum Beispiel antrag.aktenzeichen."),
-            @ElementPOJOBindingProperty(key = "disableWildCards", boolValue = true),
+            @ElementPOJOBindingProperty(key = "disableWildCards", falseValue = true),
             @ElementPOJOBindingProperty(key = "required", boolValue = true)
     })
     public String fileNumberDataKey;

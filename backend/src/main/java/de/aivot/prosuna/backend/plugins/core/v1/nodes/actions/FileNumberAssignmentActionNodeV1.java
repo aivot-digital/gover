@@ -40,6 +40,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
@@ -238,7 +239,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
 
                 Ist der Wert für ein bestehendes Aktenzeichen leer oder zu lang, schlägt die Aufgabe fehl. Ist der Zähler einer Formatvorlage ausgeschöpft, schlägt die Aufgabe ebenfalls fehl. Vergrößern Sie dann die Stellenzahl von %I(n).
 
-                Das Eingabeelement für das Aktenzeichen in einer eigenen UI-Definition darf nicht in einer Wiederholungsgruppe liegen.
+                Platzieren Sie das Eingabeelement für das Aktenzeichen in einer eigenen UI-Definition außerhalb einer Feldgruppe für mehrere Einträge.
 
                 Ist „Aufgabe bei Fristüberschreitung beenden“ aktiviert, beendet Prosuna die offene Aufgabe nach Fristablauf und wählt „Fristüberschreitung: Vergabe des Aktenzeichens“. Der Vorgang erhält dann kein neues Aktenzeichen.
                 """;
@@ -355,11 +356,18 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
             if (taskView == null) {
                 return Map.of(FileNumberAssignmentActionNodeV1Config.TASK_VIEW_FIELD_ID, List.of(INVALID_TASK_VIEW_MESSAGE));
             }
-            if (TASK_VIEW_UI_DEFINITION.equals(taskView) && config.uiDefinition != null && config.fileNumberDataKey != null
-                    && findFileNumberInput(config.uiDefinition, config.fileNumberDataKey).isEmpty()) {
-                return Map.of(FileNumberAssignmentActionNodeV1Config.FILE_NUMBER_DATA_KEY_FIELD_ID, List.of(
-                        "Die UI-Definition der Aufgabe enthält außerhalb von Wiederholungsgruppen kein Eingabeelement mit dem Datenschlüssel "
-                                + StringUtils.quote(config.fileNumberDataKey) + "."));
+            var dataKey = config.fileNumberDataKey;
+            if (TASK_VIEW_UI_DEFINITION.equals(taskView) && config.uiDefinition != null && dataKey != null
+                    && ProcessDataValueUtils.isValidDestinationKey(dataKey, false, true)) {
+                var hasWildcard = dataKey.contains("*");
+                if (hasWildcard || findFileNumberInput(config.uiDefinition, dataKey).isEmpty()) {
+                    var inRepeatingGroup = hasWildcard || config.uiDefinition.findChild(element ->
+                            element instanceof BaseInputElement<?> input && dataKey.equals(input.getDestinationKey())).isPresent();
+                    var message = inRepeatingGroup
+                            ? "Das Eingabeelement für das Aktenzeichen darf nicht in einer Feldgruppe für mehrere Einträge liegen."
+                            : "Die UI-Definition der Aufgabe enthält kein Eingabeelement mit dem Datenschlüssel " + StringUtils.quote(dataKey) + ".";
+                    return Map.of(FileNumberAssignmentActionNodeV1Config.FILE_NUMBER_DATA_KEY_FIELD_ID, List.of(message));
+                }
             }
         }
         return null;
