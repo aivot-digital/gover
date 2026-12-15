@@ -17,6 +17,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionN
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceUnassignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
@@ -83,6 +85,7 @@ class ProcessNodeDefinitionSummariesTest {
         data.put("previousValue", 2);
         data.put("value", 5);
         data.put("assignedUserId", "ida");
+        data.put("fileNumber", "AZ-2026-0001");
         data.put("recipientIdentityId", "customer");
         data.put("identityId", "customer");
         data.put("fileName", "Bescheid.pdf");
@@ -124,6 +127,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(FormRequestActionNodeV1.class, "Die Nachricht mit dem Formularlink wurde am 01.10.2026 um 09:00:00 Uhr über E\\-Mail versendet. Die angeforderten Angaben wurden am 01.10.2026 um 11:00:00 Uhr durch die Identität „customer“ übermittelt."),
                 Arguments.of(PaymentRequestActionNodeV1.class, "Die Aufgabe wurde am 01.10.2026 um 12:00:00 Uhr mit bestätigter Zahlung abgeschlossen."),
                 Arguments.of(InstanceAssignmentActionNodeV1.class, "Der Vorgang bleibt „Ida Beispiel“ zugewiesen. Die bestehende Zuweisung wurde durch „Ada Beispiel“ beibehalten."),
+                Arguments.of(FileNumberAssignmentActionNodeV1.class, "Dem Vorgang wurde das Aktenzeichen „AZ\\-2026\\-0001“ durch „Ada Beispiel“ zugewiesen."),
                 Arguments.of(InstanceUnassignmentActionNodeV1.class, "Die Zuweisung des Vorgangs an „Ida Beispiel“ wurde automatisch aufgehoben."),
                 Arguments.of(PdfActionNodeV1.class, "Das PDF-Dokument „Bescheid\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
                 Arguments.of(WriteExternalStorageActionNodeV1.class, "Die Ablage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
@@ -447,6 +451,7 @@ class ProcessNodeDefinitionSummariesTest {
     void missingIdentityAndPreviousAssignmentHaveReadableFallbacks() throws Exception {
         actor = null;
         assertTrue(summary(instantiate(InstanceAssignmentActionNodeV1.class), new InstanceAssignmentActionNodeV1.Config()).contains("durch das System"));
+        assertTrue(summary(instantiate(FileNumberAssignmentActionNodeV1.class), new FileNumberAssignmentActionNodeV1Config()).contains("durch das System zugewiesen."));
         task.setRuntimeData(Map.of());
         assertEquals("Dem Vorgang ist weiterhin keine Person zugewiesen.", summary(new InstanceUnassignmentActionNodeV1(), new InstanceUnassignmentActionNodeV1.Config()));
         var markdown = summary(instantiate(FormRequestActionNodeV1.class), new FormRequestActionNodeV1.NodeConfig());

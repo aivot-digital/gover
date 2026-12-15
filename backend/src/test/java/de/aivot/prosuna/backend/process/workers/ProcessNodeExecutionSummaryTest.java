@@ -240,6 +240,23 @@ class ProcessNodeExecutionSummaryTest {
     }
 
     @Test
+    void taskCompletionAddsTheAssignedFileNumberOnlyOnce() throws Exception {
+        instance.setAssignedFileNumbers(List.of("AZ-2026-0001"));
+
+        handle(new ProcessNodeExecutionResultTaskCompleted("next").setAssignedFileNumber("AZ-2026-0002"));
+
+        assertEquals(List.of("AZ-2026-0001", "AZ-2026-0002"), instance.getAssignedFileNumbers());
+        verify(instances).save(instance);
+
+        clearInvocations(instances);
+        task.setStatus(ProcessTaskStatus.Running);
+        handle(new ProcessNodeExecutionResultTaskCompleted("next").setAssignedFileNumber("AZ-2026-0001"));
+
+        assertEquals(List.of("AZ-2026-0001", "AZ-2026-0002"), instance.getAssignedFileNumbers());
+        verify(instances, never()).save(any());
+    }
+
+    @Test
     void defaultImplementationCompletesWithoutSummary() throws Exception {
         handle(new ProcessNodeExecutionResultTaskCompleted("next"));
         assertNull(task.getExecutionSummaryMarkdown());
