@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
+import de.aivot.prosuna.backend.utils.IdentifierTemplate;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -126,12 +127,7 @@ public class DataObjectSchemaService implements EntityService<DataObjectSchemaEn
                 }
                 break;
             default:
-                var startPatternPresent = DataObjectItemService.ID_GEN_INC_START_PATTERN.matcher(idGen).matches();
-                var endPatternPresent = DataObjectItemService.ID_GEN_INC_END_PATTERN.matcher(idGen).matches();
-
-                if (!startPatternPresent && !endPatternPresent) {
-                    throw ResponseException.badRequest("Die Formatvorlage muss mit einem Zählerplatzhalter wie „%I4“ beginnen oder enden, zum Beispiel „OBJ-%I4“.");
-                }
+                IdentifierTemplate.parse(idGen, IdentifierTemplate.Target.DATA_OBJECT_ID);
                 break;
         }
     }

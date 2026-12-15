@@ -283,6 +283,12 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ApprovalConfiguration configuration) {
+        return Optional.ofNullable(configuration.assignmentContext);
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull ApprovalConfiguration configuration) {
         return List.of(
                 new ProcessNodePort(
@@ -360,7 +366,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         config.assignmentContext,
                         List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)

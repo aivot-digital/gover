@@ -4,7 +4,8 @@ This document describes how frontend files are built, loaded and served. The
 executable configuration is authoritative: [package.json](../app/package.json),
 the [customer](../app/vite.config.customer.js) and
 [staff](../app/vite.config.staff.js) Vite configurations,
-[Containerfile](../Containerfile) and [Nginx configuration](../container/nginx.conf).
+[Containerfile](../Containerfile), [Nginx configuration](../container/nginx.conf)
+and [Nginx security headers](../container/nginx-security-headers.conf).
 Keep their paths, output naming and delivery rules aligned when changing them.
 
 ## Build outputs and asset ownership
@@ -143,7 +144,10 @@ container. The image uses Alpine's Nginx and Brotli packages, matching the
 production Containerfile. It checks Brotli/gzip negotiation, lossless content,
 MIME types, cache headers, missing sidecars and assets, SPA routes, SBOM
 headers, the cross-origin header for web fonts under `/assets/fonts/` and
-relative redirects. Do not run the script on a persistent application host.
+relative redirects. It also checks `X-Content-Type-Options`, `Referrer-Policy`
+and `Permissions-Policy`, plus enforced framing restrictions and report-only
+CSP on both frontend entry documents and deep links. Do not run the script on
+a persistent application host.
 Keep the test image's Alpine release aligned with the production runtime. CI
 runs the build script tests and these HTTP checks with the frontend tests.
 

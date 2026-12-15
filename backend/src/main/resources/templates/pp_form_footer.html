@@ -1,9 +1,12 @@
 <!--/*@thymesVar id="base" type="de.aivot.prosuna.backend.pdf.models.FormPdfContext"*/-->
 <!--/*@thymesVar id="form" type="de.aivot.backend.form.entities.FormVersionWithDetailsEntity"*/-->
-<!--/*@thymesVar id="submission" type="de.aivot.prosuna.backend.submission.entities.Submission"*/-->
+<!--/*@thymesVar id="submission" type="java.util.Map<java.lang.String, java.lang.Object>"*/-->
 
 <div style="width: 100%; display: flex; align-items: flex-end; padding: 0 18px; color: #626262;">
     <span style="font-size: 10px;" th:if="${ submission != null }" th:text="${ #numberformat.formatInstant(submission.created, 'dd.MM.yyyy – HH:mm') + ' Uhr' } "></span>
+    <span style="font-size: 10px; margin-left: 1em; min-width: 0; overflow-wrap: anywhere;"
+          th:if="${ base.customerPrint && submission != null && !#strings.isEmpty(submission.caseNumber) }"
+          th:text="${ 'Vorgangskennung: ' + submission.caseNumber }"></span>
     <span style="font-size: 10px;" th:if="${ base.isBlankPrint }" th:text="${ form.internalTitle + ' – Version ' + form.version }"></span>
     <span style="font-size: 10px; margin-left: auto">
         Seite <span class="pageNumber"></span> von <span class="totalPages"></span>

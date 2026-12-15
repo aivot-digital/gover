@@ -28,6 +28,8 @@ import {SystemRolesApiService} from '../../../../system/services/system-roles-ap
 import {useChangeBlocker} from '../../../../../hooks/use-change-blocker';
 import {ProcessInstanceTaskApiService} from '../../../../process/services/process-instance-task-api-service';
 import {ProcessTaskStatus, ProcessTaskStatusLabels} from '../../../../process/enums/process-task-status';
+import {ProcessInstanceApiService} from '../../../../process/services/process-instance-api-service';
+import {isProcessInstanceFinished, ProcessInstanceStatusLabels} from '../../../../process/enums/process-instance-status';
 import {InfoDialog} from '../../../../../dialogs/info-dialog/info-dialog';
 import {CopyToClipboardButton} from '../../../../../components/copy-to-clipboard-button/copy-to-clipboard-button';
 import {downloadTextFile} from '../../../../../utils/download-utils';
@@ -129,7 +131,7 @@ export function UserDetailsPageIndex() {
 
     const [showConfirmDialog, setShowConfirmDialog] = useState(false);
     const [showConstraintDialog, setShowConstraintDialog] = useState(false);
-    const [relatedTasks, setRelatedTasks] = useState<ConstraintLinkProps[] | undefined>(undefined);
+    const [blockingLinks, setBlockingLinks] = useState<ConstraintLinkProps[] | undefined>(undefined);
     const [systemRoleOptions, setSystemRoleOptions] = useState<Array<{ label: string; value: number }>>([]);
     const [isSystemRolesLoading, setIsSystemRolesLoading] = useState(true);
     const [hasSystemRolesLoadingError, setHasSystemRolesLoadingError] = useState(false);
@@ -373,22 +375,32 @@ export function UserDetailsPageIndex() {
         setIsBusy(true);
 
         try {
-            const tasks = await new ProcessInstanceTaskApiService().listAll({
-                assignedUserId: user.id,
-            });
+            const [tasks, instances] = await Promise.all([
+                new ProcessInstanceTaskApiService().listAll({
+                    assignedUserId: user.id,
+                }),
+                new ProcessInstanceApiService().listAll({
+                    assignedUserId: user.id,
+                }),
+            ]);
 
             const blockingTasks = tasks.content.filter((task) =>
                 task.assignedUserId === user.id &&
                 DELETION_BLOCKING_TASK_STATUSES.has(task.status),
             );
 
-            if (blockingTasks.length === 0) {
+            const blockingInstances = instances.content.filter((instance) =>
+                instance.assignedUserId === user.id &&
+                !isProcessInstanceFinished(instance.status),
+            );
+
+            if (blockingTasks.length === 0 && blockingInstances.length === 0) {
                 setShowConfirmDialog(true);
                 return;
             }
 
             const maxVisibleLinks = 5;
-            const processedLinks: ConstraintLinkProps[] = blockingTasks
+            const taskLinks: ConstraintLinkProps[] = blockingTasks
                 .slice(0, maxVisibleLinks)
                 .map((task) => ({
                     label: `Aufgabe #${task.id} in Vorgang #${task.processInstanceId} (${ProcessTaskStatusLabels[task.status]})`,
@@ -396,16 +408,30 @@ export function UserDetailsPageIndex() {
                 }));
 
             if (blockingTasks.length > maxVisibleLinks) {
-                processedLinks.push({
+                taskLinks.push({
                     label: 'Weitere zugewiesene Aufgaben anzeigen…',
                     to: '/tasks',
                 });
             }
 
-            setRelatedTasks(processedLinks);
+            const instanceLinks: ConstraintLinkProps[] = blockingInstances
+                .slice(0, maxVisibleLinks)
+                .map((instance) => ({
+                    label: `Vorgang #${instance.id} (${ProcessInstanceStatusLabels[instance.status]})`,
+                    to: `/process-instances/${instance.id}`,
+                }));
+
+            if (blockingInstances.length > maxVisibleLinks) {
+                instanceLinks.push({
+                    label: 'Weitere zugewiesene Vorgänge anzeigen…',
+                    to: '/process-instances',
+                });
+            }
+
+            setBlockingLinks([...taskLinks, ...instanceLinks]);
             setShowConstraintDialog(true);
         } catch (err) {
-            dispatch(showApiErrorSnackbar(err, 'Beim Prüfen zugewiesener Aufgaben ist ein Fehler aufgetreten.'));
+            dispatch(showApiErrorSnackbar(err, 'Beim Prüfen zugewiesener Aufgaben und Vorgänge ist ein Fehler aufgetreten.'));
         } finally {
             setIsBusy(false);
         }
@@ -737,17 +763,20 @@ export function UserDetailsPageIndex() {
                         color: 'text.secondary',
                     }}
                 >
-                    Das Konto wird beim Identitätsanbieter gelöscht und in Prosuna als gelöscht markiert.
-                    Anschließend sind keine weiteren Anmeldungen oder Passwort-Resets mehr möglich.
+                    Das Konto wird gelöscht, eine Anmeldung ist danach nicht mehr möglich. Entfernt werden außerdem
+                    die Systemrolle, die Mitgliedschaften in Organisationseinheiten und Teams mit ihren Domänenrollen,
+                    die Stellvertretungen und persönliche Einstellungen. Von Name und E-Mail-Adresse bleiben nur die
+                    Anfangsbuchstaben und die Domain der E-Mail-Adresse erkennbar. Bereits protokollierte Einträge,
+                    etwa im Vorgangsverlauf, bleiben unverändert erhalten.
                 </Typography>
             </ConfirmDialog>
 
             <ConstraintDialog
                 open={showConstraintDialog}
                 onClose={() => setShowConstraintDialog(false)}
-                message="Diese Mitarbeiter:in kann (noch) nicht gelöscht werden, da ihr noch nicht abgeschlossene Aufgaben zugewiesen sind."
-                solutionText="Bitte weisen Sie die Aufgaben einer anderen Mitarbeiter:in zu oder schließen Sie sie ab und versuchen Sie es erneut:"
-                links={relatedTasks}
+                message="Diese Mitarbeiter:in kann (noch) nicht gelöscht werden, da ihr noch nicht abgeschlossene Aufgaben oder Vorgänge zugewiesen sind."
+                solutionText="Bitte weisen Sie die Aufgaben und Vorgänge einer anderen Mitarbeiter:in zu oder schließen Sie sie ab und versuchen Sie es erneut:"
+                links={blockingLinks}
             />
 
             {

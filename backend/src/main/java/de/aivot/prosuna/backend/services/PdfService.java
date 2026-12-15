@@ -60,6 +60,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -200,7 +201,8 @@ public class PdfService {
                 .setPdfTemplateKey(formLayoutElement.getPdfTemplateKey())
         );
         dto.put("submission", Map.of(
-                "created", processInstance.getStarted()
+                "created", processInstance.getStarted(),
+                "caseNumber", processInstance.getCaseNumber()
         ));
 
         /* TODO: Resolve Identity
@@ -423,8 +425,42 @@ public class PdfService {
     private static final String GOTENBERG_VAL_MARGIN_BOTTOM = "2.5cm";
     private static final String GOTENBERG_VAL_MARGIN_RIGHT = "2.0cm";
     private static final String GOTENBERG_VAL_MARGIN_LEFT = "2.5cm";
+    private static final String LETTER_LAYOUT_NAME = "prosuna-letter-layout";
+    private static final String DIN_LETTER_LAYOUT = "din-5008";
+    private static final String LETTER_LAYOUT_ERROR = "Invalid letter layout";
+    // Measure the resolved address with Chromium's font metrics before printing the letter.
+    private static final String CHECK_LETTER_LAYOUT = """
+            (() => {
+                if (document.fonts.status !== 'loaded') return false;
+                const address = document.querySelector('[data-prosuna-letter-address]');
+                const sender = document.querySelector('[data-prosuna-letter-return]');
+                // Trim outer blank lines in the default and in text slot overrides without flattening custom HTML.
+                const addressText = address?.querySelector('[data-prosuna-letter-default-address]')
+                    ?? (address?.childElementCount === 0 ? address : null);
+                if (addressText != null) {
+                    addressText.textContent = addressText.textContent.trim();
+                }
+                const lines = address?.textContent.split('\\n') ?? [];
+                const fits = (element) => element != null
+                    && element.scrollWidth <= element.clientWidth + 1
+                    && element.scrollHeight <= element.clientHeight + 1;
+                if (lines.length < 2 || lines.length > 6 || lines.some(line => !line.trim())
+                        || !fits(address) || !fits(sender)
+                        || sender.textContent.includes('\\n')
+                        || !fits(document.querySelector('.letterhead'))
+                        || !fits(document.querySelector('.contact'))) {
+                    throw new Error('Invalid letter layout');
+                }
+                return true;
+            })()
+            """.strip();
     private static final Pattern HTML_HEAD_TAG_PATTERN = Pattern.compile("<head\\b[^>]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern HTML_BASE_TAG_PATTERN = Pattern.compile("<base\\b[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_META_TAG_PATTERN = Pattern.compile(
+            "<!--.*?-->|<(script|style)\\b[^>]*>.*?</\\1\\s*>|<meta(?=\\s|/|>)(?<attributes>(?:[^<>\"']|\"[^\"]*\"|'[^']*')*+)>",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern HTML_META_ATTRIBUTE_PATTERN = Pattern.compile(
+            "([^\\s=/>]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+)))?");
 
     public byte[] generatePdfFromHtml(@Nonnull String contentHtml,
                                       @Nullable String headerHtml,
@@ -436,6 +472,7 @@ public class PdfService {
         if (contentHtml == null) {
             throw new IllegalArgumentException("Content HTML cannot be null");
         }
+        var checkLetterLayout = hasDinLetterLayout(contentHtml);
 
         var multipart = new MultipartUtils.MultipartBodyPublisher()
                 .addPart(GOTENBERG_ARG_FILE, GOTENBERG_VAL_INDEX, contentHtml)
@@ -445,6 +482,11 @@ public class PdfService {
                 .addPart(GOTENBERG_ARG_MARGIN_BOTTOM, GOTENBERG_VAL_MARGIN_BOTTOM)
                 .addPart(GOTENBERG_ARG_MARGIN_RIGHT, GOTENBERG_VAL_MARGIN_RIGHT)
                 .addPart(GOTENBERG_ARG_MARGIN_LEFT, GOTENBERG_VAL_MARGIN_LEFT);
+
+        if (checkLetterLayout) {
+            multipart.addPart("waitForExpression", CHECK_LETTER_LAYOUT)
+                    .addPart("emulatedMediaType", "print");
+        }
 
         if (StringUtils.isNotNullOrEmpty(headerHtml)) {
             multipart.addPart(GOTENBERG_ARG_FILE, GOTENBERG_VAL_HEADER, headerHtml);
@@ -466,6 +508,9 @@ public class PdfService {
                 throw new IOException("Failed to generate PDF with Gotenberg.", e);
             }
 
+            if (checkLetterLayout && isLetterLayoutError(response)) {
+                throw new InvalidLetterLayoutException();
+            }
             if (response.statusCode() != 200) {
                 throw new IOException("Failed to generate PDF with Gotenberg. Status: " + response.statusCode());
             }
@@ -474,6 +519,48 @@ public class PdfService {
             return response.body();
         } finally {
             sample.stop(meterRegistry.timer("prosuna.pdf.generation", "outcome", outcome));
+        }
+    }
+
+    private static boolean hasDinLetterLayout(@Nonnull String html) {
+        var tags = HTML_META_TAG_PATTERN.matcher(html);
+        while (tags.find()) {
+            var rawAttributes = tags.group("attributes");
+            if (rawAttributes == null) {
+                continue;
+            }
+            String name = null;
+            String content = null;
+            var attributes = HTML_META_ATTRIBUTE_PATTERN.matcher(rawAttributes);
+            while (attributes.find()) {
+                var value = attributes.group(2) != null ? attributes.group(2)
+                        : attributes.group(3) != null ? attributes.group(3) : attributes.group(4);
+                if (name == null && "name".equalsIgnoreCase(attributes.group(1))) {
+                    name = value;
+                }
+                if (content == null && "content".equalsIgnoreCase(attributes.group(1))) {
+                    content = value;
+                }
+            }
+            if (LETTER_LAYOUT_NAME.equals(name) && DIN_LETTER_LAYOUT.equals(content)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isLetterLayoutError(@Nonnull HttpResponse<byte[]> response) {
+        if (response.statusCode() != 400 || response.body() == null) {
+            return false;
+        }
+        // Gotenberg echoes the waitForExpression when its evaluation fails.
+        var error = new String(response.body(), StandardCharsets.UTF_8);
+        return error.contains("(waitForExpression)") && error.contains(LETTER_LAYOUT_ERROR);
+    }
+
+    public static final class InvalidLetterLayoutException extends IOException {
+        private InvalidLetterLayoutException() {
+            super("Prüfen Sie den Briefkopf, den Kontaktblock und die Anschrift. Die Empfängeranschrift muss aus zwei bis sechs Zeilen ohne Leerzeilen bestehen und in das Anschriftfeld passen. Die Rücksendeangabe muss in einer Zeile in das Anschriftfeld passen.");
         }
     }
 

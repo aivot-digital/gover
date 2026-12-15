@@ -112,7 +112,8 @@ export function formatElementWeight(weight: number): string {
 }
 
 export function normalizeElementWeight(type: ElementType, weight: number | null | undefined): number {
-    const resolvedWeight = weight ?? DEFAULT_ELEMENT_WEIGHT;
+    // Imported configurations can hold non-numeric weights; without this fallback the result is NaN.
+    const resolvedWeight = typeof weight === 'number' && Number.isFinite(weight) ? weight : DEFAULT_ELEMENT_WEIGHT;
     return Math.max(getMinimumElementWeight(type), resolvedWeight);
 }
 

@@ -412,7 +412,7 @@ export function TextFieldComponent(props: TextFieldComponentProps) {
                     error={hasError}
                     multiline={props.multiline}
                     rows={props.multiline && props.rows != null ? props.rows : undefined}
-                    minRows={props.multiline && props.rows == null ? DEFAULT_MULTILINE_MIN_ROWS : undefined}
+                    minRows={props.multiline && props.rows == null ? props.minRows ?? DEFAULT_MULTILINE_MIN_ROWS : undefined}
                     maxRows={props.multiline && props.rows == null ? DEFAULT_MULTILINE_MAX_ROWS : undefined}
                     helperText={undefined}
                     value={inputValue}

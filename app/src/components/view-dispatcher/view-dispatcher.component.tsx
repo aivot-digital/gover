@@ -303,6 +303,7 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
                     onChange={(nextValue, triggeringElementIds) => handleSetAuthoredValue(nextValue, triggeringElementIds)}
                     onInsertVariable={dynamicTextPolicy == null ? undefined : insertDynamicTextVariable}
                     rootElement={rootElement}
+                    element={element}
                     noCodeReturnType={resolveNoCodeReturnType(element.type)}
                     renderLiteral={({
                                         value: literalValue,

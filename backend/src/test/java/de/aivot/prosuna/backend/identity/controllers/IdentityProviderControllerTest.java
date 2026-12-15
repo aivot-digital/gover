@@ -16,7 +16,6 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.net.URI;
-import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,7 +51,7 @@ class IdentityProviderControllerTest {
     void startTestBindsTheAuthenticationToTheBrowser() throws ResponseException {
         var providerKey = UUID.randomUUID();
         var callbackPath = "/api/public/identity/" + providerKey + "/callback/entity-id/";
-        when(identityService.createRedirectURL(null, providerKey, providerKey.toString(), "https://example.com/staff", List.of(), 0))
+        when(identityService.createProviderTestRedirectURL(providerKey, "https://example.com/staff"))
                 .thenReturn(new IdentityAuthenticationRedirect(
                         URI.create("https://identity.example.com/authorize"),
                         "flow-secret",

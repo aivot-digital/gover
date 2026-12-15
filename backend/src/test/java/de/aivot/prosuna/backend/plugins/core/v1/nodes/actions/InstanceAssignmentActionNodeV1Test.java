@@ -61,7 +61,7 @@ class InstanceAssignmentActionNodeV1Test {
         when(assignments.runtimeInstanceOptions(eq(99L), anyList()))
                 .thenReturn(List.of(option("recipient"), option("dispatcher")));
         when(resolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(),
-                nullable(Integer.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
+                nullable(Long.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
                 anyList(), anySet(), anyBoolean())).thenReturn(Optional.of("recipient"));
     }
 
@@ -71,6 +71,13 @@ class InstanceAssignmentActionNodeV1Test {
         assertTrue(node.getDeadlines(config).isEmpty());
         config.mode = "manual";
         assertEquals(List.of("assignment"), node.getDeadlines(config).stream().map(definition -> definition.key()).toList());
+    }
+
+    @Test
+    void onlyTheManualSelectionTaskHasATaskAssignmentContext() {
+        var config = config("manual");
+        assertEquals(Optional.of(config.manualAssignmentContext), node.getTaskAssignmentContext(config));
+        assertTrue(node.getTaskAssignmentContext(config("automatic")).isEmpty());
     }
 
     @Test
@@ -93,7 +100,7 @@ class InstanceAssignmentActionNodeV1Test {
     @Test
     void manualModeAssignsTaskToAuthorizedDispatcher() throws Exception {
         when(resolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(),
-                nullable(Integer.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
+                nullable(Long.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
                 anyList(), anySet(), anyBoolean())).thenReturn(Optional.of("dispatcher"));
 
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class,
@@ -105,7 +112,7 @@ class InstanceAssignmentActionNodeV1Test {
         verify(assignments).runtimeInstanceOptions(99L,
                 List.of("process_instance.read", "process_instance.edit_task", "process_instance.reassign"));
         verify(resolver).resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(),
-                nullable(Integer.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
+                nullable(Long.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
                 eq(List.of("process_instance.read", "process_instance.edit_task", "process_instance.reassign")),
                 anySet(), eq(true));
     }
@@ -113,7 +120,7 @@ class InstanceAssignmentActionNodeV1Test {
     @Test
     void automaticModeFailsWhenNoCandidateCanBeResolved() throws Exception {
         when(resolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(),
-                nullable(Integer.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
+                nullable(Long.class), nullable(String.class), any(AssignmentContextInputElementValue.class),
                 anyList(), anySet(), anyBoolean())).thenReturn(Optional.empty());
 
         var error = assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class,
@@ -364,7 +371,7 @@ class InstanceAssignmentActionNodeV1Test {
         assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, node.init(initContext(manual)));
 
         verify(resolver, times(2)).resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(),
-                nullable(Integer.class), nullable(String.class), eq(circle), anyList(), anySet(), anyBoolean());
+                nullable(Long.class), nullable(String.class), eq(circle), anyList(), anySet(), anyBoolean());
     }
 
     private static ProcessNodeConfigurationValidationContext<InstanceAssignmentActionNodeV1.Config> validationContext(

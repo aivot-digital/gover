@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFuncti
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
@@ -314,6 +315,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
+        return SemiAutomaticMessageConfig.manualAssignmentContext(configuration.messageConfig);
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull NodeConfig configuration) {
         return List.of(
                 new ProcessNodePort(
@@ -489,7 +496,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         manualContent.assignmentContext,
                         List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)

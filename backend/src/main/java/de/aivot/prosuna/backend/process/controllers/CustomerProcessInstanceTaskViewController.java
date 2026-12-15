@@ -634,6 +634,7 @@ public class CustomerProcessInstanceTaskViewController {
             throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", submittedElementData);
         }
 
+        fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
                 layout,
                 inputs,

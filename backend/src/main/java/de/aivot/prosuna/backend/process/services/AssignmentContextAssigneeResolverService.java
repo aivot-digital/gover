@@ -14,6 +14,7 @@ import java.sql.Array;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,14 +53,14 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId,
             @Nullable AssignmentContextInputElementValue assignmentContext,
             @Nullable List<String> requiredPermissions
     ) {
         return resolveAssignee(
                 processId, processVersion, processInstanceId, currentProcessNodeId,
-                currentProcessInstanceTaskId, previousProcessNodeId, processInstanceAssignedUserId,
+                currentProcessInstanceTaskId, previousProcessInstanceTaskId, processInstanceAssignedUserId,
                 assignmentContext, requiredPermissions, null, true
         );
     }
@@ -77,7 +78,7 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId,
             @Nullable AssignmentContextInputElementValue assignmentContext,
             @Nullable List<String> requiredPermissions,
@@ -90,6 +91,68 @@ public class AssignmentContextAssigneeResolverService {
         }
 
         var normalizedRequiredPermissions = normalizePermissions(requiredPermissions);
+        var candidateUserIds = collectAssignmentContextMembers(
+                processId, processVersion, selection, normalizedRequiredPermissions, currentlyEligibleUserIds);
+        // Preserve the configured candidate pool, including permissions through the selected membership.
+        // Current instance rights only narrow that pool: rights through another team must not expand it.
+        // Filter before preferences/load balancing so an ineligible preferred user cannot hide a valid alternative.
+        candidateUserIds.removeIf(userId -> !(forTask
+                ? processAssignmentService.canReceiveTaskAssignment(userId, processInstanceId, normalizedRequiredPermissions)
+                : processAssignmentService.canReceiveInstanceAssignment(userId, processInstanceId, normalizedRequiredPermissions)));
+        if (candidateUserIds.isEmpty()) {
+            return java.util.Optional.empty();
+        }
+
+        var preferredCandidateIds = applyPreference(
+                candidateUserIds,
+                assignmentContext,
+                processInstanceId,
+                currentProcessNodeId,
+                currentProcessInstanceTaskId,
+                previousProcessInstanceTaskId,
+                processInstanceAssignedUserId
+        );
+
+        var activeTaskCounts = determineActiveTaskCounts(preferredCandidateIds);
+
+        return preferredCandidateIds
+                .stream()
+                .sorted(Comparator
+                        .comparingLong((String userId) -> activeTaskCounts.getOrDefault(userId, 0L))
+                        .thenComparing(Function.identity()))
+                .findFirst();
+    }
+
+    /**
+     * Narrows eligible users to the members of a Personenkreis, with the same membership rules as
+     * {@link #resolveAssignee} but without preferences or load balancing. The caller must pass only users who
+     * currently have the required permissions for the instance.
+     */
+    @Nonnull
+    public Set<String> filterToAssignmentContext(
+            @Nonnull Integer processId,
+            @Nonnull Integer processVersion,
+            @Nonnull AssignmentContextInputElementValue assignmentContext,
+            @Nonnull List<String> requiredPermissions,
+            @Nonnull Set<String> eligibleUserIds
+    ) {
+        var selection = assignmentContext.getDomainAndUserSelection();
+        if (selection == null || selection.isEmpty()) {
+            return Set.of();
+        }
+
+        return collectAssignmentContextMembers(
+                processId, processVersion, selection, normalizePermissions(requiredPermissions), eligibleUserIds);
+    }
+
+    @Nonnull
+    private LinkedHashSet<String> collectAssignmentContextMembers(
+            @Nonnull Integer processId,
+            @Nonnull Integer processVersion,
+            @Nonnull List<DomainAndUserSelectInputElementValue> selection,
+            @Nonnull List<String> normalizedRequiredPermissions,
+            @Nullable Set<String> currentlyEligibleUserIds
+    ) {
         var accessRows = potentialProcessInstanceAccessRepository
                 .findRowsByProcessIdAndProcessVersion(processId, processVersion)
                 .stream()
@@ -108,10 +171,6 @@ public class AssignmentContextAssigneeResolverService {
                         : hasRequiredPermissions(row.permissions(), normalizedRequiredPermissions))
                 .toList();
 
-        if (eligibleUserRows.isEmpty() && currentlyEligibleUserIds == null) {
-            return java.util.Optional.empty();
-        }
-
         var eligibleUserIds = eligibleUserRows
                 .stream()
                 .map(PotentialAccessRow::userId)
@@ -122,35 +181,7 @@ public class AssignmentContextAssigneeResolverService {
             eligibleUserIds.addAll(currentlyEligibleUserIds);
         }
 
-        var candidateUserIds = collectCandidateUserIds(selection, eligibleUserRows, eligibleUserIds);
-        // Preserve the configured candidate pool, including permissions through the selected membership.
-        // Current instance rights only narrow that pool: rights through another team must not expand it.
-        // Filter before preferences/load balancing so an ineligible preferred user cannot hide a valid alternative.
-        candidateUserIds.removeIf(userId -> !(forTask
-                ? processAssignmentService.canReceiveTaskAssignment(userId, processInstanceId, normalizedRequiredPermissions)
-                : processAssignmentService.canReceiveInstanceAssignment(userId, processInstanceId, normalizedRequiredPermissions)));
-        if (candidateUserIds.isEmpty()) {
-            return java.util.Optional.empty();
-        }
-
-        var preferredCandidateIds = applyPreference(
-                candidateUserIds,
-                assignmentContext,
-                processInstanceId,
-                currentProcessNodeId,
-                currentProcessInstanceTaskId,
-                previousProcessNodeId,
-                processInstanceAssignedUserId
-        );
-
-        var activeTaskCounts = determineActiveTaskCounts(preferredCandidateIds);
-
-        return preferredCandidateIds
-                .stream()
-                .sorted(Comparator
-                        .comparingLong((String userId) -> activeTaskCounts.getOrDefault(userId, 0L))
-                        .thenComparing(Function.identity()))
-                .findFirst();
+        return collectCandidateUserIds(selection, eligibleUserRows, eligibleUserIds);
     }
 
     @Nonnull
@@ -210,7 +241,7 @@ public class AssignmentContextAssigneeResolverService {
             @Nonnull Long processInstanceId,
             @Nullable Integer currentProcessNodeId,
             @Nullable Long currentProcessInstanceTaskId,
-            @Nullable Integer previousProcessNodeId,
+            @Nullable Long previousProcessInstanceTaskId,
             @Nullable String processInstanceAssignedUserId
     ) {
         if (assignmentContext == null || candidateUserIds.isEmpty()) {
@@ -247,7 +278,7 @@ public class AssignmentContextAssigneeResolverService {
         }
 
         if (assignmentContext.prefersPreviousProcessStepAssignee()) {
-            var preferredUserId = resolvePreviousTaskAssignee(processInstanceId, previousProcessNodeId);
+            var preferredUserId = resolvePreviousTaskAssignee(previousProcessInstanceTaskId);
             if (preferredUserId != null && candidateUserIds.contains(preferredUserId)) {
                 return new LinkedHashSet<>(List.of(preferredUserId));
             }
@@ -299,18 +330,26 @@ public class AssignmentContextAssigneeResolverService {
         return previousTask != null ? previousTask.getAssignedUserId() : null;
     }
 
+    /**
+     * The assignee of the closest preceding task that has one. Tasks of automated process elements and tasks handed over
+     * to participants have none, so the path of the instance is followed back past them to the last staff step.
+     */
     @Nullable
-    private String resolvePreviousTaskAssignee(@Nonnull Long processInstanceId,
-                                               @Nullable Integer previousProcessNodeId) {
-        if (previousProcessNodeId == null) {
-            return null;
+    private String resolvePreviousTaskAssignee(@Nullable Long previousProcessInstanceTaskId) {
+        // Guards against a cycle in inconsistent data; every task normally follows an earlier one.
+        var visitedTaskIds = new HashSet<Long>();
+        var taskId = previousProcessInstanceTaskId;
+        while (taskId != null && visitedTaskIds.add(taskId)) {
+            var task = processInstanceTaskRepository.findById(taskId).orElse(null);
+            if (task == null) {
+                return null;
+            }
+            if (task.getAssignedUserId() != null) {
+                return task.getAssignedUserId();
+            }
+            taskId = task.getPreviousProcessInstanceTaskId();
         }
-
-        var previousTask = processInstanceTaskRepository
-                .findFirstByProcessInstanceIdAndProcessNodeIdOrderByStartedDesc(processInstanceId, previousProcessNodeId)
-                .orElse(null);
-
-        return previousTask != null ? previousTask.getAssignedUserId() : null;
+        return null;
     }
 
     @Nonnull

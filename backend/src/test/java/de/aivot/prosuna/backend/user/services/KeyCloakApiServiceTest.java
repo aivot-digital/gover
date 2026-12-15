@@ -20,6 +20,7 @@ import org.springframework.web.client.RestClientResponseException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -115,6 +116,35 @@ class KeyCloakApiServiceTest {
         } finally {
             JsonMapperTestUtils.restoreMapper(previousMapper);
         }
+    }
+
+    @Test
+    void deleteUser_TreatsAnAccountMissingInKeycloakAsDeleted() throws Exception {
+        mockAccessToken();
+        when(httpService.delete(any(URI.class), any())).thenThrow(
+                new RestClientResponseException("404 Not Found", 404, "Not Found", HttpHeaders.EMPTY, null, null)
+        );
+
+        assertDoesNotThrow(() -> service.deleteUser("user-1"));
+    }
+
+    @Test
+    void deleteUser_ReportsOtherFailuresInsteadOfIgnoringThem() throws Exception {
+        mockAccessToken();
+        when(httpService.delete(any(URI.class), any())).thenThrow(
+                new RestClientResponseException("500 Internal Server Error", 500, "Internal Server Error", HttpHeaders.EMPTY, null, null)
+        );
+
+        var exception = assertThrows(ResponseException.class, () -> service.deleteUser("user-1"));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+        assertEquals("Das Konto konnte beim Identitätsanbieter nicht gelöscht werden.", exception.getTitle());
+    }
+
+    private void mockAccessToken() throws Exception {
+        when(httpService.postFormUrlEncoded(any(), anyMap())).thenReturn(
+                new HttpResponseImpl<>(200, "{\"access_token\":\"token\",\"expires_in\":300}")
+        );
     }
 
     private void mockAcceptedCreation(ResponseEntity<Void> response) throws Exception {

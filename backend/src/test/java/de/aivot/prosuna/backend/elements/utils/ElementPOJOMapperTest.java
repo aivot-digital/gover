@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ElementPOJOMapperTest {
     private EffectiveElementValues testElementData;
@@ -62,6 +63,17 @@ class ElementPOJOMapperTest {
         assertEquals(1, example.replicatingContainer.size());
         assertEquals("Replicating Value 1", example.replicatingContainer.getFirst().replicatingTextField);
         assertEquals("row-1", example.replicatingContainer.getFirst().rowId);
+    }
+
+    @Test
+    void mapToPOJO_ShouldReportMismatchedValueTypesAsConversionErrors() {
+        testElementData.put("switch_field", "invalid_switch");
+
+        var exception = assertThrows(
+                ElementDataConversionException.class,
+                () -> ElementPOJOMapper.mapToPOJO(testElementData, ExampleBindingClass.class)
+        );
+        assertTrue(exception.getMessage().contains("exampleSwitch"));
     }
 
     @Test

@@ -183,8 +183,11 @@ vi.mock('../components/element-derivation-context', () => ({
 }));
 
 vi.mock('../../../components/submitted/submitted', () => ({
-    Submitted: ({startedProcessAccessKey}: {startedProcessAccessKey: string}) => (
-        <div>{`Übermittelt: ${startedProcessAccessKey}`}</div>
+    Submitted: ({startedProcessAccessKey, caseNumber}: {startedProcessAccessKey: string; caseNumber: string}) => (
+        <>
+            <div>{`Übermittelt: ${startedProcessAccessKey}`}</div>
+            <div>{caseNumber}</div>
+        </>
     ),
 }));
 
@@ -283,6 +286,7 @@ describe('FormNodeEditorPage', () => {
         });
         vi.spyOn(FormTriggerApiService.prototype, 'submitForm').mockResolvedValue({
             startedProcessAccessKey: 'started-process',
+            caseNumber: '2026-0042',
         });
         vi.spyOn(XdfApiService.prototype, 'xdfTransform').mockResolvedValue(createFormLayout());
     });
@@ -1132,6 +1136,7 @@ describe('FormNodeEditorPage', () => {
         await act(async () => put.resolve(saved));
         expect(fetchFile).not.toHaveBeenCalled();
         expect(await screen.findByText('Übermittelt: started-process')).toBeVisible();
+        expect(screen.getByText('2026-0042')).toBeVisible();
         expect(FormTriggerApiService.prototype.submitForm).toHaveBeenCalledOnce();
         expect(vi.mocked(FormTriggerApiService.prototype.submitForm).mock.lastCall?.[1]).toBe('confirmed-slug');
         expect(vi.mocked(FormTriggerApiService.prototype.calculateCosts).mock.lastCall?.[1]).toBe('confirmed-slug');

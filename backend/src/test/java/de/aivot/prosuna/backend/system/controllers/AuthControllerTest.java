@@ -9,6 +9,8 @@ import de.aivot.prosuna.backend.system.controllers.AuthController;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -172,11 +174,16 @@ class AuthControllerTest {
         verifyNoInteractions(httpService);
     }
 
-    @Test
-    void callbackShouldValidateStateAndUseCodeVerifierWithClientSecret() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/staff/dashboard?filter=A%20B#results",
+            "https://prosuna.example.com:19443/staff/dashboard?filter=A%20B#results"
+    })
+    void callbackShouldValidateStateAndRedirectToConfiguredHttpsOrigin(String appUri) throws Exception {
+        ReflectionTestUtils.setField(controller, "hostname", "https://prosuna.example.com:19443");
         when(valueOperations.getAndDelete("auth:pkce:state")).thenReturn("""
-                {"codeVerifier":"verifier","redirectUri":"https://prosuna.example.com/api/auth/oidc-callback","appUri":"/staff/dashboard"}
-                """);
+                {"codeVerifier":"verifier","redirectUri":"https://prosuna.example.com:19443/api/auth/oidc-callback","appUri":"%s"}
+                """.formatted(appUri));
 
         var tokenResponse = mock(HttpResponse.class);
         when(tokenResponse.statusCode()).thenReturn(200);
@@ -190,7 +197,7 @@ class AuthControllerTest {
                                 "prosuna-client".equals(payload.get("client_id")) &&
                                 "prosuna-secret".equals(payload.get("client_secret")) &&
                                 "authorization-code".equals(payload.get("code")) &&
-                                "https://prosuna.example.com/api/auth/oidc-callback".equals(payload.get("redirect_uri")) &&
+                                "https://prosuna.example.com:19443/api/auth/oidc-callback".equals(payload.get("redirect_uri")) &&
                                 "verifier".equals(payload.get("code_verifier"))
                 )
         )).thenReturn(tokenResponse);
@@ -199,7 +206,7 @@ class AuthControllerTest {
 
         var modelAndView = controller.idpCallback(response, "state", "authorization-code", "state");
 
-        assertEquals("redirect:/staff/dashboard", modelAndView.getViewName());
+        assertEquals("redirect:https://prosuna.example.com:19443/staff/dashboard?filter=A%20B#results", modelAndView.getViewName());
         assertNotNull(findCookie(response, AuthController.ACCESS_COOKIE_NAME, "/api/"));
         assertNotNull(findCookie(response, AuthController.REFRESH_COOKIE_NAME, "/api/auth/"));
         assertClearsCookie(response, AuthController.AUTH_FLOW_COOKIE_NAME, "/api/auth/");

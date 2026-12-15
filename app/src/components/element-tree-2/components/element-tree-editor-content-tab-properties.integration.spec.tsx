@@ -88,6 +88,25 @@ describe('ElementTreeEditorContentTabProperties editor naming', () => {
         expect(key.compareDocumentPosition(width) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
+    it('replaces an invalid stored width with the default width and lets users change it', () => {
+        // Imported process configurations can contain a weight of the wrong type.
+        const element = {...generateElementWithDefaultValues(ElementType.FileUpload), weight: 'invalid_weight'} as unknown as AnyElement;
+        // Throw instead of hanging the test run if the width normalization loops again.
+        const onChange = vi.fn(() => {
+            if (onChange.mock.calls.length > 5) {
+                throw new Error('The width normalization does not settle.');
+            }
+        });
+        render(<TestProperties element={element} onChange={onChange}/>);
+
+        expect(onChange).toHaveBeenCalledExactlyOnceWith({...element, weight: 12});
+        expect(screen.getByRole('radio', {name: '100 %'})).toBeChecked();
+
+        fireEvent.click(screen.getByRole('radio', {name: '50 %'}));
+        expect(onChange).toHaveBeenLastCalledWith({...element, weight: 6});
+        expect(screen.getByRole('radio', {name: '50 %'})).toBeChecked();
+    });
+
     it('does not show an empty basic-properties section inside a summary layout', () => {
         render(<TestProperties
             element={generateElementWithDefaultValues(ElementType.GroupLayout)}

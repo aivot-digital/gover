@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
-import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -33,7 +32,6 @@ import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
-import de.aivot.prosuna.backend.models.dtos.MaxFileSizeDto;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
@@ -43,7 +41,6 @@ import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
-import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
@@ -54,8 +51,6 @@ import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessSubmissionCookieUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.services.PdfService;
-import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
-import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.theme.dtos.ResolvedThemeDTO;
@@ -100,8 +95,6 @@ public class FormTriggerControllerV1 {
     private final ProcessTestClaimService processTestClaimService;
     private final ProcessVersionService processVersionService;
     private final ProcessNodeDefinitionService processNodeDefinitionService;
-    private final SystemConfigService systemConfigService;
-    private final StorageProviderService storageProviderService;
     private final RedisCaptchaReplayGuard captchaReplayGuard;
     private final ProcessInstanceService processInstanceService;
     private final ProcessInstanceTaskService processInstanceTaskService;
@@ -133,8 +126,6 @@ public class FormTriggerControllerV1 {
                                    ProcessTestClaimService processTestClaimService,
                                    ProcessVersionService processVersionService,
                                    ProcessNodeDefinitionService processNodeDefinitionService,
-                                   SystemConfigService systemConfigService,
-                                   StorageProviderService storageProviderService,
                                    RedisCaptchaReplayGuard captchaReplayGuard,
                                    ProcessInstanceService processInstanceService,
                                    ProcessInstanceTaskService processInstanceTaskService,
@@ -164,8 +155,6 @@ public class FormTriggerControllerV1 {
         this.processTestClaimService = processTestClaimService;
         this.processVersionService = processVersionService;
         this.processNodeDefinitionService = processNodeDefinitionService;
-        this.systemConfigService = systemConfigService;
-        this.storageProviderService = storageProviderService;
         this.captchaReplayGuard = captchaReplayGuard;
         this.processInstanceService = processInstanceService;
         this.processInstanceTaskService = processInstanceTaskService;
@@ -420,33 +409,6 @@ public class FormTriggerControllerV1 {
                 .deriveConfiguration(node, provider, execUser, true);
     }
 
-    @GetMapping("max-file-size/")
-    @Operation(
-            summary = "Get maximum file size for attachments in a form",
-            description = "Retrieve the maximum allowed file size for attachments in the specified form. " +
-                    "If the form is linked to a destination with specific file size limits, those limits will be returned. " +
-                    "Otherwise, a default value will be provided."
-    )
-    public MaxFileSizeDto getMaxFileSize(@Nullable @AuthenticationPrincipal Jwt jwt,
-                                         @Nonnull @PathVariable String processSlug,
-                                         @Nonnull @PathVariable String formSlug,
-                                         @Nullable @RequestParam(value = TEST_CLAIM_QUERY_PARAM, required = false) String testClaimAccessKey,
-                                         @Nullable @CookieValue(value = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId) throws ResponseException {
-        var val = systemConfigService
-                .retrieve(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)
-                .getValueAsInteger()
-                .orElseThrow(ResponseException::internalServerError);
-
-        var max = storageProviderService
-                .retrieve(val)
-                .map(StorageProviderEntity::getMaxFileSizeInBytes)
-                .orElse(0L);
-
-        MaxFileSizeDto maxFileSizeDto = new MaxFileSizeDto();
-        maxFileSizeDto.setMaxFileSize(max);
-        return maxFileSizeDto;
-    }
-
     @PostMapping("costs/")
     @Operation(
             summary = "Calculate costs for a form based on customer data",
@@ -681,7 +643,10 @@ public class FormTriggerControllerV1 {
                 startedProcess.instance().getAccessKey(),
                 startedProcess.submissionSecret()
         ));
-        return new FormTriggerSubmissionStatusResponseV1(startedProcess.instance().getAccessKey());
+        return new FormTriggerSubmissionStatusResponseV1(
+                startedProcess.instance().getAccessKey(),
+                startedProcess.instance().getCaseNumber()
+        );
     }
 
     void testCaptchaReplayProtection(@Nonnull FormLayoutElement form,
@@ -722,6 +687,9 @@ public class FormTriggerControllerV1 {
                                         @Nullable List<String> fileUris,
                                         @Nonnull IdentityDataMap identities,
                                         @Nullable String identitySessionId) throws ResponseException {
+        // A rejected file is the submitter's to correct, so it must not leave a failed instance behind.
+        fileUploadMultipartInputService.validateFiles(files);
+
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
                 null,
@@ -747,6 +715,7 @@ public class FormTriggerControllerV1 {
         var createdInstance = processInstanceService
                 .create(instance);
 
+        ProcessInstanceEntity startedInstance;
         String submissionSecret;
         try {
             // Only upload fields whose value the derivation of the submission takes store their files.
@@ -803,12 +772,12 @@ public class FormTriggerControllerV1 {
             initialPayload.put(FormTriggerNodeV1.DATA_KEY_STARTED, startedAt);
 
             // Bind the submitting browser while the instance is still paused. If the binding fails, the instance is
-            // marked as failed instead of being processed without the submitter receiving its access key, so the
-            // submitter can submit again without creating a duplicate.
+            // removed instead of being processed without the submitter receiving its access key, so the submitter can
+            // submit again without creating a duplicate.
             submissionSecret = processSubmissionBindingService.bind(createdInstance.getId());
 
-            // Store the payload while the instance is still paused, so a payload the database rejects marks the instance
-            // as failed below while the identities stay in the session. update() copies only selected fields and would
+            // Store the payload while the instance is still paused, so a payload the database rejects removes the
+            // instance below while the identities stay in the session. update() copies only selected fields and would
             // drop the payload.
             processInstanceService.save(createdInstance.setInitialPayload(initialPayload));
 
@@ -818,37 +787,53 @@ public class FormTriggerControllerV1 {
             identityService.clearIdentitySession(identitySessionId, nodeEntity.getId());
 
             createdInstance.setStatus(ProcessInstanceStatus.Created);
+            startedInstance = processInstanceService.update(createdInstance.getId(), createdInstance);
         } catch (Exception e) {
-            // Drop a payload that was already stored when marking the instance as failed. The submitter did not receive
-            // the access key and submits again, so restarting this instance would duplicate the case; a restart refuses
-            // an instance without initial data. update() would keep the stored payload, so the full state is saved, and
-            // a payload the database rejected is not sent again.
-            createdInstance
-                    .setInitialPayload(new HashMap<>())
-                    .setStatus(ProcessInstanceStatus.Failed);
+            // The submitter did not receive the access key and submits again, so the instance and the files stored for
+            // it are removed instead of leaving an instance that lacks the data of the submission. A failed release can
+            // still have been committed, and the process starter may already run a released instance, so only an
+            // instance confirmed to be paused is removed or failed. If its status cannot be read, it is left as it is.
+            try {
+                var storedInstance = processInstanceService.retrieve(createdInstance.getId()).orElse(null);
+                if (storedInstance != null && storedInstance.getStatus() == ProcessInstanceStatus.Paused) {
+                    try {
+                        processInstanceService.deleteEntity(createdInstance);
+                    } catch (Exception deletionException) {
+                        e.addSuppressed(deletionException);
+                        markSubmissionFailed(createdInstance, e);
+                    }
+                }
+            } catch (Exception cleanupException) {
+                e.addSuppressed(cleanupException);
+            }
 
-            var logger = processNodeExecutionLoggerFactory
-                    .create(
-                            createdInstance.getId(),
-                            null,
-                            null,
-                            null
-                    );
-            logger.logException(e);
-
-            processInstanceService.save(createdInstance);
-
-            if (e instanceof ResponseException responseException) {
+            if (e instanceof ResponseException responseException && responseException.getStatus().is4xxClientError()) {
                 throw responseException;
             }
 
-            throw ResponseException.internalServerError(e);
+            throw ResponseException.internalServerError(
+                    "Ihre Angaben konnten nicht übermittelt werden und bleiben im Formular erhalten. " +
+                            "Bitte versuchen Sie es später erneut. Besteht das Problem weiterhin, wenden Sie sich an die verantwortliche Stelle.",
+                    e
+            );
         }
 
-        return new StartedProcess(
-                processInstanceService.update(createdInstance.getId(), createdInstance),
-                submissionSecret
-        );
+        return new StartedProcess(startedInstance, submissionSecret);
+    }
+
+    private void markSubmissionFailed(@Nonnull ProcessInstanceEntity createdInstance, @Nonnull Exception failure) {
+        // Drop a payload that was already stored: restarting this instance would duplicate the case the submitter
+        // starts again, and a restart refuses an instance without initial data. update() would keep the stored payload,
+        // so the full state is saved, and a payload the database rejected is not sent again.
+        createdInstance
+                .setInitialPayload(new HashMap<>())
+                .setStatus(ProcessInstanceStatus.Failed);
+
+        processNodeExecutionLoggerFactory
+                .create(createdInstance.getId(), null, null, null)
+                .logException(failure);
+
+        processInstanceService.save(createdInstance);
     }
 
     @GetMapping("theme/")

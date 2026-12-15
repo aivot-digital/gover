@@ -2,10 +2,18 @@ package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DateJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.NumberJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.OrgJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.SecretJavascriptV1;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -13,18 +21,29 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.graalvm.polyglot.HostAccess;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,18 +53,25 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class HtmlTemplateInputElementResolverTest {
+    private static final Pattern LETTER_BODY_SLOT = Pattern.compile(
+            "<div data-slot=\"nachricht\"[^>]*>(.*?)</div>", Pattern.DOTALL
+    );
+
+    private JsonMapper previousMapper;
     private AssetService assetService;
     private StorageService storageService;
     private HtmlTemplateInputElementResolver resolver;
 
     @BeforeEach
     void setUp() {
+        previousMapper = JsonMapperTestUtils.installMapper();
         assetService = mock(AssetService.class);
         storageService = mock(StorageService.class);
         resolver = new HtmlTemplateInputElementResolver(
@@ -53,6 +79,102 @@ class HtmlTemplateInputElementResolverTest {
                 storageService,
                 new TemplateRenderService(new JavascriptEngineFactoryService(List.of()))
         );
+    }
+
+    @AfterEach
+    void restoreMapper() {
+        JsonMapperTestUtils.restoreMapper(previousMapper);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"A", "B"})
+    void resolvePreviewRendersBundledLetterWithMultilineAddressAndFooter(String form) throws Exception {
+        var departments = mock(VDepartmentShadowedService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity()
+                .setPostalAddress("Organisation & Service\r\n\r\n  Hauptstraße 1  \n12345 Musterstadt")));
+        useBundledLetterFunctions(departments);
+        var templateHtml = readBundledLetter(form);
+        var value = template(templateHtml).setSlots(Map.of("betreff", "Ihre Anfrage & weitere Schritte", "datum", ""));
+        var sample = new ProcessExecutionData()
+                .addProcessData("brief", Map.of("kontakt", "Toni Beispiel"))
+                .addProcessData("person", Map.of("vorname", "Lina ", "nachname", "Beispiel & <Partner>"))
+                .addProcessData("anschrift", Map.of("strasse", "Beispielweg", "hausnummer", 12, "plz", "12345", "ort", "Musterstadt"))
+                .addProcessMetadata(Map.of("caseNumber", "BEISPIEL-001"));
+
+        var sections = PdfHtmlSections.parse(resolver.resolvePreview(value, sample));
+
+        assertTrue(sections.header().isEmpty());
+        assertTrue(sections.content().contains("Organisation &amp; Service, Hauptstraße 1, 12345 Musterstadt"));
+        verify(departments).retrieve(1);
+        assertTrue(sections.content().contains("Lina  Beispiel &amp; &lt;Partner&gt;\nBeispielweg 12\n12345 Musterstadt"));
+        assertFalse(sections.content().contains("<Partner>"));
+        assertTrue(sections.content().contains("BEISPIEL-001"));
+        assertTrue(sections.content().contains("data-slot-label=\"Ansprechperson\">Toni Beispiel</dd>"));
+        assertEquals("", letterBody(sections.content()));
+        assertTrue(sections.content().contains("<p>Mit freundlichen Grüßen</p>"));
+        assertTrue(sections.content().contains("Ihre Anfrage &amp; weitere Schritte"));
+        assertFalse(sections.content().contains("{{"));
+        assertTrue(sections.content().contains("data-slot-label=\"Datum\" data-slot-hint=\"Lassen Sie das Feld leer, um das Datum auszublenden.\"></dd>"));
+        assertTrue(sections.footer().contains("class=\"totalPages\">X</span>"));
+
+        var withoutName = resolver.resolvePreview(template(templateHtml), new ProcessExecutionData()
+                .addProcessData("anschrift", Map.of("strasse", "Beispielweg", "hausnummer", 12, "plz", "12345", "ort", "Musterstadt")));
+        assertTrue(withoutName.contains("<span data-prosuna-letter-default-address> \nBeispielweg 12\n12345 Musterstadt</span>"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"A", "B"})
+    void bundledLetterRendersMarkdownWithOrWithoutAnEditedPrefix(String form) throws Exception {
+        var departments = mock(VDepartmentShadowedService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.empty());
+        useBundledLetterFunctions(departments);
+        var templateHtml = readBundledLetter(form);
+        var defaultSource = letterBody(templateHtml);
+        assertEquals("{! $.brief?.nachricht ?? '' !}", defaultSource);
+        var value = template(templateHtml);
+        var message = "Bitte **heute** antworten.\n\n[Informationen](https://example.org) <em>Beispiel</em> [Anlage](file:///brief.pdf).";
+        var data = new ProcessExecutionData().addProcessData("brief", Map.of("nachricht", message));
+
+        for (var prefix : List.of("", "Hinweis: ")) {
+            value.setSlots(prefix.isEmpty() ? Map.of() : Map.of("nachricht", prefix + defaultSource));
+            var expected = "<p>" + prefix + "Bitte <strong>heute</strong> antworten.</p>\n"
+                    + "<p>Informationen (<a rel=\"nofollow\" href=\"https://example.org\">https://example.org</a>) "
+                    + "&lt;em&gt;Beispiel&lt;/em&gt; Anlage (file:///brief.pdf).</p>";
+            assertEquals(expected, letterBody(resolver.resolvePreview(value, data)));
+            assertEquals(expected, letterBody(resolver.resolve(value, data)));
+        }
+
+        var missing = new ProcessExecutionData();
+        var empty = new ProcessExecutionData().addProcessData("brief", Map.of("nachricht", ""));
+        assertEquals("<p>Hinweis:</p>", letterBody(resolver.resolvePreview(value, missing)));
+        value.setSlots(Map.of());
+        assertEquals("", letterBody(resolver.resolvePreview(value, missing)));
+        assertEquals("", letterBody(resolver.resolvePreview(value, empty)));
+        assertEquals("", letterBody(resolver.resolve(value, missing)));
+        assertEquals("", letterBody(resolver.resolve(value, empty)));
+        value.setClearedSlots(Set.of("nachricht"));
+        assertEquals("", letterBody(resolver.resolve(value, data)));
+    }
+
+    @Test
+    void resolveRendersMarkedRichTextDefaultsAsMarkdownAndTreatsTheirOutputAsData() throws Exception {
+        var richTextTag = "<div data-slot=\"greeting\" data-slot-type=\"richtext\" data-slot-markdown-default>";
+        var value = template(richTextTag + "**Hallo** &lt;Name&gt; {! $.message !}</div>");
+        var data = new ProcessExecutionData().addProcessData("message", "{{ 7 * 7 }}");
+
+        assertEquals(richTextTag + "<p><strong>Hallo</strong> &lt;Name&gt; {{ 7 * 7 }}</p>\n</div>",
+                resolver.resolve(value, data));
+    }
+
+    @Test
+    void resolveEvaluatesUnmarkedRichTextDefaultsInTheirHtmlTemplateContext() throws Exception {
+        var slotTag = "<div data-slot=\"body\" data-slot-type=\"richtext\">";
+        var value = template("{% for item in $.items %}" + slotTag + "<strong>{{ item }}</strong></div>{% endfor %}"
+                + "{% if false %}" + slotTag + "{{ undefinedForThisExample }}</div>{% endif %}");
+        var data = new ProcessExecutionData().addProcessData("items", List.of("Erste Zeile", "Zweite Zeile"));
+
+        assertEquals(slotTag + "<strong>Erste Zeile</strong></div>" + slotTag + "<strong>Zweite Zeile</strong></div>",
+                resolver.resolve(value, data));
     }
 
     @Test
@@ -80,6 +202,19 @@ class HtmlTemplateInputElementResolverTest {
     }
 
     @Test
+    void resolveReportsTechnicalStorageFailuresAsIoErrors() throws Exception {
+        var value = template("<p>Brief</p>");
+        var failure = ResponseException.internalServerError("Storage diagnostic");
+        doThrow(failure).when(storageService).getDocumentContent(11, "templates/test.html");
+
+        var error = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                () -> resolver.resolvePreview(value, new ProcessExecutionData()));
+
+        assertEquals("Der Inhalt der HTML-Dokumentvorlage „" + value.getAssetKey() + "“ konnte nicht geladen werden.", error.getMessage());
+        assertSame(failure, error.getCause());
+    }
+
+    @Test
     void resolveShouldApplyTextImageAndRichTextSlotValues() throws Exception {
         var templateAssetKey = UUID.randomUUID();
         var imageAssetKey = UUID.randomUUID();
@@ -88,7 +223,8 @@ class HtmlTemplateInputElementResolverTest {
                     <body>
                         <h1 data-slot="title" data-slot-type="text">Default title</h1>
                         <p data-slot="title" data-slot-type="text">Default title again</p>
-                        <img data-slot="logo" data-slot-type="image" src="/default-logo.png"/>
+                        <img data-slot="logo" data-slot-type="image" srcset='/hd-logo.png 2x' src="/default-logo.png"/>
+                        <img data-slot="logo" data-slot-type="image" src="/default-logo.png" srcset=/hd-logo.png >
                         <section data-slot="content" data-slot-type="richtext">Default content</section>
                         <p data-slot="default_text" data-slot-type="text">Keep me</p>
                     </body>
@@ -119,7 +255,8 @@ class HtmlTemplateInputElementResolverTest {
 
         assertTrue(result.contains("<h1 data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</h1>"));
         assertTrue(result.contains("<p data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</p>"));
-        assertTrue(result.contains("src=\"/api/public/assets/" + imageAssetKey + "/\""));
+        assertEquals(2, result.split("src=\"/api/public/assets/" + imageAssetKey + "/\"", -1).length - 1);
+        assertFalse(result.contains("srcset"));
         assertTrue(result.contains("<strong>Hallo</strong> &lt;script&gt;alert(1)&lt;/script&gt;"));
         assertTrue(result.contains("<p data-slot=\"default_text\" data-slot-type=\"text\">Keep me</p>"));
     }
@@ -141,6 +278,27 @@ class HtmlTemplateInputElementResolverTest {
                         + "<p data-slot=\"missing\" data-slot-type=\"text\">Default &amp; text</p>",
                 resolver.resolve(value, data)
         );
+    }
+
+    @Test
+    void resolveClearsTextRichTextAndImagesWithoutEvaluatingTheDefaults() throws Exception {
+        var value = template("""
+                <p data-slot="title" data-slot-type="text">{{ invalid default</p>
+                <section data-slot="body" data-slot-type="richtext" data-slot-markdown-default>{{ invalid default</section>
+                <img data-slot="logo" data-slot-type="image" src="default.png" srcset="default-2x.png 2x">
+                <p data-slot="keep" data-slot-type="text">Vorgabe</p>
+                """).setSlots(Map.of("title", "Vorheriger Inhalt"))
+                .setClearedSlots(Set.of("title", "body", "logo"));
+        var mapper = JsonMapperFactory.getInstance();
+        var saved = mapper.readValue(mapper.writeValueAsString(value), HtmlTemplateInputElementValue.class);
+        assertEquals(value, saved);
+
+        assertEquals("""
+                <p data-slot="title" data-slot-type="text"></p>
+                <section data-slot="body" data-slot-type="richtext" data-slot-markdown-default></section>
+
+                <p data-slot="keep" data-slot-type="text">Vorgabe</p>
+                """, resolver.resolve(saved, new ProcessExecutionData()));
     }
 
     @Test
@@ -280,6 +438,15 @@ class HtmlTemplateInputElementResolverTest {
         assertTrue(exception.getMessage().contains(
                 "Die Funktionen „Geheimnisse“ (_secrets_v1) sind in HTML-Vorlagen aus Dateien & Medien nicht verfügbar."
         ));
+        var markdownDefault = template("<div data-slot=\"text\" data-slot-type=\"richtext\" data-slot-markdown-default>"
+                + "{! _secrets_v1.get('" + secretKey + "') !}</div>");
+        var markdownException = assertThrows(
+                ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> providerResolver.resolve(markdownDefault, new ProcessExecutionData())
+        );
+        assertTrue(NestedExceptionUtils.getMostSpecificCause(markdownException).getMessage().contains(
+                "Die Funktionen „Geheimnisse“ (_secrets_v1) sind in HTML-Vorlagen aus Dateien & Medien nicht verfügbar."
+        ));
         verify(secretService, never()).retrieve(any(UUID.class));
 
         // Slot values are part of the process configuration and keep all function providers.
@@ -382,13 +549,29 @@ class HtmlTemplateInputElementResolverTest {
         assertInstanceOf(IllegalArgumentException.class, exception.getCause());
     }
 
+    private void useBundledLetterFunctions(VDepartmentShadowedService departments) {
+        resolver = new HtmlTemplateInputElementResolver(assetService, storageService,
+                new TemplateRenderService(new JavascriptEngineFactoryService(List.of(
+                        new DateJavascriptV1(), new OrgJavascriptV1(departments)))));
+    }
+
+    private static String readBundledLetter(String form) throws IOException {
+        return Files.readString(Path.of("../default-assets/Vorlagen/Briefe/Brief – DIN 5008 – Form " + form + ".html"));
+    }
+
+    private static String letterBody(String html) {
+        var matcher = LETTER_BODY_SLOT.matcher(html);
+        assertTrue(matcher.find(), "The letter body slot is missing.");
+        return matcher.group(1).strip();
+    }
+
     private HtmlTemplateInputElementValue template(String html) throws Exception {
         var assetKey = UUID.randomUUID();
         when(assetService.retrieve(assetKey)).thenReturn(Optional.of(
                 new AssetEntity().setKey(assetKey).setStorageProviderId(11).setStoragePathFromRoot("templates/test.html")
         ));
         when(storageService.getDocumentContent(11, "templates/test.html"))
-                .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+                .thenAnswer(ignored -> new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
         return new HtmlTemplateInputElementValue().setAssetKey(assetKey.toString()).setSlots(Map.of());
     }
 

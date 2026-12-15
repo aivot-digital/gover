@@ -18,6 +18,9 @@ import de.aivot.prosuna.backend.secrets.services.SecretService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.redis.core.convert.MappingRedisConverter;
+import org.springframework.data.redis.core.convert.RedisData;
+import org.springframework.data.redis.core.mapping.RedisMappingContext;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
@@ -199,6 +202,59 @@ class IdentityServiceTest {
     }
 
     @Test
+    void providerTestCompletesWithADisabledProviderAndReturnsItsIdentityData() throws Exception {
+        var providerKey = UUID.randomUUID();
+        var testOrigin = VALID_HOSTNAME + "/staff/identity-providers/" + providerKey + "/test";
+        var provider = new IdentityProviderEntity()
+                .setKey(providerKey)
+                .setMetadataIdentifier("meta")
+                .setClientId("client-id")
+                .setUniqueIdAttribute("sub")
+                .setIsEnabled(false)
+                .setAuthorizationEndpoint("https://auth.example.com/authorize")
+                .setTokenEndpoint("https://auth.example.com/token")
+                .setUserinfoEndpoint("https://auth.example.com/userinfo")
+                .setDefaultScopes(List.of("openid"))
+                .setAdditionalParams(List.of())
+                .setAttributes(List.of());
+        when(identityProviderService.retrieve(providerKey)).thenReturn(Optional.of(provider));
+        when(prosunaConfig.getProsunaHostname()).thenReturn(VALID_HOSTNAME);
+
+        var redirect = identityService.createProviderTestRedirectURL(providerKey, testOrigin);
+
+        var savedIdentityCaptor = ArgumentCaptor.forClass(IdentityCacheEntity.class);
+        verify(identityCacheRepository).save(savedIdentityCaptor.capture());
+        var redisConverter = createRedisConverter();
+        var redisData = new RedisData();
+        redisConverter.write(savedIdentityCaptor.getValue(), redisData);
+        var pendingIdentity = redisConverter.read(IdentityCacheEntity.class, redisData);
+        assertTrue(pendingIdentity.isProviderTest());
+        assertEquals(0, pendingIdentity.getRelatedProcessNodeId());
+        assertEquals("auth.example.com", redirect.redirectUri().getHost());
+        var state = UriComponentsBuilder.fromUri(redirect.redirectUri()).build().getQueryParams()
+                .getFirst(IdentityQueryParameterConstants.AUTH_ENDPOINT_STATE);
+
+        when(identityCacheRepository.findById(pendingIdentity.getId())).thenReturn(Optional.of(pendingIdentity));
+        var tokenResponse = mockHttpResponse(200, """
+                {"access_token": "access-token", "expires_in": 3600}
+                """);
+        when(httpService.postFormUrlEncoded(any(URI.class), anyMap())).thenReturn(tokenResponse);
+        var userInfoResponse = mockHttpResponse(200, """
+                {"sub": "provider-user-123", "name": "Test Person"}
+                """);
+        when(httpService.get(any(URI.class), any(HttpServiceHeaders.class))).thenReturn(userInfoResponse);
+
+        var result = identityService.handleCallback(providerKey, pendingIdentity.getId(), redirect.flowBindingSecret(), "auth-code", state);
+
+        assertEquals(testOrigin + "?identity-state=0", result.redirectUrl());
+        assertFalse(provider.getIsEnabled());
+        verify(identityCacheRepository).save(pendingIdentity);
+        when(identityCacheRepository.findAllBySessionId(result.identitySessionId())).thenReturn(List.of(pendingIdentity));
+        var identities = identityService.getIdentityDataMap(result.identitySessionId(), null);
+        assertEquals("Test Person", identities.get(providerKey.toString()).attributes().get("name"));
+    }
+
+    @Test
     void createRedirectURL_ShouldThrowException_WhenProviderKeyIsNull() {
         ResponseException exception = assertThrows(ResponseException.class, () ->
                 identityService.createRedirectURL(null, null, VALID_IDENTITY_ID, VALID_HOSTNAME, null, null)
@@ -307,6 +363,28 @@ class IdentityServiceTest {
         );
 
         assertEquals("Der Identitätsanbieter existiert nicht.", exception.getMessage());
+    }
+
+    @Test
+    void callbackWithoutATestMarkerRejectsAProviderDisabledSinceTheAuthenticationStarted() throws ResponseException {
+        var providerKey = UUID.randomUUID();
+        var redisConverter = createRedisConverter();
+        var redisData = new RedisData();
+        redisConverter.write(createIdentityCacheEntity("cache-entity-id", "session-id", providerKey, VALID_ORIGIN, VALID_STATE), redisData);
+        // Entries cached before the test marker was introduced do not have this field.
+        redisData.getBucket().remove("providerTest");
+        var identity = redisConverter.read(IdentityCacheEntity.class, redisData);
+        when(identityCacheRepository.findById(identity.getId())).thenReturn(Optional.of(identity));
+        when(identityProviderService.retrieve(providerKey)).thenReturn(Optional.of(new IdentityProviderEntity()
+                .setKey(providerKey)
+                .setIsEnabled(false)));
+
+        var exception = assertThrows(ResponseException.class, () -> identityService.handleCallback(
+                providerKey, identity.getId(), VALID_FLOW_SECRET, "auth-code", VALID_STATE
+        ));
+
+        assertEquals("Der Identitätsanbieter ist nicht aktiviert.", exception.getMessage());
+        verifyNoInteractions(httpService);
     }
 
     @Test
@@ -841,6 +919,12 @@ class IdentityServiceTest {
                 null,
                 null
         ).setFlowBindingHash(hashFlowBindingSecret(VALID_FLOW_SECRET));
+    }
+
+    private static MappingRedisConverter createRedisConverter() {
+        var converter = new MappingRedisConverter(new RedisMappingContext());
+        converter.afterPropertiesSet();
+        return converter;
     }
 
     private static String hashFlowBindingSecret(String flowBindingSecret) {

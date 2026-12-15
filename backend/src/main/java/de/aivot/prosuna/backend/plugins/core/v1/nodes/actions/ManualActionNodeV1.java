@@ -247,6 +247,12 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
 
     @Nonnull
     @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ManualActionNodeConfig configuration) {
+        return Optional.ofNullable(AssignmentContextInputElement._formatValue(configuration.assignmentContext));
+    }
+
+    @Nonnull
+    @Override
     public List<ProcessNodePort> getPorts(@Nonnull ManualActionNodeConfig configuration) {
         return List.of(
                 new ProcessNodePort(
@@ -316,7 +322,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                         context.getThisProcessInstance().getId(),
                         context.getThisNode().getId(),
                         context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessNodeId(),
+                        context.getThisTask().getPreviousProcessInstanceTaskId(),
                         context.getThisProcessInstance().getAssignedUserId(),
                         config.assignmentContext(),
                         List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)

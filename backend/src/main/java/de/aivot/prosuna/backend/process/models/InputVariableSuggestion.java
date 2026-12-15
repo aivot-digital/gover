@@ -7,7 +7,8 @@ import jakarta.annotation.Nullable;
 
 /**
  * A variable offered by the variable picker. {@code markdown} marks values from Markdown inputs, which the picker
- * inserts as plain text unless they keep their formatting.
+ * inserts as plain text unless they keep their formatting. {@code typeDefinition} is a standalone TypeScript type
+ * expression of the value, if known, which the code editor uses for IntelliSense.
  */
 public record InputVariableSuggestion(
         @Nonnull InputVariableSource source,
@@ -16,8 +17,19 @@ public record InputVariableSuggestion(
         @Nonnull String label,
         @Nullable String description,
         @Nullable ProcessNodeEntity origin,
-        boolean markdown
+        boolean markdown,
+        @Nullable String typeDefinition
 ) {
+    public InputVariableSuggestion(@Nonnull InputVariableSource source,
+                                   @Nonnull String path,
+                                   @Nullable String nodeDataKey,
+                                   @Nonnull String label,
+                                   @Nullable String description,
+                                   @Nullable ProcessNodeEntity origin,
+                                   boolean markdown) {
+        this(source, path, nodeDataKey, label, description, origin, markdown, null);
+    }
+
     public InputVariableSuggestion(@Nonnull InputVariableSource source,
                                    @Nonnull String path,
                                    @Nullable String nodeDataKey,

@@ -176,6 +176,20 @@ class EMailActionNodeV1Test {
     }
 
     @Test
+    void taskAssignmentContextExistsOnlyForManualDispatch() {
+        var assignmentContext = new AssignmentContextInputElementValue();
+        var config = new EMailActionNodeV1.EMailActionNodeConfig();
+        config.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
+        config.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        config.messageConfig.manualContent.assignmentContext = assignmentContext;
+
+        config.messageConfig.executionType = "manual";
+        assertEquals(Optional.of(assignmentContext), node.getTaskAssignmentContext(config));
+        config.messageConfig.executionType = "automatic";
+        assertEquals(Optional.empty(), node.getTaskAssignmentContext(config));
+    }
+
+    @Test
     void configurationUsesSharedSemiAutomaticMessageLayout() throws Exception {
         var processNode = processNode();
         var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
@@ -415,7 +429,7 @@ class EMailActionNodeV1Test {
                 eq(PROCESS_INSTANCE_ID),
                 eq(NODE_ID),
                 eq(TASK_ID),
-                nullable(Integer.class),
+                nullable(Long.class),
                 nullable(String.class),
                 same(configuration.messageConfig.manualContent.assignmentContext),
                 eq(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))

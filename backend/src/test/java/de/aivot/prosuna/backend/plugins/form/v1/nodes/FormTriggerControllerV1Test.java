@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
-import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -47,7 +46,6 @@ import de.aivot.prosuna.backend.process.filters.ProcessNodeFilter;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.services.PdfService;
-import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
@@ -104,7 +102,7 @@ class FormTriggerControllerV1Test {
         )).thenReturn(new DerivedRuntimeElementData());
         when(fixture.processInstanceService().create(any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceEntity.class)
-                        .setId(17L).setAccessKey("instance-access-key"));
+                        .setId(17L).setAccessKey("instance-access-key").setCaseNumber("2026-0042"));
         when(fixture.processInstanceService().update(eq(17L), any(ProcessInstanceEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(1));
         when(fixture.fileUploadMultipartInputService().normalizeInputs(
@@ -113,8 +111,10 @@ class FormTriggerControllerV1Test {
 
         var previousMapper = JsonMapperTestUtils.installMapper();
         try {
-            fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null,
+            var result = fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null,
                     "session", "{}", null, null, new MockHttpServletResponse());
+            assertEquals("instance-access-key", result.startedProcessAccessKey());
+            assertEquals("2026-0042", result.caseNumber());
         } finally {
             JsonMapperTestUtils.restoreMapper(previousMapper);
         }
@@ -731,8 +731,6 @@ class FormTriggerControllerV1Test {
                 mock(ProcessTestClaimService.class),
                 processVersionService,
                 processNodeDefinitionService,
-                mock(SystemConfigService.class),
-                mock(StorageProviderService.class),
                 mock(RedisCaptchaReplayGuard.class),
                 processInstanceService,
                 processInstanceTaskService,
@@ -928,8 +926,6 @@ class FormTriggerControllerV1Test {
                 processTestClaimService,
                 processVersionService,
                 processNodeDefinitionService,
-                mock(SystemConfigService.class),
-                mock(StorageProviderService.class),
                 mock(RedisCaptchaReplayGuard.class),
                 processInstanceService,
                 mock(ProcessInstanceTaskService.class),
