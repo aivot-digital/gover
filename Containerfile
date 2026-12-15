@@ -103,6 +103,7 @@ WORKDIR /app
 # Copy entrypoint and healthcheck scripts
 COPY container/entrypoint.sh /app/entrypoint.sh
 COPY container/healthcheck.sh /app/healthcheck.sh
+COPY container/csp-reporting.conf /app/csp-reporting.conf
 
 # Install locale, nginx, configure nginx and entrypoint script
 RUN apk upgrade --no-cache && \
@@ -112,6 +113,7 @@ RUN apk upgrade --no-cache && \
 
 # Copy nginx configs
 COPY container/nginx.conf /etc/nginx/http.d/default.conf
+COPY container/nginx-security-headers.conf /etc/nginx/snippets/prosuna-security-headers.conf
 
 # Copy default assets
 COPY default-assets /app/default-assets
