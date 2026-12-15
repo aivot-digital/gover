@@ -221,6 +221,7 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
                 inputRef,
                 multiple: element.isMultifile ?? undefined,
                 extensions: element.extensions,
+                sizeLimitHint: getSizeLimitHint(),
                 disabled: isDisabled || isBusy,
                 error: errors != null && errors.length > 0,
                 focused: isFocused,
@@ -247,6 +248,20 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
             }}
         />
     );
+}
+
+function getSizeLimitHint(): string | undefined {
+    const maxFileSize = AppConfig.maxAttachmentFileSizeInBytes;
+    const maxTotalSize = AppConfig.maxUploadTotalSizeInBytes;
+    // The limit per file already includes the total limit, so without it there is no limit at all.
+    if (maxFileSize <= 0) {
+        return undefined;
+    }
+
+    const fileLimit = `Höchstens ${formatMegabytes(maxFileSize)} je Datei`;
+    return maxTotalSize > 0
+        ? `${fileLimit}, alle Dateien zusammen höchstens ${formatMegabytes(maxTotalSize)}`
+        : fileLimit;
 }
 
 function isProcessInstanceAttachment(file: FileUploadElementItem): boolean {
