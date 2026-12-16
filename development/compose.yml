@@ -105,11 +105,7 @@ services:
       KC_FEATURES: "transient-users,update-email,hostname:v2"
 
   keycloak-setup:
-    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
-    # The image's dev realm configs require STARTTLS, which Mailpit doesn't offer. Root is
-    # needed only because the config files are read-only for the image's default user.
-    user: root
-    entrypoint: ["sh", "-c", "sed -i 's/starttls: \"true\"/starttls: \"false\"/' /configs/dev/*.yml && exec /opt/keycloak-config-cli/entrypoint.sh"]
+    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.31
     depends_on:
       - keycloak
     environment:
@@ -132,6 +128,7 @@ services:
       SMTP_PASSWORD: "my-super-secret-password"
       SMTP_FROM: "mail@example.com"
       SMTP_FROM_DISPLAY: "Mail Test"
+      SMTP_STARTTLS: "false" # Mailpit does not offer STARTTLS
       BACKEND_CLIENT_SECRET: "my-super-secret-key"
 
   message-broker:

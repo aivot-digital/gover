@@ -80,6 +80,18 @@ spring:
       max-file-size: "${PROSUNA_MAX_UPLOAD_FILE:100MB}"
       max-request-size: "${PROSUNA_MAX_UPLOAD_TOTAL:500MB}"
 
+  # The error controller answers unhandled exceptions, also for anonymous requests. Exception messages, types, stack
+  # traces and validation errors can contain internal details, and request paths can contain access keys, so the
+  # response contains only the status, its reason phrase and the time. Stack traces set to never also hide the report
+  # and server version in Tomcat's own error page.
+  web:
+    error:
+      include-exception: false
+      include-message: never
+      include-binding-errors: never
+      include-stacktrace: never
+      include-path: never
+
   flyway:
     # Enable flyway for database migrations
     enabled: true
@@ -120,6 +132,9 @@ spring:
         jwt:
           issuer-uri: "${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}"
           jwk-set-uri: "${PROSUNA_KEYCLOAK_OIDC_INTERNAL_HOSTNAME:${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}/protocol/openid-connect/certs"
+          # Rejects tokens the realm issued to other clients. Staff logins request tokens for the frontend client,
+          # whose audience mapper in Keycloak adds its own client ID. API keys are not JWTs and skip this check.
+          audiences: "${PROSUNA_KEYCLOAK_OIDC_FRONTEND_CLIENT_ID}"
 
   rabbitmq:
     host: "${PROSUNA_RABBITMQ_HOST}"
@@ -172,13 +187,6 @@ management:
 
 server:
   port: "${PROSUNA_SERVER_PORT:8080}"
-  error:
-    whitelabel:
-      enabled: false
-    #include-message=always
-    #include-binding-errors=always
-    #include-stacktrace=ON_PARAM
-    #include-exception=true
 
 # Set the properties for the logging
 logging:
