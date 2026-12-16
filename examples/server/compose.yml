@@ -195,7 +195,7 @@ services:
   # Waits for Keycloak, then creates the required realms, clients, and managed admin.
   # It exits after successful configuration and restarts only when setup fails.
   keycloak_setup:
-    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
+    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.31
     restart: on-failure
     depends_on:
       - keycloak
