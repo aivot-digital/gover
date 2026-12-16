@@ -22,6 +22,7 @@ const newUpload = {name: 'foto.png', size: 2, uri: 'blob:new'};
 describe('FileUploadView', () => {
     afterEach(() => {
         AppConfig.maxAttachmentFileSizeInBytes = 0;
+        AppConfig.maxUploadTotalSizeInBytes = -1;
         vi.unstubAllGlobals();
         dispatch.mockClear();
     });
@@ -50,6 +51,25 @@ describe('FileUploadView', () => {
                 message: 'Die Datei „gross.pdf“ ist zu groß. Jede Datei darf höchstens 1,5 MB groß sein.',
             }),
         }));
+    });
+
+    it.each([
+        {maxFileSize: 50, maxTotalSize: 500, hint: 'Höchstens 50 MB je Datei, alle Dateien zusammen höchstens 500 MB'},
+        {maxFileSize: 50, maxTotalSize: -1, hint: 'Höchstens 50 MB je Datei'},
+    ])('shows the upload limits before a file is selected: $hint', ({maxFileSize, maxTotalSize, hint}) => {
+        AppConfig.maxAttachmentFileSizeInBytes = maxFileSize * 1024 * 1024;
+        AppConfig.maxUploadTotalSizeInBytes = maxTotalSize * 1024 * 1024;
+
+        const {container} = renderView([], vi.fn());
+
+        expect(screen.getByText(hint)).toBeVisible();
+        expect(container.querySelector('input[type="file"]')).toHaveAccessibleDescription(expect.stringContaining(hint));
+    });
+
+    it('shows no upload limits if there are none', () => {
+        renderView([], vi.fn());
+
+        expect(screen.queryByText(/Höchstens/)).not.toBeInTheDocument();
     });
 
     it('offers download and removal for the stored uploads of the task and protects other documents', () => {
