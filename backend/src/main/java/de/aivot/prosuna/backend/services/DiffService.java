@@ -12,6 +12,11 @@ public class DiffService {
         return createDiff(oldObj, newObj, "");
     }
 
+    public static List<DiffItem> createDiff(Map<String, Object> oldMap, Map<String, Object> newMap) {
+        // Different map classes count as a change of the whole object, so compare both as the same class.
+        return createDiff(new LinkedHashMap<>(oldMap), new LinkedHashMap<>(newMap), "");
+    }
+
     private static List<DiffItem> createDiff(@Nullable Object oldObject, @Nullable Object newObject, String currentPath) {
         if (oldObject == null && newObject == null) {
             return Collections.emptyList();

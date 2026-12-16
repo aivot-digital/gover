@@ -10,7 +10,7 @@ import {useNotImplemented} from '../../../../../hooks/use-not-implemented';
 import {Permission} from '../../../../../data/permissions/permission';
 import {formatMissingPermissionTooltip} from '../../../../permissions/utils/permission-utils';
 
-export type ProcessDetailsPageMoreMenuEvent = 'export' | 'test' | 'instances' | 'notes';
+export type ProcessDetailsPageMoreMenuEvent = 'export' | 'test' | 'instances' | 'notes' | 'history';
 
 interface ProcessDetailsPageMoreMenuProps {
     anchorEl: null | HTMLElement;
@@ -72,6 +72,7 @@ const entries: Array<{
     {
         icon: <History/>,
         label: 'Änderungsverlauf anzeigen',
+        event: 'history',
     },
     {
         icon: <Comment/>,
