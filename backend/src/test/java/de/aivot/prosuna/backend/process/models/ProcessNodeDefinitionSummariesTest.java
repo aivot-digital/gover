@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessa
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -118,6 +119,7 @@ class ProcessNodeDefinitionSummariesTest {
     static Stream<Arguments> definitions() {
         return Stream.of(
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
+                Arguments.of(DataReviewActionNodeV1.class, "Die Daten wurden am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ akzeptiert."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),
@@ -157,6 +159,9 @@ class ProcessNodeDefinitionSummariesTest {
         }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";
+        }
+        if (definition instanceof DataReviewActionNodeV1) {
+            port = "accepted";
         }
         var markdown = summary(definition, config);
         assertNotNull(markdown);

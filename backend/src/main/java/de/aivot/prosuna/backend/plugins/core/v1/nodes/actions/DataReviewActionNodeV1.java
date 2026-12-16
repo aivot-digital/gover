@@ -1,0 +1,1086 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
+import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
+import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
+import de.aivot.prosuna.backend.enums.AlertType;
+import de.aivot.prosuna.backend.enums.ElementType;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Action;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Change;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Entry;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
+import de.aivot.prosuna.backend.process.models.*;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.*;
+import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessDataService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.utils.StringUtils;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+import org.springframework.stereotype.Component;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
+import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
+
+/**
+ * Lets staff rate the fields of a UI definition and lets one participant correct them, in any number of rounds.
+ * <p>
+ * One task changes hands for the whole review. The process data only changes with the final decision; until then the
+ * values and the history of the review are kept in the element data (see {@link DataReviewState}).
+ */
+@Component
+public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewActionNodeV1Config> {
+    public static final String NODE_KEY = "data_review";
+
+    private static final String PORT_ACCEPTED = "accepted";
+    private static final String PORT_REJECTED = "rejected";
+
+    private static final ProcessNodeDeadlineDefinition REVIEW_DEADLINE = new ProcessNodeDeadlineDefinition(
+            "dataReview", "Prüfung durch Mitarbeiter:innen",
+            "Zeit ab Zuweisung der Aufgabe, innerhalb derer die Daten geprüft werden sollen. Die Frist beginnt in jeder Runde neu.",
+            new ProcessNodePort("data_review_overdue", "Prüfungsfrist überschritten",
+                    "Der Vorgang wird hier fortgesetzt, wenn die Frist für die Prüfung überschritten und die Aufgabe automatisch beendet wurde."));
+    private static final ProcessNodeDeadlineDefinition CORRECTION_DEADLINE = new ProcessNodeDeadlineDefinition(
+            "dataCorrection", "Korrektur durch Beteiligte",
+            "Zeit ab Anforderung der Korrektur, innerhalb derer Beteiligte antworten sollen. Die Frist beginnt in jeder Runde neu.",
+            new ProcessNodePort("data_correction_overdue", "Korrekturfrist überschritten",
+                    "Der Vorgang wird hier fortgesetzt, wenn die Frist für die Korrektur überschritten und die Aufgabe automatisch beendet wurde."));
+
+    private static final String OUTPUT_DECISION = "decision";
+    private static final String OUTPUT_DATA = "data";
+    private static final String OUTPUT_PROCESSED_BY_USER_ID = "processedByUserId";
+    private static final String OUTPUT_PROCESSED_AT = "processedAt";
+
+    static final String EVENT_ACCEPT = "accept";
+    static final String EVENT_REQUEST_CORRECTION = "request-correction";
+    static final String EVENT_REJECT = "reject";
+    static final String EVENT_CONFIRM_REMAINING = "confirm-remaining";
+    static final String EVENT_SUBMIT = "submit";
+
+    static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
+
+    private final AssignmentContextAssigneeResolverService assigneeResolverService;
+    private final ProcessAssignmentService processAssignmentService;
+    private final ProcessDataService processDataService;
+    private final ElementDataTransformService elementDataTransformService;
+    private final ElementDerivationService elementDerivationService;
+    private final AuthoredInputValueService authoredInputValueService;
+    private final VDepartmentShadowedService vDepartmentShadowedService;
+    private final ProsunaConfig prosunaConfig;
+
+    public DataReviewActionNodeV1(AssignmentContextAssigneeResolverService assigneeResolverService,
+                                  ProcessAssignmentService processAssignmentService,
+                                  ProcessDataService processDataService,
+                                  ElementDataTransformService elementDataTransformService,
+                                  ElementDerivationService elementDerivationService,
+                                  AuthoredInputValueService authoredInputValueService,
+                                  VDepartmentShadowedService vDepartmentShadowedService,
+                                  ProsunaConfig prosunaConfig) {
+        this.assigneeResolverService = assigneeResolverService;
+        this.processAssignmentService = processAssignmentService;
+        this.processDataService = processDataService;
+        this.elementDataTransformService = elementDataTransformService;
+        this.elementDerivationService = elementDerivationService;
+        this.authoredInputValueService = authoredInputValueService;
+        this.vDepartmentShadowedService = vDepartmentShadowedService;
+        this.prosunaConfig = prosunaConfig;
+    }
+
+    // region Definition
+
+    @Nonnull
+    @Override
+    public String getComponentKey() {
+        return NODE_KEY;
+    }
+
+    @Nonnull
+    @Override
+    public String getComponentVersion() {
+        return "1.0.0";
+    }
+
+    @Nonnull
+    @Override
+    public String getParentPluginKey() {
+        return CorePlugin.PLUGIN_KEY;
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeType getType() {
+        return ProcessNodeType.Action;
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeExecutionType[] getExecutionTypes() {
+        return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Manual};
+    }
+
+    @Nonnull
+    @Override
+    public String getName() {
+        return "Datenprüfung und Korrektur";
+    }
+
+    @Nonnull
+    @Override
+    public String getAbstract() {
+        return "Lässt Mitarbeiter:innen Vorgangsdaten Feld für Feld prüfen und bei Bedarf in mehreren Runden durch Beteiligte korrigieren.";
+    }
+
+    @Nonnull
+    @Override
+    public String getDescription() {
+        return """
+                # Wofür verwenden Sie dieses Prozesselement?
+
+                Lassen Sie Vorgangsdaten Feld für Feld prüfen. Mitarbeiter:innen bestätigen Angaben, korrigieren sie selbst oder fordern eine Korrektur bei Beteiligten an. Prüfung und Korrektur können sich beliebig oft abwechseln, ohne dass Sie im Prozess eine Schleife modellieren.
+
+                # Was richten Sie ein?
+
+                Beschreiben Sie unter **„Prüfziel“**, worauf bei der Prüfung zu achten ist. Unter **„Verantwortlicher Personenkreis“** legen Sie fest, wer für die Prüfung infrage kommt.
+
+                Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** zeigen Sie Mitarbeiter:innen bei Bedarf weitere Vorgangsdaten an, die Beteiligte nicht sehen.
+
+                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Betreff und Inhalt der Nachricht gelten für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch.
+
+                Unter **„Bearbeitung durch Beteiligte“** legen Sie fest, welche Felder bei einer Korrektur geändert werden dürfen.
+
+                - **Nur neue, korrigierte und beanstandete Felder.** Beteiligte bearbeiten Felder mit der Bewertung **„Korrektur nötig“** oder **„Korrigiert“** sowie Felder, die erst durch ihre Änderungen sichtbar werden.
+                - **Alle Felder.** Beteiligte dürfen zusätzlich alle anderen Felder ändern.
+
+                Unter **„Fristen“** können Sie je eine Frist in Tagen für die Prüfung und für die Korrektur festlegen. Beide Fristen beginnen in jeder Runde neu.
+
+                # Was passiert bei der Ausführung?
+
+                Prosuna weist die Aufgabe einer berechtigten Person aus dem Personenkreis zu. Sie bewertet die Felder mit **„Korrekt“**, **„Korrigiert“** oder **„Korrektur nötig“**. Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Danach gibt es drei Möglichkeiten.
+
+                - **Akzeptieren.** Alle sichtbaren Felder sind bewertet und keine Korrektur ist offen. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
+                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie ändern die beanstandeten Angaben oder widersprechen mit einem Kommentar. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
+                - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
+
+                Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
+
+                # Welches Ergebnis steht danach bereit?
+
+                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen.
+
+                In den Elementdaten stehen die Entscheidung, der Prüfvermerk, die Anzahl der Runden, die letzte Bewertung jedes Feldes und der gesamte Austausch bereit. Der Austausch hält zu jeder Änderung fest, wer sie wann mit welchem Kommentar vorgenommen hat und welcher Wert vorher galt.
+
+                Der Vorgangsverlauf fasst die Entscheidung, den Prüfvermerk sowie alle Korrekturen und Kommentare zusammen.
+
+                # Wie sieht ein Beispiel aus?
+
+                In einem Antrag fehlt eine Angabe zur Anschrift und das Geburtsdatum ist offensichtlich vertippt.
+
+                Die zuständige Person korrigiert das Geburtsdatum und begründet die Änderung. Bei der Anschrift wählt sie **„Korrektur nötig“**, beschreibt die fehlende Angabe und fordert eine Korrektur an. Die antragstellende Person ergänzt die Anschrift. In der zweiten Runde bewertet die zuständige Person nur noch dieses Feld und akzeptiert die Daten.
+
+                # Was ist zu beachten?
+
+                Die zuständige Person braucht am Vorgang die Berechtigungen **„Vorgang anzeigen“** und **„Aufgaben bearbeiten“**.
+
+                Die ausgewählte Identität muss im Vorgang vorhanden sein, bevor eine Korrektur angefordert wird. An einer Prüfung ist immer genau eine Identität beteiligt.
+
+                Beteiligte sehen weder das Prüfziel noch die internen Zusatzinformationen, den Prüfvermerk oder die Namen von Mitarbeiter:innen. Die Kommentare zu den Feldern sehen sie.
+
+                Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. Eine **„Feldgruppe für mehrere Einträge“** wird als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
+
+                Endet die Aufgabe durch eine Fristüberschreitung, bleiben die Vorgangsdaten unverändert. Die bis dahin übermittelten Korrekturen stehen nur in den Elementdaten.
+                """;
+    }
+
+    @Nonnull
+    @Override
+    public Class<DataReviewActionNodeV1Config> getNodeConfigurationClass() {
+        return DataReviewActionNodeV1Config.class;
+    }
+
+    @Nonnull
+    @Override
+    @JsonIgnore
+    public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
+        ConfigLayoutElement layout;
+        try {
+            layout = ElementPOJOMapper.createFromPOJO(DataReviewActionNodeV1Config.class);
+        } catch (ElementDataConversionException e) {
+            throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
+        }
+
+        layout.findChild(DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
+                .ifPresent(field -> {
+                    field.setAllowedTypes(List.of(
+                            AssignmentContextInputElement.ALLOWED_TYPE_ORG_UNIT,
+                            AssignmentContextInputElement.ALLOWED_TYPE_TEAM,
+                            AssignmentContextInputElement.ALLOWED_TYPE_USER
+                    ));
+                    field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
+                            .setProcessId(context.processDefinition().getId())
+                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
+                            .setRequiredPermissions(List.of(PROCESS_INSTANCE_EDIT_TASK, PROCESS_INSTANCE_READ)));
+                });
+        layout.findChild(DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
+                .ifPresent(field -> {
+                    field.setElementType(ElementType.GroupLayout);
+                    field.setDisplayContext(ElementDisplayContext.CustomerFacing);
+                });
+        layout.findChild(DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID, UiDefinitionInputElement.class)
+                .ifPresent(field -> {
+                    field.setElementType(ElementType.GroupLayout);
+                    field.setDisplayContext(ElementDisplayContext.StaffFacing);
+                });
+        layout.findChild(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, SelectInputElement.class)
+                .ifPresent(field -> field.setOptions(List.of(
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur neue, korrigierte und beanstandete Felder"),
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL, "Alle Felder")
+                )));
+        layout.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
+                .ifPresent(field -> field.setHint("Bitten Sie um die Korrektur der Angaben. Die Nachricht wird in jeder Runde versendet. "
+                        + "Der Link zur Aufgabe wird automatisch ergänzt."));
+        return layout;
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues getInitialConfiguration() {
+        return new AuthoredElementValues()
+                .putLiteral(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED);
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
+        configuration.remove(DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        configuration.remove(DataReviewActionNodeV1Config.PARTICIPANT_IDENTITY_ID_FIELD_ID);
+        configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
+        return configuration;
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull DataReviewActionNodeV1Config configuration) {
+        return List.of(REVIEW_DEADLINE, CORRECTION_DEADLINE);
+    }
+
+    @Nonnull
+    @Override
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull DataReviewActionNodeV1Config configuration) {
+        return Optional.ofNullable(configuration.assignmentContext);
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodePort> getPorts(@Nonnull DataReviewActionNodeV1Config configuration) {
+        return List.of(
+                new ProcessNodePort(PORT_ACCEPTED, "Akzeptiert",
+                        "Der Vorgang wird hier fortgesetzt, nachdem die zuständige Person die Daten akzeptiert hat."),
+                new ProcessNodePort(PORT_REJECTED, "Abgelehnt",
+                        "Der Vorgang wird hier fortgesetzt, nachdem die zuständige Person die Daten endgültig abgelehnt hat.")
+        );
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodeOutput> getOutputs() {
+        return List.of(
+                new ProcessNodeOutput(OUTPUT_DECISION, "Entscheidung",
+                        "Gibt an, ob die Daten akzeptiert („accepted“) oder abgelehnt („rejected“) wurden.",
+                        "\"accepted\" | \"rejected\""),
+                new ProcessNodeOutput(DataReviewState.REMARK, "Prüfvermerk",
+                        "Der interne Vermerk zur Prüfung. Ohne Angabe ist der Wert null.",
+                        "string | null"),
+                new ProcessNodeOutput(DataReviewState.ROUNDS, "Anzahl der Runden",
+                        "Die Anzahl der Prüfrunden. Jede übermittelte Korrektur beginnt eine neue Runde.",
+                        "number"),
+                new ProcessNodeOutput(DataReviewState.OPEN_CORRECTIONS, "Offene Korrekturen",
+                        "Die Anzahl der Felder, die zuletzt mit „Korrektur nötig“ bewertet waren.",
+                        "number"),
+                new ProcessNodeOutput(DataReviewState.FIELDS, "Bewertungen",
+                        "Die letzte Bewertung und der zugehörige Kommentar je Feld.",
+                        "Array<{ elementId: string; label: string; rating: \"correct\" | \"corrected\" | \"correction_needed\" | \"not_rated\"; note: string | null }>"),
+                new ProcessNodeOutput(DataReviewState.HISTORY, "Austausch",
+                        "Alle Bewertungen, Änderungen und Kommentare in zeitlicher Reihenfolge.",
+                        "Array<{ round: number; at: string; staff: boolean; personId: string; personName: string | null; elementId: string; label: string; "
+                                + "action: \"correct\" | \"corrected\" | \"correction_needed\" | \"not_rated\" | \"changed\" | \"objected\" | \"commented\"; note: string | null; "
+                                + "changes: Array<{ elementId: string; label: string; oldValue: unknown; newValue: unknown; oldText: string; newText: string }> }>"),
+                new ProcessNodeOutput(OUTPUT_DATA, "Geprüfte Daten mit Datenschlüssel",
+                        "Die geprüften Angaben aus Feldern mit Datenschlüssel, aufgebaut nach diesen Datenschlüsseln.",
+                        "Record<string, unknown>"),
+                new ProcessNodeOutput(DataReviewState.VALUES, "Feldwerte nach Element-ID",
+                        "Die geprüften Feldwerte unter ihrer jeweiligen Element-ID. Ein Datenschlüssel ist dafür nicht erforderlich.",
+                        "Record<string, unknown>"),
+                new ProcessNodeOutput(OUTPUT_PROCESSED_BY_USER_ID, "Entschieden durch",
+                        "Die Kennung des Kontos der Person, die die Entscheidung getroffen hat.",
+                        "string"),
+                new ProcessNodeOutput(OUTPUT_PROCESSED_AT, "Entschieden am",
+                        "Der Zeitpunkt der Entscheidung im ISO-Format.",
+                        "string")
+        );
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
+                                                     @Nonnull DataReviewActionNodeV1Config configuration,
+                                                     @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
+        return ProcessNodeDefinitionMetadata
+                .reuse(previousMetadata)
+                .withLayout(configuration.dataDefinition, processNodeEntity, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID);
+    }
+
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<DataReviewActionNodeV1Config> context) {
+        var configuration = context.configuration();
+        if (configuration.dataDefinition == null) {
+            return null;
+        }
+
+        var dataElementIds = elementIds(configuration.dataDefinition);
+        // An unresolved reference is reported on its own and says nothing about the fields it would add.
+        if (!dataElementIds.containsValue(ElementType.UiStructureReference)
+                && DataReviewForm.fields(configuration.dataDefinition).isEmpty()) {
+            return Map.of(DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID,
+                    List.of("Fügen Sie mindestens ein Eingabefeld hinzu, das geprüft werden soll."));
+        }
+
+        // Staff see both definitions in one view, where equal IDs would share one value.
+        if (configuration.internalInformation != null
+                && !Collections.disjoint(dataElementIds.keySet(), elementIds(configuration.internalInformation).keySet())) {
+            return Map.of(DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID,
+                    List.of("Die internen Zusatzinformationen enthalten Elemente, die bereits unter „Zu prüfende Daten“ verwendet werden. Entfernen Sie die doppelten Elemente."));
+        }
+        return null;
+    }
+
+    @Nonnull
+    private static Map<String, ElementType> elementIds(@Nonnull BaseElement definition) {
+        var ids = new HashMap<String, ElementType>();
+        ElementStreamUtils.applyAction(definition, element -> ids.put(element.getId(), element.getType()));
+        return ids;
+    }
+
+    // endregion
+
+    // region Staff
+
+    @Override
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<DataReviewActionNodeV1Config> context) throws ProcessNodeExecutionException {
+        return assignReviewer(context, context.getConfigurationOfExecutingNode(), null)
+                .setProcessData(new LinkedHashMap<>(context.getCurrentProcessExecutionData().getProcessData()))
+                .setNodeData(Map.of());
+    }
+
+    /** Prefers the staff member who requested the correction, because they already know the case. */
+    @Nonnull
+    private ProcessNodeExecutionResult assignReviewer(@Nonnull ProcessNodeExecutionContextBase context,
+                                                      @Nonnull DataReviewActionNodeV1Config configuration,
+                                                      @Nullable String previousReviewerId) throws ProcessNodeExecutionException {
+        var node = context.getThisNode();
+        var instance = context.getThisProcessInstance();
+        var task = context.getThisTask();
+        var requiredPermissions = List.of(PROCESS_INSTANCE_EDIT_TASK);
+
+        var reviewerId = previousReviewerId != null
+                && processAssignmentService.canReceiveTaskAssignment(previousReviewerId, instance.getId(), requiredPermissions)
+                ? previousReviewerId
+                : assigneeResolverService
+                .resolveAssignee(
+                        node.getProcessId(),
+                        node.getProcessVersion(),
+                        instance.getId(),
+                        node.getId(),
+                        task.getId(),
+                        task.getPreviousProcessInstanceTaskId(),
+                        instance.getAssignedUserId(),
+                        configuration.assignmentContext,
+                        requiredPermissions
+                )
+                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
+                        "Für %s konnte keine zuständige Person ermittelt werden. Prüfen Sie, ob Personen im Personenkreis den Vorgang anzeigen und die Aufgabe bearbeiten dürfen.",
+                        StringUtils.quote(resolveNodeName(node))
+                ));
+
+        return ProcessNodeExecutionResultTaskAssigned
+                .of(reviewerId)
+                .setNewDeadlineKey(REVIEW_DEADLINE.key())
+                // Drafts of the previous round must not replace the current values.
+                .setRuntimeData(Map.of());
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) throws ResponseException {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var processData = context.getThisTask().getProcessData();
+        var state = DataReviewState.from(context.getThisTask().getNodeData());
+        var data = initialData(configuration, processData, state);
+        var definition = lock(configuration.dataDefinition, field -> true, data, context.getCurrentProcessExecutionData());
+
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("staff-view"));
+        layout.addChild(headline("goal-headline", "Prüfziel"));
+        layout.addChild(richText("goal", configuration.reviewGoal));
+        if (configuration.internalInformation != null) {
+            var information = configuration.internalInformation;
+            var informationData = literals(information, elementDataTransformService.buildEffectiveValues(information, processData));
+            data.putAll(informationData);
+            layout.addChild(headline("internal-headline", "Interne Zusatzinformationen"));
+            layout.addChild(lock(information, field -> false, informationData, context.getCurrentProcessExecutionData()));
+        }
+        layout.addChild(headline("data-headline", "Zu prüfende Daten"));
+        if (state.round() > 1) {
+            var hint = new AlertContentElement()
+                    .setTitle("Runde " + state.round())
+                    .setText("Beteiligte haben auf die angeforderten Korrekturen geantwortet. Bewerten Sie die geänderten und kommentierten Felder erneut.")
+                    .setAlertType(AlertType.Info);
+            hint.setId(DataReviewForm.id("round"));
+            layout.addChild(hint);
+        }
+        layout.addChild(DataReviewForm.mapFields(definition, field -> {
+            var note = DataReviewForm.note(field, "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.");
+            note.setVisibility(DataReviewForm.visibleIfNoteIsRequired(field));
+            return DataReviewForm.wrap(field, Stream.concat(
+                    DataReviewForm.exchange(field, state, true),
+                    Stream.of(DataReviewForm.rating(field), note)
+            ));
+        }));
+        layout.addChild(headline("decision-headline", "Ergebnis der Prüfung"));
+        var remark = new RichTextInputElement();
+        remark.setId(REMARK_FIELD_ID);
+        remark.setLabel("Prüfvermerk");
+        remark.setHint("Halten Sie bei Bedarf interne Hinweise zur Prüfung fest. Beteiligte sehen den Vermerk nicht.");
+        layout.addChild(remark);
+
+        data.putLiteral(REMARK_FIELD_ID, state.remark());
+        state.fields().stream()
+                .filter(field -> field.rating() == Action.Correct)
+                .forEach(field -> data.putLiteral(DataReviewForm.id("rating-" + field.elementId()), field.rating().key()));
+
+        return ProcessNodeStaffView.of(
+                context,
+                layout,
+                List.of(
+                        new TaskViewEvent("Akzeptieren", EVENT_ACCEPT),
+                        new TaskViewEvent("Korrektur anfordern", EVENT_REQUEST_CORRECTION, "outlined"),
+                        new TaskViewEvent("Endgültig ablehnen", EVENT_REJECT, "outlined"),
+                        new TaskViewEvent("Übrige Felder als korrekt markieren", EVENT_CONFIRM_REMAINING, "text")
+                ),
+                data
+        );
+    }
+
+    @Nonnull
+    @Override
+    public ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
+        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Prüfaufgabe nicht verfügbar.");
+    }
+
+    @Override
+    public void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                           @Nonnull AuthoredElementValues update,
+                                           @Nonnull DerivedRuntimeElementData derived,
+                                           @Nonnull String event) throws ResponseException {
+        if (EVENT_CONFIRM_REMAINING.equals(event)) {
+            return;
+        }
+
+        var review = reviewByStaff(context, update);
+        var errors = new DerivedRuntimeElementData();
+        for (var field : review.fields()) {
+            var ratingId = DataReviewForm.ratingId(field.element());
+            if (field.rating() == null) {
+                if (field.isEdited()) {
+                    errors.putError(ratingId, "Sie haben die Angabe geändert. Wählen Sie „Korrigiert“ oder „Korrektur nötig“.");
+                } else if (EVENT_ACCEPT.equals(event)) {
+                    errors.putError(ratingId, "Bewerten Sie dieses Feld, bevor Sie die Daten akzeptieren.");
+                }
+                continue;
+            }
+            switch (field.rating()) {
+                case Correct -> {
+                    if (field.isEdited()) {
+                        errors.putError(ratingId, "Sie haben die Angabe geändert. Wählen Sie „Korrigiert“ oder „Korrektur nötig“.");
+                    }
+                }
+                case Corrected -> {
+                    if (field.changes().isEmpty()) {
+                        errors.putError(ratingId, "Ändern Sie die Angabe oder wählen Sie eine andere Bewertung.");
+                    }
+                }
+                default -> {
+                    if (EVENT_ACCEPT.equals(event)) {
+                        errors.putError(ratingId, "Solange eine Korrektur nötig ist, können Sie die Daten nicht akzeptieren. Fordern Sie die Korrektur an oder ändern Sie die Bewertung.");
+                    }
+                }
+            }
+            if (field.rating() == Action.Correct || field.rating() == Action.Corrected) {
+                errors.getElementStates().putAll(field.errors());
+            }
+            if (field.rating() != Action.Correct && field.note() == null) {
+                errors.putError(DataReviewForm.noteId(field.element()), "Geben Sie einen Kommentar ein.");
+            }
+        }
+        if (errors.hasAnyError()) {
+            throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
+        }
+
+        if (EVENT_REQUEST_CORRECTION.equals(event)) {
+            if (review.fields().stream().noneMatch(field -> field.rating() == Action.CorrectionNeeded)) {
+                throw ResponseException.badRequest("Bewerten Sie mindestens ein Feld mit „Korrektur nötig“, bevor Sie eine Korrektur anfordern.");
+            }
+            if (participantName(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()) == null) {
+                throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
+            }
+        }
+    }
+
+    @Nonnull
+    @Override
+    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                                         @Nonnull AuthoredElementValues update,
+                                                                         @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
+        var review = reviewByStaff(context, update);
+        return switch (event) {
+            case EVENT_ACCEPT -> Optional.of(decide(context, update, review, PORT_ACCEPTED));
+            case EVENT_REJECT -> Optional.of(decide(context, update, review, PORT_REJECTED));
+            case EVENT_REQUEST_CORRECTION -> Optional.of(requestCorrection(context, update, review));
+            case EVENT_CONFIRM_REMAINING -> {
+                var draft = update.clone();
+                review.fields().stream()
+                        .filter(field -> field.rating() == null && !field.isEdited() && field.errors().isEmpty())
+                        .forEach(field -> draft.putLiteral(DataReviewForm.ratingId(field.element()), Action.Correct.key()));
+                yield onAutoSaveFromStaffTaskView(context, draft);
+            }
+            default -> throw unavailableStaffTaskEvent(event, update);
+        };
+    }
+
+    /** Derives only the reviewed data, so that neither ratings nor internal information become part of the result. */
+    @Nonnull
+    private Review reviewByStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                 @Nonnull AuthoredElementValues update) {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var executionData = context.getCurrentProcessExecutionData();
+        var state = DataReviewState.from(context.getThisTask().getNodeData());
+        var data = initialData(configuration, context.getThisTask().getProcessData(), state);
+        var definition = lock(configuration.dataDefinition, field -> true, data, executionData);
+        var before = state.values() != null
+                ? state.values()
+                : derive(definition, data, data, executionData).getEffectiveValues();
+        return review(configuration, state, before, derive(definition, update, data, executionData), update::getLiteral);
+    }
+
+    @Nonnull
+    private DataReviewState recordStaffReview(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                              @Nonnull AuthoredElementValues update,
+                                              @Nonnull Review review,
+                                              boolean recordUnrated) {
+        var user = context.getCallingUser();
+        var now = Instant.now().toString();
+        var entries = review.fields().stream()
+                .filter(field -> !field.changes().isEmpty()
+                        || (field.rating() == null ? recordUnrated : field.rating() != field.previousRating()))
+                .map(field -> field.entry(review.state().round(), now, true, user.getId(), user.getFullName(), field.ratingOrNone(), field.note()))
+                .toList();
+        var fields = review.fields().stream()
+                .map(field -> new DataReviewState.Field(field.id(), field.label(), field.ratingOrNone(), field.note()))
+                .toList();
+        return review.state().next(review.state().round(), trimmed(update.getLiteral(REMARK_FIELD_ID)),
+                review.derived().getEffectiveValues(), fields, entries);
+    }
+
+    @Nonnull
+    private ProcessNodeExecutionResult decide(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                              @Nonnull AuthoredElementValues update,
+                                              @Nonnull Review review,
+                                              @Nonnull String port) {
+        var definition = context.getConfigurationOfExecutingNode().dataDefinition;
+        var derived = review.derived();
+        var accepted = PORT_ACCEPTED.equals(port);
+        var state = recordStaffReview(context, update, review, !accepted);
+
+        var nodeData = nodeData(context, state);
+        nodeData.put(OUTPUT_DECISION, port);
+        nodeData.put(OUTPUT_DATA, elementDataTransformService.buildPayload(definition, derived.getEffectiveValues(), derived.getElementStates()));
+        nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
+        nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
+
+        context.getLogger().logf(
+                ProcessNodeExecutionLogLevel.Info, false, true, true,
+                context.getCallingUser().getId(), null, null,
+                accepted ? "Daten akzeptiert" : "Daten abgelehnt",
+                Map.of(),
+                "Die Daten wurden in Runde %d durch %s %s.",
+                state.round(),
+                ProcessHistoryLabels.quotedUser(context.getCallingUser()),
+                accepted ? "akzeptiert" : "endgültig abgelehnt"
+        );
+
+        return ProcessNodeExecutionResultTaskCompleted.of(port)
+                .setNodeData(nodeData)
+                .setRuntimeData(Map.of())
+                .setProcessData(elementDataTransformService.buildUpdatedProcessData(definition, derived, context.getThisTask().getProcessData()));
+    }
+
+    @Nonnull
+    private ProcessNodeExecutionResult requestCorrection(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                         @Nonnull AuthoredElementValues update,
+                                                         @Nonnull Review review) throws ProcessNodeExecutionException {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var instance = context.getThisProcessInstance();
+        var task = context.getThisTask();
+        var state = recordStaffReview(context, update, review, false);
+
+        var messageConfiguration = new SemiAutomaticMessageConfig.LayoutConfig();
+        messageConfiguration.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
+        messageConfiguration.automaticContent = configuration.message;
+        var message = new CommunicationMessage.Builder()
+                .subject(configuration.message.subject)
+                .body(MarkdownRenderer.renderPlainText(configuration.message.content))
+                .markdownBody(configuration.message.content)
+                .callToActions(List.of(new CommunicationMessageCallToAction(
+                        "Angaben korrigieren",
+                        prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey())
+                )))
+                .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(messageConfiguration, vDepartmentShadowedService))
+                .build();
+
+        var participant = participantName(instance, configuration);
+        context.getLogger().logf(
+                ProcessNodeExecutionLogLevel.Info, false, true, true,
+                context.getCallingUser().getId(), configuration.participantIdentityId, participant,
+                "Korrektur angefordert",
+                Map.of(),
+                "In Runde %d hat %s eine Korrektur durch %s angefordert. Betroffene Felder: %s.",
+                state.round(),
+                ProcessHistoryLabels.quotedUser(context.getCallingUser()),
+                StringUtils.quote(participant),
+                quotedLabels(state.fields().stream()
+                        .filter(field -> field.rating() == Action.CorrectionNeeded)
+                        .map(DataReviewState.Field::label))
+        );
+
+        return ProcessNodeExecutionResultTaskAssignedCustomer.of(configuration.participantIdentityId)
+                .setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest(configuration.participantIdentityId, message))
+                .setClearCurrentlyAssignedUser(true)
+                .setNewDeadlineKey(CORRECTION_DEADLINE.key())
+                .setRuntimeData(Map.of())
+                .setNodeData(nodeData(context, state))
+                .setProcessData(task.getProcessData());
+    }
+
+    // endregion
+
+    // region Participant
+
+    @Nonnull
+    @Override
+    public ProcessNodeCustomerView getCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context) throws ResponseException {
+        var task = context.getThisTask();
+        if (task.getStatus() != ProcessTaskStatus.AwaitingCustomer) {
+            // This view needs no authentication, so it must not contain any data.
+            return receipt("Ihre Angaben werden geprüft",
+                    "Derzeit müssen Sie nichts tun. Wenn eine weitere Korrektur nötig ist, erhalten Sie eine Nachricht.");
+        }
+
+        var configuration = context.getConfigurationOfExecutingNode();
+        var state = DataReviewState.from(task.getNodeData());
+        var data = initialData(configuration, task.getProcessData(), state);
+        var executionData = DataReviewForm.containsDynamicStructure(configuration.dataDefinition)
+                ? processDataService.foldProcessInstanceData(context.getThisProcessInstance(), task.getPreviousProcessNodeId(), task)
+                : null;
+        var definition = lock(configuration.dataDefinition, field -> isEditableByParticipant(configuration, state, field), data, executionData);
+
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("participant-view"));
+        layout.addChild(headline("participant-headline", "Angaben korrigieren"));
+        layout.addChild(richText("participant-introduction",
+                "Einige Ihrer Angaben müssen korrigiert werden. Ändern Sie jedes Feld mit dem Hinweis „Korrektur nötig“. "
+                        + "Wenn Sie eine Angabe für richtig halten, erläutern Sie dies stattdessen im Kommentar."));
+        layout.addChild(DataReviewForm.mapFields(definition, field -> {
+            var additions = DataReviewForm.exchange(field, state, false).map(BaseFormElement.class::cast);
+            // A field that was hidden so far has no rating that could be commented on.
+            var canComment = state.rating(field.getId()) != null && isEditableByParticipant(configuration, state, field);
+            return DataReviewForm.wrap(field, canComment
+                    ? Stream.concat(additions, Stream.of(DataReviewForm.note(field, state.rating(field.getId()) == Action.CorrectionNeeded
+                    ? "Erforderlich, wenn Sie die Angabe nicht ändern."
+                    : "Erläutern Sie bei Bedarf Ihre Änderung oder warum Sie nicht einverstanden sind.")))
+                    : additions);
+        }));
+        return ProcessNodeCustomerView.of(
+                context,
+                layout,
+                List.of(new TaskViewEvent("Korrektur übermitteln", EVENT_SUBMIT)),
+                data,
+                configuration.participantIdentityId
+        );
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context) {
+        return receipt("Die Prüfung ist abgeschlossen", "Für diese Aufgabe sind keine weiteren Korrekturen möglich.");
+    }
+
+    private static boolean isEditableByParticipant(@Nonnull DataReviewActionNodeV1Config configuration,
+                                                   @Nonnull DataReviewState state,
+                                                   @Nonnull BaseFormElement field) {
+        var rating = state.rating(field.getId());
+        return configuration.allowsAllFields()
+                || rating == null
+                || rating == Action.Corrected
+                || rating == Action.CorrectionNeeded;
+    }
+
+    @Override
+    public void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                               @Nonnull DerivedRuntimeElementData derived,
+                                               @Nullable String event) throws ResponseException {
+        var errors = new DerivedRuntimeElementData();
+        for (var field : reviewByParticipant(context, derived).fields()) {
+            // Fields that the participant neither changed nor sees for the first time may stay as incomplete as staff left them.
+            if (!field.readOnly() && (field.isEdited() || field.previousRating() == null)) {
+                errors.getElementStates().putAll(field.errors());
+            }
+            if (field.previousRating() == Action.CorrectionNeeded && field.changes().isEmpty() && field.note() == null) {
+                errors.putError(DataReviewForm.noteId(field.element()), "Ändern Sie die Angabe oder erläutern Sie, warum sie richtig ist.");
+            }
+        }
+        if (errors.hasAnyError()) {
+            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", errors);
+        }
+    }
+
+    /** Participants submit all corrections at once. Storing inputs in between would take the task away from them. */
+    @Nonnull
+    @Override
+    public Optional<ProcessNodeExecutionResult> onAutoSaveFromCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                                                               @Nonnull AuthoredElementValues update,
+                                                                               @Nonnull DerivedRuntimeElementData derived) {
+        return Optional.empty();
+    }
+
+    @Nonnull
+    @Override
+    public Optional<ProcessNodeExecutionResult> onEventFromCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                                                            @Nonnull AuthoredElementValues update,
+                                                                            @Nonnull DerivedRuntimeElementData derived,
+                                                                            @Nonnull String event) throws ProcessNodeExecutionException {
+        if (!EVENT_SUBMIT.equals(event)) {
+            throw new ProcessNodeExecutionExceptionUnknown(
+                    "Das Ereignis %s wird von diesem Prozesselement nicht unterstützt.",
+                    StringUtils.quote(event)
+            );
+        }
+
+        var configuration = context.getConfigurationOfExecutingNode();
+        var review = reviewByParticipant(context, derived);
+        var participant = participantName(context.getThisProcessInstance(), configuration);
+        var now = Instant.now().toString();
+        var entries = review.fields().stream()
+                .filter(ReviewedField::isAnswered)
+                .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
+                        !field.changes().isEmpty() ? Action.Changed
+                                : field.previousRating() == Action.CorrectionNeeded || field.previousRating() == Action.Corrected ? Action.Objected
+                                : Action.Commented,
+                        field.note()))
+                .toList();
+        var fields = review.fields().stream()
+                .map(field -> new DataReviewState.Field(field.id(), field.label(),
+                        field.isAnswered() || field.previousRating() == null || field.previousRating() == Action.NotRated
+                                ? Action.NotRated
+                                : Action.Correct,
+                        null))
+                .toList();
+        var state = review.state().next(review.state().round() + 1, review.state().remark(),
+                review.derived().getEffectiveValues(), fields, entries);
+
+        var previousReviewerId = review.state().history().stream()
+                .filter(Entry::staff)
+                .reduce((first, second) -> second)
+                .map(Entry::personId)
+                .orElse(null);
+        var result = assignReviewer(context, configuration, previousReviewerId)
+                .setNodeData(nodeData(context, state))
+                .setProcessData(context.getThisTask().getProcessData());
+
+        context.getLogger().logf(
+                ProcessNodeExecutionLogLevel.Info, false, true, true,
+                null, configuration.participantIdentityId, participant,
+                "Korrektur übermittelt",
+                Map.of(),
+                "%s hat die Korrektur für Runde %d übermittelt. Geänderte oder kommentierte Felder: %s.",
+                StringUtils.quote(ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, participant)),
+                review.state().round(),
+                quotedLabels(entries.stream().map(Entry::label))
+        );
+        return Optional.of(result);
+    }
+
+    /** The platform has already replaced inputs for locked fields with the values of the last hand-over. */
+    @Nonnull
+    private static Review reviewByParticipant(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                              @Nonnull DerivedRuntimeElementData derived) {
+        var state = DataReviewState.from(context.getThisTask().getNodeData());
+        var values = new EffectiveElementValues();
+        derived.getEffectiveValues().forEach((id, value) -> {
+            if (!DataReviewForm.isReviewElement(id)) {
+                values.put(id, value);
+            }
+        });
+        return review(
+                context.getConfigurationOfExecutingNode(),
+                state,
+                Objects.requireNonNullElse(state.values(), Map.of()),
+                new DerivedRuntimeElementData(values, derived.getElementStates()),
+                derived.getEffectiveValues()::get
+        );
+    }
+
+    @Nonnull
+    private static ProcessNodeCustomerView receipt(@Nonnull String title, @Nonnull String text) {
+        var alert = new AlertContentElement()
+                .setTitle(title)
+                .setText(text)
+                .setAlertType(AlertType.Info);
+        alert.setId(DataReviewForm.id("receipt"));
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("receipt-view"));
+        layout.addChild(alert);
+        return new ProcessNodeCustomerView(layout, List.of(), new AuthoredElementValues(), null);
+    }
+
+    // endregion
+
+    @Nullable
+    @Override
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<DataReviewActionNodeV1Config> context) {
+        var summary = new ExecutionSummaryMarkdown(context);
+        var state = DataReviewState.from(context.thisTask().getNodeData());
+        var exchange = state.history().stream()
+                .filter(DataReviewForm::isNoteworthy)
+                .map(entry -> "- " + ExecutionSummaryMarkdown.text(entry.label()) + ": " + DataReviewForm.describe(entry, true))
+                .collect(Collectors.joining("\n"));
+        return "Die Daten wurden" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor()
+                + (PORT_ACCEPTED.equals(context.viaPort()) ? " akzeptiert." : " endgültig abgelehnt.")
+                + section("Prüfvermerk", state.remark())
+                + section("Prüfziel", context.configurationOfExecutingNode().reviewGoal)
+                + detail("Runden", state.round())
+                + section("Korrekturen und Kommentare", exchange)
+                + detail("Kurzbeschreibung", context.thisNode().getDescription());
+    }
+
+    // region Shared
+
+    /** The values of the last hand-over or, in the first round, the process data. */
+    @Nonnull
+    private AuthoredElementValues initialData(@Nonnull DataReviewActionNodeV1Config configuration,
+                                              @Nonnull Map<String, Object> processData,
+                                              @Nonnull DataReviewState state) {
+        return literals(configuration.dataDefinition, state.values() != null
+                ? state.values()
+                : elementDataTransformService.buildEffectiveValues(configuration.dataDefinition, processData));
+    }
+
+    @Nonnull
+    private AuthoredElementValues literals(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values) {
+        var data = authoredInputValueService.toLiteralAuthoredElementValues(definition, values);
+        // The values of read-only inputs in rows are restored by row ID, so the IDs must be the same for every request.
+        authoredInputValueService.assignPositionalRowIds(definition, data);
+        return data;
+    }
+
+    /** @param executionData only needed if the definition contains dynamic structures, which are locked in their current form */
+    @Nonnull
+    private BaseFormElement lock(@Nonnull GroupLayoutElement definition,
+                                 @Nonnull Predicate<BaseFormElement> isEditable,
+                                 @Nonnull AuthoredElementValues data,
+                                 @Nullable ProcessExecutionData executionData) {
+        var states = executionData != null && DataReviewForm.containsDynamicStructure(definition)
+                ? derive(definition, data, data, executionData).getElementStates()
+                : new ComputedElementStates();
+        return DataReviewForm.lock(DataReviewForm.copy(definition), isEditable, data, states);
+    }
+
+    @Nonnull
+    private DerivedRuntimeElementData derive(@Nonnull BaseElement definition,
+                                             @Nonnull AuthoredElementValues values,
+                                             @Nonnull AuthoredElementValues trustedValues,
+                                             @Nonnull ProcessExecutionData executionData) {
+        return elementDerivationService.derive(new ElementDerivationRequest(
+                definition,
+                values,
+                new ElementDerivationOptions()
+                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                        .setTrustedAuthoredValues(trustedValues),
+                executionData
+        ));
+    }
+
+    @Nonnull
+    private static Review review(@Nonnull DataReviewActionNodeV1Config configuration,
+                                 @Nonnull DataReviewState state,
+                                 @Nonnull Map<String, Object> before,
+                                 @Nonnull DerivedRuntimeElementData derived,
+                                 @Nonnull Function<String, Object> inputs) {
+        var fields = DataReviewForm.fields(configuration.dataDefinition).stream()
+                .filter(field -> DataReviewForm.isVisible(field, derived))
+                .map(field -> new ReviewedField(
+                        field,
+                        state.rating(field.getId()),
+                        Action.ratings().stream()
+                                .filter(action -> action.key().equals(inputs.apply(DataReviewForm.ratingId(field))))
+                                .findFirst()
+                                .orElse(null),
+                        trimmed(inputs.apply(DataReviewForm.noteId(field))),
+                        DataReviewForm.changes(field, before, derived),
+                        DataReviewForm.errors(field, derived),
+                        DataReviewForm.isReadOnly(field, derived)
+                ))
+                .toList();
+        return new Review(state, derived, fields);
+    }
+
+    /** Keeps other entries such as the result of the last message. */
+    @Nonnull
+    private static Map<String, Object> nodeData(@Nonnull ProcessNodeExecutionContextBase context, @Nonnull DataReviewState state) {
+        var current = context.getThisTask().getNodeData();
+        var nodeData = current == null ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(current);
+        nodeData.putAll(state.toNodeData());
+        return nodeData;
+    }
+
+    /** {@code null} if the identity does not exist in the process instance. */
+    @Nullable
+    private static String participantName(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
+        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
+        return identity == null ? null : ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, identity.title());
+    }
+
+    @Nonnull
+    private static String quotedLabels(@Nonnull Stream<String> labels) {
+        return labels.map(StringUtils::quote).collect(Collectors.joining(", "));
+    }
+
+    @Nullable
+    private static String trimmed(@Nullable Object value) {
+        return value instanceof String text ? StringUtils.toNullableTrimmedString(text) : null;
+    }
+
+    @Nonnull
+    private static HeadlineContentElement headline(@Nonnull String id, @Nonnull String content) {
+        var headline = new HeadlineContentElement().setContent(content);
+        headline.setId(DataReviewForm.id(id));
+        return headline;
+    }
+
+    @Nonnull
+    private static RichTextContentElement richText(@Nonnull String id, @Nullable String content) {
+        var richText = new RichTextContentElement();
+        richText.setId(DataReviewForm.id(id));
+        richText.setContent(content);
+        return richText;
+    }
+
+    private record Review(@Nonnull DataReviewState state, @Nonnull DerivedRuntimeElementData derived, @Nonnull List<ReviewedField> fields) {
+    }
+
+    /**
+     * @param previousRating the rating at the last hand-over, or {@code null} if the field was not visible
+     * @param rating         the rating that staff selected, or {@code null} without one
+     */
+    private record ReviewedField(@Nonnull BaseFormElement element, @Nullable Action previousRating, @Nullable Action rating,
+                                 @Nullable String note, @Nonnull List<Change> changes, @Nonnull ComputedElementStates errors,
+                                 boolean readOnly) {
+        @Nonnull
+        String id() {
+            return element.getId();
+        }
+
+        @Nonnull
+        String label() {
+            return DataReviewForm.label(element);
+        }
+
+        /** The value of a read-only field can change as well if it is computed from other fields. */
+        boolean isEdited() {
+            return !readOnly && !changes.isEmpty();
+        }
+
+        boolean isAnswered() {
+            return !changes.isEmpty() || note != null;
+        }
+
+        @Nonnull
+        Action ratingOrNone() {
+            return rating == null ? Action.NotRated : rating;
+        }
+
+        @Nonnull
+        Entry entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
+                    @Nonnull Action action, @Nullable String note) {
+            return new Entry(round, at, staff, personId, personName, id(), label(), action, note, changes);
+        }
+    }
+
+    // endregion
+}
