@@ -58,7 +58,6 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.*;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
-import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
@@ -70,7 +69,6 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -116,9 +114,18 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
 
+    private static final List<SelectInputElementOption> STAFF_CHOICES = List.of(
+            SelectInputElementOption.of(Action.Correct.key(), "Korrekt"),
+            SelectInputElementOption.of(Action.Corrected.key(), "Selbst korrigieren"),
+            SelectInputElementOption.of(Action.CorrectionNeeded.key(), "Korrektur durch Beteiligte")
+    );
+    private static final List<SelectInputElementOption> PARTICIPANT_CHOICES = List.of(
+            SelectInputElementOption.of(Action.Changed.key(), "Angabe ändern"),
+            SelectInputElementOption.of(Action.Kept.key(), "Angabe beibehalten")
+    );
+
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
     private final ProcessAssignmentService processAssignmentService;
-    private final ProcessDataService processDataService;
     private final ElementDataTransformService elementDataTransformService;
     private final ElementDerivationService elementDerivationService;
     private final AuthoredInputValueService authoredInputValueService;
@@ -127,7 +134,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     public DataReviewActionNodeV1(AssignmentContextAssigneeResolverService assigneeResolverService,
                                   ProcessAssignmentService processAssignmentService,
-                                  ProcessDataService processDataService,
                                   ElementDataTransformService elementDataTransformService,
                                   ElementDerivationService elementDerivationService,
                                   AuthoredInputValueService authoredInputValueService,
@@ -135,7 +141,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                   ProsunaConfig prosunaConfig) {
         this.assigneeResolverService = assigneeResolverService;
         this.processAssignmentService = processAssignmentService;
-        this.processDataService = processDataService;
         this.elementDataTransformService = elementDataTransformService;
         this.elementDerivationService = elementDerivationService;
         this.authoredInputValueService = authoredInputValueService;
@@ -205,17 +210,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Unter **„Bearbeitung durch Beteiligte“** legen Sie fest, welche Felder bei einer Korrektur geändert werden dürfen.
 
-                - **Nur neue, korrigierte und beanstandete Felder.** Beteiligte bearbeiten Felder mit der Bewertung **„Korrektur nötig“** oder **„Korrigiert“** sowie Felder, die erst durch ihre Änderungen sichtbar werden.
+                - **Nur neue, korrigierte und beanstandete Felder.** Beteiligte bearbeiten Felder, für die eine Korrektur angefordert wurde oder die Mitarbeiter:innen korrigiert haben. Hinzu kommen Felder, die erst durch ihre Änderungen sichtbar werden.
                 - **Alle Felder.** Beteiligte dürfen zusätzlich alle anderen Felder ändern.
 
                 Unter **„Fristen“** können Sie je eine Frist in Tagen für die Prüfung und für die Korrektur festlegen. Beide Fristen beginnen in jeder Runde neu.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna weist die Aufgabe einer berechtigten Person aus dem Personenkreis zu. Sie bewertet die Felder mit **„Korrekt“**, **„Korrigiert“** oder **„Korrektur nötig“**. Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Danach gibt es drei Möglichkeiten.
+                Prosuna weist die Aufgabe einer berechtigten Person aus dem Personenkreis zu. Sie wählt zu jedem Feld zuerst eine Bewertung.
+
+                - **Korrekt.** Die Angabe stimmt und bleibt unverändert.
+                - **Selbst korrigieren.** Das Feld wird zur Bearbeitung freigegeben.
+                - **Korrektur durch Beteiligte.** Die Angabe soll durch die Beteiligten korrigiert werden.
+
+                Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Danach gibt es drei Möglichkeiten.
 
                 - **Akzeptieren.** Alle sichtbaren Felder sind bewertet und keine Korrektur ist offen. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
-                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie ändern die beanstandeten Angaben oder widersprechen mit einem Kommentar. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
+                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie wählen zu jeder beanstandeten Angabe, ob sie diese ändern oder mit einem Kommentar beibehalten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
@@ -232,7 +243,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 In einem Antrag fehlt eine Angabe zur Anschrift und das Geburtsdatum ist offensichtlich vertippt.
 
-                Die zuständige Person korrigiert das Geburtsdatum und begründet die Änderung. Bei der Anschrift wählt sie **„Korrektur nötig“**, beschreibt die fehlende Angabe und fordert eine Korrektur an. Die antragstellende Person ergänzt die Anschrift. In der zweiten Runde bewertet die zuständige Person nur noch dieses Feld und akzeptiert die Daten.
+                Die zuständige Person wählt beim Geburtsdatum **„Selbst korrigieren“**, berichtigt es und begründet die Änderung. Bei der Anschrift wählt sie **„Korrektur durch Beteiligte“**, beschreibt die fehlende Angabe und fordert eine Korrektur an. Die antragstellende Person ergänzt die Anschrift. In der zweiten Runde bewertet die zuständige Person nur noch dieses Feld und akzeptiert die Daten.
 
                 # Was ist zu beachten?
 
@@ -351,7 +362,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         "Die Anzahl der Prüfrunden. Jede übermittelte Korrektur beginnt eine neue Runde.",
                         "number"),
                 new ProcessNodeOutput(DataReviewState.OPEN_CORRECTIONS, "Offene Korrekturen",
-                        "Die Anzahl der Felder, die zuletzt mit „Korrektur nötig“ bewertet waren.",
+                        "Die Anzahl der Felder, für die zuletzt eine Korrektur durch Beteiligte nötig war.",
                         "number"),
                 new ProcessNodeOutput(DataReviewState.FIELDS, "Bewertungen",
                         "Die letzte Bewertung und der zugehörige Kommentar je Feld.",
@@ -470,23 +481,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) throws ResponseException {
         var configuration = context.getConfigurationOfExecutingNode();
-        var processData = context.getThisTask().getProcessData();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        var data = initialData(configuration, processData, state);
-        var definition = lock(configuration.dataDefinition, field -> true, data, context.getCurrentProcessExecutionData());
+        var data = staffData(context, state);
 
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("staff-view"));
         layout.addChild(headline("goal-headline", "Prüfziel"));
         layout.addChild(richText("goal", configuration.reviewGoal));
         if (configuration.internalInformation != null) {
-            var information = configuration.internalInformation;
-            var informationData = literals(information, elementDataTransformService.buildEffectiveValues(information, processData));
-            data.putAll(informationData);
             layout.addChild(headline("internal-headline", "Interne Zusatzinformationen"));
-            layout.addChild(lock(information, field -> false, informationData, context.getCurrentProcessExecutionData()));
+            layout.addChild(configuration.internalInformation);
         }
         layout.addChild(headline("data-headline", "Zu prüfende Daten"));
+        layout.addChild(richText("staff-introduction",
+                "Wählen Sie zu jedem Feld zuerst eine Bewertung. Mit „Selbst korrigieren“ geben Sie das Feld für Ihre Änderung frei."));
         if (state.round() > 1) {
             var hint = new AlertContentElement()
                     .setTitle("Runde " + state.round())
@@ -495,14 +503,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             hint.setId(DataReviewForm.id("round"));
             layout.addChild(hint);
         }
-        layout.addChild(DataReviewForm.mapFields(definition, field -> {
-            var note = DataReviewForm.note(field, "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.");
-            note.setVisibility(DataReviewForm.visibleIfNoteIsRequired(field));
-            return DataReviewForm.wrap(field, Stream.concat(
-                    DataReviewForm.exchange(field, state, true),
-                    Stream.of(DataReviewForm.rating(field), note)
-            ));
-        }));
+        layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field ->
+                DataReviewForm.wrap(field, Stream.concat(
+                        DataReviewForm.exchange(field, state, true),
+                        Stream.of(
+                                DataReviewForm.choice(field, "Bewertung", Action.Corrected, STAFF_CHOICES, true),
+                                field,
+                                DataReviewForm.note(field,
+                                        "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.",
+                                        true, Action.Corrected, Action.CorrectionNeeded)
+                        )
+                ))));
         layout.addChild(headline("decision-headline", "Ergebnis der Prüfung"));
         var remark = new RichTextInputElement();
         remark.setId(REMARK_FIELD_ID);
@@ -513,7 +524,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         data.putLiteral(REMARK_FIELD_ID, state.remark());
         state.fields().stream()
                 .filter(field -> field.rating() == Action.Correct)
-                .forEach(field -> data.putLiteral(DataReviewForm.id("rating-" + field.elementId()), field.rating().key()));
+                .forEach(field -> data.putLiteral(DataReviewForm.id("choice-" + field.elementId()), field.rating().key()));
 
         return ProcessNodeStaffView.of(
                 context,
@@ -526,6 +537,36 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 ),
                 data
         );
+    }
+
+    /** The data without anything that staff entered since the last hand-over. */
+    @Nonnull
+    private AuthoredElementValues staffData(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                            @Nonnull DataReviewState state) {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var processData = context.getThisTask().getProcessData();
+        var data = initialData(configuration, processData, state);
+        if (configuration.internalInformation != null) {
+            data.putAll(literals(configuration.internalInformation,
+                    elementDataTransformService.buildEffectiveValues(configuration.internalInformation, processData)));
+        }
+        return data;
+    }
+
+    /** Staff only edit the fields that they chose to correct themselves. */
+    @Override
+    public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                               @Nonnull AuthoredElementValues inputs,
+                                               @Nonnull ElementDerivationOptions options) {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var locked = DataReviewForm.lockedElementIds(configuration.dataDefinition,
+                field -> Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
+        if (configuration.internalInformation != null) {
+            locked = Stream.concat(locked, Stream.of(configuration.internalInformation.getId()));
+        }
+        options.setLockedElementIds(locked.collect(Collectors.toSet()))
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(staffData(context, DataReviewState.from(context.getThisTask().getNodeData())));
     }
 
     @Nonnull
@@ -546,36 +587,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var review = reviewByStaff(context, update);
         var errors = new DerivedRuntimeElementData();
         for (var field : review.fields()) {
-            var ratingId = DataReviewForm.ratingId(field.element());
-            if (field.rating() == null) {
-                if (field.isEdited()) {
-                    errors.putError(ratingId, "Sie haben die Angabe geändert. Wählen Sie „Korrigiert“ oder „Korrektur nötig“.");
-                } else if (EVENT_ACCEPT.equals(event)) {
-                    errors.putError(ratingId, "Bewerten Sie dieses Feld, bevor Sie die Daten akzeptieren.");
+            var choiceId = DataReviewForm.choiceId(field.element());
+            if (field.choice() == null) {
+                if (EVENT_ACCEPT.equals(event)) {
+                    errors.putError(choiceId, "Bewerten Sie dieses Feld, bevor Sie die Daten akzeptieren.");
                 }
                 continue;
             }
-            switch (field.rating()) {
-                case Correct -> {
-                    if (field.isEdited()) {
-                        errors.putError(ratingId, "Sie haben die Angabe geändert. Wählen Sie „Korrigiert“ oder „Korrektur nötig“.");
-                    }
-                }
-                case Corrected -> {
-                    if (field.changes().isEmpty()) {
-                        errors.putError(ratingId, "Ändern Sie die Angabe oder wählen Sie eine andere Bewertung.");
-                    }
-                }
-                default -> {
-                    if (EVENT_ACCEPT.equals(event)) {
-                        errors.putError(ratingId, "Solange eine Korrektur nötig ist, können Sie die Daten nicht akzeptieren. Fordern Sie die Korrektur an oder ändern Sie die Bewertung.");
-                    }
-                }
+            if (field.choice() == Action.Corrected && field.changes().isEmpty()) {
+                errors.putError(choiceId, "Ändern Sie die Angabe oder wählen Sie eine andere Bewertung.");
             }
-            if (field.rating() == Action.Correct || field.rating() == Action.Corrected) {
+            if (field.choice() == Action.CorrectionNeeded && EVENT_ACCEPT.equals(event)) {
+                errors.putError(choiceId, "Solange eine Korrektur nötig ist, können Sie die Daten nicht akzeptieren. Fordern Sie die Korrektur an oder ändern Sie die Bewertung.");
+            }
+            if (field.choice() != Action.CorrectionNeeded) {
                 errors.getElementStates().putAll(field.errors());
             }
-            if (field.rating() != Action.Correct && field.note() == null) {
+            if (field.choice() != Action.Correct && field.note() == null) {
                 errors.putError(DataReviewForm.noteId(field.element()), "Geben Sie einen Kommentar ein.");
             }
         }
@@ -584,8 +612,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         if (EVENT_REQUEST_CORRECTION.equals(event)) {
-            if (review.fields().stream().noneMatch(field -> field.rating() == Action.CorrectionNeeded)) {
-                throw ResponseException.badRequest("Bewerten Sie mindestens ein Feld mit „Korrektur nötig“, bevor Sie eine Korrektur anfordern.");
+            if (review.fields().stream().noneMatch(field -> field.choice() == Action.CorrectionNeeded)) {
+                throw ResponseException.badRequest("Wählen Sie bei mindestens einem Feld „Korrektur durch Beteiligte“, bevor Sie eine Korrektur anfordern.");
             }
             if (participantName(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()) == null) {
                 throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
@@ -606,8 +634,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             case EVENT_CONFIRM_REMAINING -> {
                 var draft = update.clone();
                 review.fields().stream()
-                        .filter(field -> field.rating() == null && !field.isEdited() && field.errors().isEmpty())
-                        .forEach(field -> draft.putLiteral(DataReviewForm.ratingId(field.element()), Action.Correct.key()));
+                        .filter(field -> field.choice() == null && field.errors().isEmpty())
+                        .forEach(field -> draft.putLiteral(DataReviewForm.choiceId(field.element()), Action.Correct.key()));
                 yield onAutoSaveFromStaffTaskView(context, draft);
             }
             default -> throw unavailableStaffTaskEvent(event, update);
@@ -619,14 +647,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private Review reviewByStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                  @Nonnull AuthoredElementValues update) {
         var configuration = context.getConfigurationOfExecutingNode();
-        var executionData = context.getCurrentProcessExecutionData();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        var data = initialData(configuration, context.getThisTask().getProcessData(), state);
-        var definition = lock(configuration.dataDefinition, field -> true, data, executionData);
         var before = state.values() != null
                 ? state.values()
-                : derive(definition, data, data, executionData).getEffectiveValues();
-        return review(configuration, state, before, derive(definition, update, data, executionData), update::getLiteral);
+                : deriveForStaff(context, new AuthoredElementValues()).getEffectiveValues();
+        return review(configuration, state, before, deriveForStaff(context, update), Action.ratings(), update::getLiteral);
+    }
+
+    @Nonnull
+    private DerivedRuntimeElementData deriveForStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                     @Nonnull AuthoredElementValues inputs) {
+        var options = new ElementDerivationOptions();
+        prepareStaffTaskViewDerivation(context, inputs, options);
+        return elementDerivationService.derive(new ElementDerivationRequest(
+                context.getConfigurationOfExecutingNode().dataDefinition, inputs, options, context.getCurrentProcessExecutionData()));
     }
 
     @Nonnull
@@ -638,11 +672,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var now = Instant.now().toString();
         var entries = review.fields().stream()
                 .filter(field -> !field.changes().isEmpty()
-                        || (field.rating() == null ? recordUnrated : field.rating() != field.previousRating()))
-                .map(field -> field.entry(review.state().round(), now, true, user.getId(), user.getFullName(), field.ratingOrNone(), field.note()))
+                        || (field.choice() == null ? recordUnrated : field.choice() != field.previousRating()))
+                .map(field -> field.entry(review.state().round(), now, true, user.getId(), user.getFullName(), field.rating()))
                 .toList();
         var fields = review.fields().stream()
-                .map(field -> new DataReviewState.Field(field.id(), field.label(), field.ratingOrNone(), field.note()))
+                .map(field -> new DataReviewState.Field(field.id(), field.label(), field.rating(), field.note()))
                 .toList();
         return review.state().next(review.state().round(), trimmed(update.getLiteral(REMARK_FIELD_ID)),
                 review.derived().getEffectiveValues(), fields, entries);
@@ -745,26 +779,25 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(task.getNodeData());
         var data = initialData(configuration, task.getProcessData(), state);
-        var executionData = DataReviewForm.containsDynamicStructure(configuration.dataDefinition)
-                ? processDataService.foldProcessInstanceData(context.getThisProcessInstance(), task.getPreviousProcessNodeId(), task)
-                : null;
-        var definition = lock(configuration.dataDefinition, field -> isEditableByParticipant(configuration, state, field), data, executionData);
 
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("participant-view"));
         layout.addChild(headline("participant-headline", "Angaben korrigieren"));
         layout.addChild(richText("participant-introduction",
-                "Einige Ihrer Angaben müssen korrigiert werden. Ändern Sie jedes Feld mit dem Hinweis „Korrektur nötig“. "
-                        + "Wenn Sie eine Angabe für richtig halten, erläutern Sie dies stattdessen im Kommentar."));
-        layout.addChild(DataReviewForm.mapFields(definition, field -> {
-            var additions = DataReviewForm.exchange(field, state, false).map(BaseFormElement.class::cast);
-            // A field that was hidden so far has no rating that could be commented on.
-            var canComment = state.rating(field.getId()) != null && isEditableByParticipant(configuration, state, field);
-            return DataReviewForm.wrap(field, canComment
-                    ? Stream.concat(additions, Stream.of(DataReviewForm.note(field, state.rating(field.getId()) == Action.CorrectionNeeded
-                    ? "Erforderlich, wenn Sie die Angabe nicht ändern."
-                    : "Erläutern Sie bei Bedarf Ihre Änderung oder warum Sie nicht einverstanden sind.")))
-                    : additions);
+                "Einige Ihrer Angaben müssen korrigiert werden. Wählen Sie bei jedem Feld mit dem Hinweis „Korrektur nötig“ zuerst, "
+                        + "ob Sie die Angabe ändern oder beibehalten. Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei. "
+                        + "Wenn Sie eine Angabe beibehalten, erläutern Sie dies im Kommentar."));
+        layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
+            var exchange = DataReviewForm.exchange(field, state, false);
+            var isRequested = state.rating(field.getId()) == Action.CorrectionNeeded;
+            return DataReviewForm.wrap(field, Stream.concat(exchange, canAnswer(configuration, state, field)
+                    ? Stream.of(
+                    DataReviewForm.choice(field, "Ihre Rückmeldung", Action.Changed, PARTICIPANT_CHOICES, isRequested),
+                    field,
+                    DataReviewForm.note(field, isRequested
+                            ? "Erforderlich, wenn Sie die Angabe beibehalten."
+                            : "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept))
+                    : Stream.of(field)));
         }));
         return ProcessNodeCustomerView.of(
                 context,
@@ -781,14 +814,33 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return receipt("Die Prüfung ist abgeschlossen", "Für diese Aufgabe sind keine weiteren Korrekturen möglich.");
     }
 
-    private static boolean isEditableByParticipant(@Nonnull DataReviewActionNodeV1Config configuration,
-                                                   @Nonnull DataReviewState state,
-                                                   @Nonnull BaseFormElement field) {
+    /** The participant only edits the fields that they chose to change. */
+    @Override
+    public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                                  @Nonnull AuthoredElementValues inputs,
+                                                  @Nonnull ElementDerivationOptions options) {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var state = DataReviewState.from(context.getThisTask().getNodeData());
+        options.setLockedElementIds(DataReviewForm.lockedElementIds(configuration.dataDefinition,
+                        field -> isUnlocked(configuration, state, field, inputs.getLiteral(DataReviewForm.choiceId(field))))
+                .collect(Collectors.toSet()));
+    }
+
+    private static boolean canAnswer(@Nonnull DataReviewActionNodeV1Config configuration,
+                                     @Nonnull DataReviewState state,
+                                     @Nonnull BaseFormElement field) {
         var rating = state.rating(field.getId());
-        return configuration.allowsAllFields()
-                || rating == null
-                || rating == Action.Corrected
-                || rating == Action.CorrectionNeeded;
+        return rating != null
+                && (configuration.allowsAllFields() || rating == Action.Corrected || rating == Action.CorrectionNeeded);
+    }
+
+    /** A field that was hidden at the last hand-over needs no choice, because there is no value yet to keep or change. */
+    private static boolean isUnlocked(@Nonnull DataReviewActionNodeV1Config configuration,
+                                      @Nonnull DataReviewState state,
+                                      @Nonnull BaseFormElement field,
+                                      @Nullable Object choice) {
+        return state.rating(field.getId()) == null
+                || canAnswer(configuration, state, field) && Action.Changed.key().equals(choice);
     }
 
     @Override
@@ -797,12 +849,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                @Nullable String event) throws ResponseException {
         var errors = new DerivedRuntimeElementData();
         for (var field : reviewByParticipant(context, derived).fields()) {
-            // Fields that the participant neither changed nor sees for the first time may stay as incomplete as staff left them.
-            if (!field.readOnly() && (field.isEdited() || field.previousRating() == null)) {
+            var choiceId = DataReviewForm.choiceId(field.element());
+            // Fields that the participant neither changes nor sees for the first time may stay as incomplete as staff left them.
+            if (!field.readOnly() && (field.choice() == Action.Changed || field.previousRating() == null)) {
                 errors.getElementStates().putAll(field.errors());
             }
-            if (field.previousRating() == Action.CorrectionNeeded && field.changes().isEmpty() && field.note() == null) {
-                errors.putError(DataReviewForm.noteId(field.element()), "Ändern Sie die Angabe oder erläutern Sie, warum sie richtig ist.");
+            if (field.choice() == Action.Changed && field.changes().isEmpty()) {
+                errors.putError(choiceId, "Ändern Sie die Angabe oder wählen Sie „Angabe beibehalten“.");
+            }
+            if (field.previousRating() == Action.CorrectionNeeded) {
+                if (field.choice() == null) {
+                    errors.putError(choiceId, "Wählen Sie, ob Sie die Angabe ändern oder beibehalten.");
+                } else if (field.choice() == Action.Kept && field.note() == null) {
+                    errors.putError(DataReviewForm.noteId(field.element()), "Erläutern Sie, warum die Angabe richtig ist.");
+                }
             }
         }
         if (errors.hasAnyError()) {
@@ -840,9 +900,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .filter(ReviewedField::isAnswered)
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
                         !field.changes().isEmpty() ? Action.Changed
-                                : field.previousRating() == Action.CorrectionNeeded || field.previousRating() == Action.Corrected ? Action.Objected
-                                : Action.Commented,
-                        field.note()))
+                                : field.previousRating() == Action.CorrectionNeeded ? Action.Objected
+                                : Action.Commented))
                 .toList();
         var fields = review.fields().stream()
                 .map(field -> new DataReviewState.Field(field.id(), field.label(),
@@ -892,6 +951,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 state,
                 Objects.requireNonNullElse(state.values(), Map.of()),
                 new DerivedRuntimeElementData(values, derived.getElementStates()),
+                Action.answers(),
                 derived.getEffectiveValues()::get
         );
     }
@@ -949,53 +1009,31 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return data;
     }
 
-    /** @param executionData only needed if the definition contains dynamic structures, which are locked in their current form */
-    @Nonnull
-    private BaseFormElement lock(@Nonnull GroupLayoutElement definition,
-                                 @Nonnull Predicate<BaseFormElement> isEditable,
-                                 @Nonnull AuthoredElementValues data,
-                                 @Nullable ProcessExecutionData executionData) {
-        var states = executionData != null && DataReviewForm.containsDynamicStructure(definition)
-                ? derive(definition, data, data, executionData).getElementStates()
-                : new ComputedElementStates();
-        return DataReviewForm.lock(DataReviewForm.copy(definition), isEditable, data, states);
-    }
-
-    @Nonnull
-    private DerivedRuntimeElementData derive(@Nonnull BaseElement definition,
-                                             @Nonnull AuthoredElementValues values,
-                                             @Nonnull AuthoredElementValues trustedValues,
-                                             @Nonnull ProcessExecutionData executionData) {
-        return elementDerivationService.derive(new ElementDerivationRequest(
-                definition,
-                values,
-                new ElementDerivationOptions()
-                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
-                        .setTrustedAuthoredValues(trustedValues),
-                executionData
-        ));
-    }
-
     @Nonnull
     private static Review review(@Nonnull DataReviewActionNodeV1Config configuration,
                                  @Nonnull DataReviewState state,
                                  @Nonnull Map<String, Object> before,
                                  @Nonnull DerivedRuntimeElementData derived,
+                                 @Nonnull List<Action> choices,
                                  @Nonnull Function<String, Object> inputs) {
         var fields = DataReviewForm.fields(configuration.dataDefinition).stream()
                 .filter(field -> DataReviewForm.isVisible(field, derived))
-                .map(field -> new ReviewedField(
-                        field,
-                        state.rating(field.getId()),
-                        Action.ratings().stream()
-                                .filter(action -> action.key().equals(inputs.apply(DataReviewForm.ratingId(field))))
-                                .findFirst()
-                                .orElse(null),
-                        trimmed(inputs.apply(DataReviewForm.noteId(field))),
-                        DataReviewForm.changes(field, before, derived),
-                        DataReviewForm.errors(field, derived),
-                        DataReviewForm.isReadOnly(field, derived)
-                ))
+                .map(field -> {
+                    var choice = choices.stream()
+                            .filter(action -> action.key().equals(inputs.apply(DataReviewForm.choiceId(field))))
+                            .findFirst()
+                            .orElse(null);
+                    return new ReviewedField(
+                            field,
+                            state.rating(field.getId()),
+                            choice,
+                            // The form hides the comment in these cases, but a draft still contains it.
+                            choice == null || choice == Action.Correct ? null : trimmed(inputs.apply(DataReviewForm.noteId(field))),
+                            DataReviewForm.changes(field, before, derived),
+                            DataReviewForm.errors(field, derived),
+                            DataReviewForm.isReadOnly(field, derived)
+                    );
+                })
                 .toList();
         return new Review(state, derived, fields);
     }
@@ -1046,9 +1084,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /**
      * @param previousRating the rating at the last hand-over, or {@code null} if the field was not visible
-     * @param rating         the rating that staff selected, or {@code null} without one
+     * @param choice         what staff or the participant chose for the field, or {@code null} without a choice
      */
-    private record ReviewedField(@Nonnull BaseFormElement element, @Nullable Action previousRating, @Nullable Action rating,
+    private record ReviewedField(@Nonnull BaseFormElement element, @Nullable Action previousRating, @Nullable Action choice,
                                  @Nullable String note, @Nonnull List<Change> changes, @Nonnull ComputedElementStates errors,
                                  boolean readOnly) {
         @Nonnull
@@ -1061,23 +1099,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return DataReviewForm.label(element);
         }
 
-        /** The value of a read-only field can change as well if it is computed from other fields. */
-        boolean isEdited() {
-            return !readOnly && !changes.isEmpty();
-        }
-
+        /** The value of a locked field can change as well if it is computed from other fields. */
         boolean isAnswered() {
             return !changes.isEmpty() || note != null;
         }
 
         @Nonnull
-        Action ratingOrNone() {
-            return rating == null ? Action.NotRated : rating;
+        Action rating() {
+            return choice == null ? Action.NotRated : choice;
         }
 
         @Nonnull
         Entry entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
-                    @Nonnull Action action, @Nullable String note) {
+                    @Nonnull Action action) {
             return new Entry(round, at, staff, personId, personName, id(), label(), action, note, changes);
         }
     }

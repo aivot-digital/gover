@@ -13,14 +13,13 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.SpacerContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
-import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -40,7 +39,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -70,12 +68,12 @@ final class DataReviewForm {
         return elementId.startsWith(PREFIX);
     }
 
+    /** Staff and the participant use the same IDs, because they never answer in the same view. */
     @Nonnull
-    static String ratingId(@Nonnull BaseElement field) {
-        return id("rating-" + field.getId());
+    static String choiceId(@Nonnull BaseElement field) {
+        return id("choice-" + field.getId());
     }
 
-    /** Staff and the participant use the same ID, because they never write a note in the same view. */
     @Nonnull
     static String noteId(@Nonnull BaseElement field) {
         return id("note-" + field.getId());
@@ -122,12 +120,6 @@ final class DataReviewForm {
         return element.getOverride() != null && element.getOverride().getType() != null;
     }
 
-    static boolean containsDynamicStructure(@Nonnull BaseElement element) {
-        var found = new AtomicBoolean();
-        ElementStreamUtils.applyAction(element, child -> found.compareAndSet(false, hasDynamicStructure(child)));
-        return found.get();
-    }
-
     @Nonnull
     static String label(@Nonnull BaseElement field) {
         return ElementConfigurationErrors.describeElement(field);
@@ -138,60 +130,22 @@ final class DataReviewForm {
         return state != null && Boolean.TRUE.equals(state.getVisible());
     }
 
-    /** Whether the UI definition itself prevents changes, which no setting of the review can lift. */
+    /** Whether the UI definition itself prevents changes, which no choice in the review can lift. */
     static boolean isReadOnly(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
         return current(field, data.getElementStates()) instanceof BaseInputElement<?> input
                 && Boolean.TRUE.equals(input.getDisabled());
     }
 
     /**
-     * Makes all inputs read-only except the fields that may be edited. This includes the inputs in summaries, because
-     * a client could otherwise change them without a trace.
+     * Everything except the fields that may be edited. This includes the inputs in summaries, because a client could
+     * otherwise change them without a trace.
      */
     @Nonnull
-    static BaseFormElement lock(@Nonnull BaseFormElement element, @Nonnull Predicate<BaseFormElement> isEditable,
-                                @Nonnull AuthoredElementValues values, @Nonnull ComputedElementStates states) {
-        if (isField(element) && isEditable.test(element)) {
-            return element;
-        }
+    static Stream<String> lockedElementIds(@Nonnull BaseFormElement element, @Nonnull Predicate<BaseFormElement> isEditable) {
         if (!isField(element) && element instanceof GroupLayoutElement group) {
-            group.setChildren(group.getChildren().stream()
-                    .map(child -> lock(child, isEditable, values, states))
-                    .collect(Collectors.toCollection(ArrayList::new)));
-            return group;
+            return group.getChildren().stream().flatMap(child -> lockedElementIds(child, isEditable));
         }
-
-        var frozen = freeze(element, states);
-        ElementStreamUtils.applyActionWithParents(frozen, (parents, child) -> {
-            if (child instanceof BaseInputElement<?> input && !Boolean.TRUE.equals(input.getDisabled())) {
-                // A disabled input with a value function computes its value again instead of keeping the current one.
-                if (Stream.concat(parents.stream(), Stream.of(child)).anyMatch(owner -> values.containsKey(owner.getId()))) {
-                    input.setValue(null);
-                }
-                input.setDisabled(true);
-            }
-        });
-        return frozen;
-    }
-
-    /** Replaces dynamic structures with their current result, because they could unlock a field again. */
-    @Nonnull
-    private static BaseFormElement freeze(@Nonnull BaseFormElement element, @Nonnull ComputedElementStates states) {
-        var current = hasDynamicStructure(element) ? current(element, states) : element;
-        var frozen = current == element
-                ? element
-                : (BaseFormElement) JsonMapperFactory.getInstance().convertValue(current, BaseElement.class);
-        frozen.setOverride(null);
-        if (frozen instanceof GroupLayoutElement group) {
-            group.setChildren(group.getChildren().stream()
-                    .map(child -> freeze(child, states))
-                    .collect(Collectors.toCollection(ArrayList::new)));
-        } else if (frozen instanceof SummaryLayoutElement summary) {
-            summary.setChildren(summary.getChildren().stream()
-                    .map(child -> freeze(child, states))
-                    .collect(Collectors.toCollection(ArrayList::new)));
-        }
-        return frozen;
+        return isField(element) && isEditable.test(element) ? Stream.empty() : Stream.of(element.getId());
     }
 
     /** The element as it is displayed, including changes by a dynamic structure. */
@@ -205,56 +159,57 @@ final class DataReviewForm {
 
     // region Review elements
 
-    /** Adds elements below a field that are only displayed together with it. */
+    /** Groups elements that are only displayed together with a field, separated from the next field. */
     @Nonnull
-    static GroupLayoutElement wrap(@Nonnull BaseFormElement field, @Nonnull Stream<? extends BaseFormElement> additions) {
+    static GroupLayoutElement wrap(@Nonnull BaseFormElement field, @Nonnull Stream<? extends BaseFormElement> elements) {
         var group = new GroupLayoutElement();
         group.setId(id("field-" + field.getId()));
         group.setVisibility(field.getVisibility());
-        group.addChild(field);
-        additions.forEach(group::addChild);
+        elements.forEach(group::addChild);
+        var spacer = new SpacerContentElement().setHeight("16");
+        spacer.setId(id("spacer-" + field.getId()));
+        group.addChild(spacer);
         return group;
     }
 
+    /** @param unlocking the option that unlocks the field, which is useless if the UI definition itself locks it */
     @Nonnull
-    static SelectInputElement rating(@Nonnull BaseFormElement field) {
-        var rating = new SelectInputElement()
+    static SelectInputElement choice(@Nonnull BaseFormElement field, @Nonnull String label, @Nonnull Action unlocking,
+                                     @Nonnull List<SelectInputElementOption> options, boolean required) {
+        var isLocked = field instanceof BaseInputElement<?> input && Boolean.TRUE.equals(input.getDisabled());
+        var choice = new SelectInputElement()
                 .setPresentation(SelectInputPresentation.Radio)
                 .setDisplayInline(true)
                 .setToggleButtons(true)
-                .setOptions(Action.ratings().stream()
-                        .map(action -> SelectInputElementOption.of(action.key(), action.label()))
+                .setOptions(options.stream()
+                        .filter(option -> !isLocked || !unlocking.key().equals(option.getValue()))
                         .toList());
-        rating.setId(ratingId(field));
-        rating.setLabel("Bewertung: " + label(field));
-        return rating;
+        choice.setId(choiceId(field));
+        choice.setLabel(label + ": " + label(field));
+        choice.setRequired(required);
+        return choice;
     }
 
+    /** The comment only appears after a choice that it can explain. */
     @Nonnull
-    static TextInputElement note(@Nonnull BaseFormElement field, @Nonnull String hint) {
+    static TextInputElement note(@Nonnull BaseFormElement field, @Nonnull String hint, boolean required,
+                                 @Nonnull Action first, @Nonnull Action second) {
         var note = new TextInputElement().setIsMultiline(true);
         note.setId(noteId(field));
         note.setLabel("Kommentar: " + label(field));
         note.setHint(hint);
+        note.setRequired(required);
+        note.setVisibility(ElementVisibilityFunctions
+                .of(NoCodeExpression.of(NoCodeOrOperator.OPERATOR_ID, choiceEquals(field, first), choiceEquals(field, second)))
+                .recalculateReferencedIds());
         return note;
     }
 
     @Nonnull
-    static ElementVisibilityFunctions visibleIfNoteIsRequired(@Nonnull BaseFormElement field) {
-        return ElementVisibilityFunctions
-                .of(NoCodeExpression.of(
-                        NoCodeOrOperator.OPERATOR_ID,
-                        ratingEquals(field, Action.Corrected),
-                        ratingEquals(field, Action.CorrectionNeeded)
-                ))
-                .recalculateReferencedIds();
-    }
-
-    @Nonnull
-    private static NoCodeExpression ratingEquals(@Nonnull BaseFormElement field, @Nonnull Action action) {
+    private static NoCodeExpression choiceEquals(@Nonnull BaseFormElement field, @Nonnull Action action) {
         return NoCodeExpression.of(
                 NoCodeEqualsOperator.OPERATOR_ID,
-                new NoCodeReference(ratingId(field)),
+                new NoCodeReference(choiceId(field)),
                 new NoCodeStaticValue(action.key())
         );
     }

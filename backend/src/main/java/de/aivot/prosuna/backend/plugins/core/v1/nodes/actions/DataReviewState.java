@@ -108,6 +108,8 @@ record DataReviewState(
         CorrectionNeeded("correction_needed", "Korrektur nötig"),
         NotRated("not_rated", "Nicht bewertet"),
         Changed("changed", "Geändert"),
+        /** Only a choice. The history records it as objection or comment. */
+        Kept("kept", "Beibehalten"),
         Objected("objected", "Widersprochen"),
         Commented("commented", "Kommentiert");
 
@@ -136,10 +138,16 @@ record DataReviewState(
             return Arrays.stream(values()).filter(action -> action.key.equals(key)).findFirst().orElseThrow();
         }
 
-        /** Only these can be selected by staff. */
+        /** Staff choose one of these for each field. */
         @Nonnull
         static List<Action> ratings() {
             return List.of(Correct, Corrected, CorrectionNeeded);
+        }
+
+        /** The participant chooses one of these for each field that they may change. */
+        @Nonnull
+        static List<Action> answers() {
+            return List.of(Changed, Kept);
         }
     }
 }
