@@ -58,5 +58,6 @@ export const ElementIsInput: Record<ElementType, boolean> = {
     [ElementType.ProcessAttachmentDisplay]: false,
     [ElementType.PaymentConfigElement]: true,
     [ElementType.LinkButton]: false,
+    [ElementType.ProcessExecutionSummary]: false,
     [ElementType.UiStructureReference]: false,
 };

@@ -6,6 +6,7 @@ import {ImageElement} from './image-element';
 import {ProcessAttachmentDisplayElement} from './process-attachment-display-element';
 import {ElementType} from '../../../../data/element-type/element-type';
 import {LinkButtonElement} from './link-button-element';
+import type {ProcessExecutionSummaryElement} from './process-execution-summary-element';
 import {UiStructureReferenceElement} from './ui-structure-reference-element';
 
 export type AnyContentElement =
@@ -14,6 +15,7 @@ export type AnyContentElement =
     ImageElement |
     LinkButtonElement |
     ProcessAttachmentDisplayElement |
+    ProcessExecutionSummaryElement |
     RichtextElement |
     SpacerElement |
     UiStructureReferenceElement;
@@ -25,6 +27,7 @@ export function isAnyContentElement(obj: any): obj is AnyContentElement {
         ElementType.Image,
         ElementType.LinkButton,
         ElementType.ProcessAttachmentDisplay,
+        ElementType.ProcessExecutionSummary,
         ElementType.RichText,
         ElementType.Spacer,
         ElementType.UiStructureReference,

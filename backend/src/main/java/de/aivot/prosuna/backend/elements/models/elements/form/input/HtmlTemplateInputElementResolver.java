@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.graalvm.polyglot.PolyglotException;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.stereotype.Service;
@@ -76,29 +77,13 @@ public class HtmlTemplateInputElementResolver {
         this.templateRenderService = templateRenderService;
     }
 
-    /** Optional label for a completed execution; missing assets must not hide its summary. */
-    @Nullable
-    public String getTemplateName(@Nullable HtmlTemplateInputElementValue value) {
-        if (value == null || value.getAssetKey() == null) {
-            return null;
-        }
-        try {
-            var asset = assetService.retrieve(UUID.fromString(value.getAssetKey())).orElse(null);
-            if (asset == null) {
-                return value.getAssetKey();
-            }
-            var path = asset.getStoragePathFromRoot();
-            return path.substring(path.lastIndexOf('/') + 1);
-        } catch (Exception ignored) {
-            return value.getAssetKey();
-        }
-    }
-
     /**
-     * Renders the full asset template and its slot templates. The result is final HTML and must not be interpolated again.
+     * Renders the asset and its slot templates. The final HTML must not be interpolated again.
+     * The source metadata identifies the file and bytes that were read for this execution.
      */
     @Nonnull
-    public String resolve(@Nullable HtmlTemplateInputElementValue value, @Nonnull ProcessExecutionData processExecutionData) throws ProcessNodeExecutionException {
+    public ResolvedTemplate resolve(@Nullable HtmlTemplateInputElementValue value,
+                                    @Nonnull ProcessExecutionData processExecutionData) throws ProcessNodeExecutionException {
         return resolve(value, processExecutionData, JavascriptExecutionContext.Default);
     }
 
@@ -106,25 +91,19 @@ public class HtmlTemplateInputElementResolver {
     public String resolvePreview(@Nonnull HtmlTemplateInputElementValue value,
                                  @Nonnull ProcessExecutionData sampleData) throws ProcessNodeExecutionException {
         // The preview takes draft values from the request and restricts their function providers too.
-        return resolve(value, sampleData, JavascriptExecutionContext.AssetTemplate);
+        return resolve(value, sampleData, JavascriptExecutionContext.AssetTemplate).html();
     }
 
     @Nonnull
-    private String resolve(@Nullable HtmlTemplateInputElementValue value,
-                           @Nonnull ProcessExecutionData processExecutionData,
-                           @Nonnull JavascriptExecutionContext slotContext) throws ProcessNodeExecutionException {
-        if (value == null) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Wählen Sie eine HTML-Dokumentvorlage aus."
-            );
-        }
-
-        var htmlTemplateAssetKeyStr = value.getAssetKey();
-        if (StringUtils.isNullOrEmpty(htmlTemplateAssetKeyStr)) {
+    private ResolvedTemplate resolve(@Nullable HtmlTemplateInputElementValue value,
+                                     @Nonnull ProcessExecutionData processExecutionData,
+                                     @Nonnull JavascriptExecutionContext slotContext) throws ProcessNodeExecutionException {
+        if (value == null || StringUtils.isNullOrEmpty(value.getAssetKey())) {
             throw new ProcessNodeExecutionExceptionMissingValue(
                     "Wählen Sie eine HTML-Dokumentvorlage aus."
             );
         }
+        var htmlTemplateAssetKeyStr = value.getAssetKey();
         UUID htmlTemplateAssetKey;
         try {
             htmlTemplateAssetKey = UUID.fromString(htmlTemplateAssetKeyStr);
@@ -151,9 +130,13 @@ public class HtmlTemplateInputElementResolver {
             );
         }
 
+        var path = asset.getStoragePathFromRoot();
         String templateHtml;
-        try (InputStream docStream = storageService.getDocumentContent(asset.getStorageProviderId(), asset.getStoragePathFromRoot())) {
-            templateHtml = new String(docStream.readAllBytes(), StandardCharsets.UTF_8);
+        String sourceSha256;
+        try (InputStream docStream = storageService.getDocumentContent(asset.getStorageProviderId(), path)) {
+            var sourceBytes = docStream.readAllBytes();
+            templateHtml = new String(sourceBytes, StandardCharsets.UTF_8);
+            sourceSha256 = DigestUtils.sha256Hex(sourceBytes);
         } catch (ResponseException | IOException e) {
             var message = "Der Inhalt der HTML-Dokumentvorlage %s konnte nicht geladen werden.";
             var templateKey = StringUtils.quote(htmlTemplateAssetKeyStr);
@@ -200,8 +183,18 @@ public class HtmlTemplateInputElementResolver {
                     StringUtils.quote(htmlTemplateAssetKeyStr)
             );
         }
-        return restoreSlotContents(renderedHtml, slotContents);
+        return new ResolvedTemplate(
+                restoreSlotContents(renderedHtml, slotContents),
+                htmlTemplateAssetKey,
+                path.substring(path.lastIndexOf('/') + 1),
+                sourceSha256
+        );
     }
+
+    public record ResolvedTemplate(@Nonnull String html,
+                                   @Nonnull UUID assetKey,
+                                   @Nonnull String fileName,
+                                   @Nonnull String sourceSha256) {}
 
     @Nonnull
     private String applySlotValues(@Nonnull String templateHtml,

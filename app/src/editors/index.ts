@@ -205,6 +205,7 @@ export const editors: ElementTypesMap<EditorSet | null> = {
     [ElementType.LinkButton]: {
         default: LinkButtonEditor,
     },
+    [ElementType.ProcessExecutionSummary]: null,
     [ElementType.UiStructureReference]: {
         default: UiStructureReferenceEditor,
     },

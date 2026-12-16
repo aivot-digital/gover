@@ -98,6 +98,7 @@ export const ElementAutofillMapping: Record<ElementType, string[]> = {
     [ElementType.StoragePathSelector]: [],
     [ElementType.ProcessAttachmentDisplay]: [],
     [ElementType.LinkButton]: [],
+    [ElementType.ProcessExecutionSummary]: [],
     [ElementType.UiStructureReference]: [],
 };
 

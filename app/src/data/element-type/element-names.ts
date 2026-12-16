@@ -61,6 +61,7 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.ProcessAttachmentDisplay]: 'Anlagensatz-Anzeige',
     [ElementType.PaymentConfigElement]: 'Zahlungskonfiguration',
     [ElementType.LinkButton]: 'Schaltfläche (Button)',
+    [ElementType.ProcessExecutionSummary]: 'Zusammenfassung der Ausführung',
     [ElementType.UiStructureReference]: 'UI-Struktur übernehmen',
 };
 

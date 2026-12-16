@@ -8,7 +8,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputEle
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
@@ -20,10 +20,11 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
@@ -53,7 +54,7 @@ class ProcessNodeInputModePolicyTest {
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
         assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
-        assertDynamicFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "criteria", "customContent");
+        assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
@@ -79,7 +80,7 @@ class ProcessNodeInputModePolicyTest {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
         // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
-        assertLiteralOnlyFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "contentMode", "dataContent", "assignmentContext");
+        assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
@@ -113,7 +114,7 @@ class ProcessNodeInputModePolicyTest {
                 "storage_path"
         );
         assertLiteralOnlyFields(
-                PdfActionNodeV1.PdfActionNodeConfig.class,
+                PdfActionNodeV1Config.class,
                 "file_name",
                 "content_html_source",
                 "content_html_code",
@@ -141,10 +142,19 @@ class ProcessNodeInputModePolicyTest {
         // Dedicated expression nodes already model their dynamic behavior and must not be wrapped in another mode.
         assertLiteralOnlyFields(LowCodeActionNodeV1.LowCodeActionNodeConfig.class, "js_code");
         assertLiteralOnlyFields(
-                IfFlowControlNodeV1.IfFlowControlNodeConfig.class,
+                IfFlowControlNodeV1Config.class,
                 "conditionType",
                 "condition",
                 "conditionNoCode"
+        );
+        assertLiteralOnlyFields(
+                SwitchFlowControlNodeV1Config.class,
+                "cases",
+                "caseLabel",
+                "conditionType",
+                "condition",
+                "conditionNoCode",
+                "defaultPortLabel"
         );
 
         // Trigger routing and retention are operational configuration, not values derived from running process data.
@@ -177,23 +187,23 @@ class ProcessNodeInputModePolicyTest {
     void textTemplates_ShouldExposeDynamicTextIndependentlyFromInputModes() throws Exception {
         assertDynamicTextFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "prompt");
         assertDynamicTextFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "prompt");
-        assertDynamicTextFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "criteria", "customContent");
+        assertDynamicTextFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(ManualActionNodeV1.ManualActionNodeConfig.class, "task_description");
-        assertDynamicTextFields(PdfActionNodeV1.PdfActionNodeConfig.class, "file_name");
+        assertDynamicTextFields(PdfActionNodeV1Config.class, "file_name");
         assertDynamicTextFields(WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class, "file_name");
     }
 
     @Test
     void pdfHtmlOffersVariableInsertionAndKeepsRenderingInThePdfAction() throws Exception {
-        var layout = configurationLayout(PdfActionNodeV1.PdfActionNodeConfig.class);
+        var layout = configurationLayout(PdfActionNodeV1Config.class);
         var html = assertInstanceOf(
                 CodeInputElement.class,
-                layout.findChild(PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_CODE_FIELD_ID).orElseThrow()
+                layout.findChild(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID).orElseThrow()
         );
         assertEquals(Boolean.TRUE, html.getTemplateVariables());
         assertNull(html.getInputModePolicy());

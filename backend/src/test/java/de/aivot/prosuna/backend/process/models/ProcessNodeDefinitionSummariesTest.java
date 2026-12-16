@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.models;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
@@ -17,6 +18,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionN
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
@@ -26,6 +28,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
@@ -34,14 +37,10 @@ import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementValue;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import java.math.BigDecimal;
 import java.net.URI;
 import tools.jackson.databind.json.JsonMapper;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
@@ -169,21 +168,44 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void approvalRejectionPreservesAuthoredMarkdownWithoutTaskLinks() throws Exception {
         port = "rejected";
-        var config = new ApprovalActionNodeV1.ApprovalConfiguration();
+        var config = new ApprovalActionNodeV1Config();
         config.criteria = "**Kriterien**";
         config.contentMode = "data";
         config.customContent = "## Eigener Prüfinhalt";
         task.getNodeData().put("remark", "*Nicht erfüllt.*");
-        var markdown = summary(new ApprovalActionNodeV1(null, null, null, null), config);
+        var definition = instantiate(ApprovalActionNodeV1.class);
+        var markdown = summary(definition, config);
         assertTrue(markdown.contains("abgelehnt."));
         assertTrue(markdown.contains("**Kriterien**"));
         assertTrue(markdown.contains("*Nicht erfüllt.*"));
+        assertTrue(markdown.contains(section("Datenansicht", "Die Feldwerte finden Sie in den Elementdaten.")), markdown);
         assertFalse(markdown.contains("/staff/tasks/"));
         assertFalse(markdown.contains("/edit"));
         assertFalse(markdown.contains(config.customContent));
         config.contentMode = "custom";
-        var customContentSummary = summary(new ApprovalActionNodeV1(null, null, null, null), config);
-        assertTrue(customContentSummary.endsWith(section("Geprüfte Inhalte", config.customContent)), customContentSummary);
+        var customContentSummary = summary(definition, config);
+        assertTrue(customContentSummary.endsWith(section("Eigener Text", config.customContent)), customContentSummary);
+    }
+
+    @Test
+    void approvalSummaryListsTheReviewedStepsAndEndsWithTheShortDescription() throws Exception {
+        var config = new ApprovalActionNodeV1Config();
+        config.contentMode = "previousNodes";
+        config.previousNodes = List.of("reviewed", "skipped");
+        task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null,
+                Map.of("reviewedNodes", List.of("Rechnung [prüfen]", "Aktenzeichen zuordnen"))));
+        node.setDescription("Rechnung zur Zahlung freigeben.");
+
+        var markdown = summary(instantiate(ApprovalActionNodeV1.class), config);
+
+        assertTrue(markdown.contains(section("Auszug aus dem Vorgangsverlauf",
+                "Die Aufgabe zeigte die Zusammenfassungen dieser Prozesselemente.\n\n- Rechnung \\[prüfen\\]\n- Aktenzeichen zuordnen")), markdown);
+        assertTrue(markdown.endsWith(ExecutionSummaryMarkdown.detail("Kurzbeschreibung", node.getDescription())), markdown);
+
+        task.setRuntimeData(Map.of());
+        var emptyExcerpt = summary(instantiate(ApprovalActionNodeV1.class), config);
+        assertTrue(emptyExcerpt.contains(section("Auszug aus dem Vorgangsverlauf",
+                "Für den Auszug lag keine Zusammenfassung vor.")), emptyExcerpt);
     }
 
     @Test
@@ -566,20 +588,26 @@ class ProcessNodeDefinitionSummariesTest {
     }
 
     @Test
-    void pdfSummaryUsesSavedFileAndEscapesItsTemplateNameAndDescription() throws Exception {
-        var resolver = mock(HtmlTemplateInputElementResolver.class);
-        var config = new PdfActionNodeV1.PdfActionNodeConfig();
+    void pdfSummaryUsesSavedFileAndTemplateEvidenceAndEscapesTheDescription() throws Exception {
+        var config = new PdfActionNodeV1Config();
         config.fileName = "Späterer Dateiname.pdf";
-        config.contentHtmlSource = PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
-        config.contentHtmlTemplate = new HtmlTemplateInputElementValue().setAssetKey("template");
-        when(resolver.getTemplateName(config.contentHtmlTemplate)).thenReturn("Vorlage [Alt].html");
+        config.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE;
+        task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null, Map.of(
+                "templateSource", PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY,
+                "templateFileName", "Vorlage [Alt].html",
+                "templateAssetKey", "original-template",
+                "templateSourceSha256", "a".repeat(64)
+        )));
         task.setNodeData(Map.of("fileName", "Bescheid [Alt].pdf", "attachmentKey", "original/attachment?mode=1"));
         node.setDescription("Dokument *prüfen*\nund <ablegen>.");
 
-        var markdown = summary(new PdfActionNodeV1(null, null, null, null, resolver), config);
+        var markdown = summary(instantiate(PdfActionNodeV1.class), config);
 
         assertEquals("Das PDF-Dokument „Bescheid \\[Alt\\]\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                 + "\n\nDokumentvorlage\n:   Vorlage \\[Alt\\]\\.html"
+                + "\n\nVorlagenquelle\n:   Dateien und Medien"
+                + "\n\nDateischlüssel der Vorlage\n:   original\\-template"
+                + "\n\nSHA\\-256\\-Fingerabdruck der Vorlage\n:   " + "a".repeat(64)
                 + "\n\nDokument\n:   [Bescheid \\[Alt\\]\\.pdf](/api/process-instance-attachments/original%2Fattachment%3Fmode%3D1/file/?download=false)"
                 + "\n\nKurzbeschreibung\n:   Dokument \\*prüfen\\* und \\<ablegen\\>\\.", markdown);
         assertFalse(markdown.contains(config.fileName));
@@ -587,30 +615,24 @@ class ProcessNodeDefinitionSummariesTest {
 
     @Test
     void pdfSummaryCanLinkAnOlderResultWithoutAFileName() throws Exception {
-        var config = new PdfActionNodeV1.PdfActionNodeConfig();
+        var config = new PdfActionNodeV1Config();
         task.setNodeData(Map.of("attachmentKey", "original-attachment"));
 
         assertEquals("Das PDF-Dokument wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                         + "\n\nDokumentvorlage\n:   Direkt hinterlegte HTML\\-Dokumentvorlage"
                         + "\n\nDokument\n:   [Dokument ansehen](/api/process-instance-attachments/original-attachment/file/?download=false)",
-                summary(new PdfActionNodeV1(null, null, null, null, null), config));
+                summary(instantiate(PdfActionNodeV1.class), config));
     }
 
-    @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = {" \n\t"})
-    void pdfSummaryOmitsUnavailableTemplateAndDocumentLink(String templateName) throws Exception {
-        var resolver = mock(HtmlTemplateInputElementResolver.class);
-        var config = new PdfActionNodeV1.PdfActionNodeConfig();
-        config.fileName = "Nicht erstelltes Dokument.pdf";
-        config.contentHtmlSource = PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
-        config.contentHtmlTemplate = new HtmlTemplateInputElementValue().setAssetKey("template");
-        when(resolver.getTemplateName(config.contentHtmlTemplate)).thenReturn(templateName);
+    @Test
+    void pdfSummaryOmitsTemplateEvidenceAndDocumentLinkWhenAbsentFromAnOlderResult() throws Exception {
+        var config = new PdfActionNodeV1Config();
+        config.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
         task.setNodeData(Map.of("fileName", "Älteres Dokument.pdf"));
         node.setDescription(" \n\t");
 
         assertEquals("Das PDF-Dokument „Älteres Dokument\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt.",
-                summary(new PdfActionNodeV1(null, null, null, null, resolver), config));
+                summary(instantiate(PdfActionNodeV1.class), config));
     }
 
     @Test
@@ -618,7 +640,7 @@ class ProcessNodeDefinitionSummariesTest {
         port = "false";
         task.getNodeData().put("conditionValue", false);
         node.setDescription("Liegt der Betrag über 1000 Euro?");
-        var branch = summary(instantiate(IfFlowControlNodeV1.class), new IfFlowControlNodeV1.IfFlowControlNodeConfig());
+        var branch = summary(instantiate(IfFlowControlNodeV1.class), new IfFlowControlNodeV1Config());
         assertEquals(
                 "Für die Fortsetzung wurde der Ausgang „Bedingung nicht erfüllt“ gewählt."
                         + "\n\nBedingung erfüllt\n:   Nein"
