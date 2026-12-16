@@ -4,15 +4,23 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.LoggingEvent;
+import de.aivot.prosuna.backend.mail.enums.ErrorMailPolicy;
 import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import io.sentry.Sentry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.servlet.HandlerMapping;
+
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -34,20 +42,20 @@ class ErrorMailReportingTest {
     }
 
     @Test
-    void mailsErrorLogsWithTheLogMessageAndTheRequestOfTheLoggingThread() {
+    void mailsErrorLogsWithTheLoggerAndTheRouteTemplateButNotTheLogMessageOrTheRequestUrl() {
         var failure = new IllegalStateException("broken");
-        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/api/processes/")));
+        var request = new MockHttpServletRequest("POST", "/api/public/webhooks/url-secret/");
+        request.addHeader("User-Agent", "header-secret");
+        request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/api/public/webhooks/{slug}/");
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         try {
-            appender.doAppend(event(Level.ERROR, "Could not start process {}", failure, 17));
+            appender.doAppend(event(Level.ERROR, "Could not notify {}", failure, "max.mustermann@example.org"));
         } finally {
             RequestContextHolder.resetRequestAttributes();
         }
         appender.stop();
 
-        verify(mailService).send(eq(failure), argThat(context ->
-                "Could not start process 17".equals(context.get("Log message"))
-                        && "http://localhost/api/processes/".equals(context.get("Request URL"))
-                        && "POST".equals(context.get("Request Method"))));
+        verify(mailService).send(failure, Map.of("Logger", "test", "Request", "POST /api/public/webhooks/{slug}/"));
     }
 
     @Test
@@ -92,6 +100,33 @@ class ErrorMailReportingTest {
         appender.stop();
 
         verify(mailService, times(2)).send(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "FALLBACK, false, true",
+            "FALLBACK, true, false",
+            "ALWAYS, false, true",
+            "ALWAYS, true, true",
+            "OFF, false, false",
+            "OFF, true, false"
+    })
+    void thePolicyDecidesWhetherErrorsAreMailed(ErrorMailPolicy policy, boolean sentryEnabled, boolean mailed) {
+        var prosunaConfig = new ProsunaConfig();
+        prosunaConfig.setErrorMailPolicy(policy);
+        var reporting = new ErrorMailReporting(mailService, prosunaConfig);
+        if (sentryEnabled) {
+            Sentry.init(options -> options.setDsn("https://key@sentry.invalid/1"));
+        }
+        try {
+            reporting.attach();
+            LoggerFactory.getLogger(getClass()).error("Job failed", new IllegalStateException());
+        } finally {
+            reporting.detach();
+            Sentry.close();
+        }
+
+        verify(mailService, times(mailed ? 1 : 0)).send(any(), any());
     }
 
     private LoggingEvent event(Level level, String message, Throwable throwable, Object... arguments) {

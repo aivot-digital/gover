@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.mail.services;
 
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.classic.spi.ThrowableProxy;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -12,15 +14,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.web.context.request.RequestAttributes;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 @Component
@@ -46,21 +43,18 @@ public class ExceptionMailService {
     }
 
     /**
-     * Sends the report and throws if no report address received it. Callers that send on another thread pass the request
-     * details from {@link #describeCurrentRequest()}, since that thread knows no request.
+     * Sends the report and throws if no report address received it. The mail names the exception types and their stack
+     * frames but no exception message: messages are free-form and can carry application data, so they stay local as they
+     * do for Sentry. The additional context must follow the same rule.
      */
-    public void send(@Nonnull Throwable exception, @Nonnull LinkedHashMap<String, String> additionalContext) {
+    public void send(@Nonnull Throwable exception, @Nonnull Map<String, String> additionalContext) {
         String title = "Es ist ein Fehler aufgetreten";
 
-        StringWriter sw = new StringWriter();
-        PrintWriter pw = new PrintWriter(sw);
-        exception.printStackTrace(pw);
-        String sStackTrace = sw.toString();
+        var stackTrace = new StringBuilder();
+        appendStackTrace(stackTrace, "", new ThrowableProxy(exception));
 
         var context = new HashMap<String, Object>();
-        context.put("message", exception.getMessage());
-        context.put("stackTrace", sStackTrace);
-
+        context.put("stackTrace", stackTrace.toString());
         context.put("additionalContext", additionalContext);
 
         var systemTheme = systemService
@@ -93,16 +87,21 @@ public class ExceptionMailService {
         }
     }
 
-    @Nonnull
-    public static LinkedHashMap<String, String> describeCurrentRequest() {
-        var description = new LinkedHashMap<String, String>();
-        RequestAttributes requestAttributes = RequestContextHolder.getRequestAttributes();
-        if (requestAttributes instanceof ServletRequestAttributes servletRequestAttributes) {
-            var request = servletRequestAttributes.getRequest();
-            description.put("Request URL", request.getRequestURL().toString());
-            description.put("Request Method", request.getMethod());
-            description.put("Request UserAgent", request.getHeader("User-Agent"));
+    // Throwable.printStackTrace would include the messages.
+    private static void appendStackTrace(@Nonnull StringBuilder text, @Nonnull String prefix, @Nonnull IThrowableProxy throwable) {
+        text.append(prefix).append(throwable.getClassName()).append('\n');
+        var frames = throwable.getStackTraceElementProxyArray();
+        for (var i = 0; i < frames.length - throwable.getCommonFrames(); i++) {
+            text.append('\t').append(frames[i]).append('\n');
         }
-        return description;
+        if (throwable.getCommonFrames() > 0) {
+            text.append("\t... ").append(throwable.getCommonFrames()).append(" more\n");
+        }
+        for (var suppressed : throwable.getSuppressed()) {
+            appendStackTrace(text, "Suppressed: ", suppressed);
+        }
+        if (throwable.getCause() != null) {
+            appendStackTrace(text, "Caused by: ", throwable.getCause());
+        }
     }
 }

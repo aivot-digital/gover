@@ -4,7 +4,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxy;
 import ch.qos.logback.core.UnsynchronizedAppenderBase;
+import de.aivot.prosuna.backend.mail.enums.ErrorMailPolicy;
 import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import io.sentry.Sentry;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -25,7 +27,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Without Sentry, mails the errors Sentry would receive to the report addresses: every error log with an exception.
+ * Mails the errors Sentry receives to the report addresses: every error log with an exception. The
+ * {@link ErrorMailPolicy} decides whether this happens only without Sentry, always or never.
  * Errors during the start are only logged, because sending the mail needs the started application.
  */
 @Component
@@ -33,17 +36,20 @@ public class ErrorMailReporting {
     private static final Logger logger = LoggerFactory.getLogger(ErrorMailReporting.class);
 
     private final ExceptionMailService exceptionMailService;
+    private final ProsunaConfig prosunaConfig;
     @Nullable
     private MailAppender appender;
 
-    public ErrorMailReporting(@Nonnull ExceptionMailService exceptionMailService) {
+    public ErrorMailReporting(@Nonnull ExceptionMailService exceptionMailService, @Nonnull ProsunaConfig prosunaConfig) {
         this.exceptionMailService = exceptionMailService;
+        this.prosunaConfig = prosunaConfig;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void attach() {
+        var policy = prosunaConfig.getErrorMailPolicy();
         // With a DSN, the Logback appender of the Sentry starter reports these errors.
-        if (Sentry.isEnabled()) {
+        if (policy == ErrorMailPolicy.OFF || policy == ErrorMailPolicy.FALLBACK && Sentry.isEnabled()) {
             return;
         }
         var rootLogger = rootLogger();
@@ -98,10 +104,14 @@ public class ErrorMailReporting {
             if (!shouldMail(throwable)) {
                 return;
             }
-            // Read on the logging thread, the mail thread knows no request.
+            // The log message and the request URL stay local, as they do for Sentry.
             var context = new LinkedHashMap<String, String>();
-            context.put("Log message", event.getFormattedMessage());
-            context.putAll(ExceptionMailService.describeCurrentRequest());
+            context.put("Logger", event.getLoggerName());
+            // Read on the logging thread, the mail thread knows no request.
+            var request = SentryDataScrubbing.resolveRouteTransactionName();
+            if (request != null) {
+                context.put("Request", request);
+            }
             executor.execute(() -> {
                 try {
                     exceptionMailService.send(throwable, context);

@@ -16,7 +16,7 @@ import org.springframework.web.servlet.HandlerMapping;
  * logger, the HTTP method and the route template. Log and exception messages stay local: they are free-form and can
  * carry application data, such as payer details or recipient addresses. Even with {@code send-default-pii} disabled,
  * the SDK would also send request URLs, query strings and most request headers, which can carry secrets such as webhook
- * tokens, login codes, access keys or signatures.
+ * tokens, login codes, access keys or signatures. {@link ErrorMailReporting} follows the same rule for error mails.
  */
 @Configuration
 public class SentryDataScrubbing {
@@ -71,7 +71,7 @@ public class SentryDataScrubbing {
 
     // Before-send callbacks run on the capturing thread, so the current request is the one the event belongs to.
     @Nullable
-    private static String resolveRouteTransactionName() {
+    static String resolveRouteTransactionName() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
                 && attributes.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern) {
             return attributes.getRequest().getMethod() + " " + pattern;
