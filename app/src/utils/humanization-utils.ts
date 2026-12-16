@@ -1,19 +1,20 @@
+// Binary units, so sizes match the upload limits, which are counted the same way (see bytes-megabytes-conversion.ts).
 export function humanizeFileSize(sizeInBytes: number): string {
-    if (sizeInBytes < 1000) {
+    if (sizeInBytes < 1024) {
         return `${sizeInBytes} Bytes`;
     }
 
-    const sizeInKB = Math.floor(sizeInBytes / 1000);
-    if (sizeInKB < 1000) {
+    const sizeInKB = Math.floor(sizeInBytes / 1024);
+    if (sizeInKB < 1024) {
         return `${sizeInKB} KB`;
     }
 
-    const sizeInMB = sizeInKB / 1000;
-    if (sizeInMB < 1000) {
+    const sizeInMB = sizeInKB / 1024;
+    if (sizeInMB < 1024) {
         return `${sizeInMB.toFixed(2)} MB`;
     }
 
-    const sizeInGB = sizeInMB / 1000;
+    const sizeInGB = sizeInMB / 1024;
     return `${sizeInGB.toFixed(2)} GB`;
 }
 

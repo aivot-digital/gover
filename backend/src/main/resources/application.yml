@@ -213,7 +213,10 @@ sentry:
 clam:
   host: "${PROSUNA_CLAM_HOST}"
   port: "${PROSUNA_CLAM_PORT}"
-  timeout: 20000
+  # Milliseconds to wait for the scan result. Connecting and the PING of the health check keep their own timeout of
+  # 20 seconds. ClamAV unpacks archives, so a ZIP file or Office document near the 100 MB upload limit can take about
+  # a minute to scan.
+  timeout: "${PROSUNA_CLAM_TIMEOUT:120000}"
 
 # Set the properties for the Gotenberg server
 gotenberg:
