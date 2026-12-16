@@ -353,6 +353,7 @@ const ElementTypeBackendName: Record<ElementType, string> = {
     [ElementType.StoragePathSelector]: 'StoragePathSelector',
     [ElementType.PaymentConfigElement]: 'PaymentConfig',
     [ElementType.LinkButton]: 'LinkButton',
+    [ElementType.ProcessExecutionSummary]: 'ProcessExecutionSummary',
 };
 
 const ElementTypeBackendValueClass: Record<ElementType, string | null> = {
@@ -413,4 +414,5 @@ const ElementTypeBackendValueClass: Record<ElementType, string | null> = {
     [ElementType.StoragePathSelector]: 'StoragePathSelectorInputElementValue',
     [ElementType.PaymentConfigElement]: 'PaymentConfigElementValue',
     [ElementType.LinkButton]: null,
+    [ElementType.ProcessExecutionSummary]: null,
 };

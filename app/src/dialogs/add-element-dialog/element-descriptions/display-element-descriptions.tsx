@@ -62,7 +62,7 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             key={ElementType.Image}
             usage="Ergänzen Sie die Oberfläche um eine Grafik, zum Beispiel eine Erläuterung oder ein Logo."
             settings={[
-                '- **„URL (Link zur Grafikdatei)“:** Wählen Sie ein Bild aus **„Dateien und Medien“** oder geben Sie eine erreichbare Bild-URL an.',
+                '- Wählen Sie im Feld **„Bilddatei“** ein öffentliches Bild aus **„Dateien und Medien“** aus.',
                 '- **„Bildbeschreibung (Caption)“:** Ergänzen Sie bei Bedarf eine sichtbare Bildunterschrift.',
                 '- **„Alternativtext (Alt-Text)“:** Beschreiben Sie den relevanten Bildinhalt für die Nutzung mit Screenreadern.',
             ].join('\n')}
@@ -137,7 +137,10 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
         <ElementDescriptionContent
             key={ElementType.RichText}
             usage="Zeigen Sie Erläuterungen oder ergänzende Informationen als formatierten Text an."
-            settings="Gestalten Sie **„Anzuzeigender Text“** zum Beispiel mit Fettschrift, Listen und Links."
+            settings={[
+                'Gestalten Sie **„Anzuzeigender Text“** zum Beispiel mit Fettschrift, Listen und Links.',
+                'Mit **„Langen Text kürzen“** zeigen Sie bei längeren Texten zunächst eine Vorschau. Über **„Mehr anzeigen“** lässt sich der vollständige Text aufklappen.',
+            ].join('\n\n')}
             notes="Dieses Element zeigt einen von Ihnen hinterlegten Text an. Wenn Personen selbst formatierten Text eingeben sollen, verwenden Sie **„Texteingabe mit Formatierung“**."
         >
             <RichtextComponent content={'Bitte halten Sie **folgende Nachweise** bereit:\n\n- Einkommensnachweis\n- Mietvertrag'}/>

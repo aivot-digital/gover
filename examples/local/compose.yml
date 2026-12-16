@@ -156,12 +156,8 @@ services:
   # Waits for Keycloak, then creates the Prosuna realms, clients, and managed admin.
   # The managed admin credentials come from .env; bootstrap_admin is only used during setup.
   keycloak_setup:
-    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
+    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.31
     restart: on-failure
-    # The image's dev realm configs require STARTTLS, which Mailpit doesn't offer. Root is
-    # needed only because the config files are read-only for the image's default user.
-    user: root
-    entrypoint: ["sh", "-c", "sed -i 's/starttls: \"true\"/starttls: \"false\"/' /configs/dev/*.yml && exec /opt/keycloak-config-cli/entrypoint.sh"]
     depends_on:
       - keycloak
     environment:
@@ -186,6 +182,7 @@ services:
       SMTP_PASSWORD: ""
       SMTP_FROM: mail@example.com
       SMTP_FROM_DISPLAY: ProsunaIDP
+      SMTP_STARTTLS: "false" # Mailpit does not offer STARTTLS
       BACKEND_CLIENT_SECRET: ${PROSUNA_KEYCLOAK_OIDC_BACKEND_CLIENT_SECRET}
     networks:
       - keycloak

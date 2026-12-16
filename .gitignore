@@ -11,6 +11,7 @@
 !/.agents/skills/prosuna-process-node/
 !/.agents/skills/prosuna-ui-copy/
 /.codex/
+/.claude/
 
 ### Backend ###
 /backend/target/
