@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionN
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
@@ -639,7 +640,7 @@ class ProcessNodeDefinitionSummariesTest {
         port = "false";
         task.getNodeData().put("conditionValue", false);
         node.setDescription("Liegt der Betrag über 1000 Euro?");
-        var branch = summary(instantiate(IfFlowControlNodeV1.class), new IfFlowControlNodeV1.IfFlowControlNodeConfig());
+        var branch = summary(instantiate(IfFlowControlNodeV1.class), new IfFlowControlNodeV1Config());
         assertEquals(
                 "Für die Fortsetzung wurde der Ausgang „Bedingung nicht erfüllt“ gewählt."
                         + "\n\nBedingung erfüllt\n:   Nein"

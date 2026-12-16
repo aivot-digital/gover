@@ -1,17 +1,17 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.flow;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.NoCodeInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.ConditionEvaluationResult;
@@ -20,8 +20,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
@@ -29,10 +28,14 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -44,12 +47,14 @@ import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionS
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 
 @Component
-public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlNodeV1.IfFlowControlNodeConfig> {
+public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlNodeV1Config> {
     public static final String NODE_KEY = "if";
     private static final String CONDITION_SUBJECT = "der bedingten Verzweigung";
 
     private static final String PORT_NAME_TRUE = "true";
     private static final String PORT_NAME_FALSE = "false";
+    private static final String PORT_LABEL_TRUE = "Bedingung erfüllt";
+    private static final String PORT_LABEL_FALSE = "Bedingung nicht erfüllt";
 
     private static final String OUTPUT_NAME_CONDITION_EXPRESSION = "conditionExpression";
     private static final String OUTPUT_NAME_CONDITION_EVALUATED = "conditionEvaluated";
@@ -66,11 +71,11 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<IfFlowControlNodeV1.IfFlowControlNodeConfig> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<IfFlowControlNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         var fulfilled = Boolean.TRUE.equals(summary.data(OUTPUT_NAME_CONDITION_VALUE));
-        var path = PORT_NAME_TRUE.equals(context.viaPort()) ? "Bedingung erfüllt" : "Bedingung nicht erfüllt";
-        return "Für die Fortsetzung wurde der Ausgang „" + path + "“ gewählt."
+        var portLabel = PORT_NAME_TRUE.equals(context.viaPort()) ? PORT_LABEL_TRUE : PORT_LABEL_FALSE;
+        return "Für die Fortsetzung wurde der Ausgang „" + portLabel + "“ gewählt."
                 + detail("Bedingung erfüllt", fulfilled ? "Ja" : "Nein")
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
@@ -127,10 +132,10 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
 
                 # Was richten Sie ein?
 
-                Wählen Sie unter „Bedingungsart“, wie Sie die Bedingung festlegen:
+                Stellen Sie unter **„Bedingungsart“** ein, wie Sie die Bedingung festlegen.
 
-                - **No-Code:** Stellen Sie die Bedingung mit den verfügbaren Funktionen und Wertquellen zusammen. Diese Art ist vorbelegt.
-                - **Low-Code (JavaScript):** Hinterlegen Sie die Bedingung als eigenes Skript. Das Ergebnis des letzten Ausdrucks muss `true` für „erfüllt“ oder `false` für „nicht erfüllt“ sein.
+                - Mit **No-Code** stellen Sie die Bedingung aus Funktionen und Wertquellen zusammen. Bei neuen Elementen ist diese Bedingungsart vorausgewählt.
+                - Mit **Low-Code (JavaScript)** hinterlegen Sie ein Skript. Der letzte Ausdruck muss den Wahrheitswert `true` oder `false` ergeben.
 
                 Beide Arten können Vorgangsdaten, geschützte Vorgangsdaten und Elementdaten verwenden. In einem Low-Code-Skript greifen Sie mit `$` auf die Vorgangsdatenebene zu, zum Beispiel `$.betrag`. `$$` steht für die geschützte Vorgangsdatenebene und `_` für die Elementdatenebene.
 
@@ -138,18 +143,13 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
 
                 # Was passiert bei der Ausführung?
 
-                Sobald der Vorgang dieses Element erreicht, wertet Prosuna die hinterlegte Bedingung aus:
-
-                - Ist die Bedingung erfüllt, wird „Bedingung erfüllt“ gewählt.
-                - Ist die Bedingung nicht erfüllt, wird „Bedingung nicht erfüllt“ gewählt.
-
-                Nur der gewählte Ausgang bestimmt die Fortsetzung. Auch bei nicht erfüllter Bedingung wird der Vorgang fortgesetzt. Fehlt die Bedingung oder kann sie nicht ausgewertet werden, schlägt die Aufgabe fehl.
+                Sobald der Vorgang das Element erreicht, wertet Prosuna die Bedingung aus. Je nach Ergebnis wird der Vorgang über „Bedingung erfüllt“ oder „Bedingung nicht erfüllt“ fortgesetzt. Fehlt die Bedingung oder kann Prosuna sie nicht auswerten, schlägt die Aufgabe fehl.
 
                 # Welches Ergebnis steht danach bereit?
 
                 In den Elementdaten werden die hinterlegte Bedingung, das ursprüngliche Ergebnis als Text und die abschließende Ja/Nein-Bewertung gespeichert. „Bedingung erfüllt“ enthält `true` für Ja oder `false` für Nein. Diese Ergebnisse können Sie in weiteren Schritten verwenden oder über eine Ausgangsdatenzuordnung in die Vorgangsdaten übernehmen.
 
-                Die vorhandenen Vorgangsdaten werden weitergegeben. Wenn Sie Ausgangsdatenzuordnungen einrichten, werden die ausgewählten Ergebnisse an den festgelegten Speicherorten eingetragen; vorhandene Werte dort werden ersetzt.
+                Die vorhandenen Vorgangsdaten werden weitergegeben. Wenn Sie Ausgangsdatenzuordnungen einrichten, schreibt Prosuna die ausgewählten Ergebnisse an die zugeordneten Datenschlüssel. Vorhandene Werte an diesen Datenschlüsseln werden ersetzt.
 
                 Die Zusammenfassung im Vorgangsverlauf nennt den gewählten Ausgang und ob die Bedingung erfüllt war. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt. Beschreiben Sie dort die fachliche Bedingung, damit die Entscheidung im Verlauf verständlich bleibt.
 
@@ -177,34 +177,69 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(IfFlowControlNodeConfig.class);
+            layout = ElementPOJOMapper.createFromPOJO(IfFlowControlNodeV1Config.class);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für „Bedingte Verzweigung“ konnten nicht geladen werden.");
         }
 
         FlowConditionSupport.configureConditionFields(layout);
 
+        // Select the legacy script before derivation decides which condition field is visible.
+        var savedConfiguration = context.thisNode().getConfiguration();
+        if (savedConfiguration != null && hasLegacyLowCodeCondition(savedConfiguration)) {
+            layout.findChild(CONDITION_TYPE_FIELD_ID, SelectInputElement.class)
+                    .ifPresent(selection -> selection.getValue().setNoCode(new NoCodeStaticValue(CONDITION_TYPE_VALUE_LOW_CODE)));
+        }
+
         return layout;
     }
 
     @Nonnull
     @Override
-    public Class<IfFlowControlNodeConfig> getNodeConfigurationClass() {
-        return IfFlowControlNodeConfig.class;
+    public AuthoredElementValues prefillConfigurationOnImport(@Nonnull AuthoredElementValues configuration) {
+        if (!hasLegacyLowCodeCondition(configuration)) {
+            return configuration;
+        }
+        return configuration.clone().putLiteral(CONDITION_TYPE_FIELD_ID, CONDITION_TYPE_VALUE_LOW_CODE);
+    }
+
+    private static boolean hasLegacyLowCodeCondition(@Nonnull AuthoredElementValues configuration) {
+        var noCode = configuration.get(CONDITION_NO_CODE_FIELD_ID);
+        return !configuration.containsKey(CONDITION_TYPE_FIELD_ID)
+                && configuration.getLiteral(CONDITION_LOW_CODE_FIELD_ID) instanceof String script
+                && !script.isBlank()
+                && (noCode == null || noCode instanceof LiteralAuthoredInputValue literal && isEmptyNoCodeInput(literal.value()));
+    }
+
+    private static boolean isEmptyNoCodeInput(@Nullable Object value) {
+        return switch (value) {
+            case null -> true;
+            case NoCodeInputElementItem item -> item.getNoCode() == null;
+            // After JSON deserialization the literal payload is a map.
+            case Map<?, ?> item -> item.isEmpty()
+                    || (item.size() == 1 && item.containsKey("noCode") && item.get("noCode") == null);
+            default -> false;
+        };
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull IfFlowControlNodeConfig configuration) {
+    public Class<IfFlowControlNodeV1Config> getNodeConfigurationClass() {
+        return IfFlowControlNodeV1Config.class;
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodePort> getPorts(@Nonnull IfFlowControlNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_NAME_TRUE,
-                        "Bedingung erfüllt",
+                        PORT_LABEL_TRUE,
                         "Der Vorgang wird hier fortgesetzt, wenn die Bedingung erfüllt ist."
                 ),
                 new ProcessNodePort(
                         PORT_NAME_FALSE,
-                        "Bedingung nicht erfüllt",
+                        PORT_LABEL_FALSE,
                         "Der Vorgang wird hier fortgesetzt, wenn die Bedingung nicht erfüllt ist."
                 )
         );
@@ -228,7 +263,7 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_CONDITION_VALUE,
-                        "Bedingung erfüllt",
+                        PORT_LABEL_TRUE,
                         "Gibt an, ob die Bedingung erfüllt ist: true bedeutet Ja, false bedeutet Nein.",
                         "boolean"
                 )
@@ -236,60 +271,43 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
     }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<IfFlowControlNodeConfig> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<IfFlowControlNodeV1Config> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
-        var lowCodeCondition = toNullableTrimmedString(configuration.condition);
+        var executionData = context.getCurrentProcessExecutionData();
+        var lowCodeCondition = StringUtils.toNullableTrimmedString(configuration.condition);
+        var noCodeCondition = configuration.conditionNoCode == null ? null : configuration.conditionNoCode.getNoCode();
+        var conditionType = StringUtils.toNullableTrimmedString(configuration.conditionType);
+        if (conditionType == null) {
+            // Older V1 configurations can contain only a JavaScript condition.
+            conditionType = lowCodeCondition != null && noCodeCondition == null
+                    ? CONDITION_TYPE_VALUE_LOW_CODE
+                    : CONDITION_TYPE_VALUE_NO_CODE;
+        }
 
-        var noCodeCondition = parseNoCodeCondition(configuration);
-
-        var configuredConditionType = toNullableTrimmedString(configuration.conditionType);
-
-        var conditionType = resolveConditionType(
-                configuredConditionType,
-                lowCodeCondition,
-                noCodeCondition
-        );
-
-        final ConditionEvaluationResult evaluationResult = switch (conditionType) {
-            case LOW_CODE -> evaluateLowCodeCondition(context, lowCodeCondition);
-            case NO_CODE -> evaluateNoCodeCondition(context, noCodeCondition);
+        var evaluationResult = switch (conditionType) {
+            case CONDITION_TYPE_VALUE_LOW_CODE -> evaluateLowCodeCondition(executionData, lowCodeCondition);
+            case CONDITION_TYPE_VALUE_NO_CODE -> evaluateNoCodeCondition(executionData, noCodeCondition);
+            default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    "Die Bedingungsart %s wird nicht unterstützt. Wählen Sie „No-Code“ oder „Low-Code (JavaScript)“.",
+                    StringUtils.quote(conditionType)
+            );
         };
+
+        var nodeData = new LinkedHashMap<String, Object>();
+        nodeData.put(OUTPUT_NAME_CONDITION_EXPRESSION, evaluationResult.conditionExpression());
+        nodeData.put(OUTPUT_NAME_CONDITION_EVALUATED, evaluationResult.conditionEvaluated());
+        nodeData.put(OUTPUT_NAME_CONDITION_VALUE, evaluationResult.conditionValue());
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(evaluationResult.conditionValue() ? PORT_NAME_TRUE : PORT_NAME_FALSE)
-                .setNodeData(Map.of(
-                        OUTPUT_NAME_CONDITION_EXPRESSION, evaluationResult.conditionExpression(),
-                        OUTPUT_NAME_CONDITION_EVALUATED, evaluationResult.conditionEvaluated(),
-                        OUTPUT_NAME_CONDITION_VALUE, evaluationResult.conditionValue()
-                ));
+                .setProcessData(executionData.getProcessData())
+                .setNodeData(nodeData);
     }
 
     @Nonnull
-    private ConditionType resolveConditionType(String configuredConditionType,
-                                               String lowCodeCondition,
-                                               NoCodeOperand noCodeCondition) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        if (StringUtils.isNullOrEmpty(configuredConditionType)) {
-            // Backward compatibility for older If-nodes without explicit condition type.
-            if (StringUtils.isNotNullOrEmpty(lowCodeCondition) && noCodeCondition == null) {
-                return ConditionType.LOW_CODE;
-            }
-            return ConditionType.NO_CODE;
-        }
-
-        return switch (configuredConditionType) {
-            case CONDITION_TYPE_VALUE_LOW_CODE -> ConditionType.LOW_CODE;
-            case CONDITION_TYPE_VALUE_NO_CODE -> ConditionType.NO_CODE;
-            default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die Bedingungsart %s wird nicht unterstützt. Wählen Sie „No-Code“ oder „Low-Code (JavaScript)“.",
-                    StringUtils.quote(configuredConditionType)
-            );
-        };
-    }
-
-    @Nonnull
-    private ConditionEvaluationResult evaluateLowCodeCondition(@Nonnull ProcessNodeExecutionInitContext<IfFlowControlNodeConfig> context,
-                                                               String lowCodeCondition) throws ProcessNodeExecutionException {
-        if (StringUtils.isNullOrEmpty(lowCodeCondition)) {
+    private ConditionEvaluationResult evaluateLowCodeCondition(@Nonnull ProcessExecutionData executionData,
+                                                              @Nullable String lowCodeCondition) throws ProcessNodeExecutionException {
+        if (lowCodeCondition == null) {
             throw new ProcessNodeExecutionExceptionMissingValue(
                     "Legen Sie die Bedingung als Low-Code-Skript in JavaScript fest."
             );
@@ -297,15 +315,15 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
 
         return FlowConditionSupport.evaluateLowCode(
                 javascriptEngineFactoryService,
-                context.getCurrentProcessExecutionData(),
+                executionData,
                 lowCodeCondition,
                 CONDITION_SUBJECT
         );
     }
 
     @Nonnull
-    private ConditionEvaluationResult evaluateNoCodeCondition(@Nonnull ProcessNodeExecutionInitContext<IfFlowControlNodeConfig> context,
-                                                              NoCodeOperand noCodeCondition) throws ProcessNodeExecutionException {
+    private ConditionEvaluationResult evaluateNoCodeCondition(@Nonnull ProcessExecutionData executionData,
+                                                             @Nullable NoCodeOperand noCodeCondition) throws ProcessNodeExecutionException {
         if (noCodeCondition == null) {
             throw new ProcessNodeExecutionExceptionMissingValue(
                     "Legen Sie einen No-Code-Ausdruck für die Bedingung fest."
@@ -314,59 +332,9 @@ public class IfFlowControlNodeV1 implements ProcessNodeDefinition<IfFlowControlN
 
         return FlowConditionSupport.evaluateNoCode(
                 noCodeEvaluationService,
-                context.getCurrentProcessExecutionData(),
+                executionData,
                 noCodeCondition,
                 CONDITION_SUBJECT
         );
-    }
-
-    private NoCodeOperand parseNoCodeCondition(@Nonnull IfFlowControlNodeConfig configuration) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        if (configuration.conditionNoCode == null) {
-            return null;
-        }
-
-        return configuration.conditionNoCode.getNoCode();
-    }
-
-    private static String toNullableTrimmedString(Object value) {
-        if (value == null) {
-            return null;
-        }
-        var str = value.toString().trim();
-        return str.isEmpty() ? null : str;
-    }
-
-    private enum ConditionType {
-        LOW_CODE,
-        NO_CODE
-    }
-
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class IfFlowControlNodeConfig {
-        @InputElementPOJOBinding(id = CONDITION_TYPE_FIELD_ID, type = ElementType.Select, properties = {
-                @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingungsart"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie, ob Sie die Bedingung als No-Code-Ausdruck oder als Low-Code-Skript in JavaScript festlegen."),
-                @ElementPOJOBindingProperty(key = "toggleButtons", boolValue = true),
-                @ElementPOJOBindingProperty(key = "displayInline", boolValue = true),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String conditionType;
-
-        @InputElementPOJOBinding(id = CONDITION_LOW_CODE_FIELD_ID, type = ElementType.CodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Das Ergebnis des letzten JavaScript-Ausdrucks muss true (erfüllt) oder false (nicht erfüllt) sein, zum Beispiel $.betrag > 1000."),
-                @ElementPOJOBindingProperty(key = "editorHeight", intValue = 140),
-                @ElementPOJOBindingProperty(key = "wordWrap", boolValue = true),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String condition;
-
-        @InputElementPOJOBinding(id = CONDITION_NO_CODE_FIELD_ID, type = ElementType.NoCodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Stellen Sie eine Bedingung zusammen, die „Wahr“ (erfüllt) oder „Falsch“ (nicht erfüllt) ergibt."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public NoCodeInputElementItem conditionNoCode;
     }
 }
