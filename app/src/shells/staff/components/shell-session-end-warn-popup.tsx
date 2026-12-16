@@ -7,6 +7,8 @@ import CircularProgress from '@mui/material/CircularProgress';
 import Tooltip from '@mui/material/Tooltip';
 import {AuthService} from '../../../services/auth-service';
 import Refresh from '@aivot/mui-material-symbols-400-n25-outlined/Refresh';
+import {useAppDispatch} from '../../../hooks/use-app-dispatch';
+import {showWarningSnackbar} from '../../../slices/snackbar-slice';
 
 const expirationThresholdSeconds = 2 * 60; // 2 minutes
 
@@ -17,6 +19,7 @@ function secondsToMinutesAndSeconds(seconds: number): string {
 }
 
 export function ShellSessionEndWarnPopup() {
+    const dispatch = useAppDispatch();
     const [secondsUntilExpiration, setSecondsUntilExpiration] = useState<number>(0);
     const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -41,6 +44,9 @@ export function ShellSessionEndWarnPopup() {
         setIsRefreshing(true);
         try {
             await AuthService.refresh();
+            if (AuthService.isSessionEndReached()) {
+                dispatch(showWarningSnackbar('Ihre Sitzung hat ihre maximale Dauer erreicht und kann nicht weiter verlängert werden. Melden Sie sich nach dem Ablauf der Sitzung erneut an.'));
+            }
         } finally {
             setIsRefreshing(false);
         }
