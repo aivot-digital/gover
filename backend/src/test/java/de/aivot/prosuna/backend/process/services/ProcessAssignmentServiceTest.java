@@ -427,6 +427,19 @@ class ProcessAssignmentServiceTest {
     }
 
     @Test
+    void runtimeAssignmentTakesTheTaskBackFromTheParticipant() throws Exception {
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        task.setStatus(ProcessTaskStatus.AwaitingCustomer).setAssignedUserId(null).setAssignedCustomerIdentityId("applicant");
+
+        service.saveRuntimeAssignment(task, "recipient");
+
+        assertEquals("recipient", task.getAssignedUserId());
+        assertNull(task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingStaff, task.getStatus());
+    }
+
+    @Test
     void rejectsRuntimeAssignmentAfterPermissionWithdrawal() throws Exception {
         grant("recipient", PROCESS_INSTANCE_READ);
         assertThrows(ResponseException.class, () -> service.saveRuntimeAssignment(task, "recipient"));

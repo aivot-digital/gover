@@ -630,9 +630,7 @@ public class CustomerProcessInstanceTaskViewController {
 
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         var submittedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (submittedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", submittedElementData);
-        }
+        taskViewData.provider.validateCustomerTaskViewInputs(context, submittedElementData, cleanEvent);
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -648,9 +646,7 @@ public class CustomerProcessInstanceTaskViewController {
 
         // The provider receives the stored attachments instead of the transient files.
         var derivedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (derivedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", derivedElementData);
-        }
+        taskViewData.provider.validateCustomerTaskViewInputs(context, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;
         try {

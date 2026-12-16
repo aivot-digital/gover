@@ -250,8 +250,8 @@ public class StaffProcessInstanceTaskViewController {
                 )
         );
 
-        if (cleanEvent != null && derivedElementData.hasAnyError()) {
-            throw ResponseException.badRequest(derivedElementData);
+        if (cleanEvent != null) {
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
         fileUploadMultipartInputService.validateFiles(files);

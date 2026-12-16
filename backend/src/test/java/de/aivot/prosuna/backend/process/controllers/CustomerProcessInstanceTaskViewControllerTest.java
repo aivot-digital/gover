@@ -72,6 +72,7 @@ import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -944,6 +945,29 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals("customer-root", response.layout().getId());
         assertEquals(List.of(new TaskViewEvent("Submit", "submit")), response.events());
         assertEquals(2, provider.taskViewInvocationCount);
+    }
+
+    @Test
+    void update_LetsTheProviderAcceptInvalidInputs() throws Exception {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        provider.acceptsInvalidInputs = true;
+        var fixture = createFixture(provider, new AuthoredElementValues().putLiteral("field", ""), effective("field", ""),
+                mock(ProcessNodeExecutionResultHandler.class));
+        fixture.elementDerivationService().elementStates.put("field", new ComputedElementState().setError("Dieses Feld ist erforderlich."));
+
+        fixture.controller().update(
+                fixture.procAccess(),
+                fixture.taskAccess(),
+                "{}",
+                null,
+                null,
+                "inline-submit",
+                null,
+                null,
+                new MockHttpServletResponse()
+        );
+
+        assertEquals("inline-submit", provider.eventInvokedWith);
     }
 
     @Test
@@ -2092,6 +2116,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private final ProcessNodeExecutionResult eventResult;
         private final List<BaseFormElement> fields;
         private String eventInvokedWith;
+        private boolean acceptsInvalidInputs;
         private AuthoredElementValues configurationUsedForEvent;
         private DerivedRuntimeElementData derivedDataUsedForEvent;
 
@@ -2109,6 +2134,15 @@ class CustomerProcessInstanceTaskViewControllerTest {
             this.href = href;
             this.eventResult = eventResult;
             this.fields = fields;
+        }
+
+        @Override
+        public void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<AuthoredElementValues> context,
+                                                   @Nonnull DerivedRuntimeElementData derived,
+                                                   @Nullable String event) throws ResponseException {
+            if (!acceptsInvalidInputs) {
+                ProcessNodeDefinition.super.validateCustomerTaskViewInputs(context, derived, event);
+            }
         }
 
         @Override

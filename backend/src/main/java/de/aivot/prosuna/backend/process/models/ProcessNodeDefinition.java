@@ -296,6 +296,25 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Checks the inputs of a staff task event before their files are stored and the event is handled. The default
+     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     *
+     * @param context The context for the update.
+     * @param update  The submitted task view data. Its uploads are not stored yet.
+     * @param derived The derived runtime element data for the submitted task view data.
+     * @param event   The event that triggered the update.
+     * @throws ResponseException If the event must not be handled with these inputs.
+     */
+    default void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                            @Nonnull AuthoredElementValues update,
+                                            @Nonnull DerivedRuntimeElementData derived,
+                                            @Nonnull String event) throws ResponseException {
+        if (derived.hasAnyError()) {
+            throw ResponseException.badRequest(derived);
+        }
+    }
+
+    /**
      * Handle an event that was triggered from the staff task view. If this returns an empty Optional, the task is considered not updated.
      *
      * @param context The context for the update.
@@ -394,6 +413,23 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
                                                                              @Nonnull DerivedRuntimeElementData derived,
                                                                              @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
         return Optional.empty();
+    }
+
+    /**
+     * Checks the inputs of a customer task view before their files are stored and the update is handled. The default
+     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     *
+     * @param context The context for the update.
+     * @param derived The derived runtime element data for the submitted task view data.
+     * @param event   The event that triggered the update, or {@code null} if the inputs are only saved.
+     * @throws ResponseException If the update must not be handled with these inputs.
+     */
+    default void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                @Nonnull DerivedRuntimeElementData derived,
+                                                @Nullable String event) throws ResponseException {
+        if (derived.hasAnyError()) {
+            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", derived);
+        }
     }
 
     /**

@@ -285,6 +285,29 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void update_LetsTheProviderAcceptInvalidInputsForAnEvent() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.acceptsInvalidInputs = true;
+        var elementDerivationService = new TestElementDerivationService();
+        elementDerivationService.result = new DerivedRuntimeElementData()
+                .putError("requiredField", "Dieses Feld ist ein Pflichtfeld und darf nicht leer sein.");
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().update(
+                fixture.jwt(),
+                fixture.instance().getId(),
+                fixture.task().getId(),
+                "{\"requiredField\":{\"type\":\"Literal\",\"value\":\"\"}}",
+                null,
+                null,
+                "complete",
+                null
+        );
+
+        assertTrue(provider.eventInvoked);
+    }
+
+    @Test
     void update_WithKnownEventAndInvalidInputsRejectsBeforeDispatch() {
         var provider = new EventValidatedStaffProcessNodeDefinition();
         var elementDerivationService = new TestElementDerivationService();
@@ -905,6 +928,17 @@ class StaffProcessInstanceTaskViewControllerTest {
     private static final class EventValidatedStaffProcessNodeDefinition implements ProcessNodeDefinition<AuthoredElementValues> {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
+        private boolean acceptsInvalidInputs;
+
+        @Override
+        public void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
+                                               @Nonnull AuthoredElementValues update,
+                                               @Nonnull DerivedRuntimeElementData derived,
+                                               @Nonnull String event) throws ResponseException {
+            if (!acceptsInvalidInputs) {
+                ProcessNodeDefinition.super.validateStaffTaskViewEvent(context, update, derived, event);
+            }
+        }
 
         @Override
         public String getParentPluginKey() {
