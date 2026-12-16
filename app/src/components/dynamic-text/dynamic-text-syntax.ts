@@ -65,12 +65,14 @@ const EXPRESSION_KEYWORDS = new Set([
     'endblock',
     'endfor',
     'endif',
+    'endraw',
     'for',
     'if',
     'in',
     'is',
     'not',
     'or',
+    'raw',
     'useblock',
 ]);
 const EXPRESSION_CONSTANTS = new Set(['empty', 'false', 'null', 'true']);
@@ -269,42 +271,58 @@ function findDynamicTextTokenEnd(value: string, startIndex: number): number | nu
     return null;
 }
 
-export function findDynamicTextTokenMatch(value: string): DynamicTextTokenMatch | null {
-    for (let index = 0; index < value.length; index += 1) {
-        const kind = getDynamicTextTokenKind(value, index);
-        if (kind == null) {
+export function scanDynamicText(value: string, insideRawBlock = false) {
+    const matches: DynamicTextTokenMatch[] = [];
+    let index = 0;
+
+    while (index < value.length) {
+        if (insideRawBlock) {
+            const closeRawBlock = /\{%[ \t\r\n\f\v]*endraw[ \t\r\n\f\v]*%\}/g;
+            closeRawBlock.lastIndex = index;
+            const close = closeRawBlock.exec(value);
+            if (close == null) {
+                break;
+            }
+            index = closeRawBlock.lastIndex;
+            matches.push({start: close.index, end: index, kind: 'directive'});
+            insideRawBlock = false;
             continue;
         }
 
-        const end = findDynamicTextTokenEnd(value, index);
-        if (end != null) {
-            return {start: index, end, kind};
+        const kind = getDynamicTextTokenKind(value, index);
+        const end = kind == null ? null : findDynamicTextTokenEnd(value, index);
+        if (kind == null || end == null) {
+            index += 1;
+            continue;
         }
+
+        if (kind === 'directive' && value.slice(index + 2, end - 2).trim() === 'raw') {
+            insideRawBlock = true;
+        }
+        matches.push({start: index, end, kind});
+        index = end;
     }
 
-    return null;
+    return {matches, insideRawBlock};
 }
 
-export function splitDynamicTextSegments(value: string): DynamicTextSegment[] {
+export function splitDynamicTextSegments(value: string, insideRawBlock = false): DynamicTextSegment[] {
     const segments: DynamicTextSegment[] = [];
-    let remainingValue = value;
+    let offset = 0;
 
-    while (remainingValue.length > 0) {
-        const match = findDynamicTextTokenMatch(remainingValue);
-        if (match == null) {
-            segments.push({type: 'plain', value: remainingValue});
-            break;
-        }
-
-        if (match.start > 0) {
-            segments.push({type: 'plain', value: remainingValue.slice(0, match.start)});
+    for (const match of scanDynamicText(value, insideRawBlock).matches) {
+        if (match.start > offset) {
+            segments.push({type: 'plain', value: value.slice(offset, match.start)});
         }
         segments.push({
             type: 'token',
             kind: match.kind,
-            value: remainingValue.slice(match.start, match.end),
+            value: value.slice(match.start, match.end),
         });
-        remainingValue = remainingValue.slice(match.end);
+        offset = match.end;
+    }
+    if (offset < value.length) {
+        segments.push({type: 'plain', value: value.slice(offset)});
     }
 
     return segments;

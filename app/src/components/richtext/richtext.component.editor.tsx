@@ -3,6 +3,7 @@ import {type RichtextElement} from '../../models/elements/form/content/richtext-
 import {RichTextInputComponent} from '../rich-text-input-component/rich-text-input-component';
 import {type BaseEditorProps} from '../../editors/base-editor';
 import {Grid} from '@mui/material';
+import {CheckboxFieldComponent} from '../checkbox-field/checkbox-field-component';
 
 export function RichtextComponentEditor(props: BaseEditorProps<RichtextElement>) {
     return (
@@ -23,6 +24,13 @@ export function RichtextComponentEditor(props: BaseEditorProps<RichtextElement>)
                     onChange={(value) => {
                         props.onPatch({content: value ?? undefined});
                     }}
+                    disabled={!props.editable}
+                />
+                <CheckboxFieldComponent
+                    label="Langen Text kürzen"
+                    hint="Die Textanzeige ist zunächst auf die Höhe von fünf Textzeilen begrenzt. Über „Mehr anzeigen“ lässt sich längerer Text vollständig aufklappen."
+                    value={props.element.collapseLongText ?? false}
+                    onChange={(collapseLongText) => props.onPatch({collapseLongText})}
                     disabled={!props.editable}
                 />
             </Grid>

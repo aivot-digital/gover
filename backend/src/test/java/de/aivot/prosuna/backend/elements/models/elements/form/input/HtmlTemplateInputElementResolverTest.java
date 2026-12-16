@@ -48,7 +48,6 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -141,7 +140,7 @@ class HtmlTemplateInputElementResolverTest {
                     + "<p>Informationen (<a rel=\"nofollow\" href=\"https://example.org\">https://example.org</a>) "
                     + "&lt;em&gt;Beispiel&lt;/em&gt; Anlage (file:///brief.pdf).</p>";
             assertEquals(expected, letterBody(resolver.resolvePreview(value, data)));
-            assertEquals(expected, letterBody(resolver.resolve(value, data)));
+            assertEquals(expected, letterBody(resolver.resolve(value, data).html()));
         }
 
         var missing = new ProcessExecutionData();
@@ -150,10 +149,10 @@ class HtmlTemplateInputElementResolverTest {
         value.setSlots(Map.of());
         assertEquals("", letterBody(resolver.resolvePreview(value, missing)));
         assertEquals("", letterBody(resolver.resolvePreview(value, empty)));
-        assertEquals("", letterBody(resolver.resolve(value, missing)));
-        assertEquals("", letterBody(resolver.resolve(value, empty)));
+        assertEquals("", letterBody(resolver.resolve(value, missing).html()));
+        assertEquals("", letterBody(resolver.resolve(value, empty).html()));
         value.setClearedSlots(Set.of("nachricht"));
-        assertEquals("", letterBody(resolver.resolve(value, data)));
+        assertEquals("", letterBody(resolver.resolve(value, data).html()));
     }
 
     @Test
@@ -163,7 +162,7 @@ class HtmlTemplateInputElementResolverTest {
         var data = new ProcessExecutionData().addProcessData("message", "{{ 7 * 7 }}");
 
         assertEquals(richTextTag + "<p><strong>Hallo</strong> &lt;Name&gt; {{ 7 * 7 }}</p>\n</div>",
-                resolver.resolve(value, data));
+                resolver.resolve(value, data).html());
     }
 
     @Test
@@ -174,20 +173,7 @@ class HtmlTemplateInputElementResolverTest {
         var data = new ProcessExecutionData().addProcessData("items", List.of("Erste Zeile", "Zweite Zeile"));
 
         assertEquals(slotTag + "<strong>Erste Zeile</strong></div>" + slotTag + "<strong>Zweite Zeile</strong></div>",
-                resolver.resolve(value, data));
-    }
-
-    @Test
-    void templateNameUsesAssetFileNameAndFallsBackWhenAssetIsUnavailable() throws Exception {
-        var key = UUID.randomUUID();
-        var template = new HtmlTemplateInputElementValue().setAssetKey(key.toString());
-        when(assetService.retrieve(key)).thenReturn(Optional.of(new AssetEntity().setStoragePathFromRoot("templates/Bescheid.html")));
-        assertEquals("Bescheid.html", resolver.getTemplateName(template));
-        when(assetService.retrieve(key)).thenReturn(Optional.empty());
-        assertEquals(key.toString(), resolver.getTemplateName(template));
-        when(assetService.retrieve(key)).thenThrow(new IllegalStateException("Unavailable"));
-        assertEquals(key.toString(), resolver.getTemplateName(template));
-        assertNull(resolver.getTemplateName(null));
+                resolver.resolve(value, data).html());
     }
 
     @Test
@@ -251,7 +237,7 @@ class HtmlTemplateInputElementResolverTest {
                                 "content", "**Hallo** <script>alert(1)</script>"
                         )),
                 new ProcessExecutionData()
-        );
+        ).html();
 
         assertTrue(result.contains("<h1 data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</h1>"));
         assertTrue(result.contains("<p data-slot=\"title\" data-slot-type=\"text\">Neuer &lt;Titel&gt;</p>"));
@@ -276,7 +262,7 @@ class HtmlTemplateInputElementResolverTest {
                 "<p data-slot=\"filled\" data-slot-type=\"text\">{{ $.secret }}</p>"
                         + "<p data-slot=\"empty\" data-slot-type=\"text\">Default &amp; text</p>"
                         + "<p data-slot=\"missing\" data-slot-type=\"text\">Default &amp; text</p>",
-                resolver.resolve(value, data)
+                resolver.resolve(value, data).html()
         );
     }
 
@@ -298,7 +284,7 @@ class HtmlTemplateInputElementResolverTest {
                 <section data-slot="body" data-slot-type="richtext" data-slot-markdown-default></section>
 
                 <p data-slot="keep" data-slot-type="text">Vorgabe</p>
-                """, resolver.resolve(saved, new ProcessExecutionData()));
+                """, resolver.resolve(saved, new ProcessExecutionData()).html());
     }
 
     @Test
@@ -315,7 +301,7 @@ class HtmlTemplateInputElementResolverTest {
         assertEquals(
                 "<p>A<span data-slot=\"text\" data-slot-type=\"text\">{{ 7 * 7 }}</span></p>"
                         + "<p>B<span data-slot=\"text\" data-slot-type=\"text\">{{ 7 * 7 }}</span></p>",
-                resolver.resolve(value, data)
+                resolver.resolve(value, data).html()
         );
     }
 
@@ -339,7 +325,7 @@ class HtmlTemplateInputElementResolverTest {
                         + "<section data-slot=\"richtext\" data-slot-type=\"richtext\"><p><strong>Hello</strong> "
                         + "&lt;script&gt;alert(1)&lt;/script&gt; {{ $.secret }}</p>\n</section>"
                         + "<img data-slot=\"image\" data-slot-type=\"image\" src=\"/logo.png?literal={{ $.secret }}&amp;size=10\" alt=\"Logo\"/>",
-                resolver.resolve(value, data)
+                resolver.resolve(value, data).html()
         );
     }
 
@@ -363,7 +349,7 @@ class HtmlTemplateInputElementResolverTest {
                         + "[Antrag](<a rel=\"nofollow\" href=\"https://evil.example\">https://evil.example</a>)</p>\n</section>"
                         + "<section data-slot=\"markdown\" data-slot-type=\"richtext\"><p><strong>Danke</strong> für Antrag "
                         + "(<a rel=\"nofollow\" href=\"https://evil.example\">https://evil.example</a>)</p>\n</section>",
-                resolver.resolve(value, data)
+                resolver.resolve(value, data).html()
         );
     }
 
@@ -390,7 +376,7 @@ class HtmlTemplateInputElementResolverTest {
 
         assertEquals(
                 literal + "<p data-slot=\"text\" data-slot-type=\"text\">" + content + "</p>",
-                resolver.resolve(value, new ProcessExecutionData())
+                resolver.resolve(value, new ProcessExecutionData()).html()
         );
     }
 
@@ -427,7 +413,7 @@ class HtmlTemplateInputElementResolverTest {
 
         assertEquals(
                 "<p>1.234,50</p>",
-                providerResolver.resolve(template("<p>{{ _number_v1.formatGermanNumber(1234.5) }}</p>"), new ProcessExecutionData())
+                providerResolver.resolve(template("<p>{{ _number_v1.formatGermanNumber(1234.5) }}</p>"), new ProcessExecutionData()).html()
         );
 
         var blockedTemplate = template("<p>{{ _secrets_v1.get('" + secretKey + "') }}</p>");
@@ -454,7 +440,7 @@ class HtmlTemplateInputElementResolverTest {
                 .setSlots(Map.of("text", "{{ _secrets_v1.get('" + secretKey + "') }}"));
         assertEquals(
                 "<p data-slot=\"text\" data-slot-type=\"text\">decrypted-secret</p>",
-                providerResolver.resolve(slotTemplate, new ProcessExecutionData())
+                providerResolver.resolve(slotTemplate, new ProcessExecutionData()).html()
         );
     }
 

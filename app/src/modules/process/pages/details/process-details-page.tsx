@@ -84,6 +84,7 @@ import {ProcessStatus} from '../../enums/process-status';
 import {useSyncState} from '../../../../hooks/use-sync-state';
 import {useProcessExport} from '../../../../hooks/use-process-export';
 import {ProcessVersionsDialog} from '../../dialogs/process-versions-dialog';
+import {ProcessChangeHistoryDialog} from '../../dialogs/process-change-history-dialog';
 import {NodeProblemsAlert} from '../../components/node-problems-alert';
 import {ProcessPublishDialog} from '../../dialogs/process-publish-dialog';
 import {
@@ -538,6 +539,9 @@ export function ProcessDetailsPage(): ReactNode {
     const [editorPaneWidth, setEditorPaneWidth] = useState(MIN_EDITOR_DRAWER_WIDTH_PX);
     const [lastExpandedEditorPaneWidth, setLastExpandedEditorPaneWidth] = useState(MIN_EDITOR_DRAWER_WIDTH_PX);
     const [showVersionsDialog, setShowVersionsDialog] = useState(false);
+    const [showChangeHistoryDialog, setShowChangeHistoryDialog] = useState(false);
+    // Reloads the open version after it changed outside the editor, e.g. by a restore from the change history.
+    const [processFlowReloadKey, setProcessFlowReloadKey] = useState(0);
     const [showPublishDialog, setShowPublishDialog] = useState(false);
 
     const [showAddTriggerDialog, setShowAddTriggerDialog] = useState(false);
@@ -1042,7 +1046,7 @@ export function ProcessDetailsPage(): ReactNode {
         return () => {
             cancelled = true;
         };
-    }, [dispatch, processId, processVersion, processVersionParam, user]);
+    }, [dispatch, processId, processVersion, processVersionParam, processFlowReloadKey, user]);
 
     useEffect(() => {
         if (requiredFlowNodeProviders.length === 0) {
@@ -1831,6 +1835,9 @@ export function ProcessDetailsPage(): ReactNode {
                 break;
             case 'notes':
                 setShowProcessNotesOverviewDialog(true);
+                break;
+            case 'history':
+                setShowChangeHistoryDialog(true);
                 break;
             default:
                 notImplemented();
@@ -2977,6 +2984,36 @@ export function ProcessDetailsPage(): ReactNode {
                     });
                 }}
                 onDeleteProcess={handleDeleteProcess}
+            />
+
+            <ProcessChangeHistoryDialog
+                open={showChangeHistoryDialog}
+                processId={processFlow.definition.id}
+                processVersion={processFlow.version.processVersion}
+                versionStatus={processFlow.version.status}
+                providerCache={flowNodeProviderCache}
+                onClose={() => {
+                    setShowChangeHistoryDialog(false);
+                }}
+                onRestored={(version) => {
+                    setShowChangeHistoryDialog(false);
+                    if (version.processVersion === processFlow.version.processVersion) {
+                        // The restore may have removed or changed the open process element, so close its editor.
+                        if (params.nodeId != null) {
+                            navigate(
+                                `/processes/${version.processId}/versions/${version.processVersion}`,
+                                {
+                                    state: {
+                                        [PROCESS_NODE_EDITOR_SKIP_CHANGE_BLOCKER_STATE_KEY]: true,
+                                    },
+                                },
+                            );
+                        }
+                        setProcessFlowReloadKey((key) => key + 1);
+                    } else {
+                        navigate(`/processes/${version.processId}/versions/${version.processVersion}`);
+                    }
+                }}
             />
 
             <ProcessVersionsDialog

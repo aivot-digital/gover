@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -60,7 +61,7 @@ class SwitchFlowControlNodeV1Test {
 
     @Test
     void shouldShowOnlyTheEditorOfTheSelectedConditionTypeInEachCase() throws Exception {
-        var cases = layout().findChild(SwitchFlowControlNodeV1.CASES_FIELD_ID, ReplicatingContainerLayoutElement.class).orElseThrow();
+        var cases = layout().findChild(SwitchFlowControlNodeV1Config.CASES_FIELD_ID, ReplicatingContainerLayoutElement.class).orElseThrow();
         var selection = cases.findChild(FlowConditionSupport.CONDITION_TYPE_FIELD_ID, SelectInputElement.class).orElseThrow();
 
         assertEquals(Boolean.TRUE, cases.getRequired());
@@ -77,25 +78,25 @@ class SwitchFlowControlNodeV1Test {
     @Test
     void shouldDerivePortKeysAndConditionEditorVisibilityFromAuthoredRows() throws Exception {
         var lowCodeRow = new AuthoredElementValues()
-                .putLiteral(SwitchFlowControlNodeV1.CASE_LABEL_FIELD_ID, "Antrag")
+                .putLiteral(SwitchFlowControlNodeV1Config.CASE_LABEL_FIELD_ID, "Antrag")
                 .putLiteral(FlowConditionSupport.CONDITION_TYPE_FIELD_ID, FlowConditionSupport.CONDITION_TYPE_VALUE_LOW_CODE)
                 .putLiteral(FlowConditionSupport.CONDITION_LOW_CODE_FIELD_ID, "true");
         var noCodeRow = new AuthoredElementValues()
-                .putLiteral(SwitchFlowControlNodeV1.CASE_LABEL_FIELD_ID, "Bescheid")
+                .putLiteral(SwitchFlowControlNodeV1Config.CASE_LABEL_FIELD_ID, "Bescheid")
                 .putLiteral(FlowConditionSupport.CONDITION_TYPE_FIELD_ID, FlowConditionSupport.CONDITION_TYPE_VALUE_NO_CODE)
                 .putLiteral(FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID, new NoCodeInputElementItem(new NoCodeStaticValue(false)));
-        var authored = new AuthoredElementValues().putLiteral(SwitchFlowControlNodeV1.CASES_FIELD_ID, List.of(
+        var authored = new AuthoredElementValues().putLiteral(SwitchFlowControlNodeV1Config.CASES_FIELD_ID, List.of(
                 new ReplicatingContainerLayoutElementValue().setId(ID_1).setValues(lowCodeRow),
                 new ReplicatingContainerLayoutElementValue().setId(ID_2).setValues(noCodeRow)
         ));
 
         var derived = derivationService().derive(layout(), authored);
-        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig.class);
+        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), SwitchFlowControlNodeV1Config.class);
 
         assertFalse(derived.hasAnyError());
         assertEquals(List.of("0190a6f21a2b7c3d8e4f000000000001", "0190a6f21a2b7c3d8e4f000000000002", "default"),
                 node.getPorts(config).stream().map(ProcessNodePort::key).toList());
-        var rows = derived.getElementStates().get(SwitchFlowControlNodeV1.CASES_FIELD_ID).getSubStates();
+        var rows = derived.getElementStates().get(SwitchFlowControlNodeV1Config.CASES_FIELD_ID).getSubStates();
         assertEquals(Boolean.TRUE, rows.get(0).getStates().get(FlowConditionSupport.CONDITION_LOW_CODE_FIELD_ID).getVisible());
         assertEquals(Boolean.FALSE, rows.get(0).getStates().get(FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID).getVisible());
         assertEquals(Boolean.FALSE, rows.get(1).getStates().get(FlowConditionSupport.CONDITION_LOW_CODE_FIELD_ID).getVisible());
@@ -104,18 +105,18 @@ class SwitchFlowControlNodeV1Test {
 
     @Test
     void shouldDefaultNewCasesToNoCodeDuringDerivation() throws Exception {
-        var authored = new AuthoredElementValues().putLiteral(SwitchFlowControlNodeV1.CASES_FIELD_ID, List.of(
+        var authored = new AuthoredElementValues().putLiteral(SwitchFlowControlNodeV1Config.CASES_FIELD_ID, List.of(
                 new ReplicatingContainerLayoutElementValue().setId(ID_1).setValues(new AuthoredElementValues()
-                        .putLiteral(SwitchFlowControlNodeV1.CASE_LABEL_FIELD_ID, "Standardprüfung")
+                        .putLiteral(SwitchFlowControlNodeV1Config.CASE_LABEL_FIELD_ID, "Standardprüfung")
                         .putLiteral(FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID, new NoCodeInputElementItem(new NoCodeStaticValue(true))))
         ));
 
         var derived = derivationService().derive(layout(), authored);
-        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig.class);
+        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), SwitchFlowControlNodeV1Config.class);
 
         assertFalse(derived.hasAnyError());
         assertEquals("no-code", config.cases.getFirst().conditionType);
-        var row = derived.getElementStates().get(SwitchFlowControlNodeV1.CASES_FIELD_ID).getSubStates().getFirst();
+        var row = derived.getElementStates().get(SwitchFlowControlNodeV1Config.CASES_FIELD_ID).getSubStates().getFirst();
         assertEquals(Boolean.FALSE, row.getStates().get(FlowConditionSupport.CONDITION_LOW_CODE_FIELD_ID).getVisible());
         assertEquals(Boolean.TRUE, row.getStates().get(FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID).getVisible());
         assertEquals(ID_1, execute(config).getNodeData().get("matchedCaseId"));
@@ -141,22 +142,56 @@ class SwitchFlowControlNodeV1Test {
     }
 
     @Test
+    void shouldPreservePortKeysWhenCasesAreRenamedAndReordered() {
+        var first = noCode(ID_1, "Erster", true);
+        var second = noCode(ID_2, "Zweiter", false);
+        var original = node.getPorts(config(null, first, second));
+
+        first.caseLabel = "Prüfung";
+        var reordered = node.getPorts(config("Sonst", second, first));
+
+        assertEquals(List.of(original.get(1).key(), original.getFirst().key(), original.getLast().key()),
+                reordered.stream().map(ProcessNodePort::key).toList());
+        assertEquals(List.of("Zweiter", "Prüfung", "Sonst"), reordered.stream().map(ProcessNodePort::label).toList());
+    }
+
+    @Test
+    void shouldKeepPortsAvailableWhenAuthoredLabelsExceedTheLengthLimit() throws Exception {
+        var values = new AuthoredElementValues()
+                .putLiteral(SwitchFlowControlNodeV1Config.CASE_LABEL_FIELD_ID, "a".repeat(65))
+                .putLiteral(FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID, new NoCodeInputElementItem(new NoCodeStaticValue(false)));
+        var authored = new AuthoredElementValues()
+                .putLiteral(SwitchFlowControlNodeV1Config.CASES_FIELD_ID, List.of(
+                        new ReplicatingContainerLayoutElementValue().setId(ID_1).setValues(values)))
+                .putLiteral(SwitchFlowControlNodeV1Config.DEFAULT_PORT_LABEL_FIELD_ID, "b".repeat(65));
+        var derived = derivationService().derive(layout(), authored);
+        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), SwitchFlowControlNodeV1Config.class);
+
+        var firstCase = derived.getElementStates().get(SwitchFlowControlNodeV1Config.CASES_FIELD_ID).getSubStates().getFirst();
+        assertNotNull(firstCase.getStates().get(SwitchFlowControlNodeV1Config.CASE_LABEL_FIELD_ID).getError());
+        assertNotNull(derived.getElementStates().get(SwitchFlowControlNodeV1Config.DEFAULT_PORT_LABEL_FIELD_ID).getError());
+        var ports = node.getPorts(config);
+        assertEquals(List.of(ID_1.replace("-", ""), "default"), ports.stream().map(ProcessNodePort::key).toList());
+        assertEquals(List.of("Fall 1", "Standard"), ports.stream().map(ProcessNodePort::label).toList());
+    }
+
+    @Test
     void shouldContinueViaFirstTrueCaseWithoutEvaluatingLaterCases() throws Exception {
         var configuration = config(null,
                 noCode(ID_1, "Erster", false),
-                lowCode(ID_2, "Zweiter", "1 + 1 === 2"),
+                lowCode(ID_2, "Zweiter", "$.betrag > 1000"),
                 noCode(ID_3, "Dritter", true),
                 lowCode(ID_4, "Vierter", "throw new Error('darf nicht ausgewertet werden')")
         );
-        var result = execute(configuration);
+        var result = execute(configuration, new ProcessExecutionData().addProcessData("betrag", 1500));
 
         assertEquals("0190a6f21a2b7c3d8e4f000000000002", result.getViaPort());
+        assertEquals(Map.of("betrag", 1500), result.getProcessData());
         assertEquals(ID_2, result.getNodeData().get("matchedCaseId"));
         assertEquals("Zweiter", result.getNodeData().get("matchedCaseLabel"));
         assertEquals(false, result.getNodeData().get("defaultUsed"));
 
-        var expectedSummary = "Als erster zutreffender Fall wurde „Zweiter“ ermittelt."
-                + " Für die Fortsetzung wurde der Ausgang „Zweiter“ gewählt.";
+        var expectedSummary = "Der Vorgang wurde über den Ausgang „Zweiter“ fortgesetzt, weil seine Bedingung zuerst erfüllt war.";
         assertEquals(expectedSummary, summary(configuration, result, null));
         assertEquals(
                 expectedSummary + "\n\nKurzbeschreibung\n:   Prüfumfang \\*festlegen\\*",
@@ -167,15 +202,15 @@ class SwitchFlowControlNodeV1Test {
     @Test
     void shouldContinueViaDefaultPortWhenNoCaseIsTrue() throws Exception {
         var configuration = config(null, noCode(ID_1, "Erster", false), lowCode(ID_2, "Zweiter", "false"));
-        var result = execute(configuration);
+        var result = execute(configuration, new ProcessExecutionData().addProcessData("betrag", 500));
 
         assertEquals("default", result.getViaPort());
+        assertEquals(Map.of("betrag", 500), result.getProcessData());
         assertNull(result.getNodeData().get("matchedCaseId"));
         assertNull(result.getNodeData().get("matchedCaseLabel"));
         assertEquals(true, result.getNodeData().get("defaultUsed"));
 
-        var expectedSummary = "Keiner der Fälle trifft zu."
-                + " Für die Fortsetzung wurde der Standardausgang „Standard“ gewählt.";
+        var expectedSummary = "Der Vorgang wurde über den Standardausgang „Standard“ fortgesetzt, weil kein Fall zutraf.";
         assertEquals(expectedSummary, summary(configuration, result, null));
         assertEquals(
                 expectedSummary + "\n\nKurzbeschreibung\n:   Prüfumfang \\*festlegen\\*",
@@ -204,6 +239,11 @@ class SwitchFlowControlNodeV1Test {
     }
 
     @Test
+    void shouldNotReportACollisionWithTheTemporaryLabelOfAnOverlongDefaultPort() {
+        assertNull(validate(config("a".repeat(65), noCode(ID_1, "Standard", true))));
+    }
+
+    @Test
     void shouldRejectDuplicateCaseLabels() {
         var errors = validate(config(null, noCode(ID_1, "Antrag", true), noCode(ID_2, "Bescheid", true), noCode(ID_3, " ANTRAG", true)));
 
@@ -229,22 +269,27 @@ class SwitchFlowControlNodeV1Test {
         );
     }
 
-    private List<String> validate(SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig config) {
+    private List<String> validate(SwitchFlowControlNodeV1Config config) {
         var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 new ProcessNodeEntity(), config, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
         ));
-        return errors == null ? null : errors.get(SwitchFlowControlNodeV1.CASES_FIELD_ID);
+        return errors == null ? null : errors.get(SwitchFlowControlNodeV1Config.CASES_FIELD_ID);
     }
 
-    private ProcessNodeExecutionResultTaskCompleted execute(SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig config) throws Exception {
-        ProcessNodeExecutionInitContext<SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig> context =
+    private ProcessNodeExecutionResultTaskCompleted execute(SwitchFlowControlNodeV1Config config) throws Exception {
+        return execute(config, new ProcessExecutionData());
+    }
+
+    @SuppressWarnings("unchecked")
+    private ProcessNodeExecutionResultTaskCompleted execute(SwitchFlowControlNodeV1Config config, ProcessExecutionData data) throws Exception {
+        ProcessNodeExecutionInitContext<SwitchFlowControlNodeV1Config> context =
                 mock(ProcessNodeExecutionInitContext.class);
-        when(context.getCurrentProcessExecutionData()).thenReturn(new ProcessExecutionData());
+        when(context.getCurrentProcessExecutionData()).thenReturn(data);
         when(context.getConfigurationOfExecutingNode()).thenReturn(config);
         return assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context));
     }
 
-    private String summary(SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig config,
+    private String summary(SwitchFlowControlNodeV1Config config,
                            ProcessNodeExecutionResultTaskCompleted result,
                            String description) {
         return node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
@@ -256,28 +301,28 @@ class SwitchFlowControlNodeV1Test {
         ));
     }
 
-    private static SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig config(String defaultPortLabel,
-                                                                             SwitchFlowControlNodeV1.SwitchCaseConfig... cases) {
-        var config = new SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig();
+    private static SwitchFlowControlNodeV1Config config(String defaultPortLabel,
+                                                                             SwitchFlowControlNodeV1Config.SwitchCaseConfig... cases) {
+        var config = new SwitchFlowControlNodeV1Config();
         config.defaultPortLabel = defaultPortLabel;
         config.cases = List.of(cases);
         return config;
     }
 
-    private static SwitchFlowControlNodeV1.SwitchCaseConfig noCode(String id, String label, boolean value) {
+    private static SwitchFlowControlNodeV1Config.SwitchCaseConfig noCode(String id, String label, boolean value) {
         var caseConfig = caseConfig(id, label, FlowConditionSupport.CONDITION_TYPE_VALUE_NO_CODE);
         caseConfig.conditionNoCode = new NoCodeInputElementItem(new NoCodeStaticValue(value));
         return caseConfig;
     }
 
-    private static SwitchFlowControlNodeV1.SwitchCaseConfig lowCode(String id, String label, String code) {
+    private static SwitchFlowControlNodeV1Config.SwitchCaseConfig lowCode(String id, String label, String code) {
         var caseConfig = caseConfig(id, label, FlowConditionSupport.CONDITION_TYPE_VALUE_LOW_CODE);
         caseConfig.condition = code;
         return caseConfig;
     }
 
-    private static SwitchFlowControlNodeV1.SwitchCaseConfig caseConfig(String id, String label, String conditionType) {
-        var caseConfig = new SwitchFlowControlNodeV1.SwitchCaseConfig();
+    private static SwitchFlowControlNodeV1Config.SwitchCaseConfig caseConfig(String id, String label, String conditionType) {
+        var caseConfig = new SwitchFlowControlNodeV1Config.SwitchCaseConfig();
         caseConfig.id = id;
         caseConfig.caseLabel = label;
         caseConfig.conditionType = conditionType;
