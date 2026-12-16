@@ -128,15 +128,17 @@ public class SecurityConfiguration {
 
                 .authorizeHttpRequests(
                         requests -> requests
+                                // The servlet container forwards unhandled exceptions to Spring Boot's error
+                                // controller. Without this, anonymous requests such as public webhook calls would
+                                // answer with 401 instead of the error status. Direct requests to /error stay
+                                // authenticated, and application.yml keeps internal details out of the error body.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .requestMatchers("/api/public/**").permitAll()
                                 .requestMatchers(MONITORING_REQUESTS).permitAll()
                                 .requestMatchers("/api/auth/login").permitAll()
                                 .requestMatchers("/api/auth/refresh").permitAll()
                                 .requestMatchers("/api/auth/logout").permitAll()
                                 .requestMatchers("/api/auth/oidc-callback").permitAll()
-                                // Unhandled exceptions are forwarded to the error page, which renders the error of the original
-                                // request. Requiring a login there turned server errors of public endpoints into an empty 401.
-                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .anyRequest().access(AuthorizationManagers.allOf(
                                         AuthenticatedAuthorizationManager.authenticated(),
                                         this::authorizeActiveAccount
