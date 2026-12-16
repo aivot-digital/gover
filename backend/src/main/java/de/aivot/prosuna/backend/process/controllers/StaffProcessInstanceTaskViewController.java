@@ -241,11 +241,13 @@ public class StaffProcessInstanceTaskViewController {
         }
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
+        var derivationOptions = new ElementDerivationOptions();
+        taskViewData.provider.prepareStaffTaskViewDerivation(context, inputs, derivationOptions);
         var derivedElementData = elementDerivationService.derive(
                 new ElementDerivationRequest(
                         rootLayout,
                         inputs,
-                        new ElementDerivationOptions(),
+                        derivationOptions,
                         taskViewData.processExecutionData()
                 )
         );
@@ -409,11 +411,13 @@ public class StaffProcessInstanceTaskViewController {
                 .provider
                 .getStaffTaskView(context);
 
+        var derivationOptions = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(skipErrorsFor);
+        taskViewData.provider.prepareStaffTaskViewDerivation(context, authoredElementValues, derivationOptions);
         var elementDerivationRequest = new ElementDerivationRequest(
                 (BaseElement) staffTaskView.layout(),
                 authoredElementValues,
-                new ElementDerivationOptions()
-                        .setSkipErrorsForElementIds(skipErrorsFor),
+                derivationOptions,
                 taskViewData.processExecutionData()
         );
 

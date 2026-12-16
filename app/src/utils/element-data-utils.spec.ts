@@ -53,6 +53,22 @@ describe('resolveValueForResolvedOverride', () => {
         expect(resolveValueForResolvedOverride(field, {}, derivedData)).toBe('derived');
     });
 
+    it('should show the server value of a locked input instead of an earlier entry', () => {
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                field: 'server',
+            },
+            elementStates: {
+                field: {
+                    disabled: true,
+                    valueSource: ComputedElementValueSource.Authored,
+                },
+            },
+        });
+
+        expect(resolveValueForResolvedOverride(field, {field: literalAuthoredValue('authored')}, derivedData)).toBe('server');
+    });
+
     it('should keep identity values authoritative', () => {
         const derivedData = createDerivedRuntimeElementData({
             effectiveValues: {

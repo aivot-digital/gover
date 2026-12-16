@@ -70,6 +70,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -282,6 +283,21 @@ class StaffProcessInstanceTaskViewControllerTest {
         var reloadedResponse = controller.retrieve(jwt, instance.getId(), task.getId());
         assertTrue(reloadedResponse.data().containsKey("defaultField"));
         assertNull(reloadedResponse.data().getLiteral("defaultField"));
+    }
+
+    @Test
+    void deriveAndUpdate_LetTheProviderLockElementsDependingOnTheInputs() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                new AuthoredElementValues().putLiteral("derived", ""), null);
+        assertEquals(Set.of("derived"), elementDerivationService.lastRequest.derivationOptions().getLockedElementIds());
+
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"submitted\":{\"type\":\"Literal\",\"value\":\"\"}}", null, null, "complete", null);
+        assertEquals(Set.of("submitted"), elementDerivationService.lastRequest.derivationOptions().getLockedElementIds());
     }
 
     @Test
@@ -929,6 +945,13 @@ class StaffProcessInstanceTaskViewControllerTest {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
+
+        @Override
+        public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
+                                                   @Nonnull AuthoredElementValues inputs,
+                                                   @Nonnull ElementDerivationOptions options) {
+            options.setLockedElementIds(inputs.keySet());
+        }
 
         @Override
         public void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,

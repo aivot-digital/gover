@@ -948,6 +948,21 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void deriveAndUpdate_LetTheProviderLockElementsDependingOnTheInputs() throws Exception {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        provider.locksInputs = true;
+        var fixture = createFixture(provider, new AuthoredElementValues().putLiteral("field", ""));
+
+        fixture.controller().derive(null, fixture.procAccess(), fixture.taskAccess(),
+                new AuthoredElementValues().putLiteral("field", ""), List.of(), Map.of(), null);
+        fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{\"field\":{\"type\":\"Literal\",\"value\":\"\"}}",
+                null, null, "inline-submit", null, null, new MockHttpServletResponse());
+
+        assertEquals(List.of(Set.of("field"), Set.of("field"), Set.of("field")), fixture.elementDerivationService().requests.stream()
+                .map(request -> request.derivationOptions().getLockedElementIds()).toList());
+    }
+
+    @Test
     void update_LetsTheProviderAcceptInvalidInputs() throws Exception {
         var provider = new InlineCustomerTaskProcessNodeDefinition(null);
         provider.acceptsInvalidInputs = true;
@@ -2117,6 +2132,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private final List<BaseFormElement> fields;
         private String eventInvokedWith;
         private boolean acceptsInvalidInputs;
+        private boolean locksInputs;
         private AuthoredElementValues configurationUsedForEvent;
         private DerivedRuntimeElementData derivedDataUsedForEvent;
 
@@ -2134,6 +2150,15 @@ class CustomerProcessInstanceTaskViewControllerTest {
             this.href = href;
             this.eventResult = eventResult;
             this.fields = fields;
+        }
+
+        @Override
+        public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<AuthoredElementValues> context,
+                                                      @Nonnull AuthoredElementValues inputs,
+                                                      @Nonnull ElementDerivationOptions options) {
+            if (locksInputs) {
+                options.setLockedElementIds(inputs.keySet());
+            }
         }
 
         @Override

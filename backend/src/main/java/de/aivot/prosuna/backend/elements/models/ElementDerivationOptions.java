@@ -7,6 +7,7 @@ import jakarta.annotation.Nullable;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 public class ElementDerivationOptions {
     public static final String ALL_ELEMENTS = "ALL";
@@ -33,6 +34,14 @@ public class ElementDerivationOptions {
     @JsonIgnore
     @Nullable
     private AuthoredElementValues trustedAuthoredValues;
+    /**
+     * Elements whose inputs cannot be edited at the moment, although their definition allows it, including everything
+     * inside them. They take their values from {@link #trustedAuthoredValues} and are displayed as disabled. Set only
+     * on the server.
+     */
+    @JsonIgnore
+    @Nonnull
+    private Set<String> lockedElementIds = Set.of();
 
     // region copy
 
@@ -65,6 +74,7 @@ public class ElementDerivationOptions {
 
         copy.ignoreAuthoredValuesOfNonEditableInputs = ignoreAuthoredValuesOfNonEditableInputs;
         copy.trustedAuthoredValues = trustedAuthoredValues;
+        copy.lockedElementIds = containsLocked(parentId) ? Set.of(ALL_ELEMENTS) : lockedElementIds;
 
         return copy;
     }
@@ -114,6 +124,11 @@ public class ElementDerivationOptions {
 
     public boolean notContainsSkipValues(@Nonnull String id) {
         return !containsSkipValues(id);
+    }
+
+    public boolean containsLocked(@Nonnull String id) {
+        return lockedElementIds.contains(id) ||
+               lockedElementIds.contains(ALL_ELEMENTS);
     }
 
     // endregion
@@ -178,6 +193,18 @@ public class ElementDerivationOptions {
     @JsonIgnore
     public ElementDerivationOptions setTrustedAuthoredValues(@Nullable AuthoredElementValues trustedAuthoredValues) {
         this.trustedAuthoredValues = trustedAuthoredValues;
+        return this;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public Set<String> getLockedElementIds() {
+        return lockedElementIds;
+    }
+
+    @JsonIgnore
+    public ElementDerivationOptions setLockedElementIds(@Nonnull Set<String> lockedElementIds) {
+        this.lockedElementIds = lockedElementIds;
         return this;
     }
 }

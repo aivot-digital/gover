@@ -60,7 +60,8 @@ export function resolveValueForResolvedOverride(
         return effectiveValue;
     }
 
-    if (elementState?.valueSource === ComputedElementValueSource.Identity) {
+    // The server ignores what was entered in an input that it has locked in the meantime.
+    if (elementState?.disabled || elementState?.valueSource === ComputedElementValueSource.Identity) {
         return effectiveValue;
     }
 

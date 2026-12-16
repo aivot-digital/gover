@@ -84,6 +84,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1414,6 +1415,46 @@ class ElementDerivationServiceTest {
         assertEquals("100", result.getEffectiveValues().get("amount"));
         assertNull(result.getEffectiveValues().get("fee"));
         assertEquals("Erika", result.getEffectiveValues().get("name"));
+    }
+
+    @Test
+    void shouldLockElementsWithEverythingInsideThem() {
+        var child = new TextInputElement();
+        child.setId("street");
+        var rowChild = new TextInputElement();
+        rowChild.setId("firstName");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(rowChild));
+        var group = new GroupLayoutElement();
+        group.setId("group");
+        group.setChildren(List.of(child, rows));
+        var unlocked = new TextInputElement();
+        unlocked.setId("name");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("street", "forged");
+        authoredValues.putLiteral("rows", List.of(rowValue("row-1", "firstName", "forged")));
+        authoredValues.putLiteral("name", "Erika");
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("street", "Musterweg 1");
+        trustedValues.putLiteral("rows", List.of(rowValue("row-1", "firstName", "Grace")));
+
+        var result = derive(
+                createRoot(List.of(group, unlocked)),
+                authoredValues,
+                new ElementDerivationOptions()
+                        .setLockedElementIds(Set.of("group"))
+                        .setTrustedAuthoredValues(trustedValues)
+        );
+
+        assertEquals("Musterweg 1", result.getEffectiveValues().get("street"));
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
+        assertFalse(result.getEffectiveValues().toString().contains("forged"));
+        var states = result.getElementStates();
+        assertTrue(states.get("street").getDisabled());
+        assertFalse(states.get("street").isAuthoredValueAdopted());
+        assertTrue(states.get("rows").getSubStates().getFirst().getStates().get("firstName").getDisabled());
+        assertFalse(states.get("name").getDisabled());
     }
 
     @Test

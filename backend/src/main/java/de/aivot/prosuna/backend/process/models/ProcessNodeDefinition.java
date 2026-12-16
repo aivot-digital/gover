@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.models;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
@@ -289,6 +290,19 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
         return ProcessNodeStaffView.of(context, layout, List.of(), new AuthoredElementValues());
     }
 
+    /**
+     * Prepares the options with which the inputs of the staff task view are derived, for example to lock fields
+     * depending on other inputs. This applies while staff edit the view and when they trigger an event.
+     *
+     * @param context The context for the view.
+     * @param inputs  The current inputs of the view.
+     * @param options The options to change.
+     */
+    default void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                                @Nonnull AuthoredElementValues inputs,
+                                                @Nonnull ElementDerivationOptions options) throws ResponseException {
+    }
+
     /** A previously displayed action can become unavailable while a staff task is open. */
     @Nonnull
     default ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
@@ -413,6 +427,20 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
                                                                              @Nonnull DerivedRuntimeElementData derived,
                                                                              @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
         return Optional.empty();
+    }
+
+    /**
+     * Prepares the options with which the inputs of the customer task view are derived, for example to lock fields
+     * depending on other inputs. The options already contain the trusted data of the view. This applies while a
+     * customer edits the view, when inputs are saved and when an event is triggered.
+     *
+     * @param context The context for the view.
+     * @param inputs  The current inputs of the view.
+     * @param options The options to change.
+     */
+    default void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                   @Nonnull AuthoredElementValues inputs,
+                                                   @Nonnull ElementDerivationOptions options) throws ResponseException {
     }
 
     /**

@@ -300,9 +300,11 @@ public class ElementDerivationService {
                 // inputs anyway are ignored. The input takes its value from trusted server data, such as the process data
                 // a task is prefilled with, or else the computed value or no value, as if the input was untouched.
                 // Rows a container computed on the server are no customer input, so their values are kept.
-                var protectedInput = options.isIgnoreAuthoredValuesOfNonEditableInputs()
-                        && !valuesAlreadyResolved
-                        && isNonEditableInput(inputElement);
+                // The same applies to inputs that the server has locked for the moment.
+                var locked = options.containsLocked(currentElement.getId());
+                elementState.setDisabled(locked);
+                var protectedInput = !valuesAlreadyResolved
+                        && (locked || options.isIgnoreAuthoredValuesOfNonEditableInputs() && isNonEditableInput(inputElement));
                 var valueSource = protectedInput
                         ? options.getTrustedAuthoredValues()
                         : authoredElementValues;
