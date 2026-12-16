@@ -5,22 +5,22 @@ import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
-import java.util.function.BiConsumer;
-import java.util.function.Consumer;
+import java.util.LinkedHashMap;
+import java.util.stream.Collectors;
 
+/**
+ * Form parameters of a request that starts a GiroCheckout payment, in the order of the GiroCheckout API: the hash is
+ * built over the values in this order.
+ */
 public class GiroPayPaymentRequest {
-    private Integer merchantId;
-    private Integer projectId;
-    private String merchantTxId;
-    private Integer amount;
-    private String currency;
-    private String purpose;
-    private String urlRedirect;
-    private String urlNotify;
-    private String hash;
+    private final LinkedHashMap<String, Object> parameters = new LinkedHashMap<>();
+
+    private GiroPayPaymentRequest() {
+    }
 
     /**
      * Converts an amount to the cents that GiroCheckout expects and reports back.
@@ -29,151 +29,78 @@ public class GiroPayPaymentRequest {
         return amount.multiply(BigDecimal.valueOf(100)).intValue();
     }
 
-    public static GiroPayPaymentRequest valueOf(XBezahldienstePaymentRequest xRequest, String merchantId, String projectId, String giroPayPassword, String notifyUrl) {
+    /**
+     * Starts a payment with a single payment method (transaction/start).
+     */
+    public static GiroPayPaymentRequest forTransactionStart(XBezahldienstePaymentRequest xRequest, String merchantId, String projectId, String giroPayPassword, String notifyUrl) {
+        var gRequest = withPayment(xRequest, merchantId, projectId);
+        gRequest.parameters.put("urlRedirect", xRequest.getRedirectUrl());
+        gRequest.parameters.put("urlNotify", notifyUrl);
+        return gRequest.signedWith(giroPayPassword);
+    }
+
+    /**
+     * Starts a payment on a payment page, where payers choose between several payment methods (paypage/init).
+     */
+    public static GiroPayPaymentRequest forPaymentPage(XBezahldienstePaymentRequest xRequest, String merchantId, String projectId, String giroPayPassword, String notifyUrl, boolean test) {
+        var gRequest = withPayment(xRequest, merchantId, projectId);
+        // A transaction records one result. If payers could try again on the same page after a failed attempt, a later
+        // success would arrive for a payment that has already failed.
+        gRequest.parameters.put("single", 1);
+        gRequest.parameters.put("test", test ? 1 : 0);
+        // Prosuna reads the result from the parameters GiroCheckout appends, so all outcomes return to the same URL.
+        gRequest.parameters.put("successUrl", xRequest.getRedirectUrl());
+        gRequest.parameters.put("backUrl", xRequest.getRedirectUrl());
+        gRequest.parameters.put("failUrl", xRequest.getRedirectUrl());
+        gRequest.parameters.put("notifyUrl", notifyUrl);
+        return gRequest.signedWith(giroPayPassword);
+    }
+
+    private static GiroPayPaymentRequest withPayment(XBezahldienstePaymentRequest xRequest, String merchantId, String projectId) {
         var gRequest = new GiroPayPaymentRequest();
+        gRequest.parameters.put("merchantId", Integer.parseInt(merchantId));
+        gRequest.parameters.put("projectId", Integer.parseInt(projectId));
+        gRequest.parameters.put("merchantTxId", xRequest.getRequestId());
+        gRequest.parameters.put("amount", toCents(xRequest.getGrosAmount()));
+        gRequest.parameters.put("currency", xRequest.getCurrency());
+        gRequest.parameters.put("purpose", xRequest.getPurpose());
+        return gRequest;
+    }
 
-        var merchantIdInt = Integer.parseInt(merchantId);
-        var projectIdInt = Integer.parseInt(projectId);
+    private GiroPayPaymentRequest signedWith(String projectPassword) {
+        if (parameters.containsValue(null)) {
+            throw new IllegalArgumentException("Die Prüfsumme der Zahlungsanforderung kann nicht berechnet werden, weil Pflichtangaben fehlen.");
+        }
 
-        gRequest.setMerchantId(merchantIdInt);
-        gRequest.setProjectId(projectIdInt);
+        var values = parameters
+                .values()
+                .stream()
+                .map(String::valueOf)
+                .collect(Collectors.joining());
 
-        gRequest.setMerchantTxId(xRequest.getRequestId());
-        gRequest.setAmount(toCents(xRequest.getGrosAmount()));
-        gRequest.setCurrency(xRequest.getCurrency());
-        gRequest.setPurpose(xRequest.getPurpose());
-
-        gRequest.setUrlRedirect(xRequest.getRedirectUrl());
-        gRequest.setUrlNotify(notifyUrl);
-
-        String hash;
         try {
-            hash = generateHash(gRequest, giroPayPassword);
+            var mac = Mac.getInstance("HmacMD5");
+            mac.init(new SecretKeySpec(projectPassword.getBytes(StandardCharsets.UTF_8), "HmacMD5"));
+            var digest = mac.doFinal(values.getBytes(StandardCharsets.UTF_8));
+            var hash = new StringBuilder();
+            for (byte b : digest) {
+                hash.append(String.format("%02x", b));
+            }
+            parameters.put("hash", hash.toString());
         } catch (NoSuchAlgorithmException | InvalidKeyException e) {
             throw new RuntimeException(e);
         }
 
-        gRequest.setHash(hash);
-
-        return gRequest;
-    }
-
-    public static String generateHash(GiroPayPaymentRequest gRequest, String projectPassword) throws NoSuchAlgorithmException, InvalidKeyException {
-        var sb = new StringBuilder();
-
-        Consumer<Object> append = (Object o) -> {
-            if (o != null) {
-                sb.append(o);
-            } else {
-                throw new IllegalArgumentException("Die Prüfsumme der Zahlungsanforderung kann nicht berechnet werden, weil Pflichtangaben fehlen.");
-            }
-        };
-
-        append.accept(gRequest.merchantId);
-        append.accept(gRequest.projectId);
-        append.accept(gRequest.merchantTxId);
-        append.accept(gRequest.amount);
-        append.accept(gRequest.currency);
-        append.accept(gRequest.purpose);
-        append.accept(gRequest.urlRedirect);
-        append.accept(gRequest.urlNotify);
-
-        var mac = Mac.getInstance("HmacMD5");
-        var secretKeySpec = new SecretKeySpec(projectPassword.getBytes(StandardCharsets.UTF_8), "HmacMD5");
-        mac.init(secretKeySpec);
-        byte[] digest = mac.doFinal(sb.toString().getBytes(StandardCharsets.UTF_8));
-        var hash = new StringBuilder();
-        for (byte b : digest) {
-            hash.append(String.format("%02x", b));
-        }
-
-        return hash.toString();
+        return this;
     }
 
     public String toApplicationXWwwFormUrlEncoded() {
-        var sb = new StringBuilder();
-
-        BiConsumer<String, Object> append = (String key, Object value) -> {
-            if (value != null) {
-                sb.append(key).append("=").append(value).append("&");
-            }
-        };
-
-        append.accept("merchantId", merchantId);
-        append.accept("projectId", projectId);
-        append.accept("merchantTxId", merchantTxId);
-        append.accept("amount", amount);
-        append.accept("currency", currency);
-        append.accept("purpose", purpose);
-        append.accept("urlRedirect", urlRedirect);
-        append.accept("urlNotify", urlNotify);
-        append.accept("hash", hash);
-
-        return sb
-                .toString()
-                .replaceAll("&$", "");
-    }
-
-    public void setMerchantId(Integer merchantId) {
-        if (merchantId == null) {
-            throw new IllegalArgumentException("Die Verkäufer-ID muss angegeben werden.");
-        }
-        this.merchantId = merchantId;
-    }
-
-    public void setProjectId(Integer projectId) {
-        if (projectId == null) {
-            throw new IllegalArgumentException("Die Projekt-ID muss angegeben werden.");
-        }
-        this.projectId = projectId;
-    }
-
-    public void setMerchantTxId(String merchantTxId) {
-        if (merchantTxId == null || merchantTxId.length() > 255) {
-            throw new IllegalArgumentException("Die Transaktionskennung muss angegeben werden und darf höchstens 255 Zeichen enthalten.");
-        }
-        this.merchantTxId = merchantTxId;
-    }
-
-    public void setAmount(Integer amount) {
-        if (amount == null) {
-            throw new IllegalArgumentException("Der Zahlungsbetrag muss angegeben werden.");
-        }
-        this.amount = amount;
-    }
-
-    public void setCurrency(String currency) {
-        if (currency == null || currency.length() != 3) {
-            throw new IllegalArgumentException("Die Währung muss als Code mit genau drei Zeichen angegeben werden.");
-        }
-        this.currency = currency;
-    }
-
-    public void setPurpose(String purpose) {
-        if (purpose == null || purpose.length() > 27) {
-            throw new IllegalArgumentException("Der Verwendungszweck muss angegeben werden und darf höchstens 27 Zeichen enthalten.");
-        }
-        this.purpose = purpose;
-    }
-
-    public void setUrlRedirect(String urlRedirect) {
-        if (urlRedirect == null || urlRedirect.length() > 2048) {
-            throw new IllegalArgumentException("Die Weiterleitungs-URL muss angegeben werden und darf höchstens 2048 Zeichen enthalten.");
-        }
-        this.urlRedirect = urlRedirect;
-    }
-
-    public void setUrlNotify(String urlNotify) {
-        if (urlNotify == null || urlNotify.length() > 2048) {
-            throw new IllegalArgumentException("Die Benachrichtigungs-URL muss angegeben werden und darf höchstens 2048 Zeichen enthalten.");
-        }
-        this.urlNotify = urlNotify;
-    }
-
-    public void setHash(String hash) {
-        if (hash == null || hash.length() != 32) {
-            throw new IllegalArgumentException("Die Prüfsumme muss angegeben werden und genau 32 Zeichen enthalten.");
-        }
-        this.hash = hash;
+        // GiroCheckout 2.0 rejects malformed parameters, e.g. unencoded spaces in the purpose. The hash is built over
+        // the unencoded values.
+        return parameters
+                .entrySet()
+                .stream()
+                .map(entry -> entry.getKey() + "=" + URLEncoder.encode(String.valueOf(entry.getValue()), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 }
