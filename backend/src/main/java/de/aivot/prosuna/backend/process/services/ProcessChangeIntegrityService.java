@@ -1,9 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
-import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.models.ProcessChangeIntegrityProblem;
-import io.sentry.Sentry;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.EntityManager;
 import org.slf4j.Logger;
@@ -39,13 +36,9 @@ public class ProcessChangeIntegrityService {
     private final EntityManager entityManager;
     private final TransactionTemplate sealTransaction;
     private final TransactionTemplate checkTransaction;
-    private final ProsunaConfig prosunaConfig;
-    private final ExceptionMailService exceptionMailService;
 
     public ProcessChangeIntegrityService(EntityManager entityManager,
-                                         PlatformTransactionManager transactionManager,
-                                         ProsunaConfig prosunaConfig,
-                                         ExceptionMailService exceptionMailService) {
+                                         PlatformTransactionManager transactionManager) {
         this.entityManager = entityManager;
         this.sealTransaction = new TransactionTemplate(transactionManager);
         // The sealer reads the last seal of a chain after taking its lock. Under REPEATABLE READ, it would read a
@@ -53,8 +46,6 @@ public class ProcessChangeIntegrityService {
         this.sealTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.checkTransaction = new TransactionTemplate(transactionManager);
         this.checkTransaction.setReadOnly(true);
-        this.prosunaConfig = prosunaConfig;
-        this.exceptionMailService = exceptionMailService;
     }
 
     @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.SECONDS)
@@ -68,8 +59,8 @@ public class ProcessChangeIntegrityService {
                         .getSingleResult()).intValue());
             } while (sealed == SEAL_BATCH_SIZE);
         } catch (RuntimeException e) {
-            // Not reported on every attempt: the nightly check reports entries that stay unsealed.
-            logger.error("Failed to seal the change history of processes.", e);
+            // Error logs are reported, and this runs every few seconds: the nightly check reports entries that stay unsealed.
+            logger.warn("Failed to seal the change history of processes.", e);
         }
     }
 
@@ -195,13 +186,8 @@ public class ProcessChangeIntegrityService {
                         .collect(Collectors.joining("\n"));
     }
 
-    private void report(@Nonnull IllegalStateException exception) {
-        logger.error(exception.getMessage(), exception.getCause());
-
-        if (prosunaConfig.getSentryServer() != null && !prosunaConfig.getSentryServer().isBlank()) {
-            Sentry.captureException(exception);
-        } else {
-            exceptionMailService.send(exception);
-        }
+    // The log reaches Sentry or the error mail. Both drop messages, so the findings themselves are only in the log.
+    private static void report(@Nonnull IllegalStateException exception) {
+        logger.error("The change history of processes needs attention.", exception);
     }
 }

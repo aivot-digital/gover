@@ -103,6 +103,18 @@ Check the startup logs with:
 docker compose logs -f caddy keycloak keycloak_setup prosuna_api
 ```
 
+### Error mails
+
+Backend errors are mailed to the addresses in `PROSUNA_REPORT_MAIL`. Set the optional
+`PROSUNA_ERROR_MAIL_POLICY` to choose when:
+
+- `fallback` (default): only when `PROSUNA_SENTRY_SERVER` is not set on the API container
+- `always`: also when Sentry is active
+- `off`: never
+
+Any other value stops the start. The mails contain exception types, stack frames and the
+route template, but no log or exception messages. Look those up in the API log.
+
 ### Optional CSP reporting
 
 Use API and web images that include CSP reporting. Set `PROSUNA_CSP_REPORTING_ENABLED=true`
