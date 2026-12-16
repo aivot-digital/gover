@@ -2,21 +2,33 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementValue;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -25,15 +37,20 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 
@@ -50,14 +67,17 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PdfActionNodeV1Test {
@@ -66,6 +86,8 @@ class PdfActionNodeV1Test {
     private static final Integer NODE_ID = 123;
     private static final Long PROCESS_INSTANCE_ID = 99L;
     private static final Long TASK_ID = 456L;
+    private static final String FILE_NAME_TOO_LONG =
+            "Der fertige Dateiname darf einschließlich der Endung .pdf höchstens 255 Zeichen lang sein.";
 
     private PdfService pdfService;
     private ProcessInstanceAttachmentService processInstanceAttachmentService;
@@ -117,6 +139,9 @@ class PdfActionNodeV1Test {
         );
         assertEquals("report.pdf", result.getNodeData().get("fileName"));
         assertEquals("application/pdf", result.getNodeData().get("mimeType"));
+        assertEquals("output", result.getViaPort());
+        assertEquals(node.getOutputs().stream().map(output -> output.key()).sorted().toList(),
+                result.getNodeData().keySet().stream().sorted().toList());
 
         @SuppressWarnings("unchecked")
         var files = (List<FileUploadInputElementItem>) result.getNodeData().get("files");
@@ -125,6 +150,127 @@ class PdfActionNodeV1Test {
         assertEquals("report.pdf", files.getFirst().getOriginalFileName());
         assertEquals(9, files.getFirst().getSize());
         assertTrue(files.getFirst().getUri().startsWith("process-instance-attachment:"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"251, '', .pdf", "251, .pdf, .pdf", "251, .PDF, .PDF"})
+    void acceptsFinalNamesAtTheStorageLimit(int nameLength, String suffix, String savedSuffix) throws Exception {
+        var configuration = codeConfiguration("<p>Dokument</p>");
+        var baseName = "a".repeat(nameLength);
+        configuration.fileName = baseName + suffix;
+
+        assertNull(validateAtAuthoring(configuration, DerivedRuntimeElementData.empty()));
+        var result = node.init(context(configuration, new ProcessExecutionData()));
+
+        var savedName = baseName + savedSuffix;
+        assertEquals(savedName, result.getNodeData().get("fileName"));
+        verify(processInstanceAttachmentSetService).create(argThat(set -> savedName.equals(set.getName())));
+        verify(processInstanceAttachmentService).create(argThat(attachment -> savedName.equals(attachment.getFileName())));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"252, ''", "252, .pdf", "252, .PDF"})
+    void rejectsOverlongNamesDuringAuthoringAndBeforeRendering(int nameLength, String suffix) {
+        var configuration = codeConfiguration("<p>Dokument</p>");
+        configuration.fileName = "a".repeat(nameLength) + suffix;
+
+        assertEquals(Map.of(PdfActionNodeV1Config.FILE_NAME_FIELD_ID, List.of(FILE_NAME_TOO_LONG)),
+                validateAtAuthoring(configuration, DerivedRuntimeElementData.empty()));
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context(configuration, new ProcessExecutionData())));
+
+        assertEquals(FILE_NAME_TOO_LONG, exception.getMessage());
+        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+    }
+
+    @Test
+    void checksADynamicFileNameAfterTheConfigurationHasBeenResolved() throws Exception {
+        var layout = node.getConfigurationLayout(null);
+        var fileNameField = PdfActionNodeV1Config.FILE_NAME_FIELD_ID;
+        layout.setChildren(layout.getChildren().stream().filter(field -> fileNameField.equals(field.getId())).toList());
+        var authored = new AuthoredElementValues();
+        var prefix = "a".repeat(249);
+        authored.putLiteral(fileNameField, prefix + "{{ $.suffix }}");
+        var processData = new ProcessExecutionData().addProcessData("suffix", "123");
+        var request = new ElementDerivationRequest(layout, authored, processData);
+        var derivation = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of()),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
+                new InputVariableResolver(),
+                mock(AssetSelectionValidationService.class)
+        );
+
+        var authoringData = derivation.derive(request, InputModeEvaluationContext.Authoring);
+        assertFalse(authoringData.hasAnyError());
+        var authoringConfig = ElementPOJOMapper.mapToPOJO(authoringData.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertNull(validateAtAuthoring(authoringConfig, authoringData));
+
+        var runtimeData = derivation.derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(runtimeData.hasAnyError());
+        var runtimeConfig = ElementPOJOMapper.mapToPOJO(runtimeData.getEffectiveValues(), node.getNodeConfigurationClass());
+        runtimeConfig.contentHtml = "<p>Dokument</p>";
+        assertEquals(prefix + "123", runtimeConfig.fileName);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context(runtimeConfig, processData)));
+        assertEquals(FILE_NAME_TOO_LONG, exception.getMessage());
+        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+    }
+
+    @Test
+    void reportsInlineTemplateSyntaxAndFileNameErrorsTogetherDuringAuthoring() {
+        var configuration = codeConfiguration("<p>Einleitung</p>\n<p>{{ unclosed</p>");
+        configuration.fileName = "a".repeat(252);
+
+        var errors = validateAtAuthoring(configuration, DerivedRuntimeElementData.empty());
+
+        assertEquals(List.of(FILE_NAME_TOO_LONG), errors.get(PdfActionNodeV1Config.FILE_NAME_FIELD_ID));
+        var diagnostics = errors.get(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID);
+        assertEquals(1, diagnostics.size());
+        assertTrue(diagnostics.getFirst().startsWith("Zeile 2 – "));
+        verifyNoInteractions(pdfService, assetService, storageService);
+    }
+
+    @Test
+    void validatesSyntaxWithoutEvaluatingTemplateExpressionsDuringAuthoring() {
+        var configuration = codeConfiguration("<p>{{ $.person.name }}</p>");
+
+        assertNull(validateAtAuthoring(configuration, DerivedRuntimeElementData.empty()));
+        verifyNoInteractions(pdfService, assetService, storageService);
+    }
+
+    @Test
+    void ignoresHiddenInlineTemplateWhenAnAssetIsSelected() {
+        var configuration = assetConfiguration(UUID.randomUUID());
+        configuration.contentHtml = "<p>{{ unclosed</p>";
+
+        assertNull(validateAtAuthoring(configuration, DerivedRuntimeElementData.empty()));
+        verifyNoInteractions(pdfService, assetService, storageService);
+    }
+
+    @Test
+    void reportsAnAbsentTemplateSelectionBeforeLoadingAssets() {
+        var configuration = assetConfiguration(UUID.randomUUID());
+        configuration.contentHtmlTemplate = null;
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionMissingValue.class,
+                () -> node.init(context(configuration, new ProcessExecutionData())));
+
+        assertEquals("Wählen Sie eine HTML-Dokumentvorlage aus.", exception.getMessage());
+        verifyNoInteractions(pdfService, assetService, storageService);
+    }
+
+    @Test
+    void reportsInvalidInlineTemplateAsAConfigurationError() {
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context("<p>{{ unclosed</p>")));
+
+        assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+        assertTrue(exception.getMessage().contains("Prüfen Sie die Vorlagenausdrücke."));
+        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
     }
 
     @Test
@@ -172,7 +318,7 @@ class PdfActionNodeV1Test {
         var cause = new IOException("Gotenberg internal host rejected 100% of content");
         when(pdfService.generatePdfFromHtml(anyString(), anyString(), anyString())).thenThrow(cause);
 
-        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context("<html><body>Dokument</body></html>")));
 
         assertEquals("Das PDF-Dokument konnte nicht erstellt werden.", exception.getMessage());
@@ -185,7 +331,7 @@ class PdfActionNodeV1Test {
         var cause = ResponseException.internalServerError("internal storage path 100%", new IOException("storage unavailable"));
         when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(cause);
 
-        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context("<html><body>Dokument</body></html>")));
 
         assertEquals("Das erstellte PDF-Dokument konnte nicht als Anlage zum Vorgang gespeichert werden.", exception.getMessage());
@@ -228,8 +374,7 @@ class PdfActionNodeV1Test {
         when(storageService.getDocumentContent(11, "templates/standardbrief.html"))
                 .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
 
-        var assetNode = createNode(new TemplateRenderService(new JavascriptEngineFactoryService(List.of())));
-        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, assetNode.init(assetContext(assetKey)));
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(assetContext(assetKey)));
 
         verify(pdfService).generatePdfFromHtml(
                 "<html><head><style>.shared{color:red;}</style></head><body><main>Body</main></body></html>",
@@ -237,6 +382,34 @@ class PdfActionNodeV1Test {
                 ""
         );
         assertEquals("report.pdf", result.getNodeData().get("fileName"));
+        assertEquals(ExecutionSummaryMarkdown.withMetadata(null, Map.of(
+                "templateSource", PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY,
+                "templateFileName", "standardbrief.html",
+                "templateAssetKey", assetKey.toString(),
+                "templateSourceSha256", DigestUtils.sha256Hex(html)
+        )), result.getRuntimeData());
+        verify(assetService).retrieve(assetKey);
+        verify(storageService).getDocumentContent(11, "templates/standardbrief.html");
+    }
+
+    @Test
+    void passesThroughProcessDataAndRecordsOnlyTheSourceOfAnInlineTemplate() throws Exception {
+        var html = "<p>Grüße {{ $.person }} {{ $$.caseNumber }} {{ _.pruefung.result }}</p>";
+        var configuration = codeConfiguration(html);
+        configuration.contentHtmlSource = null;
+        var data = new ProcessExecutionData()
+                .addProcessData("person", "Lina")
+                .addProcessMetadata(Map.of("caseNumber", "DAV-42"))
+                .addNodeResults(processNode().setDataKey("pruefung"), Map.of("result", "Bestätigt"));
+
+        var result = node.init(context(configuration, data));
+
+        verify(pdfService).generatePdfFromHtml("<p>Grüße Lina DAV-42 Bestätigt</p>", "", "");
+        assertEquals(Map.of("person", "Lina"), result.getProcessData());
+        assertEquals(ExecutionSummaryMarkdown.withMetadata(null, Map.of(
+                "templateSource", PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE,
+                "templateSourceSha256", DigestUtils.sha256Hex(html)
+        )), result.getRuntimeData());
     }
 
     @ParameterizedTest
@@ -307,12 +480,33 @@ class PdfActionNodeV1Test {
         assertFalse(attachmentSet.isMultifile());
     }
 
-    private static ProcessNodeExecutionInitContext context(String html) {
+    @Test
+    void exportRemovesTheInstallationSpecificTemplateSelection() {
+        var authored = new AuthoredElementValues();
+        authored.putLiteral(PdfActionNodeV1Config.FILE_NAME_FIELD_ID, "Bescheid");
+        authored.putLiteral(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID, "<p>Text</p>");
+        authored.putLiteral(PdfActionNodeV1Config.CONTENT_HTML_ASSET_KEY_FIELD_ID,
+                Map.of("assetKey", UUID.randomUUID().toString(), "slots", Map.of("logo", UUID.randomUUID().toString())));
+
+        var exported = node.cleanConfigurationForExport(authored);
+
+        assertEquals(2, exported.size());
+        assertTrue(exported.containsKey(PdfActionNodeV1Config.FILE_NAME_FIELD_ID));
+        assertTrue(exported.containsKey(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID));
+    }
+
+    private Map<String, List<String>> validateAtAuthoring(PdfActionNodeV1Config configuration, DerivedRuntimeElementData data) {
+        return node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, data, ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+    }
+
+    private static ProcessNodeExecutionInitContext<PdfActionNodeV1Config> context(String html) {
         return context(codeConfiguration(html), new ProcessExecutionData());
     }
 
-    private static ProcessNodeExecutionInitContext<PdfActionNodeV1.PdfActionNodeConfig> context(
-            PdfActionNodeV1.PdfActionNodeConfig configuration, ProcessExecutionData data) {
+    private static ProcessNodeExecutionInitContext<PdfActionNodeV1Config> context(
+            PdfActionNodeV1Config configuration, ProcessExecutionData data) {
         return new ProcessNodeExecutionInitContext(
                 logger(),
                 processNode(),
@@ -336,18 +530,18 @@ class PdfActionNodeV1Test {
         );
     }
 
-    private static PdfActionNodeV1.PdfActionNodeConfig codeConfiguration(String html) {
-        var configuration = new PdfActionNodeV1.PdfActionNodeConfig();
+    private static PdfActionNodeV1Config codeConfiguration(String html) {
+        var configuration = new PdfActionNodeV1Config();
         configuration.fileName = "report";
-        configuration.contentHtmlSource = PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE;
+        configuration.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE;
         configuration.contentHtml = html;
         return configuration;
     }
 
-    private static PdfActionNodeV1.PdfActionNodeConfig assetConfiguration(UUID assetKey) {
-        var configuration = new PdfActionNodeV1.PdfActionNodeConfig();
+    private static PdfActionNodeV1Config assetConfiguration(UUID assetKey) {
+        var configuration = new PdfActionNodeV1Config();
         configuration.fileName = "report";
-        configuration.contentHtmlSource = PdfActionNodeV1.PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
+        configuration.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
         configuration.contentHtmlTemplate = new HtmlTemplateInputElementValue()
                 .setAssetKey(assetKey.toString())
                 .setSlots(Map.of());

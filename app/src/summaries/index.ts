@@ -96,4 +96,5 @@ export const summaries: ElementTypesMap<BaseSummary<any, any> | null> = {
     [ElementType.StoragePathSelector]: StoragePathSelectorInputSummary,
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
+    [ElementType.ProcessExecutionSummary]: null,
 };

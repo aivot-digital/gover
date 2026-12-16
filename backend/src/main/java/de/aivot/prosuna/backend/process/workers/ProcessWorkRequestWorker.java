@@ -20,8 +20,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.config.ContainerCustomizer;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.amqp.autoconfigure.SimpleRabbitListenerContainerFactoryConfigurer;
 import org.springframework.context.annotation.Bean;
@@ -101,9 +103,11 @@ public class ProcessWorkRequestWorker {
     @Nonnull
     public static SimpleRabbitListenerContainerFactory processWorkListenerContainerFactory(
             @Nonnull SimpleRabbitListenerContainerFactoryConfigurer configurer,
-            @Nonnull ConnectionFactory connectionFactory) {
+            @Nonnull ConnectionFactory connectionFactory,
+            @Nonnull ContainerCustomizer<SimpleMessageListenerContainer> sentryListenerErrorCustomizer) {
         var factory = new SimpleRabbitListenerContainerFactory();
         configurer.configure(factory, connectionFactory);
+        factory.setContainerCustomizer(sentryListenerErrorCustomizer);
         factory.setPrefetchCount(1);
         return factory;
     }

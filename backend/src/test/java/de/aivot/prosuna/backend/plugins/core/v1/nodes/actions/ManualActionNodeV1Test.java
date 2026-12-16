@@ -202,7 +202,7 @@ class ManualActionNodeV1Test {
                 logger(),
                 processNode(configuration()),
                 processInstance("process-owner"),
-                task(77, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
+                task(77L, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
                 null,
                 processData,
                 nodeConfiguration(configuration())
@@ -222,7 +222,7 @@ class ManualActionNodeV1Test {
         assertEquals(PROCESS_ID, assigneeResolverService.processId);
         assertEquals(PROCESS_VERSION, assigneeResolverService.processVersion);
         assertEquals(PROCESS_INSTANCE_ID, assigneeResolverService.processInstanceId);
-        assertEquals(77, assigneeResolverService.previousProcessNodeId);
+        assertEquals(77L, assigneeResolverService.previousProcessInstanceTaskId);
         assertEquals("process-owner", assigneeResolverService.processInstanceAssignedUserId);
         assertEquals(assignmentContext(), assigneeResolverService.assignmentContext);
         assertEquals(List.of("process_instance.edit_task"), assigneeResolverService.requiredPermissions);
@@ -237,7 +237,7 @@ class ManualActionNodeV1Test {
                 processNode(configuration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(
                                 ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                 authored(
@@ -284,7 +284,7 @@ class ManualActionNodeV1Test {
                 processNode(configuration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(),
                         Map.of(),
                         processData
@@ -321,7 +321,7 @@ class ManualActionNodeV1Test {
                                 processNode(configuration()),
                                 processInstance("process-owner"),
                                 task(
-                                        77,
+                                        77L,
                                         Map.of(),
                                         Map.of("existing", "node-data"),
                                         processData
@@ -356,7 +356,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of("keep", "value"),
                                 Map.of("existing", "node-data"),
                                 processData
@@ -400,7 +400,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(
                                         ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                         authored(
@@ -457,7 +457,7 @@ class ManualActionNodeV1Test {
                         processNode(configurationWithTemporalFields()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -508,7 +508,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -551,7 +551,7 @@ class ManualActionNodeV1Test {
                         processNode(configurationWithoutUi()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -671,7 +671,7 @@ class ManualActionNodeV1Test {
     private static ProcessNodeExecutionInitContext<ManualActionNodeV1.ManualActionNodeConfig> initContext(
             ManualActionNodeV1.ManualActionNodeConfig config) {
         return new ProcessNodeExecutionInitContext<>(logger(), processNode(configuration()),
-                processInstance("process-owner"), task(77, Map.of(), Map.of(), Map.of()),
+                processInstance("process-owner"), task(77L, Map.of(), Map.of(), Map.of()),
                 null, new ProcessExecutionData(), config);
     }
 
@@ -694,7 +694,7 @@ class ManualActionNodeV1Test {
     }
 
     private static ProcessInstanceTaskEntity task(
-            Integer previousProcessNodeId,
+            Long previousProcessInstanceTaskId,
             Map<String, Object> runtimeData,
             Map<String, Object> nodeData,
             Map<String, Object> processData
@@ -708,8 +708,7 @@ class ManualActionNodeV1Test {
                 .setProcessId(PROCESS_ID)
                 .setProcessVersion(PROCESS_VERSION)
                 .setProcessNodeId(NODE_ID)
-                .setPreviousProcessInstanceTaskId(null)
-                .setPreviousProcessNodeId(previousProcessNodeId)
+                .setPreviousProcessInstanceTaskId(previousProcessInstanceTaskId)
                 .setPreviousProcessNodePortKey(null)
                 .setStatus(ProcessTaskStatus.Running)
                 .setAssignedUserId("staff-1")
@@ -749,7 +748,7 @@ class ManualActionNodeV1Test {
         private Integer processId;
         private Integer processVersion;
         private Long processInstanceId;
-        private Integer previousProcessNodeId;
+        private Long previousProcessInstanceTaskId;
         private String processInstanceAssignedUserId;
         private AssignmentContextInputElementValue assignmentContext;
         private List<String> requiredPermissions;
@@ -768,14 +767,14 @@ class ManualActionNodeV1Test {
                                                 Long processInstanceId,
                                                 Integer currentProcessNodeId,
                                                 Long currentProcessInstanceTaskId,
-                                                Integer previousProcessNodeId,
+                                                Long previousProcessInstanceTaskId,
                                                 String processInstanceAssignedUserId,
                                                 AssignmentContextInputElementValue assignmentContext,
                                                 List<String> requiredPermissions) {
             this.processId = processId;
             this.processVersion = processVersion;
             this.processInstanceId = processInstanceId;
-            this.previousProcessNodeId = previousProcessNodeId;
+            this.previousProcessInstanceTaskId = previousProcessInstanceTaskId;
             this.processInstanceAssignedUserId = processInstanceAssignedUserId;
             this.assignmentContext = assignmentContext;
             this.requiredPermissions = requiredPermissions;
