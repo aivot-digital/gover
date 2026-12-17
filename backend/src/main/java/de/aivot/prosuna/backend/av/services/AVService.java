@@ -6,7 +6,9 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.Nonnull;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -88,11 +90,27 @@ public class AVService {
             return String.format("Der Inhaltstyp der Anlage \"%s\" fehlt.", filename);
         }
 
-        if (prosunaConfig.getContentTypes().stream().noneMatch(ct -> ct.equalsIgnoreCase(contentType))) {
+        if (!isAllowedContentType(contentType)) {
             return String.format("Der Inhaltstyp der Anlage \"%s\" ist nicht erlaubt.", filename);
         }
 
         return null;
+    }
+
+    private boolean isAllowedContentType(@Nonnull String contentType) {
+        var allowed = prosunaConfig.getContentTypes();
+        if (allowed.stream().anyMatch(contentType::equalsIgnoreCase)) {
+            return true;
+        }
+
+        // Text uploads can include parameters such as charset. Never strip restrictions from configured entries.
+        try {
+            var type = MediaType.parseMediaType(contentType);
+            return type.isConcrete() && "text".equals(type.getType())
+                    && allowed.stream().anyMatch(("text/" + type.getSubtype())::equalsIgnoreCase);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     public void testFile(MultipartFile file) throws AVCheckFailedException, AVVirusFoundException {
