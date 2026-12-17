@@ -864,7 +864,7 @@ class DataReviewActionNodeV1Test {
         var staffFrame = frame(staffView().layout(), "city");
         assertEquals("Nicht bewertet", staffFrame.getPending().label());
         assertEquals(ReviewFrameTone.Neutral, staffFrame.getPending().tone());
-        assertFalse(Boolean.TRUE.equals(staffFrame.getShowStatusLabel()));
+        assertTrue(staffFrame.getShowStatusLabel());
         assertNull(staffFrame.getDetails());
 
         requestCityCorrection();

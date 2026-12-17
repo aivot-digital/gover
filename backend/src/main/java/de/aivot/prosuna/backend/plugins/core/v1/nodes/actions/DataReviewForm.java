@@ -171,8 +171,8 @@ final class DataReviewForm {
                         .filter(option -> !isLocked || !unlocking.key().equals(option.value()))
                         .toList())
                 .setPending(pending)
-                // Participants may use a phone, which shows no tooltips.
-                .setShowStatusLabel(!forStaff)
+                // The choice has its own row below the field, so the status reads as text without a tooltip.
+                .setShowStatusLabel(true)
                 .setDetails(details(field, state, forStaff))
                 .setDetailsTitle("Bisheriger Austausch");
         frame.setId(choiceId(field));
