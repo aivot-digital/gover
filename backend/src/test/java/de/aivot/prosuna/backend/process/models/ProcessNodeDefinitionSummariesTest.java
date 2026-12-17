@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.models;
 
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
@@ -141,7 +142,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(FitConnectTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch eine über FIT-Connect empfangene Einreichung ausgelöst."),
                 Arguments.of(FormTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch die Übermittlung des Formulars „Testformular“ ausgelöst. Die Zahlung wurde bestätigt."),
                 Arguments.of(AiCompletionActionNodeV1.class, "Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
-                Arguments.of(AiProcessDataTransformationActionNodeV1.class, "Die Umwandlung der Vorgangsdaten mit KI wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen.")
+                Arguments.of(AiProcessDataTransformationActionNodeV1.class, "Das strukturierte KI-Ergebnis wurde am 01.10.2026 um 12:00:00 Uhr erstellt.")
         );
     }
 
@@ -1078,19 +1079,21 @@ class ProcessNodeDefinitionSummariesTest {
         task.getNodeData().put("usage", Map.of("prompt_tokens", 42, "completion_tokens", 17, "total_tokens", 59));
         task.setProcessData(Map.of("ergebnis", "Langer Ergebnisabschnitt. ".repeat(500)));
         node.setDescription("Vorgangsdaten *umwandeln*\nund <übernehmen>.");
-        var config = new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig();
-        config.model = "later-model";
-        config.prompt = "Späterer Auftrag";
+        var config = new AiProcessDataTransformationActionNodeV1Config();
+        config.request.model = "later-model";
+        config.request.prompt = "Späterer Auftrag";
 
-        var markdown = summary(new AiProcessDataTransformationActionNodeV1(null, null, null), config);
+        var markdown = summary(new AiProcessDataTransformationActionNodeV1(null), config);
 
-        assertEquals("Die Umwandlung der Vorgangsdaten mit KI wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."
+        assertEquals("Das strukturierte KI-Ergebnis wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                 + "\n\nVerwendetes Modell\n:   gespeichert \\[Alt\\] \\*Modell\\* \\<api\\>"
+                + "\n\nAbschlussgrund\n:   Tokenlimit erreicht \\(length\\)"
+                + "\n\nTokens insgesamt\n:   59"
                 + "\n\nKurzbeschreibung\n:   Vorgangsdaten \\*umwandeln\\* und \\<übernehmen\\>\\.", markdown);
         assertFalse(markdown.contains("ergebnisfeld"));
         assertFalse(markdown.contains("Langer Ergebnisabschnitt"));
         assertFalse(markdown.contains("vertraulichen Angaben"));
-        assertFalse(markdown.contains(config.model));
+        assertFalse(markdown.contains(config.request.model));
     }
 
     @ParameterizedTest
@@ -1106,12 +1109,12 @@ class ProcessNodeDefinitionSummariesTest {
         task.setFinished(null);
         task.setStarted(Instant.parse("2026-10-01T05:00:00Z"));
         node.setDescription(missingValue);
-        var config = new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig();
-        config.model = "current-model";
-        config.prompt = "Aktueller Auftrag";
+        var config = new AiProcessDataTransformationActionNodeV1Config();
+        config.request.model = "current-model";
+        config.request.prompt = "Aktueller Auftrag";
 
-        assertEquals("Die Umwandlung der Vorgangsdaten mit KI wurde abgeschlossen.",
-                summary(new AiProcessDataTransformationActionNodeV1(null, null, null), config));
+        assertEquals("Das strukturierte KI-Ergebnis wurde erstellt.",
+                summary(new AiProcessDataTransformationActionNodeV1(null), config));
     }
 
     private static ProcessNodeDefinition<?> instantiate(Class<? extends ProcessNodeDefinition<?>> type) throws Exception {
