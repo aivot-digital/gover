@@ -867,6 +867,22 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void framesTakeTheWidthOfTheirField() throws Exception {
+        configuration.dataDefinition = group("data", text("name", "Name"), (TextInputElement) text("city", "Ort").setWeight(6.0));
+
+        var staffLayout = staffView().layout();
+        assertEquals(6.0, frame(staffLayout, "city").getWeight());
+        assertNull(element(staffLayout, "city", TextInputElement.class).getWeight());
+        assertNull(frame(staffLayout, "name").getWeight());
+
+        requestCityCorrection();
+        var participantLayout = participantView().layout();
+        assertEquals(6.0, frame(participantLayout, "city").getWeight());
+        assertNull(element(participantLayout, "city", TextInputElement.class).getWeight());
+        assertEquals(6.0, ((BaseFormElement) configuration.dataDefinition.getChildren().get(1)).getWeight(), "The configuration stays unchanged");
+    }
+
+    @Test
     void escapesCommentsInTheDisplayedExchange() throws Exception {
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "[Klick](https://boese.example)")));

@@ -179,6 +179,9 @@ final class DataReviewForm {
         frame.setLabel(label + ": " + label(field));
         frame.setRequired(required);
         frame.setVisibility(field.getVisibility());
+        // The frame takes the field's place in the layout, so it takes its width and the field fills the frame.
+        frame.setWeight(field.getWeight());
+        field.setWeight(null);
         return frame;
     }
 
