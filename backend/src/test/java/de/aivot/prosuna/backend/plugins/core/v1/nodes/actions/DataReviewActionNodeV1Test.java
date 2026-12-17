@@ -256,7 +256,10 @@ class DataReviewActionNodeV1Test {
         var participantView = participantView();
         assertEquals(IDENTITY_ID, participantView.requiredExistingIdentityId());
         assertEquals("Ida Muster", participantView.data().getLiteral("name"));
-        var answer = participantEvent(participantView, participantView.data()
+        // The name that staff corrected needs an answer as well.
+        assertErrors(participantErrors(participantView, participantView.data()
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(note("city"), "Umgezogen")), choice("name"));
+        var answer = participantEvent(participantView, participantView.data().putLiteral(choice("name"), "kept")
                 .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(note("city"), "Umgezogen"));
 
         var returned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, answer);
@@ -319,14 +322,21 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
-    void rejectionKeepsCorrectionsAndRecordsUnratedFields() throws Exception {
+    void rejectionKeepsCorrections() throws Exception {
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, staffEvent(EVENT_REJECT, staffView().data()
-                .putLiteral("name", "Ida Muster").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+                .putLiteral("name", "Ida Muster").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correct")));
 
         assertEquals("rejected", result.getViaPort());
         assertEquals("rejected", result.getNodeData().get("decision"));
         assertEquals("Ida Muster", result.getProcessData().get("name"));
-        assertEquals(DataReviewState.Action.NotRated, DataReviewState.from(result.getNodeData()).history().getLast().action());
+    }
+
+    @Test
+    void everyDecisionNeedsARatingForEachField() throws Exception {
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REQUEST_CORRECTION, EVENT_REJECT)) {
+            assertErrors(staffErrors(event, staffView().data().putLiteral(choice("name"), "correct")), choice("city"));
+        }
     }
 
     // endregion
@@ -345,7 +355,8 @@ class DataReviewActionNodeV1Test {
         assertErrors(staffErrors(EVENT_REJECT, staffView().data().putLiteral("name", "Ida Muster")
                 .putLiteral(choice("name"), "corrected").putLiteral(choice("city"), "correction_needed")), note("name"), note("city"));
 
-        var unchanged = staffView().data().putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Geändert");
+        var unchanged = staffView().data().putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Geändert")
+                .putLiteral(choice("city"), "correct");
         assertErrors(staffErrors(EVENT_REJECT, unchanged), choice("name"));
     }
 
@@ -398,7 +409,7 @@ class DataReviewActionNodeV1Test {
     void namesTheParticipantByTheTitleOfTheirIdentity() throws Exception {
         var options = frame(staffView().layout(), "name").getOptions();
         assertEquals("Korrektur durch Ida Muster", options.getLast().label());
-        var error = staffErrors(EVENT_REQUEST_CORRECTION, staffView().data());
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()));
         assertTrue(error.getMessage().contains("„Korrektur durch Ida Muster“"), error.getMessage());
 
         instance.setIdentities(new IdentityDataMap());
@@ -436,11 +447,11 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void requestingACorrectionNeedsAMarkedFieldAndTheIdentity() throws Exception {
-        assertNull(staffErrors(EVENT_REQUEST_CORRECTION, staffView().data()).getDetails());
+        assertNull(staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data())).getDetails());
 
         instance.setIdentities(new IdentityDataMap());
-        var error = staffErrors(EVENT_REQUEST_CORRECTION, staffView().data()
-                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch"));
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")));
         assertTrue(error.getMessage().contains("Identität"), error.getMessage());
     }
 
@@ -482,9 +493,9 @@ class DataReviewActionNodeV1Test {
     @Test
     void participantsSeeCommentsButNoInternalDetails() throws Exception {
         configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte Wohnort angeben")
-                .putLiteral(REMARK_FIELD_ID, "Interner Vermerk"));
+                .putLiteral(REMARK_FIELD_ID, "Interner Vermerk")));
 
         var json = JsonMapperFactory.getInstance().writeValueAsString(participantView());
 
@@ -598,8 +609,8 @@ class DataReviewActionNodeV1Test {
         configuration.dataDefinition = group("data", text("name", "Name"), rows);
         task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
 
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
-                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt")));
         assertTrue(DataReviewState.from(task.getNodeData()).history().getFirst().changes().isEmpty(), "Rows without a change are equal");
 
         var view = participantView();
@@ -654,8 +665,8 @@ class DataReviewActionNodeV1Test {
         assertTrue(DataReviewState.from(task.getNodeData()).history().stream().allMatch(entry -> entry.changes().isEmpty()));
 
         var view = participantView();
-        participantEvent(view, view.data().putLiteral("amount", "9.5").putLiteral(choice("amount"), "changed")
-                .putLiteral("files", List.of()).putLiteral(choice("files"), "changed"));
+        participantEvent(view, rateOpen(view.layout(), view.data().putLiteral("amount", "9.5").putLiteral(choice("amount"), "changed")
+                .putLiteral("files", List.of()).putLiteral(choice("files"), "changed"), "kept"));
 
         var answers = DataReviewState.from(task.getNodeData()).history().stream().filter(entry -> !entry.staff()).toList();
         assertEquals(List.of("amount", "files"), answers.stream().map(DataReviewState.Entry::elementId).toList());
@@ -685,8 +696,8 @@ class DataReviewActionNodeV1Test {
 
         var staffView = staffView();
         assertTrue(((GroupLayoutElement) staffView.layout()).findChild(choice("person"), ReviewFrameLayoutElement.class).isPresent());
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView.data()
-                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView.data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
 
         var view = participantView();
         var update = changeCity(view).putLiteral("name", "Manipuliert");
@@ -723,8 +734,8 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void escapesCommentsInTheDisplayedExchange() throws Exception {
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
-                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "[Klick](https://boese.example)"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "[Klick](https://boese.example)")));
 
         var frame = frame(participantView().layout(), "city");
         assertFalse(frame.getDetails().contains("[Klick]("));
@@ -737,8 +748,29 @@ class DataReviewActionNodeV1Test {
     // region Helpers
 
     private void requestCityCorrection() throws Exception {
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
-                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+    }
+
+    /** Rates every field that the update leaves open as correct, like "Übrige Felder als korrekt markieren". */
+    private AuthoredElementValues othersCorrect(AuthoredElementValues update) throws Exception {
+        return rateOpen(staffView().layout(), update, "correct");
+    }
+
+    private static AuthoredElementValues rateOpen(Object layout, AuthoredElementValues update, String choice) {
+        frames(layout)
+                .filter(frame -> update.getLiteral(frame.getId()) == null)
+                .forEach(frame -> update.putLiteral(frame.getId(), choice));
+        return update;
+    }
+
+    private static java.util.stream.Stream<ReviewFrameLayoutElement> frames(Object element) {
+        if (element instanceof ReviewFrameLayoutElement frame) {
+            return java.util.stream.Stream.of(frame);
+        }
+        return element instanceof GroupLayoutElement group
+                ? group.getChildren().stream().flatMap(DataReviewActionNodeV1Test::frames)
+                : java.util.stream.Stream.empty();
     }
 
     private static AuthoredElementValues changeCity(ProcessNodeCustomerView view) {
