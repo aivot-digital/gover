@@ -22,7 +22,6 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentCo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -32,6 +31,10 @@ import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.AlertType;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameIcon;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
@@ -114,9 +117,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
 
-    private static final List<SelectInputElementOption> PARTICIPANT_CHOICES = List.of(
-            SelectInputElementOption.of(Action.Changed.key(), "Angabe ändern"),
-            SelectInputElementOption.of(Action.Kept.key(), "Angabe beibehalten")
+    private static final List<ReviewFrameStatus> PARTICIPANT_CHOICES = List.of(
+            new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
+            new ReviewFrameStatus(Action.Kept.key(), "Angabe beibehalten", ReviewFrameTone.Success, ReviewFrameIcon.Check)
     );
 
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
@@ -499,21 +502,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             layout.addChild(hint);
         }
         var choices = List.of(
-                SelectInputElementOption.of(Action.Correct.key(), "Korrekt"),
-                SelectInputElementOption.of(Action.Corrected.key(), "Selbst korrigieren"),
-                SelectInputElementOption.of(Action.CorrectionNeeded.key(), participantChoiceLabel(context.getThisProcessInstance(), configuration))
+                new ReviewFrameStatus(Action.Correct.key(), "Korrekt", ReviewFrameTone.Success, ReviewFrameIcon.Check),
+                new ReviewFrameStatus(Action.Corrected.key(), "Selbst korrigieren", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
+                new ReviewFrameStatus(Action.CorrectionNeeded.key(), participantChoiceLabel(context.getThisProcessInstance(), configuration),
+                        ReviewFrameTone.Warning, ReviewFrameIcon.Request)
         );
+        // Fields that were correct stay rated in later rounds, so every field without a rating needs another look.
+        var pending = state.round() > 1
+                ? new ReviewFrameStatus(null, "Neu zu prüfen", ReviewFrameTone.Info, ReviewFrameIcon.Attention)
+                : new ReviewFrameStatus(null, "Nicht bewertet", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field ->
-                DataReviewForm.wrap(field, Stream.concat(
-                        DataReviewForm.exchange(field, state, true),
-                        Stream.of(
-                                DataReviewForm.choice(field, "Bewertung", Action.Corrected, choices, true),
+                DataReviewForm.frame(field, "Bewertung", Action.Corrected, choices, pending, true, state, true)
+                        .setChildren(List.of(
                                 field,
                                 DataReviewForm.note(field,
                                         "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.",
                                         true, Action.Corrected, Action.CorrectionNeeded)
-                        )
-                ))));
+                        ))));
         layout.addChild(headline("decision-headline", "Ergebnis der Prüfung"));
         var remark = new RichTextInputElement();
         remark.setId(REMARK_FIELD_ID);
@@ -790,16 +795,30 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         + "ob Sie die Angabe ändern oder beibehalten. Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei. "
                         + "Wenn Sie eine Angabe beibehalten, erläutern Sie dies im Kommentar."));
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
-            var exchange = DataReviewForm.exchange(field, state, false);
-            var isRequested = state.rating(field.getId()) == Action.CorrectionNeeded;
-            return DataReviewForm.wrap(field, Stream.concat(exchange, canAnswer(configuration, state, field)
-                    ? Stream.of(
-                    DataReviewForm.choice(field, "Ihre Rückmeldung", Action.Changed, PARTICIPANT_CHOICES, isRequested),
-                    field,
-                    DataReviewForm.note(field, isRequested
-                            ? "Erforderlich, wenn Sie die Angabe beibehalten."
-                            : "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept))
-                    : Stream.of(field)));
+            if (!canAnswer(configuration, state, field)) {
+                return field;
+            }
+            var rating = state.rating(field.getId());
+            var isRequested = rating == Action.CorrectionNeeded;
+            var pending = switch (rating) {
+                case CorrectionNeeded -> new ReviewFrameStatus(null, "Korrektur nötig", ReviewFrameTone.Warning, ReviewFrameIcon.Attention);
+                case Corrected -> new ReviewFrameStatus(null, "Wert wurde korrigiert", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
+                case null, default -> new ReviewFrameStatus(null, "Keine Änderung", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
+            };
+            var request = isRequested ? trimmed(state.fields().stream()
+                    .filter(reviewed -> reviewed.elementId().equals(field.getId()))
+                    .map(DataReviewState.Field::note)
+                    .findFirst()
+                    .orElse(null)) : null;
+            return DataReviewForm.frame(field, "Ihre Rückmeldung", Action.Changed, PARTICIPANT_CHOICES, pending, isRequested, state, false)
+                    // The request is the work instruction, so it stays in view instead of only in the history.
+                    .setInstruction(request == null ? null : "Hinweis der Prüfung: " + request)
+                    .setChildren(List.of(
+                            field,
+                            DataReviewForm.note(field, isRequested
+                                    ? "Erforderlich, wenn Sie die Angabe beibehalten."
+                                    : "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept)
+                    ));
         }));
         return ProcessNodeCustomerView.of(
                 context,

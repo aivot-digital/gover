@@ -1,7 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
-import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -12,15 +11,12 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.SpacerContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
-import de.aivot.prosuna.backend.enums.AlertType;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -159,35 +155,31 @@ final class DataReviewForm {
 
     // region Review elements
 
-    /** Groups elements that are only displayed together with a field, separated from the next field. */
+    /**
+     * Frames a field with its review status. The frame keeps the ID of the former choice, so drafts keep their answers,
+     * and the history moves into its dialog.
+     *
+     * @param unlocking the option that unlocks the field, which is useless if the UI definition itself locks it
+     */
     @Nonnull
-    static GroupLayoutElement wrap(@Nonnull BaseFormElement field, @Nonnull Stream<? extends BaseFormElement> elements) {
-        var group = new GroupLayoutElement();
-        group.setId(id("field-" + field.getId()));
-        group.setVisibility(field.getVisibility());
-        elements.forEach(group::addChild);
-        var spacer = new SpacerContentElement().setHeight("16");
-        spacer.setId(id("spacer-" + field.getId()));
-        group.addChild(spacer);
-        return group;
-    }
-
-    /** @param unlocking the option that unlocks the field, which is useless if the UI definition itself locks it */
-    @Nonnull
-    static SelectInputElement choice(@Nonnull BaseFormElement field, @Nonnull String label, @Nonnull Action unlocking,
-                                     @Nonnull List<SelectInputElementOption> options, boolean required) {
+    static ReviewFrameLayoutElement frame(@Nonnull BaseFormElement field, @Nonnull String label, @Nonnull Action unlocking,
+                                          @Nonnull List<ReviewFrameStatus> options, @Nonnull ReviewFrameStatus pending,
+                                          boolean required, @Nonnull DataReviewState state, boolean forStaff) {
         var isLocked = field instanceof BaseInputElement<?> input && Boolean.TRUE.equals(input.getDisabled());
-        var choice = new SelectInputElement()
-                .setPresentation(SelectInputPresentation.Radio)
-                .setDisplayInline(true)
-                .setToggleButtons(true)
+        var frame = new ReviewFrameLayoutElement()
                 .setOptions(options.stream()
-                        .filter(option -> !isLocked || !unlocking.key().equals(option.getValue()))
-                        .toList());
-        choice.setId(choiceId(field));
-        choice.setLabel(label + ": " + label(field));
-        choice.setRequired(required);
-        return choice;
+                        .filter(option -> !isLocked || !unlocking.key().equals(option.value()))
+                        .toList())
+                .setPending(pending)
+                // Participants may use a phone, which shows no tooltips.
+                .setShowStatusLabel(!forStaff)
+                .setDetails(details(field, state, forStaff))
+                .setDetailsTitle("Bisheriger Austausch");
+        frame.setId(choiceId(field));
+        frame.setLabel(label + ": " + label(field));
+        frame.setRequired(required);
+        frame.setVisibility(field.getVisibility());
+        return frame;
     }
 
     /** The comment only appears after a choice that it can explain. */
@@ -214,25 +206,14 @@ final class DataReviewForm {
         );
     }
 
-    /** Empty if nobody has changed or commented on the field yet. */
-    @Nonnull
-    static Stream<AlertContentElement> exchange(@Nonnull BaseFormElement field, @Nonnull DataReviewState state, boolean forStaff) {
+    /** Null if nobody has changed or commented on the field yet. */
+    @Nullable
+    private static String details(@Nonnull BaseFormElement field, @Nonnull DataReviewState state, boolean forStaff) {
         var entries = state.history().stream().filter(entry -> entry.elementId().equals(field.getId())).toList();
         if (entries.stream().noneMatch(DataReviewForm::isNoteworthy)) {
-            return Stream.empty();
+            return null;
         }
-
-        var rating = state.rating(field.getId());
-        var alert = new AlertContentElement()
-                .setTitle(forStaff ? "Bisheriger Austausch" : switch (rating) {
-                    case CorrectionNeeded -> "Korrektur nötig";
-                    case Corrected -> "Wert wurde korrigiert";
-                    case null, default -> "Bisheriger Austausch";
-                })
-                .setText(entries.stream().map(entry -> "- " + describe(entry, forStaff)).collect(Collectors.joining("\n")))
-                .setAlertType(rating == Action.CorrectionNeeded ? AlertType.Warning : AlertType.Info);
-        alert.setId(id("exchange-" + field.getId()));
-        return Stream.of(alert);
+        return entries.stream().map(entry -> "- " + describe(entry, forStaff)).collect(Collectors.joining("\n"));
     }
 
     static boolean isNoteworthy(@Nonnull Entry entry) {

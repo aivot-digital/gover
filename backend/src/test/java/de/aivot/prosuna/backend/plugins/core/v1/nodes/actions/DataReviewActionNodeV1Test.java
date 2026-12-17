@@ -32,6 +32,9 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -277,7 +280,7 @@ class DataReviewActionNodeV1Test {
 
         // Round 3: staff accept.
         view = staffView();
-        assertEquals("Runde 3", alert(view.layout(), "data-review-round").getTitle());
+        assertEquals("Runde 3", element(view.layout(), "data-review-round", AlertContentElement.class).getTitle());
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
                 staffEvent(EVENT_ACCEPT, view.data().putLiteral(choice("city"), "correct")));
 
@@ -371,8 +374,8 @@ class DataReviewActionNodeV1Test {
         assertTrue(states.get("name").getDisabled());
         assertTrue(states.get("city").getDisabled());
         assertFalse(states.get(choice("name")).getDisabled());
-        var order = element(view.layout(), "data-review-field-name", GroupLayoutElement.class).getChildren().stream().map(BaseElement::getId).toList();
-        assertEquals(List.of(choice("name"), "name", note("name")), order.subList(0, 3));
+        var order = frame(view.layout(), "name").getChildren().stream().map(BaseElement::getId).toList();
+        assertEquals(List.of("name", note("name")), order);
     }
 
     @Test
@@ -393,14 +396,14 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void namesTheParticipantByTheTitleOfTheirIdentity() throws Exception {
-        var options = element(staffView().layout(), choice("name"), SelectInputElement.class).getOptions();
-        assertEquals("Korrektur durch Ida Muster", options.getLast().getLabel());
+        var options = frame(staffView().layout(), "name").getOptions();
+        assertEquals("Korrektur durch Ida Muster", options.getLast().label());
         var error = staffErrors(EVENT_REQUEST_CORRECTION, staffView().data());
         assertTrue(error.getMessage().contains("„Korrektur durch Ida Muster“"), error.getMessage());
 
         instance.setIdentities(new IdentityDataMap());
-        options = element(staffView().layout(), choice("name"), SelectInputElement.class).getOptions();
-        assertEquals("Korrektur durch Beteiligte", options.getLast().getLabel());
+        options = frame(staffView().layout(), "name").getOptions();
+        assertEquals("Korrektur durch Beteiligte", options.getLast().label());
     }
 
     @Test
@@ -519,7 +522,7 @@ class DataReviewActionNodeV1Test {
         requestCityCorrection();
 
         var view = participantView();
-        assertFalse(((GroupLayoutElement) view.layout()).findChild(choice("name"), SelectInputElement.class).isPresent());
+        assertFalse(((GroupLayoutElement) view.layout()).findChild(choice("name"), ReviewFrameLayoutElement.class).isPresent());
         participantEvent(view, changeCity(view).putLiteral("name", "Manipuliert").putLiteral(choice("name"), "changed"));
 
         assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
@@ -681,7 +684,7 @@ class DataReviewActionNodeV1Test {
         configuration.dataDefinition = group("data", dynamic, text("city", "Ort"));
 
         var staffView = staffView();
-        assertTrue(((GroupLayoutElement) staffView.layout()).findChild(choice("person"), SelectInputElement.class).isPresent());
+        assertTrue(((GroupLayoutElement) staffView.layout()).findChild(choice("person"), ReviewFrameLayoutElement.class).isPresent());
         staffEvent(EVENT_REQUEST_CORRECTION, staffView.data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
 
@@ -693,11 +696,40 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void framesEachFieldWithWhatIsLeftToDoAndKeepsTheHistoryInItsDialog() throws Exception {
+        var staffFrame = frame(staffView().layout(), "city");
+        assertEquals("Nicht bewertet", staffFrame.getPending().label());
+        assertEquals(ReviewFrameTone.Neutral, staffFrame.getPending().tone());
+        assertFalse(Boolean.TRUE.equals(staffFrame.getShowStatusLabel()));
+        assertNull(staffFrame.getDetails());
+
+        requestCityCorrection();
+        var view = participantView();
+        var participantFrame = frame(view.layout(), "city");
+        assertTrue(participantFrame.getRequired());
+        assertTrue(participantFrame.getShowStatusLabel());
+        assertEquals("Korrektur nötig", participantFrame.getPending().label());
+        assertEquals(ReviewFrameTone.Warning, participantFrame.getPending().tone());
+        assertEquals("Hinweis der Prüfung: Bitte prüfen", participantFrame.getInstruction());
+        assertTrue(participantFrame.getDetails().contains("Korrektur nötig"), participantFrame.getDetails());
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("city")));
+
+        participantEvent(view, changeCity(view));
+        var secondRound = frame(staffView().layout(), "city");
+        assertEquals("Neu zu prüfen", secondRound.getPending().label());
+        assertEquals(ReviewFrameTone.Info, secondRound.getPending().tone());
+        assertTrue(secondRound.getDetails().contains("Geändert"), secondRound.getDetails());
+    }
+
+    @Test
     void escapesCommentsInTheDisplayedExchange() throws Exception {
         staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "[Klick](https://boese.example)"));
 
-        assertFalse(alert(participantView().layout(), "data-review-exchange-city").getText().contains("[Klick]("));
+        var frame = frame(participantView().layout(), "city");
+        assertFalse(frame.getDetails().contains("[Klick]("));
+        // The view shows the instruction as plain text, not as Markdown.
+        assertEquals("Hinweis der Prüfung: [Klick](https://boese.example)", frame.getInstruction());
     }
 
     // endregion
@@ -714,7 +746,7 @@ class DataReviewActionNodeV1Test {
     }
 
     private static List<String> options(Object layout, String choiceId) {
-        return element(layout, choiceId, SelectInputElement.class).getOptions().stream().map(option -> option.getValue()).toList();
+        return element(layout, choiceId, ReviewFrameLayoutElement.class).getOptions().stream().map(ReviewFrameStatus::value).toList();
     }
 
     private DerivedRuntimeElementData deriveStaffInputs(ProcessNodeStaffView view, AuthoredElementValues update) {
@@ -856,8 +888,8 @@ class DataReviewActionNodeV1Test {
         return text;
     }
 
-    private static AlertContentElement alert(Object layout, String id) {
-        return element(layout, id, AlertContentElement.class);
+    private static ReviewFrameLayoutElement frame(Object layout, String fieldId) {
+        return element(layout, choice(fieldId), ReviewFrameLayoutElement.class);
     }
 
     private static <T extends BaseElement> T element(Object layout, String id, Class<T> type) {
