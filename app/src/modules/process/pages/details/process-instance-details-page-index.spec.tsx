@@ -210,7 +210,11 @@ describe('Process instance information', () => {
         expect(screen.queryByText('Test-Vorgang')).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', {name: 'Vorgangskennung kopieren'}));
         expect(copyToClipboardText).toHaveBeenLastCalledWith('V-2026-17');
-        await user.click(screen.getByRole('button', {name: 'Aktenzeichen AZ-43 kopieren'}));
+        const copyButtons = screen.getAllByRole('button', {name: 'Aktenzeichen kopieren'});
+        expect(copyButtons).toHaveLength(2);
+        await user.click(copyButtons[0]);
+        expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-42');
+        await user.click(copyButtons[1]);
         expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-43');
         await screen.findByText('Noch kein Ereignis vorhanden');
     });

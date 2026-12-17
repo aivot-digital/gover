@@ -192,7 +192,7 @@ export function ProcessFileNumbers({values}: {values?: string[]}): ReactNode {
                 <CopyableProcessValue
                     key={`${index}-${value}`}
                     value={value}
-                    label={`Aktenzeichen ${value}`}
+                    label={`Aktenzeichen`}
                 />
             ))}
         </Box>
