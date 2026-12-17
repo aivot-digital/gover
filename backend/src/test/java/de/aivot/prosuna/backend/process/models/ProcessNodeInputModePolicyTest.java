@@ -6,8 +6,8 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
-import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
@@ -49,9 +49,29 @@ class ProcessNodeInputModePolicyTest {
     };
 
     @Test
+    void aiInputsRestrictVariableSourcesAndKeepTheRecipientAndStructureFixed() throws Exception {
+        var sources = List.of(InputVariableSource.ProcessData, InputVariableSource.ElementData);
+        for (var type : List.of(AiCompletionActionNodeV1Config.class, AiProcessDataTransformationActionNodeV1Config.class)) {
+            var layout = configurationLayout(type);
+            assertLiteralOnlyFields(type, "endpointUrl", "apiKeySecret", "systemPrompt", "contextMode", "contextName",
+                    "attachmentSetDataKeys", "attachmentMode", "maxTokens", "reasoningEffort", "temperature", "topP");
+            for (var field : List.of("model", "prompt", "contextValue")) {
+                var input = assertInstanceOf(BaseInputElement.class, layout.findChild(field).orElseThrow());
+                assertEquals(ALL_INPUT_MODES, input.getInputModePolicy().allowedModes());
+                assertEquals(field.equals("contextValue") ? InputMode.Variable : InputMode.Literal,
+                        input.getInputModePolicy().effectiveDefaultMode());
+                assertEquals(sources, input.getInputModePolicy().allowedVariableSources());
+                if (!field.equals("model")) {
+                    var dynamic = assertInstanceOf(DynamicTextElement.class, input);
+                    assertEquals(sources, dynamic.getDynamicTextPolicy().variableSuggestionSources());
+                }
+            }
+        }
+        assertLiteralOnlyFields(AiProcessDataTransformationActionNodeV1Config.class, "resultKey", "resultType", "resultDescription", "resultOptions");
+    }
+
+    @Test
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
-        assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
-        assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "criteria", "customContent");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
@@ -75,8 +95,6 @@ class ProcessNodeInputModePolicyTest {
     @Test
     void structuralAndSecurityFields_ShouldRemainLiteralOnly() throws Exception {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
-        // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
-        assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "contentMode", "dataContent", "assignmentContext");
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
@@ -171,8 +189,6 @@ class ProcessNodeInputModePolicyTest {
 
     @Test
     void textTemplates_ShouldExposeDynamicTextIndependentlyFromInputModes() throws Exception {
-        assertDynamicTextFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "prompt");
-        assertDynamicTextFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "prompt");
         assertDynamicTextFields(ApprovalActionNodeV1.ApprovalConfiguration.class, "criteria", "customContent");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
