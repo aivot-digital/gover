@@ -2,7 +2,9 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
@@ -31,7 +33,9 @@ import jakarta.annotation.Nullable;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,8 +50,9 @@ import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.ti
 /**
  * Adds the review of a data review to the fields of a UI definition and compares their values.
  * <p>
- * A field is an input or, if its elements are only known at runtime, a whole group with a dynamic structure. The rows
- * of a replicating container are rated as a whole.
+ * A field is an input or, if its elements are only known at runtime, a whole group with a dynamic structure. In a
+ * replicating container, the review rates whether rows were added or removed, and every field of every row on its own,
+ * see {@link #rowContainer(BaseElement)}.
  */
 final class DataReviewForm {
     private static final String PREFIX = "data-review-";
@@ -78,8 +83,9 @@ final class DataReviewForm {
     // region Fields
 
     @Nonnull
-    static GroupLayoutElement copy(@Nonnull GroupLayoutElement definition) {
-        return (GroupLayoutElement) JsonMapperFactory.getInstance().convertValue(definition, BaseElement.class);
+    @SuppressWarnings("unchecked")
+    static <T extends BaseElement> T copy(@Nonnull T element) {
+        return (T) JsonMapperFactory.getInstance().convertValue(element, BaseElement.class);
     }
 
     @Nonnull
@@ -90,6 +96,36 @@ final class DataReviewForm {
             return field;
         });
         return fields;
+    }
+
+    /**
+     * The field as a container whose rows are rated field by field, or {@code null}. Ask only for fields outside rows:
+     * a container inside a row is a field of that row. A container that the UI definition disables stays a whole,
+     * because the form disables everything inside it, including the choices.
+     */
+    @Nullable
+    static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
+        return field instanceof ReplicatingContainerLayoutElement container && !Boolean.TRUE.equals(container.getDisabled())
+                ? container
+                : null;
+    }
+
+    /** The fields in each row of a container, as fresh copies. */
+    @Nonnull
+    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container) {
+        var fields = new ArrayList<BaseFormElement>();
+        copy(container).getChildren().forEach(child -> mapFields(child, field -> {
+            fields.add(field);
+            return field;
+        }));
+        return fields;
+    }
+
+    /** Frames the fields in the rows of a container, which share one definition. */
+    static void mapRowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull UnaryOperator<BaseFormElement> mapper) {
+        container.setChildren(container.getChildren().stream()
+                .map(child -> mapFields(child, mapper))
+                .collect(Collectors.toCollection(ArrayList::new)));
     }
 
     /** Elements in a summary only provide context, so they are no fields. */
@@ -159,12 +195,14 @@ final class DataReviewForm {
      * Frames a field with its review status. The frame keeps the ID of the former choice, so drafts keep their answers,
      * and the history moves into its dialog.
      *
+     * @param key       the key of the field in the review, or {@code null} for a row that the review does not know yet
      * @param unlocking the option that unlocks the field, which is useless if the UI definition itself locks it
      */
     @Nonnull
-    static ReviewFrameLayoutElement frame(@Nonnull BaseFormElement field, @Nonnull String label, @Nonnull Action unlocking,
-                                          @Nonnull List<ReviewFrameStatus> options, @Nonnull ReviewFrameStatus pending,
-                                          boolean required, @Nonnull DataReviewState state, boolean forStaff) {
+    static ReviewFrameLayoutElement frame(@Nonnull BaseFormElement field, @Nullable String key, @Nonnull String label,
+                                          @Nonnull Action unlocking, @Nonnull List<ReviewFrameStatus> options,
+                                          @Nonnull ReviewFrameStatus pending, boolean required,
+                                          @Nonnull DataReviewState state, boolean forStaff) {
         var isLocked = field instanceof BaseInputElement<?> input && Boolean.TRUE.equals(input.getDisabled());
         var frame = new ReviewFrameLayoutElement()
                 .setOptions(options.stream()
@@ -173,7 +211,7 @@ final class DataReviewForm {
                 .setPending(pending)
                 // The choice has its own row below the field, so the status reads as text without a tooltip.
                 .setShowStatusLabel(true)
-                .setDetails(details(field, state, forStaff))
+                .setDetails(key == null ? null : details(key, state, forStaff))
                 .setDetailsTitle("Bisheriger Austausch");
         frame.setId(choiceId(field));
         frame.setLabel(label + ": " + label(field));
@@ -211,8 +249,8 @@ final class DataReviewForm {
 
     /** Null if nobody has changed or commented on the field yet. */
     @Nullable
-    private static String details(@Nonnull BaseFormElement field, @Nonnull DataReviewState state, boolean forStaff) {
-        var entries = state.history().stream().filter(entry -> entry.elementId().equals(field.getId())).toList();
+    private static String details(@Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
+        var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
         if (entries.stream().noneMatch(DataReviewForm::isNoteworthy)) {
             return null;
         }
@@ -253,8 +291,12 @@ final class DataReviewForm {
 
     // region Values
 
+    /**
+     * @param keyPrefix precedes the element IDs of the changes, so that they name the row in which they happened
+     */
     @Nonnull
-    static List<Change> changes(@Nonnull BaseElement field, @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
+    static List<Change> changes(@Nonnull BaseElement field, @Nonnull String keyPrefix,
+                                @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
         return inputs(field, after.getElementStates())
                 .filter(input -> !Objects.equals(
                         normalize(DataReviewState.toJsonValue(before.get(input.getId()))),
@@ -263,11 +305,99 @@ final class DataReviewForm {
                 .map(input -> {
                     var oldValue = before.get(input.getId());
                     var newValue = after.getEffectiveValues().get(input.getId());
-                    return new Change(input.getId(), label(input),
+                    return new Change(keyPrefix + input.getId(), label(input),
                             DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
                             display(input, oldValue), display(input, newValue));
                 })
                 .toList();
+    }
+
+    /**
+     * Whether rows were added or removed. The rows are matched by ID, so a new order is no change, and neither are
+     * changes inside the rows, whose fields are rated on their own.
+     */
+    @Nonnull
+    static List<Change> rowChanges(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull Map<String, Object> before,
+                                   @Nonnull DerivedRuntimeElementData after) {
+        var oldValue = before.get(container.getId());
+        var newValue = after.getEffectiveValues().get(container.getId());
+        if (sortedRowIds(oldValue).equals(sortedRowIds(newValue))) {
+            return List.of();
+        }
+        return List.of(new Change(container.getId(), label(container),
+                DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
+                display(container, oldValue), display(container, newValue)));
+    }
+
+    @Nonnull
+    static List<String> sortedRowIds(@Nullable Object value) {
+        return rows(value).stream()
+                .map(EffectiveReplicatingContainerLayoutElementValue::getId)
+                .sorted(Comparator.nullsFirst(Comparator.naturalOrder()))
+                .toList();
+    }
+
+    /** Rows from a derivation keep their values as they are, stored rows are converted. */
+    @Nonnull
+    static List<EffectiveReplicatingContainerLayoutElementValue> rows(@Nullable Object value) {
+        if (value instanceof List<?> list && list.stream().allMatch(EffectiveReplicatingContainerLayoutElementValue.class::isInstance)) {
+            return list.stream().map(EffectiveReplicatingContainerLayoutElementValue.class::cast).toList();
+        }
+        return JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
+    }
+
+    /** The values without those of the review elements, also in rows. */
+    @Nonnull
+    static EffectiveElementValues withoutReviewElements(@Nonnull Map<String, Object> values) {
+        var result = new EffectiveElementValues();
+        values.forEach((id, value) -> {
+            if (isReviewElement(id)) {
+                return;
+            }
+            result.put(id, value instanceof List<?> list && !list.isEmpty()
+                    && list.stream().allMatch(EffectiveReplicatingContainerLayoutElementValue.class::isInstance)
+                    ? list.stream()
+                    .map(EffectiveReplicatingContainerLayoutElementValue.class::cast)
+                    .map(row -> new EffectiveReplicatingContainerLayoutElementValue()
+                            .setId(row.getId())
+                            .setValues(row.getValues() == null ? null : withoutReviewElements(row.getValues())))
+                    .toList()
+                    : value);
+        });
+        return result;
+    }
+
+    /** The error of the container itself, without the errors in its rows, whose fields are rated on their own. */
+    @Nonnull
+    static ComputedElementStates ownErrors(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull DerivedRuntimeElementData data) {
+        var errors = new ComputedElementStates();
+        var state = data.getElementStates().get(container.getId());
+        if (state != null && state.getError() != null) {
+            errors.put(container.getId(), new ComputedElementState().setError(state.getError()).setErrorDetails(state.getErrorDetails()));
+        }
+        return errors;
+    }
+
+    /** The error states of a row, so that the form shows the errors in that row. */
+    @Nonnull
+    static ComputedElementStates rowErrors(@Nonnull DerivedRuntimeElementData errors, @Nonnull String containerId, @Nullable String rowId) {
+        var state = errors.getElementStates().computeIfAbsent(containerId, id -> new ComputedElementState());
+        if (state.getSubStates() == null) {
+            state.setSubStates(new LinkedList<>());
+        }
+        return state.getSubStates().stream()
+                .filter(row -> Objects.equals(row.getId(), rowId))
+                .findFirst()
+                .orElseGet(() -> {
+                    var row = ComputedElementSubState.of(rowId, new ComputedElementStates());
+                    state.getSubStates().add(row);
+                    return row;
+                })
+                .getStates();
+    }
+
+    static void putError(@Nonnull ComputedElementStates states, @Nonnull String elementId, @Nonnull String error) {
+        states.computeIfAbsent(elementId, id -> new ComputedElementState()).setError(error);
     }
 
     /** The errors of a field, including the errors in its rows. */

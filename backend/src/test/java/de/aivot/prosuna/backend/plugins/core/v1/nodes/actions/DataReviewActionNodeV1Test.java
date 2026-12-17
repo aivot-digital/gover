@@ -33,6 +33,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
@@ -753,32 +754,117 @@ class DataReviewActionNodeV1Test {
     // region Special fields
 
     @Test
-    void ratesRowsAsAWhole() throws Exception {
-        var rows = new ReplicatingContainerLayoutElement();
-        rows.setId("children");
-        rows.setLabel("Kinder");
-        rows.setDestinationKey("children");
-        rows.setChildren(List.of(text("firstName", "Vorname")));
-        configuration.dataDefinition = group("data", text("name", "Name"), rows);
-        task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
+    void ratesEachFieldOfEachRow() throws Exception {
+        useChildren();
+        var view = staffView();
+        assertEquals(List.of("correct", "corrected", "correction_needed"), options(view.layout(), choice("children")));
 
-        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
-                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt")));
-        assertTrue(DataReviewState.from(task.getNodeData()).history().getFirst().changes().isEmpty(), "Rows without a change are equal");
+        var unrated = staffErrors(EVENT_ACCEPT, view.data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"));
+        var rowErrors = assertInstanceOf(DerivedRuntimeElementData.class, unrated.getDetails()).getElementStates().get("children").getSubStates();
+        assertEquals(2, rowErrors.size(), "The form shows the missing ratings in their rows");
+        assertNotNull(rowErrors.getLast().getStates().get(choice("firstName")).getError());
+
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correction_needed");
+        putInRow(update, 1, note("firstName"), "Bitte die Schreibweise prüfen");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var requested = DataReviewState.from(task.getNodeData()).fields().stream()
+                .filter(field -> field.rating() == DataReviewState.Action.CorrectionNeeded)
+                .toList();
+        assertEquals(List.of("Kinder › Datensatz 2 › Vorname"), requested.stream().map(DataReviewState.Field::label).toList());
+
+        var participant = participantView();
+        // The form derives again only for choices that an element of its definition references.
+        assertTrue(element(participant.layout(), note("firstName"), TextInputElement.class)
+                .getVisibility().getReferencedIds().contains(choice("firstName")));
+        var input = participant.data();
+        putInRow(input, 0, "firstName", "Kimberly");
+        putInRow(input, 1, "firstName", "Robyn");
+        putInRow(input, 1, choice("firstName"), "changed");
+        var rows = deriveLikeTheController(participant, input).getElementStates().get("children").getSubStates();
+        assertTrue(rows.getFirst().getStates().get("firstName").getDisabled(), "Only the requested row opens");
+        assertFalse(rows.getLast().getStates().get("firstName").getDisabled());
+        var request = assertInstanceOf(ReviewFrameLayoutElement.class, rows.getLast().getStates().get(choice("firstName")).getOverride());
+        assertEquals("Hinweis der Prüfung: Bitte die Schreibweise prüfen", request.getInstruction());
+        participantEvent(participant, input);
+
+        var answer = DataReviewState.from(task.getNodeData()).history().getLast();
+        assertEquals("Kinder › Datensatz 2 › Vorname", answer.label());
+        assertEquals("Robyn", answer.changes().getFirst().newValue());
+        var accept = staffView().data();
+        putInRow(accept, 1, choice("firstName"), "correct");
+        var result = staffEvent(EVENT_ACCEPT, accept);
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robyn")), result.getProcessData().get("children"));
+    }
+
+    @Test
+    void rowsAreOnlyAddedOrRemovedWithTheChoiceForTheList() throws Exception {
+        useChildren();
+        var removed = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        rows(removed).removeFirst();
+        putInRow(removed, 0, choice("firstName"), "correct");
+        assertErrors(staffErrors(EVENT_ACCEPT, removed), "children");
+
+        var update = staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correct");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
 
         var view = participantView();
-        var rowsJson = JsonMapperFactory.getInstance().writeValueAsString(view.data()).replace("Robin", "Robyn");
-        var changedRows = JsonMapperFactory.getInstance().readValue(rowsJson, AuthoredElementValues.class);
-        var lockedRows = deriveLikeTheController(view, changedRows);
-        assertFalse(lockedRows.getEffectiveValues().toString().contains("Robyn"), "Rows are locked as a whole");
-        assertTrue(lockedRows.getElementStates().get("children").getSubStates().getLast().getStates().get("firstName").getDisabled());
-        participantEvent(view, changedRows.putLiteral(choice("children"), "changed"));
+        var added = view.data();
+        rows(added).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
+        assertErrors(participantErrors(view, added), "children", choice("children"));
+        var copied = participantView().data().putLiteral(choice("children"), "changed");
+        var copiedRows = rows(copied);
+        copiedRows.add(copiedRows.getFirst());
+        assertErrors(participantErrors(view, copied), "children");
 
-        var change = DataReviewState.from(task.getNodeData()).history().getLast().changes().getFirst();
-        assertTrue(change.oldText().contains("Robin"), change.oldText());
-        assertTrue(change.newText().contains("Robyn"), change.newText());
-        var result = staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"));
-        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robyn")), result.getProcessData().get("children"));
+        participantEvent(view, added.putLiteral(choice("children"), "changed"));
+        var fields = DataReviewState.from(task.getNodeData()).fields();
+        assertEquals(DataReviewState.Action.NotRated, fields.stream()
+                .filter(field -> field.label().equals("Kinder › Datensatz 3 › Vorname"))
+                .findFirst().orElseThrow().rating(), "Staff rate the fields of a new row");
+        assertEquals(DataReviewState.Action.Correct, fields.stream()
+                .filter(field -> field.label().equals("Kinder › Datensatz 1 › Vorname"))
+                .findFirst().orElseThrow().rating());
+    }
+
+    @Test
+    void ratingsAndHistoryStayWithTheirRow() throws Exception {
+        useChildren();
+        var update = staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind zu viel");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correction_needed");
+        putInRow(update, 1, note("firstName"), "Schreibweise?");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        var view = participantView();
+        var input = view.data().putLiteral(choice("children"), "changed");
+        rows(input).removeFirst();
+        putInRow(input, 0, choice("firstName"), "kept");
+        putInRow(input, 0, note("firstName"), "Stimmt so");
+        participantEvent(view, input);
+
+        var staff = staffView();
+        var row = deriveStaffInputs(staff, staff.data()).getElementStates().get("children").getSubStates().getFirst().getStates();
+        var frame = assertInstanceOf(ReviewFrameLayoutElement.class, row.get(choice("firstName")).getOverride());
+        assertTrue(frame.getDetails().contains("Schreibweise?") && frame.getDetails().contains("Stimmt so"), frame.getDetails());
+        assertTrue(row.get("firstName").getDisabled(), "The remaining row is locked until staff choose to correct it");
+    }
+
+    @Test
+    void ratesListsThatTheDefinitionLocksAsAWhole() throws Exception {
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setDisabled(true);
+
+        var list = element(staffView().layout(), "children", ReplicatingContainerLayoutElement.class);
+
+        assertInstanceOf(TextInputElement.class, list.getChildren().getFirst(), "The form would disable choices inside the list");
+        staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"));
     }
 
     @Test
@@ -917,6 +1003,27 @@ class DataReviewActionNodeV1Test {
     // endregion
 
     // region Helpers
+
+    private void useChildren() {
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("children");
+        rows.setLabel("Kinder");
+        rows.setDestinationKey("children");
+        rows.setChildren(List.of(text("firstName", "Vorname")));
+        configuration.dataDefinition = group("data", text("name", "Name"), rows);
+        task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
+    }
+
+    /** The rows of the children, which stay in the data, so changes to them reach the data. */
+    private static List<ReplicatingContainerLayoutElementValue> rows(AuthoredElementValues data) {
+        var rows = ReplicatingContainerLayoutElement._formatValue(data.getLiteral("children"));
+        data.putLiteral("children", rows);
+        return rows;
+    }
+
+    private static void putInRow(AuthoredElementValues data, int index, String elementId, Object value) {
+        rows(data).get(index).getValues().putLiteral(elementId, value);
+    }
 
     private void requestCityCorrection() throws Exception {
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
