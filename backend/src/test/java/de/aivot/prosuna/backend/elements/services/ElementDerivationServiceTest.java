@@ -1462,6 +1462,96 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldLockElementsOnlyInTheRowsThatTheServerNames() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var rows = createRows("rows", name);
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(rowValue("row-1", "name", "Rex"), rowValue("row-2", "name", "Bello")));
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("rows", List.of(
+                rowValue("row-1", "name", "forged"),
+                rowValue("row-2", "name", "Bella"),
+                rowValue("row-new", "name", "Struppi")
+        ));
+
+        var result = derive(
+                createRoot(List.of(rows)),
+                authoredValues,
+                new ElementDerivationOptions()
+                        .setTrustedAuthoredValues(trustedValues)
+                        .setRowOptions(Map.of("rows", Map.of(
+                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of())
+                        )))
+        );
+
+        var effectiveRows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
+        assertEquals("Rex", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(0)).getValues().get("name"));
+        assertEquals("Bella", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(1)).getValues().get("name"));
+        assertEquals("Struppi", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(2)).getValues().get("name"));
+        assertTrue(rowStates(result.getElementStates(), "rows", 0).get("name").getDisabled());
+        assertFalse(rowStates(result.getElementStates(), "rows", 1).get("name").getDisabled());
+        assertFalse(rowStates(result.getElementStates(), "rows", 2).get("name").getDisabled());
+    }
+
+    @Test
+    void shouldReplaceElementsOnlyInTheRowsThatTheServerNames() {
+        var correct = new ReviewFrameStatus("correct", "Korrekt", ReviewFrameTone.Success, ReviewFrameIcon.Check);
+        var corrected = new ReviewFrameStatus("corrected", "Korrigiert", ReviewFrameTone.Info, ReviewFrameIcon.Edit);
+        var name = new TextInputElement();
+        name.setId("name");
+        var frame = new ReviewFrameLayoutElement()
+                .setOptions(List.of(correct))
+                .setChildren(List.of(name));
+        frame.setId("frame");
+        var replacement = new ReviewFrameLayoutElement()
+                .setOptions(List.of(correct, corrected))
+                .setInstruction("Bitte den Namen prüfen.")
+                .setChildren(List.of(name));
+        replacement.setId("frame");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("rows", List.of(
+                rowValue("row-1", "frame", "corrected", "name", "Rex"),
+                rowValue("row-2", "frame", "corrected", "name", "Bello")
+        ));
+
+        var result = derive(
+                createRoot(List.of(createRows("rows", frame))),
+                authoredValues,
+                new ElementDerivationOptions().setRowOptions(Map.of("rows", Map.of(
+                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement))
+                )))
+        );
+
+        var firstRow = rowStates(result.getElementStates(), "rows", 0);
+        assertNull(firstRow.get("frame").getOverride());
+        assertNotNull(firstRow.get("frame").getError());
+        var secondRow = rowStates(result.getElementStates(), "rows", 1);
+        var override = assertInstanceOf(ReviewFrameLayoutElement.class, secondRow.get("frame").getOverride());
+        assertEquals("Bitte den Namen prüfen.", override.getInstruction());
+        assertNull(secondRow.get("frame").getError());
+        // The elements inside the replacement are derived as before.
+        var effectiveRows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
+        assertEquals("Bello", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(1)).getValues().get("name"));
+    }
+
+    @Test
+    void shouldRejectReplacementsOfAnotherType() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var replacement = new NumberInputElement();
+        replacement.setId("name");
+
+        var result = derive(
+                createRoot(List.of(name)),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions().setReplacedElements(Map.of("name", replacement))
+        );
+
+        assertTrue(result.getElementStates().get("name").isDerivationFailed());
+    }
+
+    @Test
     void shouldDeriveTheStatusOfReviewFramesAndTheElementsInsideThem() {
         var field = new TextInputElement();
         field.setId("name");
@@ -1568,12 +1658,16 @@ class ElementDerivationServiceTest {
     @Test
     void shouldNotReadCustomerInputProtectionFromJson() throws Exception {
         var options = JsonMapperTestUtils.createMapper().readValue(
-                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{}}",
+                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{},"
+                + "\"lockedElementIds\":[\"name\"],\"replacedElements\":{},\"rowOptions\":{\"rows\":{}}}",
                 ElementDerivationOptions.class
         );
 
         assertFalse(options.isIgnoreAuthoredValuesOfNonEditableInputs());
         assertNull(options.getTrustedAuthoredValues());
+        assertTrue(options.getLockedElementIds().isEmpty());
+        assertTrue(options.getReplacedElements().isEmpty());
+        assertTrue(options.getRowOptions().isEmpty());
     }
 
     @Test

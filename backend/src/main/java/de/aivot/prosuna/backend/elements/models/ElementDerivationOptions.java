@@ -1,11 +1,15 @@
 package de.aivot.prosuna.backend.elements.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -42,6 +46,30 @@ public class ElementDerivationOptions {
     @JsonIgnore
     @Nonnull
     private Set<String> lockedElementIds = Set.of();
+    /**
+     * Elements that take the place of the elements with the same ID and type, for example to show the state of a single
+     * row. Their own override still applies. Set only on the server.
+     */
+    @JsonIgnore
+    @Nonnull
+    private Map<String, BaseElement> replacedElements = Map.of();
+    /**
+     * Options for single rows of replicating containers, by container ID and then row ID, because all rows share one
+     * element definition. Row IDs come from the client: a client that changes the ID of a row gets the options of
+     * another row or of none, so callers that rely on them must check the row IDs. Set only on the server.
+     */
+    @JsonIgnore
+    @Nonnull
+    private Map<String, Map<String, RowOptions>> rowOptions = Map.of();
+
+    /**
+     * Options for one row of a replicating container, in addition to those of the container.
+     *
+     * @param lockedElementIds see {@link #getLockedElementIds()}
+     * @param replacedElements see {@link #getReplacedElements()}
+     */
+    public record RowOptions(@Nonnull Set<String> lockedElementIds, @Nonnull Map<String, BaseElement> replacedElements) {
+    }
 
     // region copy
 
@@ -75,7 +103,24 @@ public class ElementDerivationOptions {
         copy.ignoreAuthoredValuesOfNonEditableInputs = ignoreAuthoredValuesOfNonEditableInputs;
         copy.trustedAuthoredValues = trustedAuthoredValues;
         copy.lockedElementIds = containsLocked(parentId) ? Set.of(ALL_ELEMENTS) : lockedElementIds;
+        copy.replacedElements = replacedElements;
+        copy.rowOptions = rowOptions;
 
+        return copy;
+    }
+
+    /** The options for the elements in one row of a replicating container. */
+    public ElementDerivationOptions copyForUseInRow(@Nonnull String containerId, @Nullable String rowId) {
+        var copy = copyForUseInChild(containerId);
+        var row = rowId == null ? null : rowOptions.getOrDefault(containerId, Map.of()).get(rowId);
+        if (row != null) {
+            var locked = new HashSet<>(copy.lockedElementIds);
+            locked.addAll(row.lockedElementIds());
+            copy.lockedElementIds = locked;
+            var replaced = new HashMap<>(copy.replacedElements);
+            replaced.putAll(row.replacedElements());
+            copy.replacedElements = replaced;
+        }
         return copy;
     }
 
@@ -129,6 +174,11 @@ public class ElementDerivationOptions {
     public boolean containsLocked(@Nonnull String id) {
         return lockedElementIds.contains(id) ||
                lockedElementIds.contains(ALL_ELEMENTS);
+    }
+
+    @Nullable
+    public BaseElement findReplacedElement(@Nonnull String id) {
+        return replacedElements.get(id);
     }
 
     // endregion
@@ -205,6 +255,30 @@ public class ElementDerivationOptions {
     @JsonIgnore
     public ElementDerivationOptions setLockedElementIds(@Nonnull Set<String> lockedElementIds) {
         this.lockedElementIds = lockedElementIds;
+        return this;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public Map<String, BaseElement> getReplacedElements() {
+        return replacedElements;
+    }
+
+    @JsonIgnore
+    public ElementDerivationOptions setReplacedElements(@Nonnull Map<String, BaseElement> replacedElements) {
+        this.replacedElements = replacedElements;
+        return this;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public Map<String, Map<String, RowOptions>> getRowOptions() {
+        return rowOptions;
+    }
+
+    @JsonIgnore
+    public ElementDerivationOptions setRowOptions(@Nonnull Map<String, Map<String, RowOptions>> rowOptions) {
+        this.rowOptions = rowOptions;
         return this;
     }
 }

@@ -240,12 +240,20 @@ public class ElementDerivationService {
         computedElementStates.put(currentElement.getId(), elementState);
 
         try {
+            var definedElement = options.findReplacedElement(currentElement.getId());
+            if (definedElement == null) {
+                definedElement = currentElement;
+            } else if (!Objects.equals(definedElement.getId(), currentElement.getId())
+                       || !Objects.equals(definedElement.getType(), currentElement.getType())) {
+                throw new DerivationException(currentElement, "Das ersetzende Element hat eine andere ID oder einen anderen Typ als das ursprüngliche Element.");
+            }
+
             BaseElement overrideElement;
             if (isParentVisible) {
                 overrideElement = deriveOverride(
                         javascriptEngine,
                         rootElement,
-                        currentElement,
+                        definedElement,
                         authoredElementValues,
                         effectiveElementValues,
                         computedElementStates,
@@ -260,7 +268,7 @@ public class ElementDerivationService {
 
             var actualElement = overrideElement != null
                     ? overrideElement
-                    : currentElement;
+                    : definedElement;
             // Overrides may alter presentation, but the dynamic-input policy is trusted backend configuration.
             if (actualElement instanceof BaseInputElement<?> actualInput && currentElement instanceof BaseInputElement<?> declaredInput) {
                 actualInput.setInputModePolicy(declaredInput.getInputModePolicy());
@@ -426,15 +434,13 @@ public class ElementDerivationService {
                             // Row-local effective values must be rebuilt from visible descendants only.
                             var childEffectiveElementValues = new EffectiveElementValues();
 
-                            var rowOptions = childOptions;
+                            var rowOptions = childOptions.copyForUseInRow(replicatingContainer.getId(), effectiveChildDataSet.getId());
                             if (childOptions.getTrustedAuthoredValues() != null) {
-                                rowOptions = childOptions
-                                        .copyForUseInChild(replicatingContainer.getId())
-                                        .setTrustedAuthoredValues(findTrustedRowValues(
-                                                childOptions.getTrustedAuthoredValues().getLiteral(replicatingContainer.getId()),
-                                                effectiveChildDataSet.getId(),
-                                                claimedTrustedRowIds
-                                        ));
+                                rowOptions.setTrustedAuthoredValues(findTrustedRowValues(
+                                        childOptions.getTrustedAuthoredValues().getLiteral(replicatingContainer.getId()),
+                                        effectiveChildDataSet.getId(),
+                                        claimedTrustedRowIds
+                                ));
                             }
 
                             for (var currentChildElement : replicatingContainer.getChildren()) {
