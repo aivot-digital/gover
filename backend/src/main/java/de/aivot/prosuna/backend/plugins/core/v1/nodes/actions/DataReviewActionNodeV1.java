@@ -52,6 +52,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
@@ -59,6 +60,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
 import de.aivot.prosuna.backend.process.models.processContext.*;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
@@ -114,10 +116,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     static final String EVENT_REQUEST_CORRECTION = "request-correction";
     static final String EVENT_REJECT = "reject";
     static final String EVENT_CONFIRM_REMAINING = "confirm-remaining";
+    static final String EVENT_SEND_MESSAGE = "send-message";
+    static final String EVENT_BACK_TO_REVIEW = "back-to-review";
     static final String EVENT_SUBMIT = "submit";
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
     static final String NOTICE_FIELD_ID = DataReviewForm.id("notice");
+    static final String MESSAGE_SUBJECT_FIELD_ID = DataReviewForm.id("message-subject");
+    static final String MESSAGE_CONTENT_FIELD_ID = DataReviewForm.id("message-content");
+    /** The review inputs of a correction request whose message staff still edit. */
+    private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
 
     private static final List<ReviewFrameStatus> PARTICIPANT_CHOICES = List.of(
             new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
@@ -206,7 +214,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** zeigen Sie Mitarbeiter:innen bei Bedarf weitere Vorgangsdaten an, die Beteiligte nicht sehen.
 
-                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Betreff und Inhalt der Nachricht gelten für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch, ebenso einen **„Hinweis an Beteiligte“**, falls die prüfende Person einen eingibt.
+                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Unter **„Nachrichtenversand“** legen Sie fest, ob die Nachricht automatisch versendet wird oder ob die prüfende Person Betreff und Nachricht vor dem Versand sieht und ändern kann. Die vorbereitete Nachricht gilt für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch, ebenso einen **„Hinweis an Beteiligte“**, falls die prüfende Person einen eingibt.
 
                 Unter **„Bearbeitung durch Beteiligte“** legen Sie fest, welche Felder bei einer Korrektur geändert werden dürfen.
 
@@ -226,7 +234,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Sind alle sichtbaren Felder bewertet, gibt es drei Möglichkeiten.
 
                 - **Akzeptieren.** Keine Korrektur ist offen. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
-                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
+                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
@@ -303,10 +311,30 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur neue, korrigierte und beanstandete Felder"),
                         SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL, "Alle Felder")
                 )));
-        layout.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
-                .ifPresent(field -> field.setHint("Bitten Sie um die Korrektur der Angaben. Die Nachricht wird in jeder Runde versendet. "
-                        + "Der Link zur Aufgabe und ein Hinweis an Beteiligte aus der Prüfung werden automatisch ergänzt."));
+        layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
+                .ifPresent(group -> {
+                    SemiAutomaticMessageConfig.initConfigurationLayout(group, context.processDefinition().getId(),
+                            context.processDefinitionVersion().getProcessVersion());
+                    removeChild(group, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
+                    group.findChild(SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_FIELD_ID, SelectInputElement.class)
+                            .ifPresent(field -> field.setHint("Beim automatischen Versand geht die vorbereitete Nachricht mit jeder Korrekturanforderung unverändert hinaus. "
+                                    + "Andernfalls sieht die prüfende Person Betreff und Nachricht vor dem Versand und kann sie ändern."));
+                    var hint = "Bitten Sie um die Korrektur der Angaben. Die Nachricht wird in jeder Runde versendet. "
+                            + "Der Link zur Aufgabe und ein Hinweis an Beteiligte aus der Prüfung werden automatisch ergänzt.";
+                    group.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
+                            .ifPresent(field -> field.setHint(hint));
+                    group.findChild(SemiAutomaticMessageConfig.ManualContent.CONTENT_FIELD_ID, RichTextInputElement.class)
+                            .ifPresent(field -> field.setHint(hint + " Die prüfende Person kann die Nachricht vor dem Versand ändern."));
+                });
         return layout;
+    }
+
+    /** Removes the element with the ID from the group or one of its nested groups. */
+    private static void removeChild(@Nonnull GroupLayoutElement group, @Nonnull String id) {
+        group.setChildren(new LinkedList<>(group.getChildren().stream().filter(child -> !id.equals(child.getId())).toList()));
+        group.getChildren().stream()
+                .filter(GroupLayoutElement.class::isInstance)
+                .forEach(child -> removeChild((GroupLayoutElement) child, id));
     }
 
     @Nonnull
@@ -322,6 +350,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         configuration.remove(DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         configuration.remove(DataReviewActionNodeV1Config.PARTICIPANT_IDENTITY_ID_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
+        configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;
     }
 
@@ -481,6 +510,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) throws ResponseException {
         var configuration = context.getConfigurationOfExecutingNode();
+        if (requestInputs(context) != null) {
+            return messageView(context);
+        }
         var state = DataReviewState.from(context.getThisTask().getNodeData());
         var data = staffData(context, state);
 
@@ -565,6 +597,47 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return data;
     }
 
+    /** Lets staff edit the prepared message of a correction request before it is sent. */
+    @Nonnull
+    private ProcessNodeStaffView messageView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) {
+        var messageConfig = context.getConfigurationOfExecutingNode().messageConfig;
+        var content = messageConfig == null ? null : messageConfig.manualContent;
+
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("message-view"));
+        layout.addChild(headline("message-headline", "Nachricht an Beteiligte"));
+        layout.addChild(richText("message-introduction",
+                "Prüfen Sie die Nachricht und ändern Sie sie bei Bedarf. Der Link zur Aufgabe und Ihr Hinweis an Beteiligte werden beim Versand ergänzt. "
+                        + "Mit „Zurück zur Prüfung“ ändern Sie Ihre Bewertungen."));
+        var subject = new TextInputElement();
+        subject.setId(MESSAGE_SUBJECT_FIELD_ID);
+        subject.setLabel("Betreff der Nachricht");
+        subject.setRequired(true);
+        layout.addChild(subject);
+        var message = new RichTextInputElement();
+        message.setId(MESSAGE_CONTENT_FIELD_ID);
+        message.setLabel("Nachricht");
+        message.setRequired(true);
+        layout.addChild(message);
+
+        return ProcessNodeStaffView.of(
+                context,
+                layout,
+                List.of(
+                        new TaskViewEvent("Nachricht versenden", EVENT_SEND_MESSAGE),
+                        new TaskViewEvent("Zurück zur Prüfung", EVENT_BACK_TO_REVIEW, "outlined")
+                ),
+                new AuthoredElementValues()
+                        .putLiteral(MESSAGE_SUBJECT_FIELD_ID, content == null ? null : trimmed(content.subject))
+                        .putLiteral(MESSAGE_CONTENT_FIELD_ID, content == null ? null : trimmed(content.content))
+        );
+    }
+
+    @Nullable
+    private static AuthoredElementValues requestInputs(@Nonnull ProcessNodeExecutionContextUIStaff<?> context) {
+        return ProcessNodeDefinition.getAutoSavedTaskViewData(context.getThisTask().getRuntimeData(), REQUEST_RUNTIME_KEY);
+    }
+
     /** Staff only edit the fields that they chose to correct themselves. */
     @Override
     public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
@@ -592,7 +665,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                            @Nonnull AuthoredElementValues update,
                                            @Nonnull DerivedRuntimeElementData derived,
                                            @Nonnull String event) throws ResponseException {
-        if (EVENT_CONFIRM_REMAINING.equals(event)) {
+        if (EVENT_CONFIRM_REMAINING.equals(event) || EVENT_BACK_TO_REVIEW.equals(event)) {
+            return;
+        }
+        if (EVENT_SEND_MESSAGE.equals(event)) {
+            var errors = new DerivedRuntimeElementData();
+            if (trimmed(update.getLiteral(MESSAGE_SUBJECT_FIELD_ID)) == null) {
+                errors.putError(MESSAGE_SUBJECT_FIELD_ID, "Geben Sie einen Betreff ein.");
+            }
+            if (trimmed(update.getLiteral(MESSAGE_CONTENT_FIELD_ID)) == null) {
+                errors.putError(MESSAGE_CONTENT_FIELD_ID, "Geben Sie eine Nachricht ein.");
+            }
+            if (errors.hasAnyError()) {
+                throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
+            }
             return;
         }
 
@@ -639,12 +725,46 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
-        var review = reviewByStaff(context, update);
+        var messageConfig = context.getConfigurationOfExecutingNode().messageConfig;
+        var task = context.getThisTask();
         return switch (event) {
-            case EVENT_ACCEPT -> Optional.of(decide(context, update, review, PORT_ACCEPTED));
-            case EVENT_REJECT -> Optional.of(decide(context, update, review, PORT_REJECTED));
-            case EVENT_REQUEST_CORRECTION -> Optional.of(requestCorrection(context, update, review));
+            case EVENT_ACCEPT -> Optional.of(decide(context, update, reviewByStaff(context, update), PORT_ACCEPTED));
+            case EVENT_REJECT -> Optional.of(decide(context, update, reviewByStaff(context, update), PORT_REJECTED));
+            case EVENT_REQUEST_CORRECTION -> {
+                if (SemiAutomaticMessageConfig.isManual(messageConfig)) {
+                    // The review inputs wait on the server, because the message step neither shows nor sends them.
+                    yield new ProcessNodeExecutionResultTaskUpdated()
+                            .setRuntimeData(Map.of(REQUEST_RUNTIME_KEY, update))
+                            .setNodeData(new LinkedHashMap<>(task.getNodeData()))
+                            .setProcessData(task.getProcessData())
+                            .asOptional();
+                }
+                if (!SemiAutomaticMessageConfig.isAutomatic(messageConfig) || messageConfig.automaticContent == null) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Für die Nachricht an Beteiligte ist keine gültige Versandart eingerichtet.");
+                }
+                yield Optional.of(requestCorrection(context, update, reviewByStaff(context, update),
+                        messageConfig.automaticContent.subject, messageConfig.automaticContent.content));
+            }
+            case EVENT_SEND_MESSAGE -> {
+                var inputs = requestInputs(context);
+                if (inputs == null) {
+                    throw unavailableStaffTaskEvent(event, update);
+                }
+                // The inputs were validated when staff requested the correction, and nobody else can change this task meanwhile.
+                yield Optional.of(requestCorrection(context, inputs, reviewByStaff(context, inputs),
+                        trimmed(update.getLiteral(MESSAGE_SUBJECT_FIELD_ID)), trimmed(update.getLiteral(MESSAGE_CONTENT_FIELD_ID))));
+            }
+            case EVENT_BACK_TO_REVIEW -> {
+                var inputs = requestInputs(context);
+                yield new ProcessNodeExecutionResultTaskUpdated()
+                        .setRuntimeData(inputs == null ? Map.of() : Map.of(STAFF_TASK_VIEW_DATA_RUNTIME_KEY, inputs))
+                        .setNodeData(new LinkedHashMap<>(task.getNodeData()))
+                        .setProcessData(task.getProcessData())
+                        .asOptional();
+            }
             case EVENT_CONFIRM_REMAINING -> {
+                var review = reviewByStaff(context, update);
                 var draft = update.clone();
                 review.fields().stream()
                         .filter(field -> field.choice() == null && field.errors().isEmpty())
@@ -732,28 +852,27 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nonnull
     private ProcessNodeExecutionResult requestCorrection(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                                          @Nonnull AuthoredElementValues update,
-                                                         @Nonnull Review review) throws ProcessNodeExecutionException {
+                                                         @Nonnull Review review,
+                                                         @Nonnull String subject,
+                                                         @Nullable String content) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
         var state = recordStaffReview(context, update, review, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
 
-        var markdown = configuration.message.content;
+        var markdown = content;
         if (state.notice() != null) {
             markdown = (markdown == null ? "" : markdown + "\n\n") + "**Hinweis der Prüfung**\n\n" + noticeMarkdown(state.notice());
         }
-        var messageConfiguration = new SemiAutomaticMessageConfig.LayoutConfig();
-        messageConfiguration.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
-        messageConfiguration.automaticContent = configuration.message;
         var message = new CommunicationMessage.Builder()
-                .subject(configuration.message.subject)
+                .subject(subject)
                 .body(MarkdownRenderer.renderPlainText(markdown))
                 .markdownBody(markdown)
                 .callToActions(List.of(new CommunicationMessageCallToAction(
                         "Angaben korrigieren",
                         prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey())
                 )))
-                .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(messageConfiguration, vDepartmentShadowedService))
+                .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(configuration.messageConfig, vDepartmentShadowedService))
                 .build();
 
         var participant = participantName(instance, configuration);

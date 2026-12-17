@@ -84,9 +84,12 @@ public class DataReviewActionNodeV1Config {
     @Nullable
     public String editableFields;
 
-    /** The message sent with every correction request. */
+    /**
+     * The message sent with every correction request. In manual mode the reviewer edits the prepared message before
+     * it is sent, so the Personenkreis of the manual content is not used.
+     */
     @Nullable
-    public SemiAutomaticMessageConfig.AutomaticContent message;
+    public SemiAutomaticMessageConfig.LayoutConfig messageConfig;
 
     boolean allowsAllFields() {
         return EDITABLE_FIELDS_ALL.equals(editableFields);

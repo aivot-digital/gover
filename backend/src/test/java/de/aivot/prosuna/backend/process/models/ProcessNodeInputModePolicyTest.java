@@ -56,7 +56,8 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
-        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal", "automatic_subject", "automatic_content");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
@@ -84,7 +85,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
         assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext", "dataDefinition", "internalInformation",
-                "participantIdentityId", "editableFields");
+                "participantIdentityId", "editableFields", "execution_type", "manual_assignment");
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
@@ -192,7 +193,8 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "prompt");
         assertDynamicTextFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "prompt");
         assertDynamicTextFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
-        assertDynamicTextFields(DataReviewActionNodeV1Config.class, "reviewGoal", "automatic_subject", "automatic_content");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, "reviewGoal");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);

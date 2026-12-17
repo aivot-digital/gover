@@ -73,6 +73,8 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
+import de.aivot.prosuna.backend.process.models.TaskViewEvent;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
@@ -151,9 +153,11 @@ class DataReviewActionNodeV1Test {
 
         configuration.reviewGoal = "<p>Geheimes Prüfziel</p>";
         configuration.participantIdentityId = IDENTITY_ID;
-        configuration.message = new SemiAutomaticMessageConfig.AutomaticContent();
-        configuration.message.subject = "Bitte korrigieren";
-        configuration.message.content = "<p>Bitte prüfen Sie Ihre Angaben.</p>";
+        configuration.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
+        configuration.messageConfig.automaticContent = new SemiAutomaticMessageConfig.AutomaticContent();
+        configuration.messageConfig.automaticContent.subject = "Bitte korrigieren";
+        configuration.messageConfig.automaticContent.content = "<p>Bitte prüfen Sie Ihre Angaben.</p>";
         configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"));
 
         when(prosunaConfig.createUrl(anyString(), any(Object[].class))).thenReturn("https://prosuna.example/task");
@@ -510,6 +514,48 @@ class DataReviewActionNodeV1Test {
                 othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Noch falsch"))));
         assertEquals("<p>Bitte prüfen Sie Ihre Angaben.</p>", next.getCommunicationRequest().message().markdownBody());
         assertTrue(((GroupLayoutElement) participantView().layout()).findChild("data-review-participant-notice", AlertContentElement.class).isEmpty());
+    }
+
+    @Test
+    void letsStaffEditTheMessageBeforeItIsSent() throws Exception {
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        configuration.messageConfig.manualContent.subject = " Bitte anpassen ";
+        configuration.messageConfig.manualContent.content = "<p>Vorlage</p>";
+        var request = othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")
+                .putLiteral(NOTICE_FIELD_ID, "Bis Freitag"));
+
+        // Requesting the correction only opens the message step.
+        assertInstanceOf(ProcessNodeExecutionResultTaskUpdated.class, staffEvent(EVENT_REQUEST_CORRECTION, request));
+        var messageView = staffView();
+        assertEquals(List.of(EVENT_SEND_MESSAGE, EVENT_BACK_TO_REVIEW), messageView.events().stream().map(TaskViewEvent::event).toList());
+        assertEquals("Bitte anpassen", messageView.data().getLiteral(MESSAGE_SUBJECT_FIELD_ID));
+        assertEquals("<p>Vorlage</p>", messageView.data().getLiteral(MESSAGE_CONTENT_FIELD_ID));
+        assertErrors(staffErrors(EVENT_SEND_MESSAGE, messageView.data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, " ")), MESSAGE_SUBJECT_FIELD_ID);
+
+        // Going back restores the review with its ratings.
+        staffEvent(EVENT_BACK_TO_REVIEW, messageView.data());
+        assertEquals("correction_needed", staffView().data().getLiteral(choice("city")));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        // The message step sends only the message, the review inputs come from the server.
+        var sent = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_SEND_MESSAGE,
+                new AuthoredElementValues().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Geänderter Betreff")
+                        .putLiteral(MESSAGE_CONTENT_FIELD_ID, "<p>Geändert</p>")));
+        var message = sent.getCommunicationRequest().message();
+        assertEquals("Geänderter Betreff", message.subject());
+        assertEquals("<p>Geändert</p>\n\n**Hinweis der Prüfung**\n\nBis Freitag", message.markdownBody());
+        assertEquals(Map.of(), sent.getRuntimeData());
+        assertEquals(DataReviewState.Action.CorrectionNeeded, DataReviewState.from(task.getNodeData()).rating("city"));
+    }
+
+    @Test
+    void requestingACorrectionNeedsAValidDispatchMode() {
+        configuration.messageConfig.executionType = null;
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.onEventFromStaffTaskView(staffContext(),
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")),
+                EVENT_REQUEST_CORRECTION));
     }
 
     @Test
