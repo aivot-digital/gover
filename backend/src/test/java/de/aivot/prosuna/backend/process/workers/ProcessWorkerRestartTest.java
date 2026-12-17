@@ -137,7 +137,7 @@ class ProcessWorkerRestartTest {
             var loggers = mock(ProcessNodeExecutionLoggerFactory.class);
             when(loggers.create(any(), any(), any(), any())).thenReturn(logger);
             worker = new ProcessWorker(instances, nodes, definitions, tasks, mock(ProcessNodeExecutionResultHandler.class),
-                    dataService, loggers, nodeService, passthrough());
+                    dataService, loggers, nodeService, passthrough(), mock(ProcessTaskExecutionTracker.class));
         }
     }
 }

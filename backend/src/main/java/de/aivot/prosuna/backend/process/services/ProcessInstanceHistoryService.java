@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceHistoryTasksDTO;
+import de.aivot.prosuna.backend.process.dtos.RunningExecutionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider;
@@ -13,6 +14,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,25 +30,46 @@ public class ProcessInstanceHistoryService {
             ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
     private final ProcessInstanceTaskRepository tasks;
     private final PermissionService permissions;
+    private final ProcessTaskExecutionTracker tracker;
 
     public ProcessInstanceHistoryService(@Nonnull ProcessInstanceTaskRepository tasks,
-                                         @Nonnull PermissionService permissions) {
+                                         @Nonnull PermissionService permissions, @Nonnull ProcessTaskExecutionTracker tracker) {
         this.tasks = tasks;
         this.permissions = permissions;
+        this.tracker = tracker;
+    }
+
+    @Nonnull
+    @Transactional(readOnly = true)
+    public List<RunningExecutionDTO> getRunningExecutions(@Nonnull String userId, long instanceId) throws ResponseException {
+        return readRunningExecutions(userId, instanceId).orElseThrow(() -> new ResponseException(HttpStatus.SERVICE_UNAVAILABLE,
+                "Der aktuelle Stand der automatischen Ausführung ist vorübergehend nicht verfügbar."));
+    }
+
+    @Nonnull
+    private Optional<List<RunningExecutionDTO>> readRunningExecutions(@Nonnull String userId, long instanceId) throws ResponseException {
+        permissions.requireProcessInstancePermission(userId, instanceId, ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ);
+        // The commit can precede Redis cleanup. A persisted task wins even when it is on another page or was restarted.
+        return Optional.ofNullable(tracker.running(instanceId))
+                .map(entries -> entries.stream().filter(entry -> !tasks.existsById(entry.taskId())).toList());
     }
 
     @Nonnull
     @Transactional(readOnly = true)
     public ProcessInstanceHistoryTasksDTO getTasks(@Nonnull String userId, long instanceId,
                                                    @Nonnull Pageable pageable, @Nullable String target) throws ResponseException {
-        permissions.requireProcessInstancePermission(userId, instanceId, ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ);
+        var snapshot = readRunningExecutions(userId, instanceId);
+        var running = snapshot.orElseGet(List::of);
         Specification<ProcessInstanceTaskEntity> visible = (root, query, builder) -> builder.and(
                 builder.equal(root.get("processInstanceId"), instanceId),
                 builder.notEqual(root.get("status"), ProcessTaskStatus.Restarted));
         var size = Math.min(pageable.getPageSize(), 100);
         var count = tasks.count(visible);
         var page = Math.min(pageable.getPageNumber(), Math.max(0, (count - 1) / size));
-        var selected = resolveTarget(instanceId, visible, target);
+        var liveTarget = target != null && !running.isEmpty() && (target.equals("latest") ||
+                target.equals("current") || target.equals("active") || running.stream().anyMatch(e -> Long.toString(e.taskId()).equals(target)));
+        if (liveTarget) page = Math.max(0, (count - 1) / size);
+        var selected = resolveTarget(instanceId, visible, liveTarget ? null : target);
         if (selected.isPresent()) {
             var task = selected.get();
             // Count visible predecessors in the same stable order used for the page itself.
@@ -65,7 +88,8 @@ public class ProcessInstanceHistoryService {
         var active = tasks.findAll(visible.and((root, query, builder) -> root.get("status").in(ACTIVE)), ORDER)
                 .stream().map(task -> new ProcessInstanceHistoryTasksDTO.ActiveTask(
                         task.getProcessNodeId(), task.getProcessVersion(), task.getStatus())).toList();
-        return new ProcessInstanceHistoryTasksDTO(taskPage, predecessors, active);
+        var visibleRunning = running.stream().filter(entry -> taskPage.stream().noneMatch(task -> task.getId() == entry.taskId())).toList();
+        return new ProcessInstanceHistoryTasksDTO(taskPage, predecessors, active, visibleRunning, snapshot.isEmpty());
     }
 
     @Nonnull
