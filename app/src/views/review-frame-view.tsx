@@ -17,7 +17,7 @@ import ArrowDropDownIcon from '@aivot/mui-material-symbols-400-n25-outlined/Arro
 import CheckCircleIcon from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircle';
 import EditIcon from '@aivot/mui-material-symbols-400-n25-outlined/Edit';
 import ErrorIcon from '@aivot/mui-material-symbols-400-n25-outlined/Error';
-import InfoIcon from '@aivot/mui-material-symbols-400-n25-outlined/Info';
+import HistoryIcon from '@aivot/mui-material-symbols-400-n25-outlined/History';
 import RadioButtonUncheckedIcon from '@aivot/mui-material-symbols-400-n25-outlined/RadioButtonUnchecked';
 import ReplyIcon from '@aivot/mui-material-symbols-400-n25-outlined/Reply';
 import {type BaseViewProps} from './base-view';
@@ -146,7 +146,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                                         aria-haspopup="dialog"
                                         onClick={() => setIsDetailsOpen(true)}
                                     >
-                                        <InfoIcon fontSize="small"/>
+                                        <HistoryIcon fontSize="small"/>
                                     </IconButton>
                                 </Tooltip>
                             }
