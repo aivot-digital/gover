@@ -636,7 +636,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return DataReviewForm.frame(field, key, "Bewertung", Action.Corrected, choices, pending, true, state, true)
                 .setChildren(List.of(
                         field,
-                        DataReviewForm.note(field,
+                        DataReviewForm.note(DataReviewForm.noteId(field), field,
                                 "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.",
                                 true, Action.Corrected, Action.CorrectionNeeded)
                 ));
@@ -1080,7 +1080,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     // rows, the hidden note is that reference, so that a choice in a row that participants can answer
                     // unlocks its field.
                     .setChildren(inRow
-                            ? List.of(field, DataReviewForm.note(field, "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept))
+                            ? List.of(field, DataReviewForm.note(DataReviewForm.noteId(field), field, "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept))
                             : List.of(field));
             status.setDisabled(true);
             return status;
@@ -1106,9 +1106,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         : null)
                 .setChildren(List.of(
                         field,
-                        DataReviewForm.note(field, isProposed ? "Erforderlich, wenn Sie widersprechen."
-                                : isRequested ? "Erforderlich, wenn Sie die Angabe beibehalten."
-                                : "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept)
+                        DataReviewForm.note(DataReviewForm.changeNoteId(field), field, "Erläutern Sie bei Bedarf Ihre Änderung.", false, Action.Changed),
+                        // The rating is fixed while participants answer, so it alone decides whether keeping needs a comment.
+                        DataReviewForm.note(DataReviewForm.noteId(field), field, isProposed ? "Begründen Sie, warum Sie der Korrektur widersprechen."
+                                : isRequested ? "Erläutern Sie, warum die Angabe richtig ist."
+                                : "Erläutern Sie bei Bedarf, warum Sie die Angabe beibehalten.", isProposed || isRequested, Action.Kept)
                 ));
     }
 
@@ -1450,8 +1452,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 label,
                 state.rating(key),
                 choice,
-                // The form hides the comment in these cases, but a draft still contains it.
-                choice == null || choice == Action.Correct || choice == Action.Agreed ? null : trimmed(inputs.apply(DataReviewForm.noteId(field))),
+                // The form hides the comments that do not belong to the choice, but the inputs still contain them.
+                choice == null || choice == Action.Correct || choice == Action.Agreed ? null
+                        : trimmed(inputs.apply(choice == Action.Changed ? DataReviewForm.changeNoteId(field) : DataReviewForm.noteId(field))),
                 list != null ? DataReviewForm.rowChanges(list, before, derived) : DataReviewForm.changes(field, row == null ? "" : row.key(), before, derived),
                 list != null ? DataReviewForm.ownErrors(list, derived) : DataReviewForm.errors(field, derived),
                 DataReviewForm.isReadOnly(field, derived)

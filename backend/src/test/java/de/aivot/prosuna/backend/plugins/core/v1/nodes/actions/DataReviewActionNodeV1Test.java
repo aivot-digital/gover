@@ -266,9 +266,9 @@ class DataReviewActionNodeV1Test {
         assertEquals("Ida Muster", participantView.data().getLiteral("name"));
         // The name that staff corrected needs an answer as well.
         assertErrors(participantErrors(participantView, participantView.data()
-                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(note("city"), "Umgezogen")), choice("name"));
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(changeNote("city"), "Umgezogen")), choice("name"));
         var answer = participantEvent(participantView, participantView.data().putLiteral(choice("name"), "kept")
-                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(note("city"), "Umgezogen"));
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(changeNote("city"), "Umgezogen"));
 
         var returned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, answer);
         assertEquals("staff-1", returned.getAssignedUserId(), "The reviewer who asked is preferred");
@@ -584,6 +584,10 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of("agreed", "changed", "kept"), options(view.layout(), choice("name")));
         assertEquals(List.of("changed", "kept"), options(view.layout(), choice("city")));
         assertEquals("Hinweis der Prüfung: Tippfehler", frame(view.layout(), "name").getInstruction());
+        // Only an objection needs a comment; keeping a value that staff did not correct does not.
+        assertTrue(element(view.layout(), note("name"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), note("city"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), changeNote("name"), TextInputElement.class).getRequired());
         assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept")), choice("name"));
         // An objection needs a reason, and only corrections by staff can be agreed to.
         assertErrors(participantErrors(view, view.data().putLiteral(choice("name"), "kept").putLiteral(choice("city"), "agreed")),
@@ -662,6 +666,26 @@ class DataReviewActionNodeV1Test {
         assertErrors(participantErrors(view, view.data()), choice("city"));
         assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "changed")), choice("city"));
         assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept")), note("city"));
+    }
+
+    @Test
+    void participantsSeeOnlyTheCommentOfTheirChoiceMarkedAsRequiredOrOptional() throws Exception {
+        requestCityCorrection();
+
+        var view = participantView();
+        assertTrue(element(view.layout(), note("city"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), changeNote("city"), TextInputElement.class).getRequired());
+
+        var changing = deriveLikeTheController(view, changeCity(view)).getElementStates();
+        assertTrue(changing.get(changeNote("city")).getVisible());
+        assertFalse(changing.get(note("city")).getVisible());
+        var keeping = deriveLikeTheController(view, view.data().putLiteral(choice("city"), "kept")).getElementStates();
+        assertFalse(keeping.get(changeNote("city")).getVisible());
+        assertTrue(keeping.get(note("city")).getVisible());
+
+        // A comment that was written for a change and is hidden now does not explain keeping the value.
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept").putLiteral(changeNote("city"), "Stimmt so")),
+                note("city"));
     }
 
     @Test
@@ -1177,6 +1201,10 @@ class DataReviewActionNodeV1Test {
 
     private static String note(String elementId) {
         return "data-review-note-" + elementId;
+    }
+
+    private static String changeNote(String elementId) {
+        return "data-review-change-note-" + elementId;
     }
 
     private static GroupLayoutElement group(String id, BaseFormElement... children) {

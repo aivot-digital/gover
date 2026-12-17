@@ -33,6 +33,7 @@ import jakarta.annotation.Nullable;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
@@ -78,6 +79,12 @@ final class DataReviewForm {
     @Nonnull
     static String noteId(@Nonnull BaseElement field) {
         return id("note-" + field.getId());
+    }
+
+    /** The participant's comment on a change has its own field, because unlike the comment on keeping it is never required. */
+    @Nonnull
+    static String changeNoteId(@Nonnull BaseElement field) {
+        return id("change-note-" + field.getId());
     }
 
     // region Fields
@@ -225,15 +232,19 @@ final class DataReviewForm {
 
     /** The comment only appears after a choice that it can explain. */
     @Nonnull
-    static TextInputElement note(@Nonnull BaseFormElement field, @Nonnull String hint, boolean required,
-                                 @Nonnull Action first, @Nonnull Action second) {
+    static TextInputElement note(@Nonnull String id, @Nonnull BaseFormElement field, @Nonnull String hint, boolean required,
+                                 @Nonnull Action... choices) {
         var note = new TextInputElement().setIsMultiline(true);
-        note.setId(noteId(field));
+        note.setId(id);
         note.setLabel("Kommentar: " + label(field));
         note.setHint(hint);
         note.setRequired(required);
         note.setVisibility(ElementVisibilityFunctions
-                .of(NoCodeExpression.of(NoCodeOrOperator.OPERATOR_ID, choiceEquals(field, first), choiceEquals(field, second)))
+                .of(choices.length == 1
+                        ? choiceEquals(field, choices[0])
+                        : NoCodeExpression.of(NoCodeOrOperator.OPERATOR_ID, Arrays.stream(choices)
+                        .map(choice -> choiceEquals(field, choice))
+                        .toArray(NoCodeExpression[]::new)))
                 .recalculateReferencedIds());
         return note;
     }
