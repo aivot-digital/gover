@@ -881,7 +881,7 @@ class DataReviewActionNodeV1Test {
         participantEvent(view, changeCity(view));
         var secondRound = frame(staffView().layout(), "city");
         assertEquals("Neu zu prüfen", secondRound.getPending().label());
-        assertEquals(ReviewFrameTone.Info, secondRound.getPending().tone());
+        assertEquals(ReviewFrameTone.Neutral, secondRound.getPending().tone());
         assertTrue(secondRound.getDetails().contains("Geändert"), secondRound.getDetails());
     }
 

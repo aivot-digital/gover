@@ -89,7 +89,10 @@ describe('ReviewFrameView', () => {
 
         await waitFor(() => expect(nameField()).toBeEnabled());
         expect(screen.getByRole('button', {name: 'Bewertung: Name: Selbst korrigieren'})).toHaveAttribute('aria-haspopup', 'menu');
-        expect(screen.getByRole('textbox', {name: /Kommentar/})).toBeInTheDocument();
+        // The choice sits below the field and before the comment it unlocks.
+        const [field, choice, comment] = [nameField(), screen.getByRole('button', {name: 'Bewertung: Name: Selbst korrigieren'}), screen.getByRole('textbox', {name: /Kommentar/})];
+        expect(field.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(choice.compareDocumentPosition(comment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it('lets people take back a choice that is not required', async () => {

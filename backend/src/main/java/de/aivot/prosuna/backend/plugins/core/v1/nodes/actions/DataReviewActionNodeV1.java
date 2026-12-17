@@ -572,7 +572,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var agreed = agreedFieldIds(state);
         // Fields that were correct stay rated in later rounds, so every field without a rating needs another look.
         var pending = state.round() > 1
-                ? new ReviewFrameStatus(null, "Neu zu prüfen", ReviewFrameTone.Info, ReviewFrameIcon.Attention)
+                ? new ReviewFrameStatus(null, "Neu zu prüfen", ReviewFrameTone.Neutral, ReviewFrameIcon.Attention)
                 : new ReviewFrameStatus(null, "Nicht bewertet", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field ->
                 DataReviewForm.frame(field, "Bewertung", Action.Corrected, agreed.contains(field.getId()) ? agreedChoices : choices,

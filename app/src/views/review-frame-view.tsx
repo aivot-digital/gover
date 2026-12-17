@@ -78,171 +78,182 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
     const StatusIcon = icons[status.icon] ?? RadioButtonUncheckedIcon;
     const fieldLabel = element.label ?? '';
 
+    const children = element.children ?? [];
+    const renderChild = (child: NonNullable<ReviewFrameLayout['children']>[number]) => (
+        <ViewDispatcherComponent
+            {...props}
+            key={child.id}
+            element={child}
+        />
+    );
+
     return (
         <Box
             sx={(theme) => ({
-                display: 'flex',
-                flexDirection: {xs: 'column', sm: 'row'},
-                gap: {xs: 1, sm: 2},
                 p: 2,
                 border: '1px solid',
                 borderColor: 'divider',
-                borderLeft: `4px solid ${toneColor(theme, tone)}`,
+                // The status color runs along the top, so the frame takes no width from the field.
+                borderTop: `4px solid ${toneColor(theme, tone)}`,
                 borderRadius: 1,
                 backgroundColor: tone === ReviewFrameTone.Neutral ? undefined : alpha(toneColor(theme, tone), 0.04),
             })}
         >
-            <Box
-                sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'flex-end',
-                    gap: 0.5,
-                    flexShrink: 0,
-                    order: {xs: 0, sm: 1},
-                    alignSelf: {xs: 'flex-end', sm: 'flex-start'},
-                }}
+            <Grid
+                container
+                spacing={2}
             >
                 {
-                    element.details != null && element.details.trim().length > 0 &&
-                    <Tooltip title={element.detailsTitle ?? 'Hinweise'}>
-                        <IconButton
-                            size="small"
-                            aria-label={`${element.detailsTitle ?? 'Hinweise'}: ${fieldLabel}`}
-                            aria-haspopup="dialog"
-                            onClick={() => setIsDetailsOpen(true)}
-                        >
-                            <InfoIcon fontSize="small"/>
-                        </IconButton>
-                    </Tooltip>
+                    // The first child is the reviewed element. Instruction and choice follow it, so the field keeps
+                    // the full width; further children, such as the comment the choice unlocks, come after them.
+                    children.slice(0, 1).map(renderChild)
                 }
 
-                {
-                    // Without options the frame only reports a status, for example of a value that is already settled.
-                    options.length === 0 &&
-                    <Box sx={{display: 'flex', alignItems: 'center', gap: 0.5, py: 0.5}}>
-                        <StatusIcon
-                            fontSize="small"
+                <Grid size={12}>
+                    <Box
+                        sx={{
+                            display: 'flex',
+                            flexDirection: {xs: 'column', sm: 'row'},
+                            alignItems: {xs: 'stretch', sm: 'flex-start'},
+                            gap: 1,
+                        }}
+                    >
+                        {
+                            element.instruction != null && element.instruction.trim().length > 0 &&
+                            <Typography
+                                variant="body2"
+                                sx={{flex: 1, minWidth: 0, py: 0.5}}
+                            >
+                                {element.instruction}
+                            </Typography>
+                        }
+
+                        <Box
                             sx={{
-                                color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 0.5,
+                                flexShrink: 0,
+                                ml: 'auto',
                             }}
-                        />
-                        <Typography variant="body2">
-                            {status.label}
-                        </Typography>
-                    </Box>
-                }
+                        >
+                            {
+                                element.details != null && element.details.trim().length > 0 &&
+                                <Tooltip title={element.detailsTitle ?? 'Hinweise'}>
+                                    <IconButton
+                                        size="small"
+                                        aria-label={`${element.detailsTitle ?? 'Hinweise'}: ${fieldLabel}`}
+                                        aria-haspopup="dialog"
+                                        onClick={() => setIsDetailsOpen(true)}
+                                    >
+                                        <InfoIcon fontSize="small"/>
+                                    </IconButton>
+                                </Tooltip>
+                            }
 
-                {
-                    options.length > 0 &&
-                    <Tooltip title={status.label}>
-                        <span>
-                            <Button
-                                size="small"
-                                variant="text"
-                                color="inherit"
-                                disabled={isBusy}
-                                aria-label={`${fieldLabel}: ${status.label}`}
-                                aria-haspopup="menu"
-                                aria-controls={menuAnchor != null ? menuId : undefined}
-                                aria-expanded={menuAnchor != null}
-                                aria-describedby={error != null ? errorId : undefined}
-                                onClick={(event) => setMenuAnchor(event.currentTarget)}
-                                startIcon={
+                            {
+                                // Without options the frame only reports a status, for example of a value that is already settled.
+                                options.length === 0 &&
+                                <Box sx={{display: 'flex', alignItems: 'center', gap: 0.5, py: 0.5}}>
                                     <StatusIcon
+                                        fontSize="small"
                                         sx={{
                                             color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
                                         }}
                                     />
-                                }
-                                endIcon={<ArrowDropDownIcon/>}
-                                sx={{
-                                    minWidth: 0,
-                                    textTransform: 'none',
-                                    '& .MuiButton-startIcon': element.showStatusLabel === true ? undefined : {mr: 0},
-                                }}
-                            >
-                                {element.showStatusLabel === true ? status.label : null}
-                            </Button>
-                        </span>
-                    </Tooltip>
-                }
+                                    <Typography variant="body2">
+                                        {status.label}
+                                    </Typography>
+                                </Box>
+                            }
 
-                <Menu
-                    id={menuId}
-                    anchorEl={menuAnchor}
-                    open={menuAnchor != null}
-                    onClose={() => setMenuAnchor(null)}
-                    anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
-                    transformOrigin={{vertical: 'top', horizontal: 'right'}}
-                >
-                    {
-                        menuOptions.map((option) => {
-                            const OptionIcon = icons[option.icon] ?? RadioButtonUncheckedIcon;
-                            return (
-                                <MenuItem
-                                    key={option.value ?? ''}
-                                    selected={option.value === (value ?? null)}
-                                    onClick={() => {
-                                        setMenuAnchor(null);
-                                        if (option.value !== (value ?? null)) {
-                                            setValue(option.value);
-                                        }
-                                    }}
-                                >
-                                    <ListItemIcon>
-                                        <OptionIcon
-                                            fontSize="small"
+                            {
+                                options.length > 0 &&
+                                <Tooltip title={status.label}>
+                                    <span>
+                                        <Button
+                                            size="small"
+                                            variant="text"
+                                            color="inherit"
+                                            disabled={isBusy}
+                                            aria-label={`${fieldLabel}: ${status.label}`}
+                                            aria-haspopup="menu"
+                                            aria-controls={menuAnchor != null ? menuId : undefined}
+                                            aria-expanded={menuAnchor != null}
+                                            aria-describedby={error != null ? errorId : undefined}
+                                            onClick={(event) => setMenuAnchor(event.currentTarget)}
+                                            startIcon={
+                                                <StatusIcon
+                                                    sx={{
+                                                        color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
+                                                    }}
+                                                />
+                                            }
+                                            endIcon={<ArrowDropDownIcon/>}
                                             sx={{
-                                                color: (theme: Theme) => option.tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, option.tone),
+                                                minWidth: 0,
+                                                textTransform: 'none',
+                                                '& .MuiButton-startIcon': element.showStatusLabel === true ? undefined : {mr: 0},
                                             }}
-                                        />
-                                    </ListItemIcon>
-                                    <ListItemText>{option.label}</ListItemText>
-                                </MenuItem>
-                            );
-                        })
-                    }
-                </Menu>
-            </Box>
+                                        >
+                                            {element.showStatusLabel === true ? status.label : null}
+                                        </Button>
+                                    </span>
+                                </Tooltip>
+                            }
 
-            <Box sx={{flex: 1, minWidth: 0}}>
-                {
-                    element.instruction != null && element.instruction.trim().length > 0 &&
-                    <Typography
-                        variant="body2"
-                        sx={{mb: 1.5}}
-                    >
-                        {element.instruction}
-                    </Typography>
-                }
+                            <Menu
+                                id={menuId}
+                                anchorEl={menuAnchor}
+                                open={menuAnchor != null}
+                                onClose={() => setMenuAnchor(null)}
+                                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+                            >
+                                {
+                                    menuOptions.map((option) => {
+                                        const OptionIcon = icons[option.icon] ?? RadioButtonUncheckedIcon;
+                                        return (
+                                            <MenuItem
+                                                key={option.value ?? ''}
+                                                selected={option.value === (value ?? null)}
+                                                onClick={() => {
+                                                    setMenuAnchor(null);
+                                                    if (option.value !== (value ?? null)) {
+                                                        setValue(option.value);
+                                                    }
+                                                }}
+                                            >
+                                                <ListItemIcon>
+                                                    <OptionIcon
+                                                        fontSize="small"
+                                                        sx={{
+                                                            color: (theme: Theme) => option.tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, option.tone),
+                                                        }}
+                                                    />
+                                                </ListItemIcon>
+                                                <ListItemText>{option.label}</ListItemText>
+                                            </MenuItem>
+                                        );
+                                    })
+                                }
+                            </Menu>
+                        </Box>
+                    </Box>
 
-                <Grid
-                    container
-                    spacing={2}
-                >
                     {
-                        (element.children ?? []).map((child) => (
-                            <ViewDispatcherComponent
-                                {...props}
-                                key={child.id}
-                                element={child}
-                            />
-                        ))
+                        error != null &&
+                        <FormHelperText
+                            id={errorId}
+                            error
+                        >
+                            {error}
+                        </FormHelperText>
                     }
                 </Grid>
 
-                {
-                    error != null &&
-                    <FormHelperText
-                        id={errorId}
-                        error
-                        sx={{mt: 1}}
-                    >
-                        {error}
-                    </FormHelperText>
-                }
-            </Box>
+                {children.slice(1).map(renderChild)}
+            </Grid>
 
             <Dialog
                 open={isDetailsOpen}
