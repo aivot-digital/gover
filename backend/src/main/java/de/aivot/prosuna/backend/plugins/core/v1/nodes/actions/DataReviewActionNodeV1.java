@@ -270,7 +270,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Die ausgewählte Identität muss im Vorgang vorhanden sein, bevor eine Korrektur angefordert wird. An einer Prüfung ist immer genau eine Identität beteiligt.
 
-                Beteiligte sehen weder das Prüfziel noch die internen Zusatzinformationen, den Prüfvermerk oder die Namen von Mitarbeiter:innen. Die Kommentare zu den Feldern sehen sie.
+                Beteiligte sehen weder das Prüfziel noch die internen Zusatzinformationen, den Prüfvermerk oder die Namen von Mitarbeiter:innen. Die Kommentare zu den Feldern sehen sie. An bestätigten Feldern sehen sie, ob die Prüfung oder sie selbst die Angabe bestätigt haben.
 
                 Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. Eine **„Feldgruppe für mehrere Einträge“** wird als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
 
@@ -988,10 +988,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             layout.addChild(notice);
         }
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
-            if (!canAnswer(configuration, state, field)) {
-                return field;
-            }
             var rating = state.rating(field.getId());
+            var confirmation = rating == Action.Correct ? confirmation(state, field.getId()) : null;
+            if (!canAnswer(configuration, state, field)) {
+                if (confirmation == null) {
+                    return field;
+                }
+                // Participants see who confirmed a value, also where they cannot change it. The frame only shows the
+                // status, and as a disabled input it accepts no answer.
+                var status = DataReviewForm.frame(field, "Prüfstatus", Action.Changed, List.of(), confirmation, false, state, false)
+                        .setChildren(List.of(field));
+                status.setDisabled(true);
+                return status;
+            }
             var isRequested = rating == Action.CorrectionNeeded;
             var isProposed = needsAgreement(configuration, rating);
             var pending = switch (rating) {
@@ -1007,7 +1016,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return DataReviewForm.frame(field, "Ihre Rückmeldung", Action.Changed, isProposed ? AGREEMENT_CHOICES : PARTICIPANT_CHOICES,
                             pending, true, state, false)
                     // The request is the work instruction, so it stays in view instead of only in the history.
-                    .setInstruction(request == null ? null : "Hinweis der Prüfung: " + request)
+                    .setInstruction(request != null ? "Hinweis der Prüfung: " + request
+                            : confirmation != null ? confirmation.label() + "."
+                            : null)
                     .setChildren(List.of(
                             field,
                             DataReviewForm.note(field, isProposed ? "Erforderlich, wenn Sie widersprechen."
@@ -1048,6 +1059,22 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var rating = state.rating(field.getId());
         return rating != null
                 && (configuration.allowsAllFields() || rating == Action.Corrected || rating == Action.CorrectionNeeded);
+    }
+
+    /**
+     * Who confirmed a correct value, as participants read it. Keeping a correction by staff leaves no entry, so a correct
+     * value whose last entry is that correction was confirmed by the participant.
+     */
+    @Nonnull
+    private static ReviewFrameStatus confirmation(@Nonnull DataReviewState state, @Nonnull String elementId) {
+        var last = state.history().stream()
+                .filter(entry -> entry.elementId().equals(elementId))
+                .reduce((first, second) -> second)
+                .orElse(null);
+        var label = last == null || last.staff() && last.action() != Action.Corrected ? "Von der Prüfung bestätigt"
+                : last.action() == Action.Agreed ? "Geeint"
+                : "Von Ihnen bestätigt";
+        return new ReviewFrameStatus(null, label, ReviewFrameTone.Success, ReviewFrameIcon.Check);
     }
 
     /** Whether the participant must correct something, and not only answer corrections that staff presented for agreement. */

@@ -103,6 +103,18 @@ describe('ReviewFrameView', () => {
         expect(await screen.findByRole('button', {name: 'Bewertung: Name: Nicht bewertet'})).toBeInTheDocument();
     });
 
+    it('only shows the status if it offers no choice', async () => {
+        render(<TaskView frame={{
+            options: [],
+            required: false,
+            pending: {value: null, label: 'Von der Prüfung bestätigt', tone: ReviewFrameTone.Success, icon: ReviewFrameIcon.Check},
+        }}/>);
+
+        expect(await screen.findByText('Von der Prüfung bestätigt')).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: /Bewertung: Name/})).not.toBeInTheDocument();
+        expect(screen.getByRole('textbox', {name: /Name/})).toBeDisabled();
+    });
+
     it('keeps the history in a dialog and the instruction and status label in view', async () => {
         render(<TaskView frame={{
             details: '- Runde 1: **Korrektur nötig**',

@@ -117,37 +117,56 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                     </Tooltip>
                 }
 
-                <Tooltip title={status.label}>
-                    <span>
-                        <Button
-                            size="small"
-                            variant="text"
-                            color="inherit"
-                            disabled={isBusy}
-                            aria-label={`${fieldLabel}: ${status.label}`}
-                            aria-haspopup="menu"
-                            aria-controls={menuAnchor != null ? menuId : undefined}
-                            aria-expanded={menuAnchor != null}
-                            aria-describedby={error != null ? errorId : undefined}
-                            onClick={(event) => setMenuAnchor(event.currentTarget)}
-                            startIcon={
-                                <StatusIcon
-                                    sx={{
-                                        color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
-                                    }}
-                                />
-                            }
-                            endIcon={<ArrowDropDownIcon/>}
+                {
+                    // Without options the frame only reports a status, for example of a value that is already settled.
+                    options.length === 0 &&
+                    <Box sx={{display: 'flex', alignItems: 'center', gap: 0.5, py: 0.5}}>
+                        <StatusIcon
+                            fontSize="small"
                             sx={{
-                                minWidth: 0,
-                                textTransform: 'none',
-                                '& .MuiButton-startIcon': element.showStatusLabel === true ? undefined : {mr: 0},
+                                color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
                             }}
-                        >
-                            {element.showStatusLabel === true ? status.label : null}
-                        </Button>
-                    </span>
-                </Tooltip>
+                        />
+                        <Typography variant="body2">
+                            {status.label}
+                        </Typography>
+                    </Box>
+                }
+
+                {
+                    options.length > 0 &&
+                    <Tooltip title={status.label}>
+                        <span>
+                            <Button
+                                size="small"
+                                variant="text"
+                                color="inherit"
+                                disabled={isBusy}
+                                aria-label={`${fieldLabel}: ${status.label}`}
+                                aria-haspopup="menu"
+                                aria-controls={menuAnchor != null ? menuId : undefined}
+                                aria-expanded={menuAnchor != null}
+                                aria-describedby={error != null ? errorId : undefined}
+                                onClick={(event) => setMenuAnchor(event.currentTarget)}
+                                startIcon={
+                                    <StatusIcon
+                                        sx={{
+                                            color: (theme: Theme) => tone === ReviewFrameTone.Neutral ? theme.palette.action.active : toneColor(theme, tone),
+                                        }}
+                                    />
+                                }
+                                endIcon={<ArrowDropDownIcon/>}
+                                sx={{
+                                    minWidth: 0,
+                                    textTransform: 'none',
+                                    '& .MuiButton-startIcon': element.showStatusLabel === true ? undefined : {mr: 0},
+                                }}
+                            >
+                                {element.showStatusLabel === true ? status.label : null}
+                            </Button>
+                        </span>
+                    </Tooltip>
+                }
 
                 <Menu
                     id={menuId}

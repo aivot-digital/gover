@@ -283,8 +283,9 @@ class DataReviewActionNodeV1Test {
         var secondRequest = view.data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Ort existiert nicht");
         assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, secondRequest));
 
-        // Round 2: the participant objects without a change.
+        // Round 2: the participant objects without a change. They kept the corrected name before.
         participantView = participantView();
+        assertEquals("Von Ihnen bestätigt", frame(participantView.layout(), "name").getPending().label());
         participantEvent(participantView, participantView.data()
                 .putLiteral(choice("city"), "kept").putLiteral(note("city"), "Doch, siehe Meldebescheinigung"));
 
@@ -611,6 +612,19 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void participantsSeeWhoConfirmedAValue() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        assertEquals("Von der Prüfung bestätigt", frame(view.layout(), "city").getPending().label());
+
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
+        requestCityCorrection();
+        assertEquals("Geeint", frame(participantView().layout(), "name").getPending().label());
+    }
+
+    @Test
     void anObjectionToAStaffCorrectionReturnsTheFieldForAnotherRating() throws Exception {
         configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
@@ -667,7 +681,10 @@ class DataReviewActionNodeV1Test {
         requestCityCorrection();
 
         var view = participantView();
-        assertFalse(((GroupLayoutElement) view.layout()).findChild(choice("name"), ReviewFrameLayoutElement.class).isPresent());
+        // The name only shows who confirmed it.
+        assertEquals(List.of(), options(view.layout(), choice("name")));
+        assertEquals("Von der Prüfung bestätigt", frame(view.layout(), "name").getPending().label());
+        assertFalse(frame(view.layout(), "name").getRequired());
         participantEvent(view, changeCity(view).putLiteral("name", "Manipuliert").putLiteral(choice("name"), "changed"));
 
         assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
@@ -681,6 +698,8 @@ class DataReviewActionNodeV1Test {
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch"));
 
         var view = participantView();
+        assertEquals("Von der Prüfung bestätigt.", frame(view.layout(), "name").getInstruction());
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("name")));
         participantEvent(view, changeCity(view).putLiteral("name", "Ida Neu").putLiteral(choice("name"), "changed"));
 
         var data = staffView().data();
