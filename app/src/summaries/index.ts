@@ -99,4 +99,5 @@ export const summaries: ElementTypesMap<BaseSummary<any, any> | null> = {
     [ElementType.LinkButton]: null,
     [ElementType.ProcessExecutionSummary]: null,
     [ElementType.UiStructureReference]: UiStructureReferenceView,
+    [ElementType.ReviewFrame]: null,
 };

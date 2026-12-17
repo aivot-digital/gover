@@ -96,7 +96,8 @@ import java.util.function.Function;
         @JsonSubTypes.Type(value = PaymentConfigElement.class, name = ElementType.ID_PaymentConfig),
         @JsonSubTypes.Type(value = LinkButtonContentElement.class, name = ElementType.ID_LinkButton),
         @JsonSubTypes.Type(value = ProcessExecutionSummaryContentElement.class, name = ElementType.ID_ProcessExecutionSummary),
-        @JsonSubTypes.Type(value = UiStructureReferenceElement.class, name = ElementType.ID_UiStructureReference)
+        @JsonSubTypes.Type(value = UiStructureReferenceElement.class, name = ElementType.ID_UiStructureReference),
+        @JsonSubTypes.Type(value = ReviewFrameLayoutElement.class, name = ElementType.ID_ReviewFrame)
 })
 public abstract class BaseElement implements Serializable {
     @Nonnull

@@ -209,4 +209,5 @@ export const editors: ElementTypesMap<EditorSet | null> = {
     [ElementType.UiStructureReference]: {
         default: UiStructureReferenceEditor,
     },
+    [ElementType.ReviewFrame]: null,
 };

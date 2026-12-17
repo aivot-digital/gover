@@ -55,6 +55,7 @@ import {SecretSelectInputView} from './secret-select-input-view';
 import {AssetSelectInputView} from './asset-select-input-view';
 import {DepartmentSelectInputView} from './department-select-input-view';
 
+import {ReviewFrameView} from './review-frame-view';
 export const views: Record<ElementType, BaseView<any, any> | null> = {
     [ElementType.FormLayout]: RootComponentView,
     [ElementType.Step]: StepComponentView,
@@ -115,4 +116,5 @@ export const views: Record<ElementType, BaseView<any, any> | null> = {
     [ElementType.LinkButton]: LinkButtonView,
     [ElementType.ProcessExecutionSummary]: ProcessExecutionSummaryView,
     [ElementType.UiStructureReference]: UiStructureReferenceView,
+    [ElementType.ReviewFrame]: ReviewFrameView,
 };

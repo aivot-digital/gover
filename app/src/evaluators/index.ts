@@ -83,4 +83,5 @@ export const evaluators: {
     [ElementType.LinkButton]: null,
     [ElementType.ProcessExecutionSummary]: null,
     [ElementType.UiStructureReference]: null,
+    [ElementType.ReviewFrame]: null,
 };

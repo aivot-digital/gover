@@ -214,6 +214,7 @@ export const ConditionOperatorHint: Record<ElementType, Partial<Record<Condition
     [ElementType.LinkButton]: null,
     [ElementType.ProcessExecutionSummary]: null,
     [ElementType.UiStructureReference]: null,
+    [ElementType.ReviewFrame]: null,
 };
 
 export function getConditionOperatorHint(elementType?: ElementType, operator?: ConditionOperator): string | null {

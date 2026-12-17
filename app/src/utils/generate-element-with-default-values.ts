@@ -54,6 +54,7 @@ import {SummaryLayoutElement} from '../models/elements/form/layout/summary-layou
 import {ProcessDataKeyInputFieldElement} from '../models/elements/form/input/process-data-key-input-field-element';
 import {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
 import {ProcessAttachmentDisplayElement} from '../models/elements/form/content/process-attachment-display-element';
+import type {ReviewFrameLayout} from '../models/elements/form/layout/review-frame-layout';
 import type {ProcessExecutionSummaryElement} from '../models/elements/form/content/process-execution-summary-element';
 import {ProcessInstanceAttachmentSetSelectElement} from '../models/elements/form/input/process-instance-attachment-set-select-element';
 import {ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
@@ -166,6 +167,7 @@ const elementConstructors: {
     [ElementType.LinkButton]: (id: string) => LinkButtonElement;
     [ElementType.ProcessExecutionSummary]: (id: string) => ProcessExecutionSummaryElement;
     [ElementType.UiStructureReference]: (id: string) => UiStructureReferenceElement;
+    [ElementType.ReviewFrame]: (id: string) => ReviewFrameLayout;
 } = {
     [ElementType.FormLayout]: (id) => ({
         ...makeBase(ElementType.FormLayout, id),
@@ -588,6 +590,17 @@ const elementConstructors: {
         sourceNodeDataKey: undefined,
         sourceFieldId: undefined,
         sourceElementId: undefined,
+    }),
+    [ElementType.ReviewFrame]: (id) => ({
+        ...makeInputBase(ElementType.ReviewFrame, id),
+        label: 'Prüfrahmen',
+        options: [],
+        pending: undefined,
+        showStatusLabel: undefined,
+        instruction: undefined,
+        details: undefined,
+        detailsTitle: undefined,
+        children: [],
     }),
 };
 

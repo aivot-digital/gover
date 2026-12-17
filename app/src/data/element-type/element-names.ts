@@ -63,6 +63,7 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.LinkButton]: 'Schaltfläche (Button)',
     [ElementType.ProcessExecutionSummary]: 'Zusammenfassung der Ausführung',
     [ElementType.UiStructureReference]: 'UI-Struktur übernehmen',
+    [ElementType.ReviewFrame]: 'Prüfrahmen',
 };
 
 export function getElementName(element: AnyElement): string {

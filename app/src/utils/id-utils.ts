@@ -98,6 +98,7 @@ const prefixMap: Record<ElementType, string> = {
     [ElementType.LinkButton]: 'lb',
     [ElementType.ProcessExecutionSummary]: 'pes',
     [ElementType.UiStructureReference]: 'ur',
+    [ElementType.ReviewFrame]: 'rf',
 };
 
 export function generateElementIdForType(type: ElementType): string {

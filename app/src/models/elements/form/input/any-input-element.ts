@@ -10,6 +10,7 @@ import {TableFieldElement} from './table-field-element';
 import {TextFieldElement} from './text-field-element';
 import {TimeFieldElement} from './time-field-element';
 import {ReplicatingContainerLayout} from '../layout/replicating-container-layout';
+import {type ReviewFrameLayout} from '../layout/review-frame-layout';
 import {FileUploadElement} from './file-upload-element';
 import {ElementType} from '../../../../data/element-type/element-type';
 import {CodeInputElement} from './code-input-element';
@@ -79,7 +80,8 @@ export type AnyInputElement = (
     PaymentConfigElement |
     NoCodeInputFieldElement |
 
-    ReplicatingContainerLayout
+    ReplicatingContainerLayout |
+    ReviewFrameLayout
     );
 
 export function isAnyInputElement(obj: any): obj is AnyInputElement {

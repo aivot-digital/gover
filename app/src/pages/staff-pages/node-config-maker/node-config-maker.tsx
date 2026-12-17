@@ -355,6 +355,7 @@ const ElementTypeBackendName: Record<ElementType, string> = {
     [ElementType.LinkButton]: 'LinkButton',
     [ElementType.ProcessExecutionSummary]: 'ProcessExecutionSummary',
     [ElementType.UiStructureReference]: 'UiStructureReference',
+    [ElementType.ReviewFrame]: 'ReviewFrame',
 };
 
 const ElementTypeBackendValueClass: Record<ElementType, string | null> = {
@@ -417,4 +418,5 @@ const ElementTypeBackendValueClass: Record<ElementType, string | null> = {
     [ElementType.LinkButton]: null,
     [ElementType.ProcessExecutionSummary]: null,
     [ElementType.UiStructureReference]: null,
+    [ElementType.ReviewFrame]: null,
 };

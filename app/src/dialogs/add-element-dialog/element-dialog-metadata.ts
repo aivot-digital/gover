@@ -85,6 +85,8 @@ export const elementGroupMap: ElementTypesMap<ElementTypeGroups | null> = {
     [ElementType.SummaryLayout]: ElementTypeGroups.Display,
     [ElementType.ProcessAttachmentDisplay]: ElementTypeGroups.Display,
     [ElementType.UiStructureReference]: ElementTypeGroups.Display,
+    // Only process nodes create review frames.
+    [ElementType.ReviewFrame]: null,
 };
 
 export const elementTypeDescriptions: Partial<Record<ElementType, string>> = {

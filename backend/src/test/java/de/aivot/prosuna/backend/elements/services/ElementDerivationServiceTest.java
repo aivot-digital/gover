@@ -50,6 +50,10 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameIcon;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -1455,6 +1459,31 @@ class ElementDerivationServiceTest {
         assertFalse(states.get("street").isAuthoredValueAdopted());
         assertTrue(states.get("rows").getSubStates().getFirst().getStates().get("firstName").getDisabled());
         assertFalse(states.get("name").getDisabled());
+    }
+
+    @Test
+    void shouldDeriveTheStatusOfReviewFramesAndTheElementsInsideThem() {
+        var field = new TextInputElement();
+        field.setId("name");
+        var frame = new ReviewFrameLayoutElement()
+                .setOptions(List.of(new ReviewFrameStatus("correct", "Korrekt", ReviewFrameTone.Success, ReviewFrameIcon.Check)))
+                .setChildren(List.of(field));
+        frame.setId("frame");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("frame", "correct");
+        authoredValues.putLiteral("name", "Erika");
+
+        var result = derive(createRoot(List.of(frame)), authoredValues, new ElementDerivationOptions());
+
+        assertEquals("correct", result.getEffectiveValues().get("frame"));
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
+        assertNull(result.getElementStates().get("frame").getError());
+
+        authoredValues.putLiteral("frame", "forged");
+        result = derive(createRoot(List.of(frame)), authoredValues, new ElementDerivationOptions());
+
+        assertNotNull(result.getElementStates().get("frame").getError());
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
     }
 
     @Test

@@ -1,3 +1,4 @@
+import RuleOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Rule';
 import PhoneOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Call';
 import EmailOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Mail';
 import TimerOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Timer';
@@ -107,6 +108,7 @@ const ElementIcons: Record<ElementType, SvgIconComponent> = {
     [ElementType.LinkButton]: TouchAppOutlinedIcon,
     [ElementType.ProcessExecutionSummary]: DescriptionOutlinedIcon,
     [ElementType.UiStructureReference]: DatasetLinked,
+    [ElementType.ReviewFrame]: RuleOutlinedIcon,
 };
 
 export function getElementIcon(element: AnyElement): SvgIconComponent {

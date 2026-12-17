@@ -60,4 +60,5 @@ export const ElementIsInput: Record<ElementType, boolean> = {
     [ElementType.LinkButton]: false,
     [ElementType.ProcessExecutionSummary]: false,
     [ElementType.UiStructureReference]: false,
+    [ElementType.ReviewFrame]: true,
 };
