@@ -18,6 +18,7 @@ import java.util.Map;
  *
  * @param round   the current round, starting with 1. Each correction by the participant starts a new round.
  * @param remark  the internal remark of staff, which participants never see
+ * @param notice  the notice to participants that came with the open correction request, or {@code null}
  * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
  * @param fields  the visible fields at the last hand-over with their current rating
  * @param history all ratings, changes and comments in chronological order
@@ -25,11 +26,13 @@ import java.util.Map;
 record DataReviewState(
         int round,
         @Nullable String remark,
+        @Nullable String notice,
         @Nullable Map<String, Object> values,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
 ) {
     static final String REMARK = "remark";
+    static final String NOTICE = "notice";
     static final String ROUNDS = "rounds";
     static final String OPEN_CORRECTIONS = "openCorrections";
     static final String FIELDS = "fields";
@@ -42,6 +45,7 @@ record DataReviewState(
         return new DataReviewState(
                 data.get(ROUNDS) instanceof Number round ? round.intValue() : 1,
                 data.get(REMARK) instanceof String remark ? remark : null,
+                data.get(NOTICE) instanceof String notice ? notice : null,
                 data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
@@ -53,6 +57,7 @@ record DataReviewState(
     Map<String, Object> toNodeData() {
         var data = new LinkedHashMap<String, Object>();
         data.put(REMARK, remark);
+        data.put(NOTICE, notice);
         data.put(ROUNDS, round);
         data.put(OPEN_CORRECTIONS, fields.stream().filter(field -> field.rating() == Action.CorrectionNeeded).count());
         data.put(FIELDS, toJsonValue(fields));
@@ -62,11 +67,11 @@ record DataReviewState(
     }
 
     @Nonnull
-    DataReviewState next(int nextRound, @Nullable String nextRemark, @Nonnull Map<String, Object> nextValues,
-                         @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
+    DataReviewState next(int nextRound, @Nullable String nextRemark, @Nullable String nextNotice,
+                         @Nonnull Map<String, Object> nextValues, @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextValues, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextFields, nextHistory);
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */

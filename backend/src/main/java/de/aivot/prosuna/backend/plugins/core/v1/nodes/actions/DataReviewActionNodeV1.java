@@ -21,6 +21,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentCo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
@@ -116,6 +117,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     static final String EVENT_SUBMIT = "submit";
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
+    static final String NOTICE_FIELD_ID = DataReviewForm.id("notice");
 
     private static final List<ReviewFrameStatus> PARTICIPANT_CHOICES = List.of(
             new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
@@ -204,7 +206,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** zeigen Sie Mitarbeiter:innen bei Bedarf weitere Vorgangsdaten an, die Beteiligte nicht sehen.
 
-                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Betreff und Inhalt der Nachricht gelten für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch.
+                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Betreff und Inhalt der Nachricht gelten für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch, ebenso einen **„Hinweis an Beteiligte“**, falls die prüfende Person einen eingibt.
 
                 Unter **„Bearbeitung durch Beteiligte“** legen Sie fest, welche Felder bei einer Korrektur geändert werden dürfen.
 
@@ -224,7 +226,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Sind alle sichtbaren Felder bewertet, gibt es drei Möglichkeiten.
 
                 - **Akzeptieren.** Keine Korrektur ist offen. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
-                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
+                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
@@ -303,7 +305,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 )));
         layout.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
                 .ifPresent(field -> field.setHint("Bitten Sie um die Korrektur der Angaben. Die Nachricht wird in jeder Runde versendet. "
-                        + "Der Link zur Aufgabe wird automatisch ergänzt."));
+                        + "Der Link zur Aufgabe und ein Hinweis an Beteiligte aus der Prüfung werden automatisch ergänzt."));
         return layout;
     }
 
@@ -525,6 +527,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         remark.setLabel("Prüfvermerk");
         remark.setHint("Halten Sie bei Bedarf interne Hinweise zur Prüfung fest. Beteiligte sehen den Vermerk nicht.");
         layout.addChild(remark);
+        var notice = new TextInputElement().setIsMultiline(true);
+        notice.setId(NOTICE_FIELD_ID);
+        notice.setLabel("Hinweis an Beteiligte");
+        notice.setHint("Beteiligte erhalten diesen Hinweis nur mit „Korrektur anfordern“, in der Nachricht und in ihrer Aufgabe.");
+        layout.addChild(notice);
 
         data.putLiteral(REMARK_FIELD_ID, state.remark());
         state.fields().stream()
@@ -673,7 +680,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private DataReviewState recordStaffReview(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                               @Nonnull AuthoredElementValues update,
                                               @Nonnull Review review,
-                                              boolean recordUnrated) {
+                                              boolean recordUnrated,
+                                              @Nullable String notice) {
         var user = context.getCallingUser();
         var now = Instant.now().toString();
         var entries = review.fields().stream()
@@ -684,7 +692,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var fields = review.fields().stream()
                 .map(field -> new DataReviewState.Field(field.id(), field.label(), field.rating(), field.note()))
                 .toList();
-        return review.state().next(review.state().round(), trimmed(update.getLiteral(REMARK_FIELD_ID)),
+        return review.state().next(review.state().round(), trimmed(update.getLiteral(REMARK_FIELD_ID)), notice,
                 review.derived().getEffectiveValues(), fields, entries);
     }
 
@@ -696,7 +704,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var definition = context.getConfigurationOfExecutingNode().dataDefinition;
         var derived = review.derived();
         var accepted = PORT_ACCEPTED.equals(port);
-        var state = recordStaffReview(context, update, review, !accepted);
+        var state = recordStaffReview(context, update, review, !accepted, null);
 
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
@@ -728,15 +736,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
-        var state = recordStaffReview(context, update, review, false);
+        var state = recordStaffReview(context, update, review, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
 
+        var markdown = configuration.message.content;
+        if (state.notice() != null) {
+            markdown = (markdown == null ? "" : markdown + "\n\n") + "**Hinweis der Prüfung**\n\n" + noticeMarkdown(state.notice());
+        }
         var messageConfiguration = new SemiAutomaticMessageConfig.LayoutConfig();
         messageConfiguration.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
         messageConfiguration.automaticContent = configuration.message;
         var message = new CommunicationMessage.Builder()
                 .subject(configuration.message.subject)
-                .body(MarkdownRenderer.renderPlainText(configuration.message.content))
-                .markdownBody(configuration.message.content)
+                .body(MarkdownRenderer.renderPlainText(markdown))
+                .markdownBody(markdown)
                 .callToActions(List.of(new CommunicationMessageCallToAction(
                         "Angaben korrigieren",
                         prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey())
@@ -750,13 +762,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 context.getCallingUser().getId(), configuration.participantIdentityId, participant,
                 "Korrektur angefordert",
                 Map.of(),
-                "In Runde %d hat %s eine Korrektur durch %s angefordert. Betroffene Felder: %s.",
+                "In Runde %d hat %s eine Korrektur durch %s angefordert. Betroffene Felder: %s.%s",
                 state.round(),
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
                 StringUtils.quote(participant),
                 quotedLabels(state.fields().stream()
                         .filter(field -> field.rating() == Action.CorrectionNeeded)
-                        .map(DataReviewState.Field::label))
+                        .map(DataReviewState.Field::label)),
+                state.notice() == null ? "" : " Hinweis an Beteiligte: " + StringUtils.quote(state.notice())
         );
 
         return ProcessNodeExecutionResultTaskAssignedCustomer.of(configuration.participantIdentityId)
@@ -793,6 +806,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 "Einige Ihrer Angaben müssen korrigiert werden. Wählen Sie bei jedem Feld, das Sie bearbeiten können, "
                         + "ob Sie die Angabe ändern oder beibehalten. Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei. "
                         + "Wenn Sie eine Angabe mit dem Hinweis „Korrektur nötig“ beibehalten, erläutern Sie dies im Kommentar."));
+        if (state.notice() != null) {
+            var notice = new AlertContentElement()
+                    .setTitle("Hinweis der Prüfung")
+                    .setText(noticeMarkdown(state.notice()))
+                    .setAlertType(AlertType.Info);
+            notice.setId(DataReviewForm.id("participant-notice"));
+            layout.addChild(notice);
+        }
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
             if (!canAnswer(configuration, state, field)) {
                 return field;
@@ -931,7 +952,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                 : Action.Correct,
                         null))
                 .toList();
-        var state = review.state().next(review.state().round() + 1, review.state().remark(),
+        var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
                 review.derived().getEffectiveValues(), fields, entries);
 
         var previousReviewerId = review.state().history().stream()
@@ -1091,6 +1112,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nullable
     private static String trimmed(@Nullable Object value) {
         return value instanceof String text ? StringUtils.toNullableTrimmedString(text) : null;
+    }
+
+    /** Staff write the notice as plain text. Escaping keeps links and formatting out of messages, and keeps the line breaks. */
+    @Nonnull
+    private static String noticeMarkdown(@Nonnull String notice) {
+        return notice.lines().map(DataReviewForm::plainText).collect(Collectors.joining("  \n"));
     }
 
     @Nonnull

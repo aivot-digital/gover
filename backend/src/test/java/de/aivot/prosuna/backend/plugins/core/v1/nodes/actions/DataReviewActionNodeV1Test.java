@@ -491,6 +491,28 @@ class DataReviewActionNodeV1Test {
     // region Rules for participants
 
     @Test
+    void sendsTheNoticeToParticipantsWithTheRequestedCorrectionOnly() throws Exception {
+        var request = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data()
+                        .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")
+                        .putLiteral(NOTICE_FIELD_ID, "  Bitte Meldebescheinigung bereithalten\n[Klick](https://boese.example)  "))));
+
+        var expected = "Bitte Meldebescheinigung bereithalten  \n\\[Klick\\]\\(https\\://boese\\.example\\)";
+        assertEquals("<p>Bitte prüfen Sie Ihre Angaben.</p>\n\n**Hinweis der Prüfung**\n\n" + expected,
+                request.getCommunicationRequest().message().markdownBody());
+        var participantView = participantView();
+        assertEquals(expected, element(participantView.layout(), "data-review-participant-notice", AlertContentElement.class).getText());
+
+        // The notice belongs to one request: the next round starts without it and sends none.
+        participantEvent(participantView, changeCity(participantView));
+        assertNull(staffView().data().getLiteral(NOTICE_FIELD_ID));
+        var next = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Noch falsch"))));
+        assertEquals("<p>Bitte prüfen Sie Ihre Angaben.</p>", next.getCommunicationRequest().message().markdownBody());
+        assertTrue(((GroupLayoutElement) participantView().layout()).findChild("data-review-participant-notice", AlertContentElement.class).isEmpty());
+    }
+
+    @Test
     void participantsSeeCommentsButNoInternalDetails() throws Exception {
         configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
@@ -739,6 +761,8 @@ class DataReviewActionNodeV1Test {
 
         var frame = frame(participantView().layout(), "city");
         assertFalse(frame.getDetails().contains("[Klick]("));
+        // The frontend would link the URL with its escapes, which breaks the link.
+        assertTrue(frame.getDetails().contains("https\\://boese"), frame.getDetails());
         // The view shows the instruction as plain text, not as Markdown.
         assertEquals("Hinweis der Prüfung: [Klick](https://boese.example)", frame.getInstruction());
     }

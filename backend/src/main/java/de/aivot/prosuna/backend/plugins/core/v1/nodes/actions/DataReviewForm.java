@@ -225,16 +225,25 @@ final class DataReviewForm {
     static String describe(@Nonnull Entry entry, boolean forStaff) {
         var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
         var actor = forStaff
-                ? (entry.staff() ? "" : "Beteiligte ") + text(StringUtils.quote(name))
+                ? (entry.staff() ? "" : "Beteiligte ") + plainText(StringUtils.quote(name))
                 : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
         var description = "Runde " + entry.round() + ", " + actor + ", " + timestamp(entry.at()) + ": **" + entry.action().label() + "**";
         if (!entry.changes().isEmpty()) {
             description += " (" + entry.changes().stream()
-                    .map(change -> (change.elementId().equals(entry.elementId()) ? "" : text(change.label()) + ": ")
-                            + text(StringUtils.quote(change.oldText())) + " → " + text(StringUtils.quote(change.newText())))
+                    .map(change -> (change.elementId().equals(entry.elementId()) ? "" : plainText(change.label()) + ": ")
+                            + plainText(StringUtils.quote(change.oldText())) + " → " + plainText(StringUtils.quote(change.newText())))
                     .collect(Collectors.joining("; ")) + ")";
         }
-        return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + text(entry.note());
+        return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
+    }
+
+    /**
+     * Escapes plain text for Markdown. The frontend links URLs before it resolves escapes, so the colon is escaped as
+     * well, which keeps URLs as plain text.
+     */
+    @Nonnull
+    static String plainText(@Nullable Object value) {
+        return text(value).replace(":", "\\:");
     }
 
     // endregion
