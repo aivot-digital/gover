@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignment
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceUnassignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
@@ -211,7 +212,7 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void manualActionRetainsRichCompletionDetailsAndIncludesOptionalDescription() throws Exception {
         var definition = new ManualActionNodeV1(null, null, null, null);
-        var config = new ManualActionNodeV1.ManualActionNodeConfig();
+        var config = new ManualActionNodeV1Config();
         config.taskDescription = "<p>Führen Sie einen <strong>Ortstermin</strong> durch.</p>\n<p>Ergebnis festhalten.</p>";
         task.getNodeData().put("remark", "<p>Ortstermin durchgeführt.</p>\n<p><em>Keine Mängel.</em></p>");
         var expected = "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."
