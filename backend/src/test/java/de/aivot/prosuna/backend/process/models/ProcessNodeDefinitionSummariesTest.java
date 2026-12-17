@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
@@ -139,7 +140,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(WebhookTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch einen Aufruf über einen Webhook ausgelöst (angegebene Herkunft: https://example\\.org/form)."),
                 Arguments.of(FitConnectTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch eine über FIT-Connect empfangene Einreichung ausgelöst."),
                 Arguments.of(FormTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch die Übermittlung des Formulars „Testformular“ ausgelöst. Die Zahlung wurde bestätigt."),
-                Arguments.of(AiCompletionActionNodeV1.class, "Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
+                Arguments.of(AiCompletionActionNodeV1.class, "Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
                 Arguments.of(AiProcessDataTransformationActionNodeV1.class, "Die Umwandlung der Vorgangsdaten mit KI wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen.")
         );
     }
@@ -1022,18 +1023,20 @@ class ProcessNodeDefinitionSummariesTest {
         task.getNodeData().put("finishReason", "length");
         task.getNodeData().put("usage", Map.of("prompt_tokens", 11, "completion_tokens", 7, "total_tokens", 18));
         node.setDescription("Antwort *weiterverwenden*\nund <prüfen>.");
-        var config = new AiCompletionActionNodeV1.AiCompletionActionNodeConfig();
-        config.model = "later-model";
-        config.prompt = "Spätere Anfrage";
+        var config = new AiCompletionActionNodeV1Config();
+        config.request.model = "later-model";
+        config.request.prompt = "Spätere Anfrage";
 
-        var markdown = summary(new AiCompletionActionNodeV1(null, null, null), config);
+        var markdown = summary(new AiCompletionActionNodeV1(null), config);
 
-        assertEquals("Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."
+        assertEquals("Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                 + "\n\nVerwendetes Modell\n:   test\\-model \\[Alt\\] \\<api\\>"
+                + "\n\nAbschlussgrund\n:   Tokenlimit erreicht \\(length\\)"
+                + "\n\nTokens insgesamt\n:   18"
                 + "\n\nKurzbeschreibung\n:   Antwort \\*weiterverwenden\\* und \\<prüfen\\>\\.", markdown);
         assertFalse(markdown.contains("Weiterer Absatz"));
         assertFalse(markdown.contains("Nicht Teil der Antwort"));
-        assertFalse(markdown.contains(config.model));
+        assertFalse(markdown.contains(config.request.model));
     }
 
     @Test
@@ -1043,23 +1046,23 @@ class ProcessNodeDefinitionSummariesTest {
         task.setFinished(null);
         task.setStarted(Instant.parse("2026-10-01T05:00:00Z"));
         node.setDescription(" \n\t");
-        var config = new AiCompletionActionNodeV1.AiCompletionActionNodeConfig();
-        config.model = "current-model";
-        config.prompt = "Aktuelle Anfrage";
+        var config = new AiCompletionActionNodeV1Config();
+        config.request.model = "current-model";
+        config.request.prompt = "Aktuelle Anfrage";
 
-        assertEquals("Die KI-Anfrage wurde abgeschlossen.",
-                summary(new AiCompletionActionNodeV1(null, null, null), config));
+        assertEquals("Der KI-Text wurde erstellt.",
+                summary(new AiCompletionActionNodeV1(null), config));
     }
 
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {" \n\t"})
     void aiSummaryOmitsEmptyModelAndDescription(String missingValue) throws Exception {
-        task.getNodeData().put("completion", "Die Antwort wird ausschließlich in den Elementdaten angezeigt.");
+        task.getNodeData().put("completion", "Ein kurzer Text.");
         task.getNodeData().put("responseModel", missingValue);
         node.setDescription(missingValue);
-        var markdown = summary(new AiCompletionActionNodeV1(null, null, null), new AiCompletionActionNodeV1.AiCompletionActionNodeConfig());
-        assertEquals("Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen.", markdown);
+        var markdown = summary(new AiCompletionActionNodeV1(null), new AiCompletionActionNodeV1Config());
+        assertEquals("Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt.\n\nTextauszug\n:   Ein kurzer Text\\.", markdown);
     }
 
     @Test
