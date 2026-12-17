@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunction
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateRangeInputElement;
@@ -187,6 +188,8 @@ class DataReviewActionNodeV1Test {
         assertEquals(ElementDisplayContext.StaffFacing, layout.findChild("internalInformation", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
         assertEquals(2, layout.findChild("editableFields", SelectInputElement.class).orElseThrow().getOptions().size());
         assertEquals("marked", node.getInitialConfiguration().getLiteral("editableFields"));
+        assertEquals(2, layout.findChild("staffCorrections", SelectInputElement.class).orElseThrow().getOptions().size());
+        assertEquals("accept", node.getInitialConfiguration().getLiteral("staffCorrections"));
         assertTrue(layout.findChild("automatic_subject", TextInputElement.class).isPresent());
     }
 
@@ -288,6 +291,8 @@ class DataReviewActionNodeV1Test {
         // Round 3: staff accept.
         view = staffView();
         assertEquals("Runde 3", element(view.layout(), "data-review-round", AlertContentElement.class).getTitle());
+        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Bewerten Sie die geänderten und kommentierten Felder erneut.",
+                element(view.layout(), "data-review-round", AlertContentElement.class).getText());
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
                 staffEvent(EVENT_ACCEPT, view.data().putLiteral(choice("city"), "correct")));
 
@@ -556,6 +561,67 @@ class DataReviewActionNodeV1Test {
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.onEventFromStaffTaskView(staffContext(),
                 othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")),
                 EVENT_REQUEST_CORRECTION));
+    }
+
+    @Test
+    void staffCorrectionsNeedTheAgreementOfParticipantsIfConfigured() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        var correction = staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correct");
+
+        // Staff cannot accept their own correction, but they can present it without requesting another one.
+        assertErrors(staffErrors(EVENT_ACCEPT, correction), choice("name"));
+        var handOver = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, correction));
+        // Nothing has to be corrected, so the texts ask for a look at the corrections instead.
+        assertEquals("Korrekturen prüfen", handOver.getCommunicationRequest().message().callToActions().getFirst().title());
+
+        var view = participantView();
+        assertEquals("Korrekturen prüfen", element(view.layout(), "data-review-participant-headline", HeadlineContentElement.class).getContent());
+        assertEquals(List.of("agreed", "changed", "kept"), options(view.layout(), choice("name")));
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("city")));
+        assertEquals("Hinweis der Prüfung: Tippfehler", frame(view.layout(), "name").getInstruction());
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept")), choice("name"));
+        // An objection needs a reason, and only corrections by staff can be agreed to.
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("name"), "kept").putLiteral(choice("city"), "agreed")),
+                note("name"), choice("city"));
+        assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, participantEvent(view, view.data()
+                .putLiteral(choice("name"), "agreed").putLiteral(note("name"), "Ignoriert")
+                .putLiteral(choice("city"), "kept")));
+
+        // The agreed name is settled and shows as geeint until anybody changes it.
+        var staffView = staffView();
+        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Kein Feld muss neu bewertet werden. "
+                        + "Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt.",
+                element(staffView.layout(), "data-review-round", AlertContentElement.class).getText());
+        assertEquals("correct", staffView.data().getLiteral(choice("name")));
+        assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
+        assertEquals("Korrekt", frame(staffView.layout(), "city").getOptions().getFirst().label());
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, staffEvent(EVENT_ACCEPT, staffView.data()));
+
+        assertEquals("Ida Muster", completed.getProcessData().get("name"));
+        var history = DataReviewState.from(completed.getNodeData()).history();
+        assertEquals(List.of("1 staff-1 name corrected", "1 staff-1 city correct", "1 applicant name agreed"),
+                history.stream().map(entry -> entry.round() + " " + entry.personId() + " " + entry.elementId() + " " + entry.action().key()).toList());
+        assertNull(history.getLast().note());
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("**Geeint**"), summary);
+    }
+
+    @Test
+    void anObjectionToAStaffCorrectionReturnsTheFieldForAnotherRating() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+
+        var staffView = staffView();
+        assertNull(staffView.data().getLiteral(choice("name")));
+        assertEquals("Ida Muster", staffView.data().getLiteral("name"));
+        assertEquals(DataReviewState.Action.Objected, DataReviewState.from(task.getNodeData()).history().getLast().action());
     }
 
     @Test

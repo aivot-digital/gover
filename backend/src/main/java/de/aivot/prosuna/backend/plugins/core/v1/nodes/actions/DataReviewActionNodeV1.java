@@ -131,6 +131,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
             new ReviewFrameStatus(Action.Kept.key(), "Angabe beibehalten", ReviewFrameTone.Success, ReviewFrameIcon.Check)
     );
+    /** For a correction by staff that needs the participant's agreement. Keeping the value without agreeing is an objection. */
+    private static final List<ReviewFrameStatus> AGREEMENT_CHOICES = List.of(
+            new ReviewFrameStatus(Action.Agreed.key(), "Korrektur zustimmen", ReviewFrameTone.Success, ReviewFrameIcon.Check),
+            new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
+            new ReviewFrameStatus(Action.Kept.key(), "Widersprechen", ReviewFrameTone.Warning, ReviewFrameIcon.Attention)
+    );
 
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
     private final ProcessAssignmentService processAssignmentService;
@@ -221,6 +227,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 - **Nur neue, korrigierte und beanstandete Felder.** Beteiligte bearbeiten Felder, für die eine Korrektur angefordert wurde oder die Mitarbeiter:innen korrigiert haben. Hinzu kommen Felder, die erst durch ihre Änderungen sichtbar werden.
                 - **Alle Felder.** Beteiligte dürfen zusätzlich alle anderen Felder ändern.
 
+                Unter **„Korrekturen durch Mitarbeiter:innen“** legen Sie fest, ob eigene Korrekturen mit den Beteiligten geeint werden müssen.
+
+                - **Direkt akzeptieren.** Mitarbeiter:innen akzeptieren Angaben, die sie selbst korrigiert haben, ohne Rückfrage.
+                - **Einigung mit Beteiligten.** Mitarbeiter:innen legen eigene Korrekturen mit **„Korrektur anfordern“** den Beteiligten vor. Erst wenn diese zustimmen, sind die Angaben geeint und können akzeptiert werden.
+
                 Unter **„Fristen“** können Sie je eine Frist in Tagen für die Prüfung und für die Korrektur festlegen. Beide Fristen beginnen in jeder Runde neu.
 
                 # Was passiert bei der Ausführung?
@@ -233,8 +244,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Sind alle sichtbaren Felder bewertet, gibt es drei Möglichkeiten.
 
-                - **Akzeptieren.** Keine Korrektur ist offen. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
-                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
+                - **Akzeptieren.** Keine Korrektur ist offen. Bei **„Einigung mit Beteiligten“** sind außerdem alle eigenen Korrekturen geeint. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
+                - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einer Korrektur, die zur Einigung vorgelegt wurde, stimmen sie zu, sie ändern die Angabe oder widersprechen mit einem Kommentar. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
@@ -243,7 +254,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen.
 
-                In den Elementdaten stehen die Entscheidung, der Prüfvermerk, die Anzahl der Runden, die letzte Bewertung jedes Feldes und der gesamte Austausch bereit. Der Austausch hält zu jeder Änderung fest, wer sie wann mit welchem Kommentar vorgenommen hat und welcher Wert vorher galt.
+                In den Elementdaten stehen die Entscheidung, der Prüfvermerk, die Anzahl der Runden, die letzte Bewertung jedes Feldes und der gesamte Austausch bereit. Der Austausch hält zu jeder Änderung fest, wer sie wann mit welchem Kommentar vorgenommen hat und welcher Wert vorher galt. Stimmen Beteiligte einer Korrektur zu, hält er auch die Einigung fest. Der Vorgangsverlauf enthält dann den Eintrag **„Angaben geeint“**.
 
                 Der Vorgangsverlauf fasst die Entscheidung, den Prüfvermerk sowie alle Korrekturen und Kommentare zusammen.
 
@@ -311,6 +322,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur neue, korrigierte und beanstandete Felder"),
                         SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL, "Alle Felder")
                 )));
+        layout.findChild(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_FIELD_ID, SelectInputElement.class)
+                .ifPresent(field -> field.setOptions(List.of(
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT, "Direkt akzeptieren"),
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE, "Einigung mit Beteiligten")
+                )));
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
                     SemiAutomaticMessageConfig.initConfigurationLayout(group, context.processDefinition().getId(),
@@ -341,7 +357,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues()
-                .putLiteral(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED);
+                .putLiteral(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED)
+                .putLiteral(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_FIELD_ID, DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT);
     }
 
     @Nonnull
@@ -526,11 +543,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         layout.addChild(headline("data-headline", "Zu prüfende Daten"));
         layout.addChild(richText("staff-introduction",
-                "Wählen Sie zu jedem Feld zuerst eine Bewertung. Mit „Selbst korrigieren“ geben Sie das Feld für Ihre Änderung frei."));
+                "Wählen Sie zu jedem Feld zuerst eine Bewertung. Mit „Selbst korrigieren“ geben Sie das Feld für Ihre Änderung frei."
+                        + (configuration.requiresAgreement()
+                        ? " Ihre Korrekturen legen Sie Beteiligten mit „Korrektur anfordern“ vor. Erst wenn diese zustimmen, sind die Angaben geeint und Sie können sie akzeptieren."
+                        : "")));
         if (state.round() > 1) {
             var hint = new AlertContentElement()
                     .setTitle("Runde " + state.round())
-                    .setText("Beteiligte haben auf die angeforderten Korrekturen geantwortet. Bewerten Sie die geänderten und kommentierten Felder erneut.")
+                    .setText("Beteiligte haben ihre Rückmeldung übermittelt."
+                            + (state.fields().stream().anyMatch(field -> field.rating() == Action.NotRated)
+                            ? " Bewerten Sie die geänderten und kommentierten Felder erneut."
+                            : " Kein Feld muss neu bewertet werden.")
+                            + (state.history().stream().anyMatch(entry -> entry.round() == state.round() - 1 && entry.action() == Action.Agreed)
+                            ? " Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt."
+                            : ""))
                     .setAlertType(AlertType.Info);
             hint.setId(DataReviewForm.id("round"));
             layout.addChild(hint);
@@ -541,12 +567,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 new ReviewFrameStatus(Action.CorrectionNeeded.key(), participantChoiceLabel(context.getThisProcessInstance(), configuration),
                         ReviewFrameTone.Warning, ReviewFrameIcon.Request)
         );
+        var agreedChoices = new ArrayList<>(choices);
+        agreedChoices.set(0, new ReviewFrameStatus(Action.Correct.key(), "Geeint", ReviewFrameTone.Success, ReviewFrameIcon.Check));
+        var agreed = agreedFieldIds(state);
         // Fields that were correct stay rated in later rounds, so every field without a rating needs another look.
         var pending = state.round() > 1
                 ? new ReviewFrameStatus(null, "Neu zu prüfen", ReviewFrameTone.Info, ReviewFrameIcon.Attention)
                 : new ReviewFrameStatus(null, "Nicht bewertet", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field ->
-                DataReviewForm.frame(field, "Bewertung", Action.Corrected, choices, pending, true, state, true)
+                DataReviewForm.frame(field, "Bewertung", Action.Corrected, agreed.contains(field.getId()) ? agreedChoices : choices,
+                                pending, true, state, true)
                         .setChildren(List.of(
                                 field,
                                 DataReviewForm.note(field,
@@ -581,6 +611,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 ),
                 data
         );
+    }
+
+    /** Fields whose last entry is the participant's agreement, so that nobody changed or rated them since. */
+    @Nonnull
+    private static Set<String> agreedFieldIds(@Nonnull DataReviewState state) {
+        var lastActions = new HashMap<String, Action>();
+        state.history().forEach(entry -> lastActions.put(entry.elementId(), entry.action()));
+        return lastActions.entrySet().stream()
+                .filter(entry -> entry.getValue() == Action.Agreed)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
     }
 
     /** The data without anything that staff entered since the last hand-over. */
@@ -682,6 +723,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return;
         }
 
+        var configuration = context.getConfigurationOfExecutingNode();
         var review = reviewByStaff(context, update);
         var errors = new DerivedRuntimeElementData();
         for (var field : review.fields()) {
@@ -697,6 +739,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             if (field.choice() == Action.CorrectionNeeded && EVENT_ACCEPT.equals(event)) {
                 errors.putError(choiceId, "Solange eine Korrektur nötig ist, können Sie die Daten nicht akzeptieren. Fordern Sie die Korrektur an oder ändern Sie die Bewertung.");
             }
+            if (field.choice() == Action.Corrected && EVENT_ACCEPT.equals(event) && configuration.requiresAgreement()) {
+                errors.putError(choiceId, "Ihre Korrektur braucht die Zustimmung der Beteiligten. Legen Sie sie mit „Korrektur anfordern“ vor oder ändern Sie die Bewertung.");
+            }
             if (field.choice() != Action.CorrectionNeeded) {
                 errors.getElementStates().putAll(field.errors());
             }
@@ -709,12 +754,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         if (EVENT_REQUEST_CORRECTION.equals(event)) {
-            if (review.fields().stream().noneMatch(field -> field.choice() == Action.CorrectionNeeded)) {
+            if (review.fields().stream().noneMatch(field -> field.choice() == Action.CorrectionNeeded
+                    || field.choice() == Action.Corrected && configuration.requiresAgreement())) {
                 throw ResponseException.badRequest("Wählen Sie bei mindestens einem Feld "
-                        + StringUtils.quote(participantChoiceLabel(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()))
+                        + StringUtils.quote(participantChoiceLabel(context.getThisProcessInstance(), configuration))
+                        + (configuration.requiresAgreement() ? " oder „Selbst korrigieren“" : "")
                         + ", bevor Sie eine Korrektur anfordern.");
             }
-            if (participantName(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()) == null) {
+            if (participantName(context.getThisProcessInstance(), configuration) == null) {
                 throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
             }
         }
@@ -869,7 +916,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .body(MarkdownRenderer.renderPlainText(markdown))
                 .markdownBody(markdown)
                 .callToActions(List.of(new CommunicationMessageCallToAction(
-                        "Angaben korrigieren",
+                        requestsCorrection(state) ? "Angaben korrigieren" : "Korrekturen prüfen",
                         prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey())
                 )))
                 .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(configuration.messageConfig, vDepartmentShadowedService))
@@ -881,13 +928,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 context.getCallingUser().getId(), configuration.participantIdentityId, participant,
                 "Korrektur angefordert",
                 Map.of(),
-                "In Runde %d hat %s eine Korrektur durch %s angefordert. Betroffene Felder: %s.%s",
+                "In Runde %d hat %s eine Korrektur durch %s angefordert.%s%s%s",
                 state.round(),
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
                 StringUtils.quote(participant),
-                quotedLabels(state.fields().stream()
-                        .filter(field -> field.rating() == Action.CorrectionNeeded)
-                        .map(DataReviewState.Field::label)),
+                labelsOf(" Betroffene Felder: ", state, Action.CorrectionNeeded),
+                configuration.requiresAgreement() ? labelsOf(" Zur Einigung vorgelegt: ", state, Action.Corrected) : "",
                 state.notice() == null ? "" : " Hinweis an Beteiligte: " + StringUtils.quote(state.notice())
         );
 
@@ -920,11 +966,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("participant-view"));
-        layout.addChild(headline("participant-headline", "Angaben korrigieren"));
+        var requested = requestsCorrection(state);
+        var proposed = state.fields().stream().anyMatch(field -> needsAgreement(configuration, field.rating()));
+        layout.addChild(headline("participant-headline", requested ? "Angaben korrigieren" : "Korrekturen prüfen"));
         layout.addChild(richText("participant-introduction",
-                "Einige Ihrer Angaben müssen korrigiert werden. Wählen Sie bei jedem Feld, das Sie bearbeiten können, "
-                        + "ob Sie die Angabe ändern oder beibehalten. Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei. "
-                        + "Wenn Sie eine Angabe mit dem Hinweis „Korrektur nötig“ beibehalten, erläutern Sie dies im Kommentar."));
+                (requested ? "Einige Ihrer Angaben müssen korrigiert werden. " : "Die Prüfung hat einige Ihrer Angaben korrigiert. ")
+                        + (proposed
+                        ? "Wählen Sie bei jedem Feld, das Sie bearbeiten können, Ihre Rückmeldung. "
+                        : "Wählen Sie bei jedem Feld, das Sie bearbeiten können, ob Sie die Angabe ändern oder beibehalten. ")
+                        + "Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei."
+                        + (requested ? " Wenn Sie eine Angabe mit dem Hinweis „Korrektur nötig“ beibehalten, erläutern Sie dies im Kommentar." : "")
+                        + (proposed
+                        ? " Angaben, die die Prüfung korrigiert hat, sind erst geeint, wenn Sie der Korrektur zustimmen. Wenn Sie widersprechen, begründen Sie dies im Kommentar."
+                        : "")));
         if (state.notice() != null) {
             var notice = new AlertContentElement()
                     .setTitle("Hinweis der Prüfung")
@@ -939,23 +993,25 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             var rating = state.rating(field.getId());
             var isRequested = rating == Action.CorrectionNeeded;
+            var isProposed = needsAgreement(configuration, rating);
             var pending = switch (rating) {
                 case CorrectionNeeded -> new ReviewFrameStatus(null, "Korrektur nötig", ReviewFrameTone.Warning, ReviewFrameIcon.Attention);
                 case Corrected -> new ReviewFrameStatus(null, "Wert wurde korrigiert", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
                 case null, default -> new ReviewFrameStatus(null, "Noch offen", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
             };
-            var request = isRequested ? trimmed(state.fields().stream()
+            var request = isRequested || isProposed ? trimmed(state.fields().stream()
                     .filter(reviewed -> reviewed.elementId().equals(field.getId()))
                     .map(DataReviewState.Field::note)
                     .findFirst()
                     .orElse(null)) : null;
-            return DataReviewForm.frame(field, "Ihre Rückmeldung", Action.Changed, PARTICIPANT_CHOICES, pending, true, state, false)
+            return DataReviewForm.frame(field, "Ihre Rückmeldung", Action.Changed, isProposed ? AGREEMENT_CHOICES : PARTICIPANT_CHOICES,
+                            pending, true, state, false)
                     // The request is the work instruction, so it stays in view instead of only in the history.
                     .setInstruction(request == null ? null : "Hinweis der Prüfung: " + request)
                     .setChildren(List.of(
                             field,
-                            DataReviewForm.note(field, isRequested
-                                    ? "Erforderlich, wenn Sie die Angabe beibehalten."
+                            DataReviewForm.note(field, isProposed ? "Erforderlich, wenn Sie widersprechen."
+                                    : isRequested ? "Erforderlich, wenn Sie die Angabe beibehalten."
                                     : "Erläutern Sie bei Bedarf Ihre Rückmeldung.", false, Action.Changed, Action.Kept)
                     ));
         }));
@@ -994,6 +1050,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 && (configuration.allowsAllFields() || rating == Action.Corrected || rating == Action.CorrectionNeeded);
     }
 
+    /** Whether the participant must correct something, and not only answer corrections that staff presented for agreement. */
+    private static boolean requestsCorrection(@Nonnull DataReviewState state) {
+        return state.fields().stream().anyMatch(field -> field.rating() == Action.CorrectionNeeded);
+    }
+
+    /** A correction by staff that the participant must agree to before the values are geeint. */
+    private static boolean needsAgreement(@Nonnull DataReviewActionNodeV1Config configuration, @Nullable Action rating) {
+        return configuration.requiresAgreement() && rating == Action.Corrected;
+    }
+
     /** A field that was hidden at the last hand-over needs no choice, because there is no value yet to keep or change. */
     private static boolean isUnlocked(@Nonnull DataReviewActionNodeV1Config configuration,
                                       @Nonnull DataReviewState state,
@@ -1012,7 +1078,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var errors = new DerivedRuntimeElementData();
         for (var field : reviewByParticipant(context, derived).fields()) {
             var choiceId = DataReviewForm.choiceId(field.element());
+            var isProposed = needsAgreement(configuration, field.previousRating());
             if (field.choice() == null && canAnswer(configuration, state, field.element())) {
+                errors.putError(choiceId, isProposed
+                        ? "Wählen Sie, ob Sie der Korrektur zustimmen, die Angabe ändern oder widersprechen."
+                        : "Wählen Sie, ob Sie die Angabe ändern oder beibehalten.");
+            }
+            if (field.choice() == Action.Agreed && !isProposed) {
                 errors.putError(choiceId, "Wählen Sie, ob Sie die Angabe ändern oder beibehalten.");
             }
             // Fields that the participant neither changes nor sees for the first time may stay as incomplete as staff left them.
@@ -1024,6 +1096,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             if (field.previousRating() == Action.CorrectionNeeded && field.choice() == Action.Kept && field.note() == null) {
                 errors.putError(DataReviewForm.noteId(field.element()), "Erläutern Sie, warum die Angabe richtig ist.");
+            }
+            if (isProposed && field.choice() == Action.Kept && field.note() == null) {
+                errors.putError(DataReviewForm.noteId(field.element()), "Begründen Sie Ihren Widerspruch.");
             }
         }
         if (errors.hasAnyError()) {
@@ -1058,10 +1133,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
         var entries = review.fields().stream()
-                .filter(ReviewedField::isAnswered)
+                .filter(field -> field.isAnswered() || field.choice() == Action.Agreed)
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
                         !field.changes().isEmpty() ? Action.Changed
-                                : field.previousRating() == Action.CorrectionNeeded ? Action.Objected
+                                : field.choice() == Action.Agreed ? Action.Agreed
+                                : field.previousRating() == Action.CorrectionNeeded || needsAgreement(configuration, field.previousRating()) ? Action.Objected
                                 : Action.Commented))
                 .toList();
         var fields = review.fields().stream()
@@ -1083,16 +1159,31 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setNodeData(nodeData(context, state))
                 .setProcessData(context.getThisTask().getProcessData());
 
+        var participantLabel = StringUtils.quote(ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, participant));
+        var answered = quotedLabels(entries.stream().filter(entry -> entry.action() != Action.Agreed).map(Entry::label));
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
                 null, configuration.participantIdentityId, participant,
                 "Korrektur übermittelt",
                 Map.of(),
-                "%s hat die Korrektur für Runde %d übermittelt. Geänderte oder kommentierte Felder: %s.",
-                StringUtils.quote(ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, participant)),
+                "%s hat die Korrektur für Runde %d übermittelt.%s",
+                participantLabel,
                 review.state().round(),
-                quotedLabels(entries.stream().map(Entry::label))
+                answered.isEmpty() ? "" : " Geänderte oder kommentierte Felder: " + answered + "."
         );
+        var agreed = quotedLabels(entries.stream().filter(entry -> entry.action() == Action.Agreed).map(Entry::label));
+        if (!agreed.isEmpty()) {
+            context.getLogger().logf(
+                    ProcessNodeExecutionLogLevel.Info, false, true, true,
+                    null, configuration.participantIdentityId, participant,
+                    "Angaben geeint",
+                    Map.of(),
+                    "%s hat in Runde %d den Korrekturen der Prüfung zugestimmt. Geeinte Felder: %s.",
+                    participantLabel,
+                    review.state().round(),
+                    agreed
+            );
+        }
         return Optional.of(result);
     }
 
@@ -1189,7 +1280,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                             state.rating(field.getId()),
                             choice,
                             // The form hides the comment in these cases, but a draft still contains it.
-                            choice == null || choice == Action.Correct ? null : trimmed(inputs.apply(DataReviewForm.noteId(field))),
+                            choice == null || choice == Action.Correct || choice == Action.Agreed ? null : trimmed(inputs.apply(DataReviewForm.noteId(field))),
                             DataReviewForm.changes(field, before, derived),
                             DataReviewForm.errors(field, derived),
                             DataReviewForm.isReadOnly(field, derived)
@@ -1221,6 +1312,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
         var title = identity == null ? null : trimmed(identity.title());
         return "Korrektur durch " + (title == null ? "Beteiligte" : title);
+    }
+
+    /** The sentence lists the fields with the rating, and is empty without such fields. */
+    @Nonnull
+    private static String labelsOf(@Nonnull String prefix, @Nonnull DataReviewState state, @Nonnull Action rating) {
+        var labels = quotedLabels(state.fields().stream().filter(field -> field.rating() == rating).map(DataReviewState.Field::label));
+        return labels.isEmpty() ? "" : prefix + labels + ".";
     }
 
     @Nonnull

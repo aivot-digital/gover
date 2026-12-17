@@ -115,6 +115,8 @@ record DataReviewState(
         Changed("changed", "Geändert"),
         /** Only a choice. The history records it as objection or comment. */
         Kept("kept", "Beibehalten"),
+        /** The participant agreed to a correction by staff. */
+        Agreed("agreed", "Geeint"),
         Objected("objected", "Widersprochen"),
         Commented("commented", "Kommentiert");
 
@@ -152,7 +154,7 @@ record DataReviewState(
         /** The participant chooses one of these for each field that they may change. */
         @Nonnull
         static List<Action> answers() {
-            return List.of(Changed, Kept);
+            return List.of(Changed, Kept, Agreed);
         }
     }
 }

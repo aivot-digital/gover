@@ -19,9 +19,13 @@ public class DataReviewActionNodeV1Config {
     public static final String INTERNAL_INFORMATION_FIELD_ID = "internalInformation";
     public static final String PARTICIPANT_IDENTITY_ID_FIELD_ID = "participantIdentityId";
     public static final String EDITABLE_FIELDS_FIELD_ID = "editableFields";
+    public static final String STAFF_CORRECTIONS_FIELD_ID = "staffCorrections";
 
     public static final String EDITABLE_FIELDS_MARKED = "marked";
     public static final String EDITABLE_FIELDS_ALL = "all";
+
+    public static final String STAFF_CORRECTIONS_ACCEPT = "accept";
+    public static final String STAFF_CORRECTIONS_AGREE = "agree";
 
     /** Displayed to staff only. */
     @InputElementPOJOBinding(id = REVIEW_GOAL_FIELD_ID, type = ElementType.RichTextInput,
@@ -85,6 +89,20 @@ public class DataReviewActionNodeV1Config {
     public String editableFields;
 
     /**
+     * {@link #STAFF_CORRECTIONS_ACCEPT} or {@link #STAFF_CORRECTIONS_AGREE}. With the latter, staff cannot accept their
+     * own corrections until the participant agreed to them. A missing value means {@link #STAFF_CORRECTIONS_ACCEPT}.
+     */
+    @InputElementPOJOBinding(id = STAFF_CORRECTIONS_FIELD_ID, type = ElementType.Select, properties = {
+            @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
+            @ElementPOJOBindingProperty(key = "label", strValue = "Korrekturen durch Mitarbeiter:innen"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie fest, ob Mitarbeiter:innen Angaben, die sie selbst korrigiert haben, direkt akzeptieren dürfen. "
+                    + "Andernfalls werden die Korrekturen den Beteiligten vorgelegt. Stimmen diese zu, sind die Angaben geeint und Prosuna protokolliert die Einigung."),
+            @ElementPOJOBindingProperty(key = "required", boolValue = true)
+    })
+    @Nullable
+    public String staffCorrections;
+
+    /**
      * The message sent with every correction request. In manual mode the reviewer edits the prepared message before
      * it is sent, so the Personenkreis of the manual content is not used.
      */
@@ -93,5 +111,9 @@ public class DataReviewActionNodeV1Config {
 
     boolean allowsAllFields() {
         return EDITABLE_FIELDS_ALL.equals(editableFields);
+    }
+
+    boolean requiresAgreement() {
+        return STAFF_CORRECTIONS_AGREE.equals(staffCorrections);
     }
 }

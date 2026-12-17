@@ -85,7 +85,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
         assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext", "dataDefinition", "internalInformation",
-                "participantIdentityId", "editableFields", "execution_type", "manual_assignment");
+                "participantIdentityId", "editableFields", "staffCorrections", "execution_type", "manual_assignment");
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
