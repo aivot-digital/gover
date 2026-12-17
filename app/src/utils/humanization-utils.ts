@@ -65,10 +65,10 @@ export function pluralize(num: number, singular: string, plural: string): string
 }
 
 export function humanizeMilliseconds(milliseconds: number): string {
-    const totalSeconds = milliseconds / 1000;
+    const totalSeconds = Math.floor(Math.max(0, milliseconds) / 1000);
     const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds & 3600) / 60);
-    const seconds = Math.floor(totalSeconds % 60);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
     return `${padNumber(hours, 2)}:${padNumber(minutes, 2)}:${padNumber(seconds, 2)}`;
 }
 
