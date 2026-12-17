@@ -114,11 +114,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
 
-    private static final List<SelectInputElementOption> STAFF_CHOICES = List.of(
-            SelectInputElementOption.of(Action.Correct.key(), "Korrekt"),
-            SelectInputElementOption.of(Action.Corrected.key(), "Selbst korrigieren"),
-            SelectInputElementOption.of(Action.CorrectionNeeded.key(), "Korrektur durch Beteiligte")
-    );
     private static final List<SelectInputElementOption> PARTICIPANT_CHOICES = List.of(
             SelectInputElementOption.of(Action.Changed.key(), "Angabe ändern"),
             SelectInputElementOption.of(Action.Kept.key(), "Angabe beibehalten")
@@ -221,7 +216,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 - **Korrekt.** Die Angabe stimmt und bleibt unverändert.
                 - **Selbst korrigieren.** Das Feld wird zur Bearbeitung freigegeben.
-                - **Korrektur durch Beteiligte.** Die Angabe soll durch die Beteiligten korrigiert werden.
+                - **Korrektur durch …** Die Angabe soll durch die Beteiligten korrigiert werden. Die Auswahl nennt den Titel der Identität, zum Beispiel **„Korrektur durch Antragsteller:in“**.
 
                 Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Danach gibt es drei Möglichkeiten.
 
@@ -243,7 +238,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 In einem Antrag fehlt eine Angabe zur Anschrift und das Geburtsdatum ist offensichtlich vertippt.
 
-                Die zuständige Person wählt beim Geburtsdatum **„Selbst korrigieren“**, berichtigt es und begründet die Änderung. Bei der Anschrift wählt sie **„Korrektur durch Beteiligte“**, beschreibt die fehlende Angabe und fordert eine Korrektur an. Die antragstellende Person ergänzt die Anschrift. In der zweiten Runde bewertet die zuständige Person nur noch dieses Feld und akzeptiert die Daten.
+                Die zuständige Person wählt beim Geburtsdatum **„Selbst korrigieren“**, berichtigt es und begründet die Änderung. Bei der Anschrift wählt sie **„Korrektur durch Antragsteller:in“**, beschreibt die fehlende Angabe und fordert eine Korrektur an. Die antragstellende Person ergänzt die Anschrift. In der zweiten Runde bewertet die zuständige Person nur noch dieses Feld und akzeptiert die Daten.
 
                 # Was ist zu beachten?
 
@@ -503,11 +498,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             hint.setId(DataReviewForm.id("round"));
             layout.addChild(hint);
         }
+        var choices = List.of(
+                SelectInputElementOption.of(Action.Correct.key(), "Korrekt"),
+                SelectInputElementOption.of(Action.Corrected.key(), "Selbst korrigieren"),
+                SelectInputElementOption.of(Action.CorrectionNeeded.key(), participantChoiceLabel(context.getThisProcessInstance(), configuration))
+        );
         layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field ->
                 DataReviewForm.wrap(field, Stream.concat(
                         DataReviewForm.exchange(field, state, true),
                         Stream.of(
-                                DataReviewForm.choice(field, "Bewertung", Action.Corrected, STAFF_CHOICES, true),
+                                DataReviewForm.choice(field, "Bewertung", Action.Corrected, choices, true),
                                 field,
                                 DataReviewForm.note(field,
                                         "Beschreiben Sie, was nicht stimmt oder was Sie geändert haben. Beteiligte sehen diesen Kommentar.",
@@ -613,7 +613,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         if (EVENT_REQUEST_CORRECTION.equals(event)) {
             if (review.fields().stream().noneMatch(field -> field.choice() == Action.CorrectionNeeded)) {
-                throw ResponseException.badRequest("Wählen Sie bei mindestens einem Feld „Korrektur durch Beteiligte“, bevor Sie eine Korrektur anfordern.");
+                throw ResponseException.badRequest("Wählen Sie bei mindestens einem Feld "
+                        + StringUtils.quote(participantChoiceLabel(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()))
+                        + ", bevor Sie eine Korrektur anfordern.");
             }
             if (participantName(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode()) == null) {
                 throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
@@ -1052,6 +1054,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static String participantName(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
         var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
         return identity == null ? null : ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, identity.title());
+    }
+
+    /** Names the participant by the title that the process gives their identity. */
+    @Nonnull
+    private static String participantChoiceLabel(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
+        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
+        var title = identity == null ? null : trimmed(identity.title());
+        return "Korrektur durch " + (title == null ? "Beteiligte" : title);
     }
 
     @Nonnull

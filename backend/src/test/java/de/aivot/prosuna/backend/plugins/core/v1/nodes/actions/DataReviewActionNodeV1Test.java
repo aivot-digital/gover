@@ -392,6 +392,18 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void namesTheParticipantByTheTitleOfTheirIdentity() throws Exception {
+        var options = element(staffView().layout(), choice("name"), SelectInputElement.class).getOptions();
+        assertEquals("Korrektur durch Ida Muster", options.getLast().getLabel());
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, staffView().data());
+        assertTrue(error.getMessage().contains("„Korrektur durch Ida Muster“"), error.getMessage());
+
+        instance.setIdentities(new IdentityDataMap());
+        options = element(staffView().layout(), choice("name"), SelectInputElement.class).getOptions();
+        assertEquals("Korrektur durch Beteiligte", options.getLast().getLabel());
+    }
+
+    @Test
     void computedFieldsFollowACorrection() throws Exception {
         var copy = text("copy", "Kopie");
         copy.setDisabled(true);
