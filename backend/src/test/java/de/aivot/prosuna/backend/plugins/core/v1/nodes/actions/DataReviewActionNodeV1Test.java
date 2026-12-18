@@ -691,26 +691,44 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
-    void keepingAnObjectedCorrectionOnRequestAgreesToIt() throws Exception {
+    void staffCanPresentAnObjectedCorrectionAgain() throws Exception {
         objectToCorrectedName();
-        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
-                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster"));
+        var request = staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster");
+        var handOver = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, request));
+        assertEquals("Korrekturen prüfen", handOver.getCommunicationRequest().message().callToActions().getFirst().title());
 
+        // The value is the one staff want, so the participant is asked to agree and not to correct it.
         var view = participantView();
-        assertEquals("Erläutern Sie, warum die Angabe richtig ist. Damit stimmen Sie der Korrektur der Prüfung zu.",
-                element(view.layout(), note("name"), TextInputElement.class).getHint());
-        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt doch"));
+        assertEquals("Korrekturen prüfen", element(view.layout(), "data-review-participant-headline", HeadlineContentElement.class).getContent());
+        assertEquals("Wert wurde korrigiert", frame(view.layout(), "name").getPending().label());
+        assertEquals("Hinweis der Prüfung: Laut Ausweis Muster", frame(view.layout(), "name").getInstruction());
+        assertEquals(List.of("agreed", "changed", "kept"), options(view.layout(), choice("name")));
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("name"), "kept")), note("name"));
 
-        // Staff still have to read the comment, so the field is geeint but not rated yet.
+        // Another objection leaves the correction open, no matter how many rounds follow.
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")), choice("name"));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
         var staffView = staffView();
-        assertNull(staffView.data().getLiteral(choice("name")));
+        assertEquals("correct", staffView.data().getLiteral(choice("name")));
         assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
-        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Bewerten Sie die geänderten und kommentierten Felder erneut.",
-                element(staffView.layout(), "data-review-round", AlertContentElement.class).getText());
-        assertEquals(DataReviewState.Action.Agreed, DataReviewState.from(task.getNodeData()).history().getLast().action());
-        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
-                staffEvent(EVENT_ACCEPT, staffView.data().putLiteral(choice("name"), "correct")));
-        assertEquals("Ida Muster", completed.getProcessData().get("name"));
+        assertEquals("Ida Muster", staffEvent(EVENT_ACCEPT, staffView.data()).getProcessData().get("name"));
+    }
+
+    @Test
+    void anotherStaffCorrectionAfterAnObjectionNeedsAgreementToo() throws Exception {
+        objectToCorrectedName();
+        var correction = staffView().data().putLiteral("name", "Ida Mustr-Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Beide Namen");
+        assertErrors(staffErrors(EVENT_ACCEPT, correction), choice("name"));
+        staffEvent(EVENT_REQUEST_CORRECTION, correction);
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
+
+        assertEquals("Ida Mustr-Muster", staffEvent(EVENT_ACCEPT, staffView().data()).getProcessData().get("name"));
     }
 
     @Test
