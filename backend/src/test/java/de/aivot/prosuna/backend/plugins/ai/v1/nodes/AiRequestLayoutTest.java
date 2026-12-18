@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
@@ -250,6 +251,68 @@ class AiRequestLayoutTest {
         assertFalse(summary.contains("Zusätzliche Kontextdaten"));
         assertFalse(summary.contains("Stadt"));
         assertFalse(summary.contains("Kiel"));
+    }
+
+    @Test
+    void sendsEmptySelectedValuesWithTheirLabelsForText() throws Exception {
+        f.reply("OK");
+        checkEmptySelectedValues(new AiCompletionActionNodeV1(f.chat));
+    }
+
+    @Test
+    void sendsEmptySelectedValuesWithTheirLabelsForStructuredResults() throws Exception {
+        authored.putLiteral("resultFields", List.of(row(new AuthoredElementValues()
+                .putLiteral("resultKey", "zahl").putLiteral("resultType", "number"))));
+        f.reply("{\"zahl\":null}");
+        checkEmptySelectedValues(new AiProcessDataTransformationActionNodeV1(f.chat));
+    }
+
+    private <T> void checkEmptySelectedValues(ProcessNodeDefinition<T> node) throws Exception {
+        var layout = node.getConfigurationLayout(context);
+        assertTrue(layout.findChild("contextValue", TextInputElement.class).orElseThrow().getRequired());
+        f.data.addProcessData("region", null).addProcessData("ort", "").addProcessData("zusatz", "  ");
+        authored.putLiteral("contextMode", "selected").putLiteral("contextFields", List.of(
+                row(new AuthoredElementValues().putLiteral("contextName", "Name").putLiteral("contextValue", "Ada")),
+                selectedVariable("region"), selectedVariable("ort"), selectedVariable("zusatz")));
+        var request = new ElementDerivationRequest(layout, authored, f.data);
+        var derived = derivation.derive(request, InputModeEvaluationContext.Runtime);
+        assertFalse(derived.hasAnyError());
+        var mapped = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                f.node, mapped, derived, ProcessNodeConfigurationValidationPhase.Runtime)));
+        var result = node.init(f.context(mapped));
+        var body = f.request();
+        var selected = f.verifySnapshot(result.getNodeData(), body).path("context");
+        assertEquals("Ada", selected.get("Name").asString());
+        for (var key : List.of("region", "ort", "zusatz")) {
+            assertTrue(selected.path(key).isString());
+            assertEquals("", selected.get(key).asString());
+        }
+        assertTrue(body.at("/messages/1/content").asString().endsWith(selected.toString()));
+    }
+
+    private static ReplicatingContainerLayoutElementValue selectedVariable(String key) {
+        var field = new AuthoredElementValues().putLiteral("contextName", key);
+        field.put("contextValue", new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, key, null)));
+        return row(field);
+    }
+
+    @Test
+    void stillRejectsUnconfiguredValuesMissingPathsAndIncompatibleTypes() throws Exception {
+        var layout = new AiCompletionActionNodeV1(f.chat).getConfigurationLayout(context);
+        authored.putLiteral("contextMode", "selected");
+        for (var field : List.of(new AuthoredElementValues().putLiteral("contextName", "Ort"),
+                new AuthoredElementValues().putLiteral("contextName", "Ort").putLiteral("contextValue", "  "))) {
+            authored.putLiteral("contextFields", List.of(row(field)));
+            for (var phase : List.of(InputModeEvaluationContext.Authoring, InputModeEvaluationContext.Runtime)) {
+                assertTrue(derivation.derive(new ElementDerivationRequest(layout, authored, f.data), phase).hasAnyError());
+            }
+        }
+        for (var key : List.of("unbekannt", "person")) {
+            authored.putLiteral("contextFields", List.of(selectedVariable(key)));
+            var derived = derivation.derive(new ElementDerivationRequest(layout, authored, f.data), InputModeEvaluationContext.Runtime);
+            assertTrue(derived.hasAnyError());
+        }
     }
 
     @Test

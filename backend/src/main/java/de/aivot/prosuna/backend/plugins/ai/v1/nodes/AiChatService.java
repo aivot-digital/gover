@@ -224,7 +224,9 @@ public class AiChatService {
         }
         var values = new LinkedHashMap<String, String>();
         if (SELECTED.equals(config.contextMode)) {
-            for (var field : config.contextFields) values.put(field.name.trim(), field.value);
+            for (var field : config.contextFields) {
+                values.put(field.name.trim(), field.value == null || field.value.isBlank() ? "" : field.value);
+            }
         }
         return values;
     }

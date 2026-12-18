@@ -209,7 +209,7 @@ public class AiRequestConfig {
         })
         public String name;
 
-        /** Required at runtime. Dynamic values can be absent while authoring. */
+        /** A value or expression is required when authoring. A resolved null is sent as empty text. */
         @InputElementPOJOBinding(id = VALUE_FIELD_ID, type = ElementType.Text,
                 defaultInputMode = InputMode.Variable,
                 dynamicText = true, dynamicTextFormat = TemplateOutputFormat.PlainText,
@@ -217,10 +217,12 @@ public class AiRequestConfig {
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode},
                 allowedVariableSources = {InputVariableSource.ProcessData, InputVariableSource.ElementData}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Wert"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine Variable oder wechseln Sie die Eingabeart. Der Wert muss als Text vorliegen."),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine Variable oder wechseln Sie die Eingabeart. Ergibt sich bei der Ausführung kein Wert, erhält die KI die Bezeichnung mit einem leeren Text."),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
+                @ElementPOJOBindingProperty(key = "allowEmptyResolvedValue", boolValue = true),
                 @ElementPOJOBindingProperty(key = "weight", doubleValue = 8.0)
         })
+        @Nullable
         public String value;
     }
 }

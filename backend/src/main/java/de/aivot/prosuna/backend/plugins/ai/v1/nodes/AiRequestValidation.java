@@ -103,7 +103,7 @@ final class AiRequestValidation {
                         errors.put(CONTEXT_FIELDS_FIELD_ID, List.of("Geben Sie für jede Angabe eine eindeutige Bezeichnung ein."));
                         break;
                     }
-                    if ((context == null || !context.isDeferred(CONTEXT_FIELDS_FIELD_ID, i, ContextField.VALUE_FIELD_ID))
+                    if (context != null && context.isAuthoring() && !context.isDeferred(CONTEXT_FIELDS_FIELD_ID, i, ContextField.VALUE_FIELD_ID)
                             && StringUtils.isNullOrEmpty(field.value)) {
                         errors.put(CONTEXT_FIELDS_FIELD_ID, List.of("Prüfen Sie den Wert der Angabe %d.".formatted(i + 1)));
                         break;

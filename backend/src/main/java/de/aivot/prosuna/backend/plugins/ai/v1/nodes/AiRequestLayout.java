@@ -56,7 +56,7 @@ final class AiRequestLayout {
             Mit **„Kontextdaten“** steuern Sie, welche Angaben die KI zusätzlich erhält.
 
             - **„Keine“** ist voreingestellt. Die KI erhält trotzdem die in der Aufgabe eingesetzten Werte und die ausgewählten Anlagen.
-            - Unter **„Ausgewählte Daten“** geben Sie für jeden Wert eine Bezeichnung an. Der Wert muss als Text vorliegen.
+            - Unter **„Ausgewählte Daten“** geben Sie für jeden Wert eine Bezeichnung an. Der Wert muss als Text vorliegen. Bleibt ein optionales Feld leer, erhält die KI die Bezeichnung mit einem leeren Text. Ist die gewählte Variable im Vorgang nicht verfügbar, schlägt die Aufgabe fehl.
             - **„Alle Vorgangsdaten“** schließt Angaben aus vorherigen Prozessschritten ein.
 
             Wenn Sie **„Anlagensätze“** auswählen, gilt die **„Verarbeitung der Anlagen“** für alle enthaltenen Dateien. Bei **„Text und Bilder“** (Voreinstellung) und **„Nur Bilder“** blendet Prosuna dann Modelle ohne Bildeingabe aus. Für reine Textdateien genügt **„Nur Text“**.
