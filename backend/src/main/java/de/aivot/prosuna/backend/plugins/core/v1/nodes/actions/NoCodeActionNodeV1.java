@@ -40,6 +40,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
@@ -111,19 +112,29 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             if (resultName != null) {
                 title += " · " + resultName;
             }
-            var value = formatResultValue(result.get("value"));
+            var targetType = result.get("targetType") instanceof String type ? type : TARGET_TYPE_ANY;
+            var value = formatResultValue(result.get("value"), targetType);
             markdown.append(section(title, value + "\n\nSpeicherort " + text(result.get("resolvedPath"))));
         }
         return markdown.append(detail("Kurzbeschreibung", context.thisNode().getDescription())).toString();
     }
 
     @Nonnull
-    private String formatResultValue(@Nullable Object value) {
-        var label = "Ergebnis (" + (value == null ? "Nullwert" : text(valueTypeLabel(value))) + ")";
+    private String formatResultValue(@Nullable Object value, @Nonnull String targetType) {
+        var typeLabel = switch (value) {
+            case null -> "Nullwert";
+            default -> TARGET_TYPE_ANY.equals(targetType) ? valueTypeLabel(value) : formatLabel(targetType);
+        };
+        var label = "Ergebnis (" + text(typeLabel) + ")";
         try {
             var structured = value instanceof Map<?, ?> || value instanceof Collection<?> || (value != null && value.getClass().isArray());
-            var json = structured ? jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(value) : jsonMapper.writeValueAsString(value);
-            if (json.length() > MAX_SUMMARY_VALUE_LENGTH) {
+            var json = switch (value) {
+                case BigDecimal decimal -> formatSummaryDecimal(decimal);
+                case null, default -> structured
+                        ? jsonMapper.writerWithDefaultPrettyPrinter().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN).writeValueAsString(value)
+                        : jsonMapper.writeValueAsString(value);
+            };
+            if (json == null || json.length() > MAX_SUMMARY_VALUE_LENGTH) {
                 return label + " · Vollständiger Wert in den Elementdaten.";
             }
             if (structured) {
@@ -134,6 +145,17 @@ public class NoCodeActionNodeV1 implements ProcessNodeDefinition<NoCodeActionNod
             // The execution summary must still identify the calculation if its value cannot be rendered as JSON.
             return label + " kann hier nicht angezeigt werden.";
         }
+    }
+
+    /** Returns null when expanding the exponent would exceed the summary preview. */
+    @Nullable
+    private static String formatSummaryDecimal(@Nonnull BigDecimal decimal) {
+        var normalized = decimal.stripTrailingZeros();
+        var scale = (long) normalized.scale();
+        var precision = normalized.precision();
+        var length = scale <= 0 ? precision - scale : Math.max(precision + 1L, scale + 2);
+        length += normalized.signum() < 0 ? 1 : 0;
+        return length <= MAX_SUMMARY_VALUE_LENGTH ? normalized.toPlainString() : null;
     }
 
     @Nonnull

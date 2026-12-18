@@ -302,6 +302,53 @@ class NoCodeActionNodeV1Test {
     }
 
     @Test
+    void summaryUsesConfiguredTemporalFormats() throws Exception {
+        var result = init(
+                variable("date", "date", new NoCodeStaticValue("2026-11-27")),
+                variable("time", "time", new NoCodeStaticValue("08:30")),
+                variable("dateTime", "datetime", new NoCodeStaticValue("2026-11-27T08:30:00+01:00")),
+                variable("unconverted", new NoCodeStaticValue(LocalDate.of(2026, 11, 27)))
+        );
+
+        var markdown = summary(result, null);
+        assertTrue(markdown.contains("Berechnung 1\n:   Ergebnis (Datum) \"2026\\-11\\-27\""), markdown);
+        assertTrue(markdown.contains("Berechnung 2\n:   Ergebnis (Uhrzeit) \"08:30:00\""), markdown);
+        assertTrue(markdown.contains("Berechnung 3\n:   Ergebnis (Datum und Uhrzeit) \"2026\\-11\\-27T08:30:00\\+01:00\""), markdown);
+        assertTrue(markdown.contains("Berechnung 4\n:   Ergebnis (Datum)"), markdown);
+    }
+
+    @Test
+    void summaryFormatsDecimalResultsWithoutExponentsOrTrailingZeros() throws Exception {
+        var zero = new BigDecimal("0E-8");
+        var small = new BigDecimal("2.5E-7");
+        var padded = new BigDecimal("2.50000000");
+        var result = init(
+                variable("zero", new NoCodeStaticValue(zero)),
+                variable("small", new NoCodeStaticValue(small)),
+                variable("padded", new NoCodeStaticValue(padded)),
+                variable("structured", new NoCodeStaticValue(Map.of("values", List.of(small, padded))))
+        );
+
+        var markdown = summary(result, null);
+        assertTrue(markdown.contains("Berechnung 1\n:   Ergebnis (Zahl) 0\n"), markdown);
+        assertTrue(markdown.contains("Berechnung 2\n:   Ergebnis (Zahl) 0\\.00000025\n"), markdown);
+        assertTrue(markdown.contains("Berechnung 3\n:   Ergebnis (Zahl) 2\\.5\n"), markdown);
+        assertTrue(markdown.contains("\"values\" : [ 0.00000025, 2.50000000 ]"), markdown);
+        assertEquals(Map.of("zero", zero, "small", small, "padded", padded,
+                "structured", Map.of("values", List.of(small, padded))), result.getProcessData());
+    }
+
+    @Test
+    void summaryUsesAPreviewWhenPlainDecimalWouldExceedTheValueLimit() throws Exception {
+        var value = new BigDecimal("1E-2000");
+        var result = init(variable("small", new NoCodeStaticValue(value)));
+
+        var markdown = summary(result, null);
+        assertTrue(markdown.contains("Ergebnis (Zahl) · Vollständiger Wert in den Elementdaten."), markdown);
+        assertEquals(value, result.getProcessData().get("small"));
+    }
+
+    @Test
     void summaryReportsZeroResultsWithoutClaimingDataChanges() throws Exception {
         var result = init();
 
@@ -573,7 +620,7 @@ class NoCodeActionNodeV1Test {
     @Test
     void summaryDistinguishesNullValuesFromText() throws Exception {
         var result = init(
-                named("row-1", "leer", null, new NoCodeStaticValue(null)),
+                variable("empty", "date", new NoCodeStaticValue(null)),
                 named("row-2", "text", null, new NoCodeStaticValue("null"))
         );
 
