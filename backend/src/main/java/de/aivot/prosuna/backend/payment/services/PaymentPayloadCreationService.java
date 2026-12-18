@@ -123,6 +123,14 @@ public class PaymentPayloadCreationService {
         if (taxRate.compareTo(BigDecimal.ZERO) < 0 || taxRate.compareTo(ONE_HUNDRED) > 0) {
             throw new PaymentException("Der Steuersatz der Zahlungsposition %d muss zwischen 0 und 100 liegen.", index + 1);
         }
+        // Process versions saved before tax rates were limited to two decimal places can still hold more.
+        if (taxRate.stripTrailingZeros().scale() > PaymentItem.MAX_CONFIGURED_TAX_RATE_DECIMALS) {
+            throw new PaymentException(
+                    "Der Steuersatz der Zahlungsposition %d darf höchstens zwei Nachkommastellen haben. Hinterlegt ist der Wert %s %%.",
+                    index + 1,
+                    NumberUtils.formatGermanNumber(taxRate, 0, taxRate.scale())
+            );
+        }
 
         var normalizedSingleNetAmount = singleNetAmount.setScale(MONEY_SCALE, RoundingMode.HALF_UP);
         var normalizedTaxRate = taxRate.setScale(PaymentItem.TAX_RATE_SCALE, RoundingMode.HALF_UP);

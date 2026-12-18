@@ -201,7 +201,7 @@ describe('Submitted', () => {
     });
 
     it.each([ProcessTaskStatus.Completed, ProcessTaskStatus.Failed])(
-        'preserves confirmation and the PDF download when first task is %s and processing fails',
+        'shows no processing error but keeps the PDF download when first task is %s and processing fails',
         async (taskStatus) => {
             vi.useFakeTimers();
 
@@ -238,18 +238,13 @@ describe('Submitted', () => {
             });
 
             expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
-            if (taskStatus === ProcessTaskStatus.Completed) {
-                expect(screen.getByText('Fehler im weiteren Ablauf')).toBeVisible();
-                expect(screen.queryByText('Fehler bei der Weiterverarbeitung')).not.toBeInTheDocument();
-                expect(screen.queryByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).not.toBeInTheDocument();
-                expect(screen.getByText('Für diese Übermittlung ist keine weitere Zahlung erforderlich.')).toBeVisible();
-                expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
-            } else {
-                expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
-                expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle.');
-                expect(screen.getByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).toBeVisible();
-                expect(screen.getByRole('status')).toHaveTextContent('Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.');
-            }
+            // The case number proves a successful submission, so failures in the process stay internal.
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(screen.queryByText(/Fehler/)).not.toBeInTheDocument();
+            expect(screen.getByRole('status')).toHaveTextContent(taskStatus === ProcessTaskStatus.Completed
+                ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
+                : 'Die Zahlung steht derzeit nicht zur Verfügung.');
+            expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'}));
             expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
 
@@ -292,8 +287,7 @@ describe('Submitted', () => {
             await Promise.resolve();
         });
 
-        expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
-        expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt.');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         const pdfCard = screen.getByRole('group', {name: 'Angaben als PDF'});
         expect(within(pdfCard).getByRole('status')).toHaveTextContent('Eine PDF-Kopie steht derzeit nicht zur Verfügung.');
         expect(within(pdfCard).queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();

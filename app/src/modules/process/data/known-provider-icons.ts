@@ -11,7 +11,7 @@ import Mail from '@aivot/mui-material-symbols-400-n25-outlined/Mail';
 import EditDocument from '@aivot/mui-material-symbols-400-n25-outlined/EditDocument';
 import Api from '@aivot/mui-material-symbols-400-n25-outlined/Api';
 import RuleFolder from '@aivot/mui-material-symbols-400-n25-outlined/RuleFolder';
-import InputCircle from '@aivot/mui-material-symbols-400-n25-outlined/InputCircle';
+import Schema from '@aivot/mui-material-symbols-400-n25-outlined/Schema';
 import ApprovalDelegation from '@aivot/mui-material-symbols-400-n25-outlined/ApprovalDelegation';
 import Counter1 from '@aivot/mui-material-symbols-400-n25-outlined/Counter1';
 import EditNote from '@aivot/mui-material-symbols-400-n25-outlined/EditNote';
@@ -37,7 +37,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'js': Code,
     'no-code': NoCodeIcon,
     'check-and-update': FactCheck,
-    'data_mapping': InputCircle,
+    'data_mapping': Schema,
     'http_request': Api,
     'mail': Mail,
     'pdf': EditDocument,

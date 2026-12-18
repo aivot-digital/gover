@@ -26,6 +26,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -103,10 +105,15 @@ public class PaymentTransactionController {
      * ATTENTION: When this path changes, make sure to change the notify url creation at {@link GirocheckoutPaymentProviderDefinitionV1#initiatePayment}.
      *
      * @param transactionKey The transaction key
-     * @param callbackData   The callback data in the query params received from the payment provider.
+     * @param callbackData   The callback data received from the payment provider, in the query or as form parameters.
      * @throws ResponseException If an error occurs while processing the callback data
      */
-    @GetMapping("/api/public/payment-transaction-callback/{transactionKey}/notify/")
+    // GiroCheckout payment pages return payers with a form post, and GiroCheckout 2.0 does not document the method of its
+    // notifications, so they are accepted as form posts as well.
+    @RequestMapping(
+            path = "/api/public/payment-transaction-callback/{transactionKey}/notify/",
+            method = {RequestMethod.GET, RequestMethod.POST}
+    )
     @Operation(
             summary = "Payment Transaction Callback Notify",
             description = "Endpoint to handle notify callbacks from payment providers."
@@ -147,12 +154,16 @@ public class PaymentTransactionController {
      * ATTENTION: When this path changes, make sure to change the notify url creation at {@link GirocheckoutPaymentProviderDefinitionV1#initiatePayment}.
      *
      * @param transactionKey The transaction key
-     * @param callbackData   The callback data in the query params received from the payment provider.
+     * @param callbackData   The callback data received from the payment provider, in the query or as form parameters.
      * @param response       The response object to redirect the user to the saved transaction's redirect url.
      * @throws IOException       If an I/O error occurs
      * @throws ResponseException If an error occurs while processing the callback data
      */
-    @GetMapping("/api/public/payment-transaction-callback/{transactionKey}/redirect/")
+    // GiroCheckout payment pages return payers with a form post, while other providers redirect them with GET.
+    @RequestMapping(
+            path = "/api/public/payment-transaction-callback/{transactionKey}/redirect/",
+            method = {RequestMethod.GET, RequestMethod.POST}
+    )
     @Operation(
             summary = "Payment Transaction Callback Redirect",
             description = "Endpoint to handle redirect callbacks from payment providers."

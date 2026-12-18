@@ -1,11 +1,11 @@
 package de.aivot.prosuna.backend.process.services;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -27,9 +27,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 
 class ProcessInstanceRetentionCleanupServiceTest {
     @Test
@@ -51,7 +49,6 @@ class ProcessInstanceRetentionCleanupServiceTest {
         var service = new ProcessInstanceRetentionCleanupService(
                 processInstanceRepository,
                 retentionDeletionService,
-                null,
                 3
         );
 
@@ -92,7 +89,6 @@ class ProcessInstanceRetentionCleanupServiceTest {
         var service = new ProcessInstanceRetentionCleanupService(
                 processInstanceRepository,
                 retentionDeletionService,
-                null,
                 5
         );
 
@@ -111,18 +107,27 @@ class ProcessInstanceRetentionCleanupServiceTest {
         });
         var retentionDeletionService = new TestRetentionDeletionService();
         retentionDeletionService.failedId = 1L;
-        var exceptionMailService = mock(ExceptionMailService.class);
         var service = new ProcessInstanceRetentionCleanupService(
                 processInstanceRepository,
                 retentionDeletionService,
-                exceptionMailService,
                 2
         );
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(ProcessInstanceRetentionCleanupService.class);
+        var listAppender = new ListAppender<ILoggingEvent>();
+        listAppender.start();
+        logger.addAppender(listAppender);
 
-        service.cleanDueProcessInstancesNightly();
+        try {
+            service.cleanDueProcessInstancesNightly();
+        } finally {
+            logger.detachAppender(listAppender);
+        }
 
         assertEquals(List.of(2L), retentionDeletionService.deletedProcessInstances.stream().map(ProcessInstanceEntity::getId).toList());
-        verify(exceptionMailService).send(any(Exception.class));
+        // An error log with the exception reaches Sentry or the error mail.
+        assertTrue(listAppender.list.stream().anyMatch(event -> event.getLevel() == Level.ERROR
+                && event.getThrowableProxy() != null
+                && event.getFormattedMessage().equals("Failed to delete retained process instance 1.")));
     }
 
     private interface ProxyHandler {

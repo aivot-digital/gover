@@ -32,6 +32,23 @@ async function selectEditorText(editor: HTMLElement, text: string, collapsed = f
     });
 }
 
+async function saveAndReopenDynamicText(markdown: string) {
+    const onChange = vi.fn<(value: string | null) => void>();
+    const props = {label: 'Aufgabenbeschreibung', onChange, dynamicText: true};
+    const {unmount} = render(<RichTextInputComponent {...props} value={`Bitte prüfen\n\n${markdown}`}/>);
+    const editorRole = {name: 'Aufgabenbeschreibung – optional'};
+    const editor = await screen.findByRole('textbox', editorRole);
+    await selectEditorText(editor, 'Bitte prüfen');
+    fireEvent.keyDown(editor, {key: 'b', code: 'KeyB', ctrlKey: true});
+
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.stringContaining('**Bitte prüfen**')));
+    const savedMarkdown = onChange.mock.lastCall![0];
+    unmount();
+
+    render(<RichTextInputComponent {...props} value={savedMarkdown}/>);
+    return {savedMarkdown, reopened: await screen.findByRole('textbox', editorRole)};
+}
+
 const PROTECTED_MARKDOWN = [
     'Bitte beachten Sie:',
     '',
@@ -171,6 +188,88 @@ describe('RichTextInputComponent', () => {
 
         screen.getByRole('button', {name: 'Variablenreferenz einfügen'}).click();
         expect(onInsertVariable).toHaveBeenCalledOnce();
+    });
+
+    it('highlights raw delimiters and preserves the examples after editing and reopening the description', async () => {
+        const onChange = vi.fn();
+        const markdown = [
+            'Bitte prüfen',
+            '',
+            '{% raw %}{{ $.beispiel }}{% endraw %} und {{ $.name }}',
+            '',
+            '{% raw %}`{{ $.person[0].name }}`{% endraw %}',
+            '',
+            '{% raw %}',
+            '',
+            '```',
+            '{% if $.bedingung %}',
+            '{{ $.name }}',
+            '{% endif %}',
+            '```',
+            '',
+            '{% endraw %}',
+        ].join('\n');
+        const {unmount} = render(
+            <RichTextInputComponent label="Aufgabenbeschreibung" value={markdown} onChange={onChange} dynamicText/>,
+        );
+        const editor = await screen.findByRole('textbox', {name: 'Aufgabenbeschreibung – optional'});
+        const literalExample = '{% raw %}{{ $.beispiel }}{% endraw %} und ';
+        await waitFor(() => expect(editor).toHaveTextContent(literalExample.trimEnd()));
+        expect(Array.from(editor.querySelectorAll('.dynamic-text-token[data-dynamic-text-kind="directive"]'),
+            token => token.textContent)).toEqual([
+            '{% raw %}', '{% endraw %}',
+            '{% raw %}', '{% endraw %}',
+            '{% raw %}', '{% endraw %}',
+        ]);
+        expect(editor.querySelector('[data-dynamic-text-kind="output"]')).toHaveTextContent('{{ $.name }}');
+        expect(editor.querySelectorAll('[data-dynamic-text-kind="output"]')).toHaveLength(1);
+
+        await selectEditorText(editor, 'Bitte prüfen');
+        fireEvent.keyDown(editor, {key: 'b', code: 'KeyB', ctrlKey: true});
+
+        const savedMarkdown = markdown.replace('Bitte prüfen', '**Bitte prüfen**');
+        await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(savedMarkdown));
+        unmount();
+
+        onChange.mockClear();
+        render(<RichTextInputComponent label="Aufgabenbeschreibung" value={savedMarkdown} onChange={onChange} dynamicText/>);
+        const reopened = await screen.findByRole('textbox', {name: 'Aufgabenbeschreibung – optional'});
+        expect(reopened).toHaveTextContent(literalExample.trimEnd());
+        expect(reopened).toHaveTextContent('{{ $.person[0].name }}');
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        {opening: '{% raw %}', closing: '{% endraw %}'},
+        {opening: '`Beispiel: {% raw %}`', closing: '`{% endraw %} Ende`'},
+    ])('preserves Markdown punctuation across paragraphs and list items after $opening', async ({opening, closing}) => {
+        const asterisks = String.raw`{{ "\*\*" + $.name + "\*\*" }}`;
+        const regex = String.raw`{{ $.text.replace(/\\\*/g, "") }}`;
+        const brackets = String.raw`{{ $.handlers\[0]\(x) }}`;
+        const markdown = [opening, asterisks, `- ${regex}\n- ${brackets}`, closing, '{{ $.name }}'].join('\n\n');
+
+        const {savedMarkdown, reopened} = await saveAndReopenDynamicText(markdown);
+
+        expect(savedMarkdown).toContain(asterisks);
+        expect(savedMarkdown).toContain(regex);
+        expect(savedMarkdown).toContain(brackets);
+        expect(reopened).toHaveTextContent('{{ "**" + $.name + "**" }}');
+        expect(reopened).toHaveTextContent(String.raw`{{ $.text.replace(/\*/g, "") }}`);
+        expect(reopened).toHaveTextContent('{{ $.handlers[0](x) }}');
+        expect(reopened.querySelectorAll('a')).toHaveLength(0);
+        expect(reopened.querySelectorAll('[data-dynamic-text-kind="output"]')).toHaveLength(1);
+        expect(reopened.querySelector('[data-dynamic-text-kind="output"]')).toHaveTextContent('{{ $.name }}');
+    });
+
+    it.each([
+        'Beispiel: {% raw %}{{ $.name }}{% endraw %}',
+        'Beispiel: {{ $.name }}',
+    ])('saves and reopens %s as a single inline code span', async (code) => {
+        const {savedMarkdown, reopened} = await saveAndReopenDynamicText(`\`${code}\``);
+
+        expect(savedMarkdown).toBe(`**Bitte prüfen**\n\n\`${code}\``);
+        expect(reopened.querySelectorAll('code')).toHaveLength(1);
+        expect(reopened.querySelector('code')).toHaveTextContent(code);
     });
 
     it.each([

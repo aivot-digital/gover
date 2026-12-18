@@ -1181,7 +1181,7 @@ function PaymentConfigItemEditor(props: {
                                 ...item,
                                 fixedTaxRate: taxRate,
                             })}
-                            decimalPlaces={4}
+                            decimalPlaces={2}
                             minValue={0}
                             maxValue={100}
                             suffix="%"

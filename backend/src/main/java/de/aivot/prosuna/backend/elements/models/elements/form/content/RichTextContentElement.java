@@ -12,6 +12,8 @@ import java.util.Objects;
 public class RichTextContentElement extends BaseFormElement {
     @Nullable
     private String content;
+    @Nullable
+    private Boolean collapseLongText;
 
     public RichTextContentElement() {
         super(ElementType.RichText);
@@ -33,13 +35,14 @@ public class RichTextContentElement extends BaseFormElement {
         if (!super.equals(o)) return false;
 
         RichTextContentElement richText = (RichTextContentElement) o;
-        return Objects.equals(content, richText.content);
+        return Objects.equals(content, richText.content) && Objects.equals(collapseLongText, richText.collapseLongText);
     }
 
     @Override
     public int hashCode() {
         int result = super.hashCode();
         result = 31 * result + Objects.hashCode(content);
+        result = 31 * result + Objects.hashCode(collapseLongText);
         return result;
     }
 
@@ -50,6 +53,17 @@ public class RichTextContentElement extends BaseFormElement {
 
     public RichTextContentElement setContent(@Nullable String content) {
         this.content = content;
+        return this;
+    }
+
+    @Nullable
+    public Boolean getCollapseLongText() {
+        return collapseLongText;
+    }
+
+    @Nonnull
+    public RichTextContentElement setCollapseLongText(@Nullable Boolean collapseLongText) {
+        this.collapseLongText = collapseLongText;
         return this;
     }
 }

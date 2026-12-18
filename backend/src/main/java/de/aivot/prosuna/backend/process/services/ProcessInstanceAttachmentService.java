@@ -119,12 +119,18 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     /**
-     * The effective size limit per attachment in bytes, shared by upload fields and copies from the media library.
-     * A nonpositive limit disables that cap.
+     * The size limit of the storage provider for attachments for each file in bytes, or 0 if it sets none.
+     */
+    public long getMaxFileSizeInBytes() {
+        var defaultStorageProviderId = resolveDefaultStorageProviderId();
+        return defaultStorageProviderId != null ? storageService.getMaxFileSizeInBytes(defaultStorageProviderId) : 0L;
+    }
+
+    /**
+     * The effective per-file limit for internal attachment copies. The multipart request limit applies to uploads.
      */
     public long getEffectiveMaxFileSizeInBytes() {
-        var defaultStorageProviderId = resolveDefaultStorageProviderId();
-        var providerLimit = defaultStorageProviderId == null ? 0L : storageService.getMaxFileSizeInBytes(defaultStorageProviderId);
+        var providerLimit = getMaxFileSizeInBytes();
         var systemLimit = maxUploadFileSize.toBytes();
         if (systemLimit <= 0) {
             return providerLimit;
