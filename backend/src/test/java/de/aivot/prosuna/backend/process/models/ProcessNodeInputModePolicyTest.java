@@ -10,7 +10,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -61,7 +61,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description");
-        assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
@@ -104,7 +104,7 @@ class ProcessNodeInputModePolicyTest {
         );
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
-        assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
