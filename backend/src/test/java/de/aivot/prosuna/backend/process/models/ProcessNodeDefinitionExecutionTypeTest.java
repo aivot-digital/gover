@@ -93,6 +93,8 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(NoCodeActionNodeV1.class),
                 mixedAutomatic(PaymentRequestActionNodeV1.class),
                 automatic(PdfActionNodeV1.class),
+                manual(SimpleSignatureActionNodeV1.class),
+                mixedAutomatic(SimpleSignatureRequestActionNodeV1.class),
                 automatic(WriteExternalStorageActionNodeV1.class),
                 automatic(DataTypeValidationControlNodeV1.class),
                 automatic(IfFlowControlNodeV1.class),

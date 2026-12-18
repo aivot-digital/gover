@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepository;
@@ -247,6 +248,147 @@ class ProcessWorkRequestWorkerTest {
 
         verifyNoInteractions(processWorker);
         verify(requests, never()).deleteById(any());
+    }
+
+    @Test
+    void failedHandoffInvitationRemainsPendingUntilDeliverySucceeds() throws Exception {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        var task = handoffTask();
+        when(processWorker.deliverHandoffInvitationLocked(instance, task, invitation))
+                .thenReturn(HandoffInvitationFailure.DeliveryFailed, null);
+
+        worker.consume(10L);
+
+        verify(requests, never()).delete(any());
+        verify(requests).save(request);
+        assertEquals(1, request.getHandoffDeliveryFailures());
+        verify(processWorker, never()).recordHandoffInvitationFailureLocked(any(), any(), any(), anyInt());
+        assertEquals(1, workRuns("HandoffInvitation", "retry"));
+
+        worker.consume(10L);
+        worker.consume(10L);
+
+        verify(execution, times(2)).executeBackground(eq(1L), eq(5L), any());
+        verify(processWorker, times(2)).deliverHandoffInvitationLocked(instance, task, invitation);
+        verify(requests).delete(request);
+        assertEquals(1, workRuns("unknown", "discarded"));
+    }
+
+    @Test
+    void exhaustedHandoffDeliveryHoldsTheInvitationWithAFreshAttemptBudgetForContinuation() throws Exception {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        var task = handoffTask();
+        when(processWorker.deliverHandoffInvitationLocked(instance, task, invitation))
+                .thenReturn(HandoffInvitationFailure.DeliveryFailed, HandoffInvitationFailure.DeliveryFailed,
+                        HandoffInvitationFailure.DeliveryFailed, null);
+        doAnswer(call -> {
+            if (instance.getStatus() != ProcessInstanceStatus.Running) return false;
+            ProcessTaskExecutionService.Operation<Void> operation = call.getArgument(2);
+            operation.run();
+            return true;
+        }).when(execution).executeBackground(eq(1L), eq(5L), any());
+        doAnswer(call -> {
+            instance.setStatus(ProcessInstanceStatus.Failed);
+            return null;
+        }).when(processWorker).recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.DeliveryFailed, 3);
+
+        worker.consume(10L);
+        worker.consume(10L);
+        assertEquals(2, request.getHandoffDeliveryFailures());
+        verify(processWorker, never()).recordHandoffInvitationFailureLocked(any(), any(), any(), anyInt());
+
+        worker.consume(10L);
+
+        verify(processWorker).recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.DeliveryFailed, 3);
+        verify(requests, never()).delete(any());
+        assertEquals(0, request.getHandoffDeliveryFailures());
+        assertEquals(1, workRuns("HandoffInvitation", "failed"));
+
+        worker.consume(10L);
+        verify(processWorker, times(3)).deliverHandoffInvitationLocked(instance, task, invitation);
+        verify(requests, never()).delete(any());
+        assertEquals(1, workRuns("HandoffInvitation", "held"));
+
+        // The authorized continuation republishes this same request after returning the instance to Running.
+        instance.setStatus(ProcessInstanceStatus.Running);
+        worker.consume(10L);
+        verify(processWorker, times(4)).deliverHandoffInvitationLocked(instance, task, invitation);
+        verify(requests).delete(request);
+    }
+
+    @Test
+    void missingHandoffRecipientStopsDeliveryImmediately() {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        var task = handoffTask();
+        when(processWorker.deliverHandoffInvitationLocked(instance, task, invitation)).thenReturn(HandoffInvitationFailure.RecipientMissing);
+
+        worker.consume(10L);
+
+        verify(processWorker).recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.RecipientMissing, 0);
+        verify(requests).save(request);
+        verify(requests, never()).delete(any());
+        assertEquals(1, workRuns("HandoffInvitation", "failed"));
+    }
+
+    @Test
+    void unexpectedHandoffFailureHoldsTheInvitationWithoutRetryingTheProvider() {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        var task = handoffTask();
+        when(processWorker.deliverHandoffInvitationLocked(instance, task, invitation)).thenThrow(new IllegalStateException());
+
+        worker.consume(10L);
+
+        verify(processWorker).deliverHandoffInvitationLocked(instance, task, invitation);
+        verify(processWorker).recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.ProcessingFailed, 0);
+        verify(requests).save(request);
+        assertEquals(1, workRuns("HandoffInvitation", "failed"));
+    }
+
+    @Test
+    void temporaryDatabaseFailureDoesNotConsumeADeliveryAttempt() {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        request.countHandoffDeliveryFailure();
+        var task = handoffTask();
+        when(processWorker.deliverHandoffInvitationLocked(instance, task, invitation)).thenThrow(new QueryTimeoutException("DB busy"));
+
+        worker.consume(10L);
+
+        assertEquals(1, request.getHandoffDeliveryFailures());
+        verify(processWorker, never()).recordHandoffInvitationFailureLocked(any(), any(), any(), anyInt());
+        verify(requests, never()).save(any());
+        verify(requests, never()).delete(any());
+        assertEquals(1, workRuns("HandoffInvitation", "retry"));
+    }
+
+    @Test
+    void supersededHandoffInvitationIsDiscardedWithoutDeliveryOrFailure() {
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation(), now));
+        // The task can be reassigned to the same identity using a different link.
+        handoffTask().setAccessKey("later-access");
+
+        worker.consume(10L);
+
+        verifyNoInteractions(processWorker);
+        verify(requests).delete(request);
+        assertEquals(1, workRuns("HandoffInvitation", "discarded"));
+    }
+
+    @Test
+    void invitationForAnExpiredTaskIsDiscarded() throws Exception {
+        var invitation = invitation();
+        var request = stored(ProcessWorkRequestEntity.handoffInvitation(1L, 5L, invitation, now));
+        doReturn(false).when(execution).executeBackground(eq(1L), eq(5L), any());
+        task(5L, 1L, 4, ProcessTaskStatus.DeadlineExceeded);
+
+        worker.consume(10L);
+
+        verifyNoInteractions(processWorker);
+        verify(requests).delete(request);
     }
 
     @Test
@@ -505,6 +647,16 @@ class ProcessWorkRequestWorkerTest {
             return null;
         }).when(requests).delete(request);
         return request;
+    }
+
+    private ProcessTaskHandoffInvitation invitation() {
+        return new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+                "Betreff", "Text", "Text", List.of(), now, List.of(), null, 3, null, null);
+    }
+
+    private ProcessInstanceTaskEntity handoffTask() {
+        return task(5L, 1L, 4, ProcessTaskStatus.AwaitingCustomer)
+                .setAccessKey("access").setAssignedCustomerIdentityId("recipient");
     }
 
     private ProcessInstanceTaskEntity task(Long id, Long instanceId, Integer nodeId, ProcessTaskStatus status) {
