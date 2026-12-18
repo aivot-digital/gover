@@ -80,6 +80,18 @@ spring:
       max-file-size: "${PROSUNA_MAX_UPLOAD_FILE:100MB}"
       max-request-size: "${PROSUNA_MAX_UPLOAD_TOTAL:500MB}"
 
+  # The error controller answers unhandled exceptions, also for anonymous requests. Exception messages, types, stack
+  # traces and validation errors can contain internal details, and request paths can contain access keys, so the
+  # response contains only the status, its reason phrase and the time. Stack traces set to never also hide the report
+  # and server version in Tomcat's own error page.
+  web:
+    error:
+      include-exception: false
+      include-message: never
+      include-binding-errors: never
+      include-stacktrace: never
+      include-path: never
+
   flyway:
     # Enable flyway for database migrations
     enabled: true
@@ -120,6 +132,9 @@ spring:
         jwt:
           issuer-uri: "${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}"
           jwk-set-uri: "${PROSUNA_KEYCLOAK_OIDC_INTERNAL_HOSTNAME:${PROSUNA_KEYCLOAK_OIDC_HOSTNAME}}/realms/${PROSUNA_KEYCLOAK_OIDC_REALM}/protocol/openid-connect/certs"
+          # Rejects tokens the realm issued to other clients. Staff logins request tokens for the frontend client,
+          # whose audience mapper in Keycloak adds its own client ID. API keys are not JWTs and skip this check.
+          audiences: "${PROSUNA_KEYCLOAK_OIDC_FRONTEND_CLIENT_ID}"
 
   rabbitmq:
     host: "${PROSUNA_RABBITMQ_HOST}"
@@ -172,13 +187,6 @@ management:
 
 server:
   port: "${PROSUNA_SERVER_PORT:8080}"
-  error:
-    whitelabel:
-      enabled: false
-    #include-message=always
-    #include-binding-errors=always
-    #include-stacktrace=ON_PARAM
-    #include-exception=true
 
 # Set the properties for the logging
 logging:
@@ -188,11 +196,27 @@ logging:
     format:
       console: "${PROSUNA_LOG_FORMAT:}"
 
+# Set the properties for the Sentry error reporting. An empty DSN disables the SDK.
+# With a DSN, every error log with an exception is reported, which covers scheduled jobs and the servlet filter chain.
+# PROSUNA_ERROR_MAIL_POLICY decides whether these errors are mailed to the report addresses (PROSUNA_REPORT_MAIL).
+sentry:
+  dsn: "${PROSUNA_SENTRY_SERVER:}"
+  environment: "${PROSUNA_ENVIRONMENT:}"
+  server-name: "${PROSUNA_HOSTNAME}"
+  release: "${build.buildVersion}.${build.buildNumber}"
+  traces-sample-rate: 0.1
+  in-app-includes: "de.aivot.prosuna"
+  # Breadcrumbs would attach earlier log messages, which can contain personal data, to every event.
+  max-breadcrumbs: 0
+
 # Set the properties for the ClamAV server
 clam:
   host: "${PROSUNA_CLAM_HOST}"
   port: "${PROSUNA_CLAM_PORT}"
-  timeout: 20000
+  # Milliseconds to wait for the scan result. Connecting and the PING of the health check keep their own timeout of
+  # 20 seconds. ClamAV unpacks archives, so a ZIP file or Office document near the 100 MB upload limit can take about
+  # a minute to scan.
+  timeout: "${PROSUNA_CLAM_TIMEOUT:120000}"
 
 # Set the properties for the Gotenberg server
 gotenberg:
@@ -238,12 +262,17 @@ prosuna:
   timezone: "${PROSUNA_TIMEZONE:Europe/Berlin}"
   fromMail: "${PROSUNA_FROM_MAIL}"
   reportMail: "${PROSUNA_REPORT_MAIL}"
+  # fallback mails errors only without a Sentry DSN, always also with one, off never.
+  errorMailPolicy: "${PROSUNA_ERROR_MAIL_POLICY:fallback}"
   sentryServer: "${PROSUNA_SENTRY_SERVER:}"
   sentryWebApp: "${PROSUNA_SENTRY_WEB_APP:}"
   environment: "${PROSUNA_ENVIRONMENT:}"
   departmentLevelLabels: "${PROSUNA_DEPARTMENT_LEVEL_LABELS:Organisation,Bereich,Abteilung,Sachgebiet,Arbeitsbereich}"
   security:
     csrfTtlSeconds: "${PROSUNA_CSRF_TTL_SECONDS:86400}"
+    csp-reporting:
+      enabled: "${PROSUNA_CSP_REPORTING_ENABLED:false}"
+      sentry-url: "${PROSUNA_CSP_REPORTING_SENTRY_URL:}"
   search:
     recent:
       max-items-per-user: "${PROSUNA_SEARCH_RECENT_MAX_ITEMS_PER_USER:50}"

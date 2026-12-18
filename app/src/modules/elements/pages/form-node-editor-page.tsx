@@ -114,7 +114,7 @@ import {downloadBlobFile, uploadTextFile} from '../../../utils/download-utils';
 import {useNotImplemented} from '../../../hooks/use-not-implemented';
 import {ViewDispatcherMode} from '../../../components/view-dispatcher/view-dispatcher.context';
 import {ProcessStatus} from '../../process/enums/process-status';
-import type {ResolvedThemeDTO, Theme as AppTheme} from '../../themes/models/theme';
+import type {Theme as AppTheme} from '../../themes/models/theme';
 import {FormTriggerApiService} from '../../forms/services/form-trigger-api-service';
 import {createAppTheme} from '../../../theming/themes';
 import {BaseTheme} from '../../../theming/base-theme';
@@ -226,7 +226,6 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const [processVersion, setProcessVersion] = useState<ProcessVersionEntity | null>(null);
     const [testClaim, setTestClaim] = useState<ProcessTestClaimEntity | null>(null);
     const testClaimRef = useRef<ProcessTestClaimEntity | null>(null);
-    const [formTheme, setFormTheme] = useState<ResolvedThemeDTO>();
     const [draftPreviewThemeChain, setDraftPreviewThemeChain] = useState<AppTheme[] | null>(null);
 
     const [identityMappingInformation, setIdentityMappingInformation] = useState<IdentityConfigElementSlotWithProviders[]>([]);
@@ -492,38 +491,6 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
         };
     }, [node]);
 
-    useEffect(() => {
-        if (process == null || processVersion == null || configuredFormSlug == null) {
-            setFormTheme(undefined);
-            return;
-        }
-
-        let isCancelled = false;
-
-        new FormTriggerApiService()
-            .getFormTheme(
-                process.slug,
-                configuredFormSlug,
-                processVersion.processVersion,
-                testClaim?.accessKey,
-            )
-            .then((theme) => {
-                if (!isCancelled) {
-                    setFormTheme(theme);
-                }
-            })
-            .catch((error) => {
-                console.error('Error loading form preview theme:', error);
-                if (!isCancelled) {
-                    setFormTheme(undefined);
-                }
-            });
-
-        return () => {
-            isCancelled = true;
-        };
-    }, [configuredFormSlug, node, process, processVersion, testClaim]);
-
     const hasFormLayout = formLayout != null;
     const selectedProcessVersionThemeId = processVersion?.themeId ?? null;
     const selectedResponsibleDepartmentId = formLayout?.responsibleDepartmentId ?? null;
@@ -748,18 +715,14 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const hasRootConfigurationErrors = Object.keys(configurationErrors?.properties ?? {}).length > 0;
     const canUpdateProcess = useHasProcessPermission(node?.processId, Permission.PROCESS_DEFINITION_UPDATE);
     const previewTheme = useMemo(() => {
-        const activeFormTheme = draftPreviewThemeChain?.[0] ?? (
-            draftPreviewThemeChain == null ?
-                formTheme :
-                undefined
-        );
+        const activeFormTheme = draftPreviewThemeChain?.[0];
 
         if (activeFormTheme == null) {
             return outerTheme;
         }
 
         return createAppTheme(activeFormTheme, BaseTheme, outerTheme.palette.mode);
-    }, [draftPreviewThemeChain, formTheme, outerTheme]);
+    }, [draftPreviewThemeChain, outerTheme]);
     const {
         ref: containerRef,
         size: containerSize,
@@ -1368,13 +1331,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
 
     // Use the locally resolved draft chain so unsaved theme assignments are reflected immediately.
     const resolveDraftLogoUrl = (colorScheme: 'light' | 'dark'): string | null => {
-        if (draftPreviewThemeChain == null) {
-            return colorScheme === 'dark'
-                ? formTheme?.logoUrlDark ?? null
-                : formTheme?.logoUrl ?? null;
-        }
-
-        const activeTheme = draftPreviewThemeChain[0];
+        const activeTheme = draftPreviewThemeChain?.[0];
         if (activeTheme == null) {
             return null;
         }

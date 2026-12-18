@@ -169,8 +169,6 @@ export function SubmitComponentView(props: BaseViewProps<SubmitStepElement, any>
                         }}
                     >
                         Für diesen Vorgang ist eine Zahlung erforderlich.
-                        Die Zahlung wird durch den
-                        Dienstleister <strong>{costs.paymentProviderName}</strong> abgewickelt.
                         Bitte achten Sie darauf, dass Sie die Zahlungs&shy;informationen korrekt eingeben und den
                         Zahlungsvorgang abschließen.
                     </Typography>

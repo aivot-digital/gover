@@ -474,6 +474,23 @@ class ProcessNodeServiceTest {
     }
 
     @Test
+    void refreshSavedWithErrorsFlagsOnlyElementsThatNoLongerValidate() {
+        var valid = createNode(1, "valid").setSavedWithErrors(true);
+        var unchanged = createNode(2, "unchanged");
+        var unavailableType = createNode(3, "unavailable").setProcessNodeDefinitionKey("test.process.removed-node");
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(valid, unchanged, unavailableType));
+
+        service.refreshSavedWithErrors(createProcess(), createProcessVersion());
+
+        assertEquals(false, valid.getSavedWithErrors());
+        assertEquals(true, unavailableType.getSavedWithErrors());
+        verify(processNodeRepository).save(valid);
+        verify(processNodeRepository).save(unavailableType);
+        verify(processNodeRepository, never()).save(unchanged);
+    }
+
+    @Test
     void candidateResolutionPreparesDefaultsAndImportsWithoutSaving() throws Exception {
         var provider = new HintingTestNodeDefinition() {
             @Override
@@ -1390,7 +1407,7 @@ class ProcessNodeServiceTest {
         node.getConfiguration().putLiteral(DepartmentSelectionTestNodeDefinition.FIELD_ID, 42);
         var user = new UserEntity().setId("user-1");
 
-        service.requireReadableDepartmentSelections(user, node);
+        service.requireWritableConfiguration(user, node);
 
         verify(permissionService).requireDepartmentPermission(
                 "user-1",
@@ -1415,7 +1432,7 @@ class ProcessNodeServiceTest {
 
         var exception = assertThrows(
                 ResponseException.class,
-                () -> service.requireReadableDepartmentSelections(user, node)
+                () -> service.requireWritableConfiguration(user, node)
         );
 
         assertEquals("forbidden", exception.getMessage());

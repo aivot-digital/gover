@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 class PaymentGroupPresetTest {
     @Test
@@ -78,7 +77,8 @@ class PaymentGroupPresetTest {
         var text = renderMessage(preset);
         assertTrue(text.contains("Wählen Sie „Zahlung durchführen“, um beim Zahlungsanbieter zu bezahlen."));
         assertTrue(text.contains("Die weitere Bearbeitung wartet auf die Zahlungsbestätigung."));
-        assertTrue(text.contains("„Stadtkasse“"));
+        // Participants do not know which payment service provider operates the payment, e.g. ePayBL.
+        assertFalse(text.contains("Dienstleister"), text);
         var payButton = preset.findChild("pay", LinkButtonContentElement.class).orElseThrow();
         assertEquals("Zahlung durchführen", payButton.getLabel());
         assertEquals("https://example.test/pay", payButton.getHref());
@@ -145,9 +145,7 @@ class PaymentGroupPresetTest {
     }
 
     private static PaymentProviderDefinition paymentProviderDefinition() {
-        var definition = mock(PaymentProviderDefinition.class);
-        when(definition.getProviderName()).thenReturn("Stadtkasse");
-        return definition;
+        return mock(PaymentProviderDefinition.class);
     }
 
     private static PaymentTransactionEntity paymentTransaction(XBezahldienstStatus status) {

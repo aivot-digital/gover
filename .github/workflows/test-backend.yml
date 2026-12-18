@@ -13,6 +13,22 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       BUILD_VERSION: ${{ inputs.build_version }}
+    services:
+      # PostgreSQL for tests of database logic that H2 cannot run, such as triggers and the Flyway migrations.
+      # Same image as development/compose.yml.
+      postgres:
+        image: docker.io/library/postgres:18.7-alpine3.24
+        env:
+          POSTGRES_USER: prosuna
+          POSTGRES_PASSWORD: prosuna
+          POSTGRES_DB: prosuna
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prosuna"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -41,4 +57,8 @@ jobs:
 
       - name: Run Maven tests
         working-directory: backend
+        env:
+          PROSUNA_TEST_DB_URL: jdbc:postgresql://localhost:5432/prosuna
+          PROSUNA_TEST_DB_USERNAME: prosuna
+          PROSUNA_TEST_DB_PASSWORD: prosuna
         run: mvn --batch-mode --update-snapshots test

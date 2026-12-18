@@ -1,13 +1,13 @@
 import {describe, expect, it} from 'vitest';
 import {
-    findDynamicTextTokenMatch,
     getDynamicTextSyntaxSegments,
+    scanDynamicText,
     splitDynamicTextSegments,
 } from './dynamic-text-syntax';
 
 describe('dynamic text parsing', () => {
     it('keeps an incomplete expression as plain text', () => {
-        expect(findDynamicTextTokenMatch('Text {{ $.name')).toBeNull();
+        expect(scanDynamicText('Text {{ $.name').matches).toEqual([]);
         expect(splitDynamicTextSegments('Text {{ $.name')).toEqual([
             {type: 'plain', value: 'Text {{ $.name'},
         ]);
@@ -31,6 +31,28 @@ describe('dynamic text parsing', () => {
             {type: 'token', kind: 'raw', value: '{! $.html !}'},
             {type: 'token', kind: 'comment', value: '{# Hinweis #}'},
         ]);
+    });
+
+    it('matches raw block delimiters and keeps their contents as plain text', () => {
+        const example = '{{ $.example }}\n{% if example %}\n{{ incomplete';
+
+        expect(splitDynamicTextSegments(`{{ $.a }} {% raw %}${example}{%endraw%} {{ $.b }}`)).toEqual([
+            {type: 'token', kind: 'output', value: '{{ $.a }}'},
+            {type: 'plain', value: ' '},
+            {type: 'token', kind: 'directive', value: '{% raw %}'},
+            {type: 'plain', value: example},
+            {type: 'token', kind: 'directive', value: '{%endraw%}'},
+            {type: 'plain', value: ' '},
+            {type: 'token', kind: 'output', value: '{{ $.b }}'},
+        ]);
+        expect(scanDynamicText('{% raw %}{{ $.example }}')).toEqual({
+            matches: [{start: 0, end: '{% raw %}'.length, kind: 'directive'}],
+            insideRawBlock: true,
+        });
+    });
+
+    it.each(['raw', 'endraw'])('highlights %s as a directive keyword', (keyword) => {
+        expect(getDynamicTextSyntaxSegments(`{% ${keyword} %}`)).toContainEqual({role: 'keyword', value: keyword});
     });
 
     it('assigns lightweight syntax roles without changing the expression', () => {

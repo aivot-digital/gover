@@ -97,7 +97,7 @@ class StorageProvidersSeedTest {
             assertEquals("de.aivot.core.local_disk_storage", provider.getStorageProviderDefinitionKey());
             assertEquals(1, provider.getStorageProviderDefinitionVersion());
             assertEquals(StorageProviderStatus.SyncPending, provider.getStatus());
-            assertEquals(100L * 1000 * 1000, provider.getMaxFileSizeInBytes());
+            assertEquals(100L * 1024 * 1024, provider.getMaxFileSizeInBytes());
         }
 
         var configs = ArgumentCaptor.forClass(SystemConfigEntity.class);
@@ -114,9 +114,9 @@ class StorageProvidersSeedTest {
 
     @ParameterizedTest
     @CsvSource({
-            "50MB, 50000000",
-            "200MB, 100000000",
-            "-1, 100000000",
+            "50MB, 52428800",
+            "200MB, 104857600",
+            "-1, 104857600",
     })
     void seedShouldCapProviderLimitsAtSystemUploadLimit(String maxUploadFileSize, long expectedMaxFileSizeInBytes) {
         var repository = mock(StorageProviderRepository.class);

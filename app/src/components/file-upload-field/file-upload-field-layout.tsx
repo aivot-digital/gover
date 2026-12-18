@@ -23,6 +23,7 @@ export interface FileUploadInputAreaProps {
     inputRef: RefObject<HTMLInputElement | null>;
     multiple?: boolean;
     extensions?: string[] | null;
+    sizeLimitHint?: string;
     required?: boolean;
     disabled: boolean;
     error: boolean;
@@ -42,6 +43,7 @@ export function FileUploadInputArea(props: FileUploadInputAreaProps) {
     const prompt = props.placeholder?.trim() || (props.multiple
         ? 'Dateien auswählen oder hier ablegen'
         : 'Datei auswählen oder hier ablegen');
+    const sizeLimitHintId = `${props.id}-size-limit-hint`;
 
     return (
         <Box
@@ -99,6 +101,10 @@ export function FileUploadInputArea(props: FileUploadInputAreaProps) {
                 required={props.required}
                 accept={props.extensions != null ? props.extensions.map(ext => `.${ext}`).join(',') : undefined}
                 {...props.inputAriaProps}
+                aria-describedby={[
+                    props.inputAriaProps?.['aria-describedby'],
+                    props.sizeLimitHint != null ? sizeLimitHintId : undefined,
+                ].filter(Boolean).join(' ') || undefined}
                 onChange={props.onChange}
                 onFocus={props.onFocus}
                 onBlur={props.onBlur}
@@ -149,6 +155,22 @@ export function FileUploadInputArea(props: FileUploadInputAreaProps) {
                         }}
                     >
                         Erlaubte Formate: {props.extensions.map(ext => `.${ext}`).join(', ')}
+                    </Typography>
+                }
+
+                {
+                    props.sizeLimitHint != null &&
+                    <Typography
+                        id={sizeLimitHintId}
+                        component="div"
+                        variant="caption"
+                        sx={{
+                            color: props.disabled ? 'text.disabled' : 'text.secondary',
+                            fontSize: '0.75rem',
+                            lineHeight: 1.2,
+                        }}
+                    >
+                        {props.sizeLimitHint}
                     </Typography>
                 }
             </Box>

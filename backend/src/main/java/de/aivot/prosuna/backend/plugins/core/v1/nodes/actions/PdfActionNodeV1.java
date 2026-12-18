@@ -1,16 +1,16 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -23,41 +23,50 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
-import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
-import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
+import static de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity.MAX_FILE_NAME_LENGTH;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.document;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 
+/** Renders a process document and makes the saved attachment available to subsequent nodes. */
 @Component
-public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.PdfActionNodeConfig> {
+public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Config> {
     public static final String NODE_KEY = "pdf";
 
     private static final String PORT_NAME = "output";
@@ -71,6 +80,15 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
     private static final String OUTPUT_NAME_FILES = "files";
     private static final String OUTPUT_FILES_TYPE_DEFINITION =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
+
+    private static final String TEMPLATE_SOURCE = "templateSource";
+    private static final String TEMPLATE_FILE_NAME = "templateFileName";
+    private static final String TEMPLATE_ASSET_KEY = "templateAssetKey";
+    private static final String TEMPLATE_SOURCE_SHA256 = "templateSourceSha256";
+    private static final String FILE_NAME_TOO_LONG =
+            "Der fertige Dateiname darf einschließlich der Endung .pdf höchstens %d Zeichen lang sein."
+                    .formatted(MAX_FILE_NAME_LENGTH);
+
     private final PdfService pdfService;
     private final TemplateRenderService templateRenderService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
@@ -87,22 +105,6 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
         this.htmlTemplateInputElementResolver = htmlTemplateInputElementResolver;
-    }
-
-    @Nonnull
-    @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<PdfActionNodeV1.PdfActionNodeConfig> context) {
-        var summary = new ExecutionSummaryMarkdown(context);
-        var configuration = context.configurationOfExecutingNode();
-        var template = PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY.equals(configuration.contentHtmlSource)
-                ? htmlTemplateInputElementResolver.getTemplateName(configuration.contentHtmlTemplate) : "Direkt hinterlegte HTML-Dokumentvorlage";
-        var fileName = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_FILE_NAME));
-        var attachmentKey = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_ATTACHMENT_KEY));
-        return "Das PDF-Dokument" + (fileName == null ? "" : " „" + text(fileName) + "“")
-                + " wurde" + summary.completedAt() + " erstellt."
-                + detail("Dokumentvorlage", template)
-                + (attachmentKey == null ? "" : section("Dokument", document(attachmentKey, fileName)))
-                + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
     @Nonnull
@@ -151,42 +153,48 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
     @Override
     public String getDescription() {
         return """
-                ### Wofür verwenden Sie dieses Prozesselement?
+                # Wofür verwenden Sie dieses Prozesselement?
 
                 Erstellen Sie standardisierte Schreiben, Bestätigungen oder Nachweise mit Angaben aus dem Vorgang. Prosuna erzeugt daraus automatisch ein PDF und speichert es als Anlage. Für einen anschließenden Versand verbinden Sie zum Beispiel „E-Mail versenden“ oder „Nachricht an Identität senden“.
 
-                ### Was richten Sie ein?
+                # Was richten Sie ein?
 
-                Geben Sie einen Dateinamen an. Sie können ihn mit oder ohne `.pdf` hinterlegen; die Dateiendung wird bei Bedarf ergänzt. Angaben aus dem Vorgang können über Variablen in den Dateinamen eingefügt werden.
+                Geben Sie unter **„Dateiname“** den Namen der PDF-Datei an. Sie können Variablen einfügen. Prosuna ergänzt die Endung `.pdf` bei Bedarf. Der fertige Dateiname darf einschließlich Endung höchstens %d Zeichen lang sein.
 
-                Wählen Sie unter „Quelle der Dokumentvorlage“ zwischen einer HTML-Datei aus „Dateien und Medien“ und direkt hinterlegtem HTML-Code. Bei einer gespeicherten HTML-Dokumentvorlage können Sie über „Inhalte anpassen“ die dafür vorbereiteten Bereiche befüllen. Text und formatierter Text können Angaben aus dem Vorgang enthalten; für Bildbereiche wählen Sie ein Bild aus. Die ursprüngliche HTML-Datei wird durch diese Anpassungen nicht verändert.
+                Wählen Sie unter **„Quelle der Dokumentvorlage“** zwischen einer HTML-Datei aus „Dateien und Medien“ und direkt hinterlegtem HTML-Code. Über „Inhalte anpassen“ können Sie die dafür vorbereiteten Bereiche einer HTML-Datei für dieses Prozesselement befüllen. Text und formatierter Text können Angaben aus dem Vorgang enthalten. Für Bildbereiche wählen Sie ein Bild aus.
 
-                Bei direkt hinterlegtem HTML werden Angaben aus dem Vorgang über Vorlagenausdrücke eingefügt. Für das Erstellen oder Bearbeiten eigener HTML-Dokumentvorlagen sind HTML-Kenntnisse erforderlich.
+                Vorlagenausdrücke können auf Vorgangsdaten (`$`), geschützte Vorgangsdaten (`$$`) und verfügbare Elementdaten (`_`) zugreifen. Für das Erstellen oder Bearbeiten eigener HTML-Dokumentvorlagen sind HTML-Kenntnisse erforderlich.
 
-                ### Was passiert bei der Ausführung?
+                # Was passiert bei der Ausführung?
 
-                Prosuna setzt die verfügbaren Werte in die Dokumentvorlage ein und bereitet gegebenenfalls Kopf- und Fußzeile vor. Anschließend wird das PDF erstellt und in einem neuen Anlagensatz des Vorgangs gespeichert. Der Anlagensatz trägt den finalen Dateinamen; sein Datenschlüssel entspricht dem des Prozesselements.
+                Prosuna setzt die verfügbaren Werte in die Dokumentvorlage ein und bereitet gegebenenfalls Kopf- und Fußzeile vor. Anschließend wird das PDF erstellt und in einem neuen Anlagensatz des Vorgangs gespeichert. Der Anlagensatz trägt den fertigen Dateinamen und verwendet den Datenschlüssel des Prozesselements.
 
-                Erst nach der Erstellung und Speicherung wird der Vorgang über „Dokument erstellt“ fortgesetzt. Eine Mitarbeitendenaufgabe entsteht dabei nicht. Kann die Dokumentvorlage nicht verarbeitet, das PDF nicht erstellt oder die Anlage nicht gespeichert werden, schlägt die Aufgabe fehl.
+                Der Vorgang wird nach dem Speichern der Anlage über „Dokument erstellt“ fortgesetzt. Bei einem Fehler in der Vorlage, der PDF-Erstellung oder der Speicherung schlägt die Aufgabe fehl.
 
-                ### Welches Ergebnis steht danach bereit?
+                # Welches Ergebnis steht danach bereit?
 
                 Das PDF steht als Anlage im Vorgang bereit. In den Elementdaten finden Sie den Dateinamen, den Dateityp, die Größe, den Anlagenschlüssel, die Speicherangaben und eine Liste mit dem Dateiverweis auf die erzeugte Anlage.
 
                 Über die allgemeinen Ausgangsdatenzuweisungen können Sie „Dateiverweise“ zusätzlich in die Vorgangsdaten übernehmen, zum Beispiel nach `$.dokumente`. Ohne eine solche Zuordnung bleibt der Dateiverweis in den Elementdaten verfügbar.
 
-                Der Vorgangsverlauf nennt das erstellte Dokument, den Zeitpunkt und die verwendete Dokumentvorlage und bietet einen Link zum Öffnen der Anlage.
+                Im Vorgangsverlauf finden Sie den Zeitpunkt der Erstellung, einen Link zur Anlage und die Quelle der Dokumentvorlage. Bei HTML-Dateien hält Prosuna auch Dateiname und Dateischlüssel fest. Der SHA-256-Fingerabdruck identifiziert den HTML-Quelltext vor dem Einsetzen der Werte und Anpassungen.
 
-                ### Wie sieht ein Beispiel aus?
+                # Wie sieht ein Beispiel aus?
 
                 Sie wählen eine vorbereitete Briefvorlage mit dem Bereich „Name“ und fügen dort die Variable `$.kontakt.name` ein. Als Dateinamen hinterlegen Sie „Bestätigung“. Prosuna erstellt „Bestätigung.pdf“ und speichert die Datei als Anlage. Im nächsten Schritt kann der zugehörige Anlagensatz mit einer Nachricht versendet werden.
 
-                ### Was ist zu beachten?
+                # Was ist zu beachten?
 
-                Dieses Element verwendet HTML-Dokumentvorlagen. ODT-Dateien werden hier nicht unterstützt. Der Anpassungsdialog zeigt eine HTML-Vorschau; prüfen Sie das erzeugte PDF in einem Testvorgang, wenn Seitenumbrüche und das genaue Erscheinungsbild wichtig sind.
+                Im Anpassungsdialog sehen Sie eine HTML-Vorschau. Für ausgewählte HTML-Dateien können Sie dort auch eine Druckvorschau mit Testdaten öffnen. Sie verwendet die für Dateivorlagen freigegebenen Vorlagenfunktionen. Prüfen Sie das PDF in einem Testvorgang, wenn es auf Seitenumbrüche und das genaue Erscheinungsbild ankommt.
 
                 Für Kopf- und Fußzeilen verwenden Sie die technischen Trennzeichen `<!-- KOPFZEILE -->` und `<!-- FUSSZEILE -->`. Die Kopfzeile steht vor `<!-- KOPFZEILE -->`, danach folgt der Dokumentinhalt. `<!-- FUSSZEILE -->` steht zwischen Dokumentinhalt und Fußzeile. Beide Trennzeichen sind optional und dürfen jeweils höchstens einmal vorkommen. Wenn Sie beide verwenden, muss der Kopfzeilentrenner zuerst stehen. Ohne Trennzeichen wird die gesamte HTML-Dokumentvorlage als Dokumentinhalt verwendet.
-                """;
+                """.formatted(MAX_FILE_NAME_LENGTH);
+    }
+
+    @Nonnull
+    @Override
+    public Class<PdfActionNodeV1Config> getNodeConfigurationClass() {
+        return PdfActionNodeV1Config.class;
     }
 
     @Nonnull
@@ -196,7 +204,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
         ConfigLayoutElement layout;
         try {
             layout = ElementPOJOMapper
-                    .createFromPOJO(PdfActionNodeConfig.class);
+                    .createFromPOJO(PdfActionNodeV1Config.class);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerErrorWithDetails(
                     e,
@@ -206,33 +214,33 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
         }
 
         layout
-                .findChild(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_ID, SelectInputElement.class)
+                .findChild(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_ID, SelectInputElement.class)
                 .ifPresent(element -> element.setOptions(List.of(
-                        SelectInputElementOption.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY, "Aus „Dateien und Medien“ auswählen"),
-                        SelectInputElementOption.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE, "HTML direkt hinterlegen")
+                        SelectInputElementOption.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY, "Aus „Dateien und Medien“ auswählen"),
+                        SelectInputElementOption.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE, "HTML direkt hinterlegen")
                 )));
 
         layout
-                .findChild(PdfActionNodeConfig.CONTENT_HTML_CODE_FIELD_ID, CodeInputElement.class)
+                .findChild(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID, CodeInputElement.class)
                 .ifPresent(element -> {
                     element.setVisibility(ElementVisibilityFunctions.of(
                                     NoCodeExpression.of(
                                             NoCodeEqualsOperator.OPERATOR_ID,
-                                            NoCodeReference.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_ID),
-                                            NoCodeStaticValue.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE)
+                                            NoCodeReference.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_ID),
+                                            NoCodeStaticValue.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE)
                                     )
                             )
                             .recalculateReferencedIds());
                 });
 
         layout
-                .findChild(PdfActionNodeConfig.CONTENT_HTML_ASSET_KEY_FIELD_ID, HtmlTemplateInputElement.class)
+                .findChild(PdfActionNodeV1Config.CONTENT_HTML_ASSET_KEY_FIELD_ID, HtmlTemplateInputElement.class)
                 .ifPresent(element -> {
                     element.setVisibility(ElementVisibilityFunctions.of(
                                     NoCodeExpression.of(
                                             NoCodeEqualsOperator.OPERATOR_ID,
-                                            NoCodeReference.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_ID),
-                                            NoCodeStaticValue.of(PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY)
+                                            NoCodeReference.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_ID),
+                                            NoCodeStaticValue.of(PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY)
                                     )
                             )
                             .recalculateReferencedIds());
@@ -243,14 +251,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
     @Nonnull
     @Override
-    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(PdfActionNodeConfig.CONTENT_HTML_ASSET_KEY_FIELD_ID);
-        return configuration;
-    }
-
-    @Nonnull
-    @Override
-    public List<ProcessNodePort> getPorts(@Nonnull PdfActionNodeConfig configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull PdfActionNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_NAME,
@@ -312,7 +313,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
-                                                     @Nonnull PdfActionNodeConfig configuration,
+                                                     @Nonnull PdfActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         if (StringUtils.isNullOrEmpty(configuration.fileName)) {
             return previousMetadata;
@@ -329,9 +330,40 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
                 );
     }
 
+    @Nullable
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<PdfActionNodeConfig> context) throws ProcessNodeExecutionException {
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<PdfActionNodeV1Config> context) {
+        if (!context.isAuthoring()) {
+            return null;
+        }
+
+        var configuration = context.configuration();
+        var errors = new LinkedHashMap<String, List<String>>();
+        var fileName = configuration.fileName;
+        // Authored text can still contain template expressions even when its input mode is literal.
+        if (!context.isDeferred(PdfActionNodeV1Config.FILE_NAME_FIELD_ID)
+                && StringUtils.isNotNullOrEmpty(fileName)
+                && fileName.equals(TemplateRenderService.extractLiteralText(fileName))
+                && withPdfExtension(fileName).length() > MAX_FILE_NAME_LENGTH) {
+            errors.put(PdfActionNodeV1Config.FILE_NAME_FIELD_ID, List.of(FILE_NAME_TOO_LONG));
+        }
+
+        if (PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE.equals(configuration.contentHtmlSource)) {
+            var diagnostics = templateRenderService.validateInterpolationSyntax(configuration.contentHtml);
+            if (!diagnostics.isEmpty()) {
+                errors.put(PdfActionNodeV1Config.CONTENT_HTML_CODE_FIELD_ID, diagnostics.stream()
+                        .map(diagnostic -> "Zeile %d – %s".formatted(diagnostic.lineNumber(), diagnostic.message()))
+                        .toList());
+            }
+        }
+        return errors.isEmpty() ? null : errors;
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<PdfActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
+        var executionData = context.getCurrentProcessExecutionData();
 
         var fileName = configuration.fileName;
         if (StringUtils.isNullOrEmpty(fileName)) {
@@ -339,12 +371,13 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
                     "Geben Sie einen Dateinamen für das PDF-Dokument an."
             );
         }
-        if (!fileName.toLowerCase().endsWith(".pdf")) {
-            fileName += ".pdf";
+        fileName = withPdfExtension(fileName);
+        if (fileName.length() > MAX_FILE_NAME_LENGTH) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(FILE_NAME_TOO_LONG);
         }
 
-        var contentHtml = resolveContentHtml(context, configuration);
-        if (StringUtils.isNullOrEmpty(contentHtml)) {
+        var template = renderTemplate(configuration, executionData);
+        if (StringUtils.isNullOrEmpty(template.html())) {
             throw new ProcessNodeExecutionExceptionMissingValue(
                     "Der HTML-Inhalt für das PDF-Dokument ist leer."
             );
@@ -352,7 +385,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
         // Resolve the whole template before splitting so shared blocks remain available across sections.
         // Never interpolate the rendered sections again: they contain untrusted process and slot values.
-        var pdfHtmlSections = PdfHtmlSections.parse(contentHtml);
+        var pdfHtmlSections = PdfHtmlSections.parse(template.html());
 
         byte[] pdfBytes;
         try {
@@ -370,8 +403,8 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
                     "Die PDF-Erstellung wurde unterbrochen."
             );
         } catch (URISyntaxException | IOException e) {
-            throw new ProcessNodeExecutionExceptionUnknown(
-                    e,
+            throw new ProcessNodeExecutionExceptionIO(
+                    e, "%s",
                     "Das PDF-Dokument konnte nicht erstellt werden."
             );
         }
@@ -396,21 +429,21 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
                     ).setAttachmentSetId(attachmentSet.getId())
             );
         } catch (ResponseException e) {
-            throw new ProcessNodeExecutionExceptionUnknown(
-                    e,
+            throw new ProcessNodeExecutionExceptionIO(
+                    e, "%s",
                     "Das erstellte PDF-Dokument konnte nicht als Anlage zum Vorgang gespeichert werden."
             );
         }
 
-        var metadata = new HashMap<String, Object>();
-        metadata.put(OUTPUT_NAME_FILE_NAME, fileName);
-        metadata.put(OUTPUT_NAME_MIME_TYPE, "application/pdf");
-        metadata.put(OUTPUT_NAME_SIZE_BYTES, pdfBytes.length);
-        metadata.put(OUTPUT_NAME_ATTACHMENT_KEY, attachment.getKey());
-        metadata.put(OUTPUT_NAME_STORAGE_PROVIDER_ID, attachment.getStorageProviderId());
-        metadata.put(OUTPUT_NAME_STORAGE_PATH_FROM_ROOT, attachment.getStoragePathFromRoot());
+        var nodeData = new LinkedHashMap<String, Object>();
+        nodeData.put(OUTPUT_NAME_FILE_NAME, fileName);
+        nodeData.put(OUTPUT_NAME_MIME_TYPE, "application/pdf");
+        nodeData.put(OUTPUT_NAME_SIZE_BYTES, pdfBytes.length);
+        nodeData.put(OUTPUT_NAME_ATTACHMENT_KEY, attachment.getKey());
+        nodeData.put(OUTPUT_NAME_STORAGE_PROVIDER_ID, attachment.getStorageProviderId());
+        nodeData.put(OUTPUT_NAME_STORAGE_PATH_FROM_ROOT, attachment.getStoragePathFromRoot());
         try {
-            metadata.put(OUTPUT_NAME_FILES, List.of(FileUploadMultipartInputService.buildAttachmentItem(attachment, pdfBytes.length)));
+            nodeData.put(OUTPUT_NAME_FILES, List.of(FileUploadMultipartInputService.buildAttachmentItem(attachment, pdfBytes.length)));
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
@@ -420,39 +453,93 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
-                .setNodeData(metadata);
+                .setProcessData(executionData.getProcessData())
+                .setNodeData(nodeData)
+                .setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null, template.sourceMetadata()));
     }
 
     @Nonnull
-    private String resolveContentHtml(@Nonnull ProcessNodeExecutionInitContext<PdfActionNodeConfig> context,
-                                      @Nonnull PdfActionNodeConfig configuration) throws ProcessNodeExecutionException {
-        var contentSource = configuration.contentHtmlSource;
-        if (StringUtils.isNullOrEmpty(contentSource)) {
-            contentSource = PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE;
+    @Override
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<PdfActionNodeV1Config> context) {
+        var summary = new ExecutionSummaryMarkdown(context);
+        var source = StringUtils.toNullableTrimmedString(summary.metadata(TEMPLATE_SOURCE));
+        var fileName = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_FILE_NAME));
+        var attachmentKey = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_ATTACHMENT_KEY));
+        var templateAssetKey = summary.metadata(TEMPLATE_ASSET_KEY);
+        var templateName = StringUtils.toNullableTrimmedString(summary.metadata(TEMPLATE_FILE_NAME));
+        if (source == null) {
+            source = templateSource(context.configurationOfExecutingNode());
+        }
+        if (PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE.equals(source)) {
+            templateName = "Direkt hinterlegte HTML-Dokumentvorlage";
         }
 
-        if (PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE.equals(contentSource)) {
-            var res = templateRenderService
-                    .interpolate(context.getCurrentProcessExecutionData(), configuration.contentHtml);
-            if (StringUtils.isNullOrEmpty(res)) {
+        return "Das PDF-Dokument" + (fileName == null ? "" : " „" + text(fileName) + "“")
+                + " wurde" + summary.completedAt() + " erstellt."
+                + detail("Dokumentvorlage", templateName)
+                + (templateAssetKey == null ? "" : detail("Vorlagenquelle", "Dateien und Medien"))
+                + detail("Dateischlüssel der Vorlage", templateAssetKey)
+                + detail("SHA-256-Fingerabdruck der Vorlage", summary.metadata(TEMPLATE_SOURCE_SHA256))
+                + (attachmentKey == null ? "" : section("Dokument", document(attachmentKey, fileName)))
+                + detail("Kurzbeschreibung", context.thisNode().getDescription());
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
+        configuration.remove(PdfActionNodeV1Config.CONTENT_HTML_ASSET_KEY_FIELD_ID);
+        return configuration;
+    }
+
+    @Nonnull
+    private static String withPdfExtension(@Nonnull String fileName) {
+        return fileName.toLowerCase(Locale.ROOT).endsWith(".pdf") ? fileName : fileName + ".pdf";
+    }
+
+    @Nonnull
+    private static String templateSource(@Nonnull PdfActionNodeV1Config configuration) {
+        return StringUtils.isNullOrEmpty(configuration.contentHtmlSource)
+                ? PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE
+                : configuration.contentHtmlSource;
+    }
+
+    @Nonnull
+    private RenderedTemplate renderTemplate(@Nonnull PdfActionNodeV1Config configuration,
+                                            @Nonnull ProcessExecutionData executionData) throws ProcessNodeExecutionException {
+        var contentSource = templateSource(configuration);
+
+        if (PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE.equals(contentSource)) {
+            var sourceHtml = configuration.contentHtml;
+            if (StringUtils.isNullOrEmpty(sourceHtml)) {
+                throw new ProcessNodeExecutionExceptionMissingValue("Hinterlegen Sie den HTML-Code der Dokumentvorlage.");
+            }
+            String html;
+            try {
+                html = templateRenderService.interpolate(executionData, sourceHtml);
+            } catch (IllegalArgumentException e) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        e, "Der HTML-Code der Dokumentvorlage konnte nicht verarbeitet werden. Prüfen Sie die Vorlagenausdrücke."
+                );
+            }
+            if (StringUtils.isNullOrEmpty(html)) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         "Der HTML-Inhalt für das PDF-Dokument ist leer."
                 );
             }
-            return res;
+            return new RenderedTemplate(html, Map.of(
+                    TEMPLATE_SOURCE, contentSource,
+                    TEMPLATE_SOURCE_SHA256, DigestUtils.sha256Hex(sourceHtml)
+            ));
         }
 
-        if (PdfActionNodeConfig.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY.equals(contentSource)) {
-            if (configuration.contentHtmlTemplate == null) {
-                throw new ProcessNodeExecutionExceptionMissingValue(
-                        "Wählen Sie eine HTML-Dokumentvorlage aus."
-                );
-            }
-
-            return htmlTemplateInputElementResolver.resolve(
-                    configuration.contentHtmlTemplate,
-                    context.getCurrentProcessExecutionData()
-            );
+        if (PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY.equals(contentSource)) {
+            var asset = htmlTemplateInputElementResolver.resolve(configuration.contentHtmlTemplate, executionData);
+            return new RenderedTemplate(asset.html(), Map.of(
+                    TEMPLATE_SOURCE, contentSource,
+                    TEMPLATE_FILE_NAME, asset.fileName(),
+                    TEMPLATE_ASSET_KEY, asset.assetKey().toString(),
+                    TEMPLATE_SOURCE_SHA256, asset.sourceSha256()
+            ));
         }
 
         throw new ProcessNodeExecutionExceptionInvalidConfiguration(
@@ -461,50 +548,5 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1.Pd
         );
     }
 
-    @Nonnull
-    @Override
-    public Class<PdfActionNodeConfig> getNodeConfigurationClass() {
-        return PdfActionNodeConfig.class;
-    }
-
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class PdfActionNodeConfig {
-        public static final String FILE_NAME_FIELD_ID = "file_name";
-        public static final String CONTENT_HTML_SOURCE_FIELD_ID = "content_html_source";
-        public static final String CONTENT_HTML_SOURCE_FIELD_OPTION_CODE = "contentHtml";
-        public static final String CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY = "contentHtmlAssetKey";
-        public static final String CONTENT_HTML_CODE_FIELD_ID = "content_html_code";
-        public static final String CONTENT_HTML_ASSET_KEY_FIELD_ID = "content_html_asset_key";
-
-        @InputElementPOJOBinding(id = FILE_NAME_FIELD_ID, type = ElementType.Text, dynamicText = true, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Dateiname"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie den Namen der PDF-Datei an. Die Dateiendung .pdf wird bei Bedarf ergänzt. Angaben aus dem Vorgang können über Variablen eingefügt werden."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String fileName;
-
-        @InputElementPOJOBinding(id = CONTENT_HTML_SOURCE_FIELD_ID, type = ElementType.Select, properties = {
-                @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
-                @ElementPOJOBindingProperty(key = "label", strValue = "Quelle der Dokumentvorlage"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine gespeicherte HTML-Dokumentvorlage aus „Dateien und Medien“ oder hinterlegen Sie den HTML-Code direkt."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-        })
-        public String contentHtmlSource;
-
-        @InputElementPOJOBinding(id = CONTENT_HTML_CODE_FIELD_ID, type = ElementType.CodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "HTML-Code der Dokumentvorlage"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Hinterlegen Sie den HTML-Code für das PDF-Dokument. Über „Variable referenzieren“ fügen Sie Angaben aus dem Vorgang ein. Beachten Sie die Hinweise zu Kopf- und Fußzeile in der Elementbeschreibung."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "language", strValue = "html"),
-                @ElementPOJOBindingProperty(key = "templateVariables", boolValue = true)
-        })
-        public String contentHtml;
-
-        @InputElementPOJOBinding(id = CONTENT_HTML_ASSET_KEY_FIELD_ID, type = ElementType.HtmlTemplateInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "HTML-Dokumentvorlage"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine HTML-Datei aus „Dateien und Medien“. Über „Inhalte anpassen“ bearbeiten Sie die dafür vorbereiteten Bereiche."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-        })
-        public HtmlTemplateInputElementValue contentHtmlTemplate;
-    }
+    private record RenderedTemplate(@Nonnull String html, @Nonnull Map<String, String> sourceMetadata) {}
 }

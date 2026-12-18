@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
+import de.aivot.prosuna.backend.payment.models.PaymentItem;
+import de.aivot.prosuna.backend.utils.NumberUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nullable;
 
@@ -102,6 +104,10 @@ public record PaymentConfigElementValueItem(
             errors.put("fixedTaxRate", "Es muss ein Steuersatz angegeben werden.");
         } else if (fixedTaxRate.compareTo(BigDecimal.ZERO) < 0 || fixedTaxRate.compareTo(BigDecimal.valueOf(100)) > 0) {
             errors.put("fixedTaxRate", "Der Steuersatz muss zwischen 0 und 100 liegen.");
+        } else if (fixedTaxRate.stripTrailingZeros().scale() > PaymentItem.MAX_CONFIGURED_TAX_RATE_DECIMALS) {
+            // The input shows the stored value rounded to two decimals, so name the stored value.
+            errors.put("fixedTaxRate", "Der Steuersatz darf höchstens zwei Nachkommastellen haben. Hinterlegt ist der Wert %s %%."
+                    .formatted(NumberUtils.formatGermanNumber(fixedTaxRate, 0, fixedTaxRate.scale())));
         }
 
         if (additionalBookingData != null) {

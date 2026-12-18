@@ -46,6 +46,62 @@ class TemplateRenderServiceTest {
     }
 
     @Test
+    void shouldTreatRawBlocksAsTextAndContinueRenderingAfterThem() {
+        var service = createService();
+        var example = """
+                {{ $.name }}
+                {! $.markup !}
+                {% if invalid %}{# comment #}{% endif %}
+                {{ unclosed
+                """;
+        var template = "{% if $.enabled %}Example:\n{% raw %}" + example
+                + "{%endraw%}{% endif %}{% raw %}{{}}{% endraw %} {{ $.items[0] }}";
+
+        assertTrue(service.validateInterpolationSyntax(template).isEmpty());
+        assertEquals("Example:\n" + example + "{{}} alpha", service.interpolate(createProcessData(), template));
+        assertEquals("Example:\n" + example + "{{}} ", TemplateRenderService.extractLiteralText(template));
+    }
+
+    @Test
+    void shouldPreserveMarkdownInRawBlocks() {
+        var markdown = createService().interpolate(
+                createProcessData(),
+                "**Beispiel:** {% raw %}`{{ $.items[0] }}`{% endraw %}. Wert: {{ $.items[0] }}.",
+                TemplateOutputFormat.Markdown
+        );
+
+        assertEquals("**Beispiel:** `{{ $.items[0] }}`. Wert: alpha.", markdown);
+        assertTrue(MarkdownRenderer.renderHtml(markdown).contains("<code>{{ $.items[0] }}</code>"));
+    }
+
+    @Test
+    void shouldReportAnUnclosedRawBlockAtItsOpeningLine() {
+        var service = createService();
+        var template = "Before\n{% raw %}\n{{ example\n{% if example %}";
+
+        assertEquals(List.of(new TemplateRenderService.TemplateSyntaxDiagnostic(
+                2, "{% raw %}", "Dem raw-Block fehlt die schließende Anweisung '{% endraw %}'."
+        )), service.validateInterpolationSyntax(template));
+        assertThrows(IllegalArgumentException.class, () -> service.interpolate(createProcessData(), template));
+    }
+
+    @Test
+    void shouldRejectAnUnmatchedEndRawDirective() {
+        assertEquals(List.of(new TemplateRenderService.TemplateSyntaxDiagnostic(
+                2, "{% endraw %}", "Unerwartete Anweisung '{% endraw %}'."
+        )), createService().validateInterpolationSyntax("Before\n{% endraw %}"));
+    }
+
+    @Test
+    void shouldValidateExpressionsAfterRawBlocks() {
+        var template = "{% raw %}{{ example{% endraw %}\n{{ $.name";
+
+        assertEquals(List.of(new TemplateRenderService.TemplateSyntaxDiagnostic(
+                2, "{{ $.name", "Die Ausgabe muss mit }} geschlossen werden."
+        )), createService().validateInterpolationSyntax(template));
+    }
+
+    @Test
     void shouldInsertPrintedValuesAsTextAndRawValuesAsMarkdownInMarkdownTemplates() {
         var data = new ProcessExecutionData()
                 .addProcessData("message", "**Danke** für [meinen Antrag](https://evil.example)\nZeile 2");
