@@ -331,7 +331,8 @@ public class AiAttachmentService {
                     throw new ProcessNodeExecutionExceptionInvalidDataType("Ein Bild hat mehr als 25 Millionen Bildpunkte. Verringern Sie die Auflösung.");
                 }
                 var output = new ByteArrayOutputStream();
-                if (!ImageIO.write(reader.read(0), format, output)) throw new IOException("Unsupported image encoding");
+                var image = AiImageOrientation.apply(reader.read(0), bytes, format);
+                if (!ImageIO.write(image, format, output)) throw new IOException("Unsupported image encoding");
                 return output.toByteArray();
             } finally {
                 reader.dispose();

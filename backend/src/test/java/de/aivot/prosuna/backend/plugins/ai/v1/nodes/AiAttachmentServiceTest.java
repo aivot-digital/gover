@@ -21,12 +21,17 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.zip.CRC32;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,6 +72,80 @@ class AiAttachmentServiceTest {
         var bytes = new ByteArrayOutputStream();
         assertTrue(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), format, bytes));
         return bytes.toByteArray();
+    }
+
+    // Four different grays let us check mirrored orientations as well as rotations after JPEG compression.
+    private static byte[] photo(String format, ByteOrder order, int orientation) throws Exception {
+        var image = new BufferedImage(64, 32, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                int quadrant = 1 + x / 32 + 2 * (y / 16);
+                image.setRGB(x, y, quadrant * 50 * 0x010101);
+            }
+        }
+        var encoded = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, format, encoded));
+        var bytes = encoded.toByteArray();
+        var tiff = ByteBuffer.allocate(26).order(order)
+                .putShort((short) (order == ByteOrder.LITTLE_ENDIAN ? 0x4949 : 0x4d4d)).putShort((short) 42)
+                .putInt(8).putShort((short) 1)
+                .putShort((short) 0x0112).putShort((short) 3).putInt(1).putShort((short) orientation)
+                .putShort((short) 0).putInt(0).array();
+        if (format.equals("png")) {
+            int afterHeader = 33;
+            var chunk = ByteBuffer.allocate(tiff.length + 4).put("eXIf".getBytes(UTF_8)).put(tiff).array();
+            var crc = new CRC32();
+            crc.update(chunk);
+            return ByteBuffer.allocate(bytes.length + chunk.length + 8).put(bytes, 0, afterHeader)
+                    .putInt(tiff.length).put(chunk).putInt((int) crc.getValue())
+                    .put(bytes, afterHeader, bytes.length - afterHeader).array();
+        }
+        int afterJfif = 4 + Short.toUnsignedInt(ByteBuffer.wrap(bytes).getShort(4));
+        return ByteBuffer.allocate(bytes.length + tiff.length + 10).put(bytes, 0, afterJfif)
+                .putShort((short) 0xffe1).putShort((short) (tiff.length + 8)).put("Exif\0\0".getBytes(UTF_8)).put(tiff)
+                .put(bytes, afterJfif, bytes.length - afterJfif).array();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,1234", "2,2143", "3,4321", "4,3412", "5,1324", "6,3142", "7,4231", "8,2413", "9,1234"})
+    void orientsUploadedPhotosBeforeRemovingMetadata(int orientation, String quadrants) throws Exception {
+        var jpeg = photo("jpeg", ByteOrder.LITTLE_ENDIAN, orientation);
+        var png = photo("png", ByteOrder.BIG_ENDIAN, orientation);
+        select(file("Foto.jpg", jpeg), file("Scan.png", png));
+        f.reply("OK");
+        var result = node.init(f.context(config));
+        var request = f.request();
+        var snapshot = f.verifySnapshot(result.getNodeData(), request);
+        assertEquals(AiNodeTestFixture.checksum(jpeg), snapshot.at("/attachments/0/sha256").asString());
+        assertEquals(AiNodeTestFixture.checksum(png), snapshot.at("/attachments/1/sha256").asString());
+        for (int part : List.of(2, 4)) {
+            var url = request.at("/messages/1/content/" + part + "/image_url/url").asString();
+            var bytes = Base64.getDecoder().decode(url.substring(url.indexOf(',') + 1));
+            assertFalse(new String(bytes, ISO_8859_1).contains(part == 2 ? "Exif" : "eXIf"));
+            var image = ImageIO.read(new ByteArrayInputStream(bytes));
+            boolean swap = orientation >= 5 && orientation <= 8;
+            assertEquals(swap ? 32 : 64, image.getWidth());
+            assertEquals(swap ? 64 : 32, image.getHeight());
+            for (int i = 0; i < 4; i++) {
+                int x = (1 + 2 * (i % 2)) * image.getWidth() / 4;
+                int y = (1 + 2 * (i / 2)) * image.getHeight() / 4;
+                assertEquals((quadrants.charAt(i) - '0') * 50, image.getRGB(x, y) & 255, 3);
+            }
+        }
+    }
+
+    @Test
+    void ignoresAnExifDirectoryOutsideItsSegmentAndStillRemovesTheMetadata() throws Exception {
+        var jpeg = photo("jpeg", ByteOrder.BIG_ENDIAN, 6);
+        int tiffHeader = new String(jpeg, ISO_8859_1).indexOf("Exif\0\0") + 6;
+        ByteBuffer.wrap(jpeg).putInt(tiffHeader + 4, Integer.MAX_VALUE);
+        select(file("Foto.jpeg", jpeg));
+        f.reply("OK");
+        node.init(f.context(config));
+        var url = f.request().at("/messages/1/content/2/image_url/url").asString();
+        var bytes = Base64.getDecoder().decode(url.substring(url.indexOf(',') + 1));
+        assertFalse(new String(bytes, ISO_8859_1).contains("Exif"));
+        assertEquals(64, ImageIO.read(new ByteArrayInputStream(bytes)).getWidth());
     }
 
     private void pdf(int pages) throws Exception {
