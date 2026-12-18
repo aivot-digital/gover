@@ -18,7 +18,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignme
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
@@ -140,8 +140,9 @@ class ProcessNodeInputModePolicyTest {
                 DataMappingActionNodeV1Config.TARGET_FIELD_ID
         );
         assertLiteralOnlyFields(
-                NoCodeActionNodeV1.NoCodeActionNodeConfiguration.class,
+                NoCodeActionNodeV1Config.class,
                 "variables",
+                "resultName",
                 "name",
                 "targetType",
                 "expression"

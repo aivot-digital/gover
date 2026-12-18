@@ -1,3 +1,4 @@
+import {calculationReferencePrefix} from '../components/no-code-calculation-references-context';
 import {validateNoCodeNodeDataPath} from './no-code-node-data-path';
 import {AnyElement} from '../../../models/elements/any-element';
 import {isAnyInputElement} from '../../../models/elements/form/input/any-input-element';
@@ -28,7 +29,11 @@ export function validateNoCode(
                 break;
             case 'NoCodeReference':
                 if (!operand.elementId) error = 'Wählen Sie ein Formularelement aus.';
-                else if (!elements.some(({element}) => element.id === operand.elementId)) error = 'Das ausgewählte Formularelement ist nicht verfügbar.';
+                else if (!elements.some(({element}) => element.id === operand.elementId)) {
+                    error = operand.elementId.startsWith(calculationReferencePrefix)
+                        ? 'Wählen Sie eine Berechnung weiter oben aus.'
+                        : 'Das ausgewählte Formularelement ist nicht verfügbar.';
+                }
                 break;
             case 'NoCodeExpression': {
                 const operator = operators.find((candidate) => candidate.identifier === operand.operatorIdentifier);

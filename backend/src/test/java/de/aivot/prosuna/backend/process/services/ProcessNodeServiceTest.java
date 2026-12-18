@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.dtos.ProcessDataStructureResponseDTO.Category;
 import de.aivot.prosuna.backend.process.models.ProcessSystemDataFields;
@@ -18,14 +19,17 @@ import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.NoCodeInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
@@ -35,12 +39,16 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.core.enums.ModuleFlags;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.form.FormPlugin;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
@@ -49,6 +57,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessRetentionTimeUnit;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.models.InputVariableSuggestion;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -92,6 +101,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -175,7 +185,7 @@ class ProcessNodeServiceTest {
                 identityCommunicationAvailabilityService,
                 permissionService,
                 new ProcessNodePortResolver(jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator()),
-                new ProcessNodePortResolutionCache(de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils.createMapper()),
+                new ProcessNodePortResolutionCache(JsonMapperTestUtils.createMapper()),
                 new ProcessVersionDraftGuard(processVersionRepository, processTestClaimRepository)
         );
     }
@@ -1058,6 +1068,45 @@ class ProcessNodeServiceTest {
                         .get(FieldValidationTestNodeDefinition.FIELD_ID)
                         .getError()
         );
+    }
+
+    @Test
+    void versionValidationAcceptsAnUnchangedNoCodeCalculationWithOnlyATargetPath() throws Exception {
+        var provider = new NoCodeActionNodeV1(new NoCodeEvaluationService(List.of()), JsonMapperTestUtils.createMapper());
+        var definitions = new ProcessNodeDefinitionService(List.of(provider));
+        var processNodeService = createService(definitions, prosunaConfig);
+        var path = "rechnung.nettobetrag";
+        var expression = new NoCodeInputElementItem(new NoCodeStaticValue(60));
+        var authoredRow = new AuthoredElementValues().putLiteral("name", path).putLiteral("expression", expression);
+        var node = createNode(1, "berechnung")
+                .setProcessNodeDefinitionKey(provider.getKey())
+                .setConfiguration(new AuthoredElementValues().putLiteral("variables", List.of(authoredRow)));
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(node));
+        when(processEdgeRepository.existsByFromNodeIdAndViaPort(node.getId(), "output")).thenReturn(true);
+
+        var effectiveRow = new EffectiveElementValues();
+        effectiveRow.put("name", path);
+        effectiveRow.put("expression", expression);
+        var derived = new DerivedRuntimeElementData();
+        derived.getEffectiveValues().put("variables", List.of(
+                new EffectiveReplicatingContainerLayoutElementValue().setValues(effectiveRow)));
+        when(elementDerivationService.derive(any(), eq(InputModeEvaluationContext.Authoring))).thenReturn(derived);
+
+        var version = createProcessVersion()
+                .setRetentionTimeValue(30)
+                .setRetentionTimeUnit(ProcessRetentionTimeUnit.Days)
+                .setLegalSupportDepartmentId(1)
+                .setTechnicalSupportDepartmentId(2)
+                .setImprintDepartmentId(3)
+                .setPrivacyDepartmentId(4)
+                .setAccessibilityDepartmentId(5);
+        var versionService = new ProcessVersionService(processVersionRepository, processRepository, processNodeService,
+                definitions, mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class),
+                mock(AuditService.class));
+
+        var problems = versionService.validate(version);
+
+        assertFalse(problems.hasAnyProblems(), problems.toString());
     }
 
     @Test
