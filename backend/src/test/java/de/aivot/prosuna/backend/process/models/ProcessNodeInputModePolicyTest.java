@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
@@ -81,6 +82,12 @@ class ProcessNodeInputModePolicyTest {
         // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
+        assertLiteralOnlyFields(
+                AttachMediaFilesActionNodeV1Config.class,
+                AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.FILES_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID
+        );
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",

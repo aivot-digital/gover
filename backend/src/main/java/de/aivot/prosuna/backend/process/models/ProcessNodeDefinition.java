@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.executionResult.*;
 import de.aivot.prosuna.backend.process.models.processContext.*;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -135,6 +136,15 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues();
+    }
+
+    /**
+     * Checks permissions for saving authored values. Existing values come from the same stored element and
+     * provider version. Creation, import and provider replacement have no existing values.
+     */
+    default void requireConfigurationWritePermission(@Nonnull UserEntity user,
+                                                     @Nonnull AuthoredElementValues configuration,
+                                                     @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
     }
 
     /**

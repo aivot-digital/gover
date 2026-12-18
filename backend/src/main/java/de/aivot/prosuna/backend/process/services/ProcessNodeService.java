@@ -550,16 +550,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 .getConfigurationLayout(context);
     }
 
-    public void requireReadableDepartmentSelections(@Nonnull UserEntity user,
-                                                    @Nonnull ProcessNodeEntity node) throws ResponseException {
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node) throws ResponseException {
+        requireWritableConfiguration(user, node, null);
+    }
+
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
         var provider = processNodeProviderService
                 .getProcessNodeDefinition(node)
                 .orElseThrow(ResponseException::badRequest);
         var layout = getConfigLayoutElement(node, provider, user);
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, existingConfiguration);
     }
 
-    public <NodeConfig> void requireReadableDepartmentSelections(
+    public <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
@@ -572,18 +578,20 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 processVersion,
                 node
         ));
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, null);
     }
 
-    private <NodeConfig> void requireReadableDepartmentSelections(
+    private <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
-            @Nonnull ConfigLayoutElement layout
+            @Nonnull ConfigLayoutElement layout,
+            @Nullable AuthoredElementValues existingConfiguration
     ) throws ResponseException {
         var configuration = new AuthoredElementValues();
         configuration.putAll(provider.getInitialConfiguration());
         configuration.putAll(node.getConfiguration());
+        provider.requireConfigurationWritePermission(user, configuration, existingConfiguration);
 
         var departmentInputs = new LinkedList<DepartmentSelectInputElement>();
         ElementStreamUtils.applyAction(layout, element -> {
