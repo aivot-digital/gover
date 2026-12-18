@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidation
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -204,6 +205,22 @@ class SimpleSignatureRequestActionNodeV1Test {
         applyAssignment(first);
         var second = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, sign("Ada Beispiel"));
         assertEquals("Geänderter Betreff", second.getCommunicationRequest().message().subject());
+    }
+
+    @Test
+    void invalidatedDocumentsDoNotAddAnotherSignatureToTheCurrentAttempt() throws Exception {
+        var first = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, node.init(initContext()));
+        applyAssignment(first);
+        var next = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, sign("Ada Beispiel"));
+        applyAssignment(next);
+        var submittedData = task.getNodeData();
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+        doThrow(failure).when(signatures).verifyDocuments(3L, submittedData);
+
+        assertSame(failure, assertThrows(ProcessNodeExecutionExceptionTaskInvalidated.class, () -> sign("Ida Beispiel")));
+        assertEquals(submittedData, task.getNodeData());
+        assertEquals(List.of("first"), SimpleSignatureSupport.entries(task.getNodeData(), "signatures")
+                .stream().map(entry -> entry.get("identityId")).toList());
     }
 
     @Test

@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
@@ -154,11 +155,26 @@ class SimpleSignatureActionNodeV1Test {
         assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(staffContext(), new AuthoredElementValues(), "other"));
 
         when(storage.getDocumentContent(2, "contract.pdf")).thenAnswer(invocation -> fileBytes("different"));
-        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+        var changed = assertThrows(ProcessNodeExecutionExceptionTaskInvalidated.class,
                 () -> node.onEventFromStaffTaskView(staffContext(), new AuthoredElementValues(), "sign"));
+        assertTrue(changed.getMessage().contains("wurde geändert"));
+        assertTrue(changed.getHistoryMessage().contains("Vertrag.pdf"));
+        assertFalse(changed.getMessage().contains("Vertrag.pdf"));
 
         when(attachments.retrieve(FILE_KEY)).thenReturn(Optional.empty());
-        assertThrows(ProcessNodeExecutionExceptionMissingValue.class,
+        var missing = assertThrows(ProcessNodeExecutionExceptionTaskInvalidated.class,
+                () -> node.onEventFromStaffTaskView(staffContext(), new AuthoredElementValues(), "sign"));
+        assertTrue(missing.getMessage().contains("nicht mehr verfügbar"));
+        assertTrue(missing.getHistoryMessage().contains("führen Sie die Aufgabe erneut aus"));
+        assertEquals(List.of(), SimpleSignatureSupport.entries(task.getNodeData(), "signatures"));
+    }
+
+    @Test
+    void transientStorageFailureDoesNotInvalidateThePreparedSigningTask() throws Exception {
+        task.setNodeData(node.init(initContext()).getNodeData());
+        when(storage.getDocumentContent(2, "contract.pdf")).thenThrow(ResponseException.internalServerError());
+
+        assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.onEventFromStaffTaskView(staffContext(), new AuthoredElementValues(), "sign"));
         assertEquals(List.of(), SimpleSignatureSupport.entries(task.getNodeData(), "signatures"));
     }

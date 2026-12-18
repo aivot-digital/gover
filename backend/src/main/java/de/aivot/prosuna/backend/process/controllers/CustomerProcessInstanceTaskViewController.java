@@ -40,6 +40,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceFilter;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceTaskFilter;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
@@ -548,7 +549,7 @@ public class CustomerProcessInstanceTaskViewController {
     ) throws ResponseException {
         // The instance lock is held from the authorization through the update, so the derived data stays valid.
         var authorizedData = new AtomicReference<TaskViewData<NodeConfig>>();
-        var failureLog = new AtomicReference<Runnable>();
+        var afterRollback = new AtomicReference<Runnable>();
         try {
             return executeMutation(procAccess, taskAccess, () -> {
                 TaskViewData<NodeConfig> data = fetchTaskViewData(procAccess, taskAccess);
@@ -557,11 +558,11 @@ public class CustomerProcessInstanceTaskViewController {
                         resolveCustomerTaskView(data, context), identitySessionId);
                 authorizedData.set(data);
             }, () -> updateLocked(authorizedData.get(), rawInputs, files, fileUris, rawEvent, queryParameters,
-                    identitySessionId, response, failureLog));
+                    identitySessionId, response, afterRollback));
         } catch (ResponseException exception) {
-            // The failed execution transaction is rolled back; record the failure afterwards so it stays in the history.
-            var log = failureLog.get();
-            if (log != null) log.run();
+            // Record the failure after rollback so its history and any task status change can commit.
+            var recordFailure = afterRollback.get();
+            if (recordFailure != null) recordFailure.run();
             throw exception;
         }
     }
@@ -575,7 +576,7 @@ public class CustomerProcessInstanceTaskViewController {
             @Nullable Map<String, List<String>> queryParameters,
             @Nullable String identitySessionId,
             @Nonnull HttpServletResponse response,
-            @Nonnull AtomicReference<Runnable> failureLog
+            @Nonnull AtomicReference<Runnable> afterRollback
     ) throws ResponseException {
         requireActiveCustomerTask(taskViewData.task());
 
@@ -678,8 +679,11 @@ public class CustomerProcessInstanceTaskViewController {
                                 cleanEvent
                         );
             }
+        } catch (ProcessNodeExecutionExceptionTaskInvalidated e) {
+            afterRollback.set(() -> execution.failInvalidatedTask(taskViewData.task(), logger, e));
+            throw ResponseException.conflict(e.getMessage());
         } catch (Exception e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 
@@ -727,7 +731,7 @@ public class CustomerProcessInstanceTaskViewController {
                 );
             }
         } catch (ProcessNodeExecutionException e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 

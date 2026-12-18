@@ -55,6 +55,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -326,6 +327,25 @@ class CustomerProcessInstanceTaskViewControllerTest {
         org.junit.jupiter.api.Assertions.assertNotNull(provider.configurationUsedForEvent);
         verify(handler).handleResult(any(), isNull(), same(provider), same(provider.configurationUsedForEvent),
                 same(fixture.node()), any(), same(fixture.task()), isNull(), same(result));
+    }
+
+    @Test
+    void invalidatedCustomerActionReportsTheConflictAndRecordsTheFailedAttempt() {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+        provider.eventFailure = failure;
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var execution = passthrough();
+        var fixture = createFixture(provider, new AuthoredElementValues(), new EffectiveElementValues(), handler, execution);
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.procAccess(), fixture.taskAccess(), "{}", null, null, "inline-submit",
+                Map.of(), null, new MockHttpServletResponse()));
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatus());
+        assertEquals(failure.getMessage(), response.getTitle());
+        verify(execution).failInvalidatedTask(same(fixture.task()), any(), same(failure));
+        verifyNoInteractions(handler);
     }
 
     @Test
@@ -2203,6 +2223,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private final String href;
         private final ProcessNodeExecutionResult eventResult;
         private final List<BaseFormElement> fields;
+        private ProcessNodeExecutionException eventFailure;
         private String eventInvokedWith;
         private AuthoredElementValues configurationUsedForEvent;
         private DerivedRuntimeElementData derivedDataUsedForEvent;
@@ -2301,10 +2322,13 @@ class CustomerProcessInstanceTaskViewControllerTest {
         public Optional<ProcessNodeExecutionResult> onEventFromCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<AuthoredElementValues> context,
                                                                                 @Nonnull AuthoredElementValues update,
                                                                                 @Nonnull DerivedRuntimeElementData derivedData,
-                                                                                @Nonnull String event) {
+                                                                                @Nonnull String event) throws ProcessNodeExecutionException {
             eventInvokedWith = event;
             configurationUsedForEvent = context.getConfigurationOfExecutingNode();
             derivedDataUsedForEvent = derivedData;
+            if (eventFailure != null) {
+                throw eventFailure;
+            }
             if (eventResult != null) {
                 return eventResult.asOptional();
             }

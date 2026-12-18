@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
@@ -103,7 +104,10 @@ class SimpleSignatureSupport {
             throws ProcessNodeExecutionException {
         var documents = entries(nodeData, DOCUMENTS);
         if (documents.isEmpty()) {
-            throw new ProcessNodeExecutionExceptionMissingValue("Für die Signatur sind keine Dokumente hinterlegt.");
+            throw new ProcessNodeExecutionExceptionTaskInvalidated(
+                    "Für diese Unterzeichnung sind keine Dokumente hinterlegt. Eine neue Aufgabe ist erforderlich.",
+                    "Für die Unterzeichnung sind keine Dokumente hinterlegt. Prüfen Sie die Anlagensätze und führen Sie die Aufgabe erneut aus."
+            );
         }
         // Verify the exact bytes selected when the task started, even if a storage provider replaces a file in place.
         for (var document : documents) {
@@ -117,14 +121,16 @@ class SimpleSignatureSupport {
             }
             var attachment = stored
                     .filter(file -> Objects.equals(file.getProcessInstanceId(), instanceId) && file.getRemovedAt() == null)
-                    .orElseThrow(() -> new ProcessNodeExecutionExceptionMissingValue(
-                            "Das Dokument %s ist nicht mehr verfügbar. Erstellen Sie eine neue Signaturaufgabe.",
-                            StringUtils.quote(fileName)
+                    .orElseThrow(() -> new ProcessNodeExecutionExceptionTaskInvalidated(
+                            "Ein Dokument zur Unterzeichnung ist nicht mehr verfügbar. Für die Unterzeichnung ist eine neue Aufgabe erforderlich.",
+                            "Das Dokument %s ist nicht mehr verfügbar. Prüfen Sie die Anlagensätze und führen Sie die Aufgabe erneut aus."
+                                    .formatted(StringUtils.quote(fileName))
                     ));
             if (!checksum(attachment).equals(document.get(SHA256))) {
-                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                        "Der Inhalt des Dokuments %s hat sich geändert. Erstellen Sie eine neue Signaturaufgabe.",
-                        StringUtils.quote(fileName)
+                throw new ProcessNodeExecutionExceptionTaskInvalidated(
+                        "Ein Dokument zur Unterzeichnung wurde geändert. Für die Unterzeichnung ist eine neue Aufgabe erforderlich.",
+                        "Der Inhalt des Dokuments %s hat sich geändert. Prüfen Sie die Dokumente und führen Sie die Aufgabe erneut aus."
+                                .formatted(StringUtils.quote(fileName))
                 );
             }
         }
