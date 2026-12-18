@@ -339,6 +339,13 @@ public class WebhookTriggerControllerV1 {
         var storedPayload = applyXmlSchemaShape(config, receivedPayload, xmlBody);
         var transformedPayload = transformReceivedData(config, storedPayload, requestData);
 
+        // The database rejects NUL characters in everything stored as the initial payload.
+        if (StringUtils.containsNulCharacter(storedPayload)
+                || StringUtils.containsNulCharacter(requestData)
+                || StringUtils.containsNulCharacter(transformedPayload)) {
+            throw ResponseException.badRequest("Der Webhook-Aufruf enthält ein NUL-Zeichen (\\u0000), das nicht gespeichert werden kann.");
+        }
+
         var startedAt = Instant.now();
         var instance = new ProcessInstanceEntity(
                 null,

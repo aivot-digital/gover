@@ -1,6 +1,7 @@
 import {render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {Box, ThemeProvider} from '@mui/material';
+import AttachFileAdd from '@aivot/mui-material-symbols-400-n25-outlined/AttachFileAdd';
 import Signature from '@aivot/mui-material-symbols-400-n25-outlined/Signature';
 import ContractEdit from '@aivot/mui-material-symbols-400-n25-outlined/ContractEdit';
 import {BaseTheme} from '../../../theming/base-theme';
@@ -43,6 +44,15 @@ describe('ProcessNodeProviderDetails', () => {
         ['simple_signature_request', ContractEdit],
     ] as const)('resolves the icon for %s', (componentKey, icon) => {
         expect(getProcessNodeProviderIcon(createProvider({componentKey}))).toBe(icon);
+    });
+
+    it('uses the attachment-add icon for the media attachment action', () => {
+        const provider = createProvider({
+            componentKey: 'attach_media_files',
+            key: 'de.aivot.core.attach_media_files',
+        });
+
+        expect(getProcessNodeProviderIcon(provider)).toBe(AttachFileAdd);
     });
 
     it('shows configuration-dependent guidance without a node and concrete ports for a saved node', () => {
