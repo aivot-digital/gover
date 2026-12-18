@@ -280,13 +280,14 @@ class CreateTextFileActionNodeV1Test {
         verifyNoInteractions(writer);
     }
 
-    @Test
-    void jsonModeSerializesTheSelectedValueAndAddsTheExtension() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"buchungen, buchungen.json", "export.csv, export.csv.json"})
+    void jsonModeSerializesTheSelectedValueAndAddsTheExtension(String name, String expectedName) throws Exception {
         var authored = definition.getInitialConfiguration()
                 .putLiteral(MODE_FIELD_ID, MODE_JSON)
                 .putLiteral(TEXT_ENCODING_FIELD_ID, "Windows-1252")
                 .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
-                .putLiteral(FILE_NAME_FIELD_ID, "buchungen");
+                .putLiteral(FILE_NAME_FIELD_ID, name);
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
         assertFalse(runtime.getElementStates().containsKey(TEXT_FIELD_ID));
@@ -299,7 +300,7 @@ class CreateTextFileActionNodeV1Test {
         assertTrue(runtime.getElementStates().get(JSON_MINIFY_FIELD_ID).getVisible());
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
 
-        var json = JsonMapperTestUtils.createMapper().readTree(render(config, "buchungen.json"));
+        var json = JsonMapperTestUtils.createMapper().readTree(render(config, expectedName));
         assertTrue(json.isArray());
         assertEquals(1, json.size());
         assertEquals(23, json.get(0).get("betrag").intValue());
@@ -537,7 +538,7 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"export.csv", "../export.json", "export\\data.json", ".json", "export.", "export\n.json"})
+    @ValueSource(strings = {"../export.json", "export\\data.json", ".json", "export.", "export\n.json"})
     void rejectsInvalidJsonFileNamesDuringAuthoringAndAtRuntime(String fileName) {
         var config = jsonConfig("buchungen");
         config.fileName = fileName;
@@ -549,28 +550,35 @@ class CreateTextFileActionNodeV1Test {
         verifyNoInteractions(writer);
     }
 
-    @Test
-    void jsonFileNameTemplatePassesAuthoringAndAddsTheExtensionAfterRendering() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+            "vorgang-{{ $$.caseNumber }}, vorgang-4711, vorgang-4711.json",
+            "Buchungen {{ $.stichtag }}, Buchungen 14.12.2026, Buchungen 14.12.2026.json",
+            "Buchungen {{ $.stichtag }}.JSON, Buchungen 14.12.2026.JSON, Buchungen 14.12.2026.JSON"
+    })
+    void jsonFileNameTemplatePassesAuthoringAndAddsTheExtensionAfterRendering(
+            String template, String renderedName, String expectedName) throws Exception {
         data.getProcessMetadata().put("caseNumber", "4711");
+        data.addProcessData("stichtag", "14.12.2026");
         var authored = definition.getInitialConfiguration()
                 .putLiteral(MODE_FIELD_ID, MODE_JSON)
                 .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
-                .putLiteral(FILE_NAME_FIELD_ID, "vorgang-{{ $$.caseNumber }}");
+                .putLiteral(FILE_NAME_FIELD_ID, template);
 
         var authoring = derive(authored, InputModeEvaluationContext.Authoring);
         assertFalse(authoring.hasAnyError(), () -> authoring.getElementStates().toString());
         var authoredConfig = ElementPOJOMapper.mapToPOJO(authoring.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
-        assertEquals("vorgang-{{ $$.caseNumber }}", authoredConfig.fileName);
+        assertEquals(template, authoredConfig.fileName);
         assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 node, authoredConfig, authoring, ProcessNodeConfigurationValidationPhase.Authoring)));
 
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
-        assertEquals("vorgang-4711", config.fileName);
+        assertEquals(renderedName, config.fileName);
         assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 node, config, runtime, ProcessNodeConfigurationValidationPhase.Runtime)));
-        render(config, "vorgang-4711.json");
+        render(config, expectedName);
     }
 
     @Test
@@ -598,17 +606,21 @@ class CreateTextFileActionNodeV1Test {
         verifyNoInteractions(writer);
     }
 
-    @Test
-    void deferredNamesAreCheckedOnlyAfterDerivationAndLengthsIncludeTheJsonExtension() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", ".1"})
+    void deferredNamesAreCheckedOnlyAfterDerivationAndLengthsIncludeTheJsonExtension(String suffix) {
         var config = jsonConfig("buchungen");
-        config.fileName = "x".repeat(251);
+        config.fileName = "x".repeat(251 - suffix.length()) + suffix;
         var derived = DerivedRuntimeElementData.empty();
         derived.getElementStates().put(FILE_NAME_FIELD_ID, new ComputedElementState().setInputValueDeferred(true));
         assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 node, config, derived, ProcessNodeConfigurationValidationPhase.Authoring)));
-        assertNotNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
-                node, config, derived, ProcessNodeConfigurationValidationPhase.Runtime)));
-        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> definition.init(context(config)));
+        var lengthError = "Der Dateiname einschließlich Dateiendung darf höchstens 255 Zeichen lang sein.";
+        var errors = definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                node, config, derived, ProcessNodeConfigurationValidationPhase.Runtime));
+        assertEquals(Map.of(FILE_NAME_FIELD_ID, List.of(lengthError)), errors);
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> definition.init(context(config)));
+        assertEquals(lengthError, exception.getMessage());
 
         config.contentMode = MODE_TEXT;
         config.fileName = "export";

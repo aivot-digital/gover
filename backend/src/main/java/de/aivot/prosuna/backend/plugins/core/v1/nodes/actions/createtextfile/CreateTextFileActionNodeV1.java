@@ -66,6 +66,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1Config.*;
@@ -415,9 +416,6 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         if (extensionStart == 0 || fileName.endsWith(".") || (MODE_TEXT.equals(mode) && extensionStart < 0)) {
             return "Geben Sie einen Dateinamen mit einer gültigen Dateiendung ein.";
         }
-        if (MODE_JSON.equals(mode) && extensionStart > 0 && !fileName.substring(extensionStart).equalsIgnoreCase(JSON_EXTENSION)) {
-            return "Verwenden Sie im JSON-Modus die Dateiendung „.json“.";
-        }
         if (withExtension(fileName, mode).length() > MAX_FILE_NAME_LENGTH) {
             return "Der Dateiname einschließlich Dateiendung darf höchstens 255 Zeichen lang sein.";
         }
@@ -426,7 +424,9 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
 
     @Nonnull
     private static String withExtension(@Nonnull String fileName, @Nullable String mode) {
-        return MODE_JSON.equals(mode) && !fileName.contains(".") ? fileName + JSON_EXTENSION : fileName;
+        return MODE_JSON.equals(mode) && !fileName.toLowerCase(Locale.ROOT).endsWith(JSON_EXTENSION)
+                ? fileName + JSON_EXTENSION
+                : fileName;
     }
 
     @Nonnull
