@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.models.config;
 
 import de.aivot.prosuna.backend.core.enums.ModuleFlags;
+import de.aivot.prosuna.backend.mail.enums.ErrorMailPolicy;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import jakarta.annotation.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -18,6 +19,7 @@ import java.util.stream.Collectors;
 public class ProsunaConfig {
     private String fromMail;
     private List<String> reportMail;
+    private ErrorMailPolicy errorMailPolicy = ErrorMailPolicy.FALLBACK;
     private String sentryServer;
     private String sentryWebApp;
     private String environment;
@@ -82,6 +84,14 @@ public class ProsunaConfig {
 
     public void setReportMail(List<String> reportMail) {
         this.reportMail = reportMail;
+    }
+
+    public ErrorMailPolicy getErrorMailPolicy() {
+        return errorMailPolicy;
+    }
+
+    public void setErrorMailPolicy(ErrorMailPolicy errorMailPolicy) {
+        this.errorMailPolicy = errorMailPolicy;
     }
 
     public String getSentryServer() {

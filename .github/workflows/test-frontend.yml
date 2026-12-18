@@ -44,4 +44,6 @@ jobs:
         run: docker build -f container/Containerfile.nginx-test -t prosuna-nginx-test .
 
       - name: Test asset delivery
-        run: docker run --rm --network none prosuna-nginx-test
+        run: |
+          docker run --rm --network none prosuna-nginx-test
+          docker run --rm --network none -e PROSUNA_CSP_REPORTING_ENABLED=true prosuna-nginx-test

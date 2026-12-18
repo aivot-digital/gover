@@ -144,7 +144,7 @@ class DataChangeActionNodeV1Test {
                 logger(),
                 processNode(configuration()),
                 processInstance("process-owner"),
-                task(77, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
+                task(77L, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
                 null,
                 processData,
                 nodeConfiguration(configuration())
@@ -173,7 +173,7 @@ class DataChangeActionNodeV1Test {
                 processNode(configuration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(
                                 ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                 authored("applicantName", "Grace")
@@ -213,7 +213,7 @@ class DataChangeActionNodeV1Test {
                                 processNode(configuration()),
                                 processInstance("process-owner"),
                                 task(
-                                        77,
+                                        77L,
                                         Map.of(),
                                         Map.of("existing", "node-data"),
                                         processData
@@ -241,7 +241,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of("keep", "value"),
                                 Map.of("existing", "node-data"),
                                 processData
@@ -281,7 +281,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(
                                 ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                 authored("applicantName", "Draft")
@@ -374,7 +374,7 @@ class DataChangeActionNodeV1Test {
         var config = nodeConfiguration(configuration);
         var executingNode = processNode(configuration).setDescription("Anschrift prüfen");
         var instance = processInstance("staff-1");
-        var currentTask = task(77, Map.of(), Map.of(), processData);
+        var currentTask = task(77L, Map.of(), Map.of(), processData);
         var actor = user("staff-1").setFullName("Ada Beispiel");
         var remark = "50 % geprüft";
 
@@ -423,7 +423,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configuration),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -491,7 +491,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configuration),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -552,7 +552,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configurationWithTemporalFields()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -603,7 +603,7 @@ class DataChangeActionNodeV1Test {
                         processNode(configuration),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -672,7 +672,7 @@ class DataChangeActionNodeV1Test {
             AuthoredElementValues configuration, Map<String, Object> processData) throws ElementDataConversionException {
         return new ProcessNodeExecutionContextUIStaff<>(
                 logger(), processNode(configuration), processInstance("process-owner"),
-                task(77, Map.of(), Map.of(), processData), null, user("staff-1"),
+                task(77L, Map.of(), Map.of(), processData), null, user("staff-1"),
                 nodeConfiguration(configuration), currentProcessData(processData)
         );
     }
@@ -761,7 +761,7 @@ class DataChangeActionNodeV1Test {
     }
 
     private static ProcessInstanceTaskEntity task(
-            Integer previousProcessNodeId,
+            Long previousProcessInstanceTaskId,
             Map<String, Object> runtimeData,
             Map<String, Object> nodeData,
             Map<String, Object> processData
@@ -775,8 +775,7 @@ class DataChangeActionNodeV1Test {
                 .setProcessId(PROCESS_ID)
                 .setProcessVersion(PROCESS_VERSION)
                 .setProcessNodeId(NODE_ID)
-                .setPreviousProcessInstanceTaskId(null)
-                .setPreviousProcessNodeId(previousProcessNodeId)
+                .setPreviousProcessInstanceTaskId(previousProcessInstanceTaskId)
                 .setPreviousProcessNodePortKey(null)
                 .setStatus(ProcessTaskStatus.Running)
                 .setAssignedUserId("staff-1")
@@ -828,7 +827,7 @@ class DataChangeActionNodeV1Test {
                                                 Long processInstanceId,
                                                 Integer currentProcessNodeId,
                                                 Long currentProcessInstanceTaskId,
-                                                Integer previousProcessNodeId,
+                                                Long previousProcessInstanceTaskId,
                                                 String processInstanceAssignedUserId,
                                                 AssignmentContextInputElementValue assignmentContext,
                                                 List<String> requiredPermissions) {

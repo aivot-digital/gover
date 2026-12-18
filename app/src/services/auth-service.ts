@@ -8,6 +8,8 @@ export const AUTH_EXPIRATION_LOCAL_STORAGE_KEY = 'auth_expiration';
 const CSRF_HEADER_NAME = 'X-CSRF-TOKEN';
 // The reverse proxy answers with these while it cannot reach the backend, e.g. during a restart.
 const BACKEND_UNREACHABLE_STATUSES = [502, 503, 504];
+// The identity provider reports the remaining lifetime in whole seconds, so a full renewal can come out slightly shorter.
+const SHORTENED_RENEWAL_TOLERANCE_MS = 2_000;
 
 interface JWT {
     accessExpires: number;
@@ -15,6 +17,10 @@ interface JWT {
     csrfToken?: string;
     /** When this browser last renewed the session, shared by all tabs through the local storage. */
     refreshedAt?: number;
+    /** The longest renewal a refresh gave in this session, i.e. the lifespan of the identity provider's refresh token. */
+    refreshLifespan?: number;
+    /** Whether the last refresh renewed the session by less than the full lifespan, as it nears its maximum lifespan. */
+    sessionEndReached?: boolean;
 }
 
 const STORAGE_KEY_POST_LOGIN_REDIRECT = 'oidc-post-login-redirect';
@@ -59,6 +65,7 @@ class _AuthService {
         }
 
         this.activeRefresh = (async () => {
+            const startedAt = Date.now();
             const response = await fetch('/api/auth/refresh', {
                 credentials: 'same-origin',
             });
@@ -84,10 +91,23 @@ class _AuthService {
             }
 
             const jwt = await response.json() as JWT;
+            const refreshedAt = Date.now();
+            const storedJwt = localStorage.getItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY);
+            const previousJwt = storedJwt == null ? null : JSON.parse(storedJwt) as JWT;
+            // An entry of an already ended session may stem from other identity provider settings.
+            const previousLifespan = previousJwt != null && previousJwt.refreshExpires > startedAt
+                ? previousJwt.refreshLifespan ?? 0
+                : 0;
+            // Measured up to the response, a slow response can only shorten the lifespan, never inflate it.
+            const refreshLifespan = Math.max(previousLifespan, jwt.refreshExpires - refreshedAt);
             localStorage.setItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY, JSON.stringify({
                 ...jwt,
                 csrfToken,
-                refreshedAt: Date.now(),
+                refreshedAt,
+                refreshLifespan,
+                // Keycloak caps the refresh token at the SSO session max lifespan, so near that end a refresh renews the
+                // session by less than the full lifespan. Measured from the request, a slow response cannot cause this.
+                sessionEndReached: jwt.refreshExpires - startedAt < refreshLifespan - SHORTENED_RENEWAL_TOLERANCE_MS,
             }));
         })();
 
@@ -113,6 +133,16 @@ class _AuthService {
         }
 
         return (JSON.parse(storedJwt) as JWT).refreshedAt ?? null;
+    }
+
+    /** Whether the session nears its maximum lifespan, so a refresh no longer renews it by the full lifespan. */
+    public isSessionEndReached(): boolean {
+        const storedJwt = localStorage.getItem(AUTH_EXPIRATION_LOCAL_STORAGE_KEY);
+        if (storedJwt == null) {
+            return false;
+        }
+
+        return (JSON.parse(storedJwt) as JWT).sessionEndReached === true;
     }
 
     public getCsrfToken(): string | null {

@@ -74,6 +74,39 @@ function renderPage(item = model(), isNewItem = true) {
 }
 
 describe('DataObjectSchemaDetailsPageIndex', () => {
+    it('accepts uppercase letters in a model key both in the field and on save', () => {
+        const {create} = renderPage(model(group(textField('name'))));
+        const key = screen.getByRole('textbox', {name: /^Eindeutiger Bezeichner/});
+
+        fireEvent.change(key, {target: {value: 'Test_Modell_1'}});
+        fireEvent.blur(key);
+
+        expect(key).not.toHaveAttribute('aria-invalid', 'true');
+        expect(key).toHaveAccessibleDescription(expect.stringContaining('Verwenden Sie 3 bis 64 Zeichen.'));
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({key: 'Test_Modell_1'}));
+    });
+
+    it.each([
+        ['_modell', 'Beginnen Sie mit einem Buchstaben (A–Z oder a–z).'],
+        ['1modell', 'Beginnen Sie mit einem Buchstaben (A–Z oder a–z).'],
+        ['Ab', 'Der Schlüssel des Datenmodells muss mindestens 3 Zeichen lang sein.'],
+    ])('shows the same validation message for key %s on blur and on save', (value, message) => {
+        const {create} = renderPage(model(group(textField('name'))));
+        const key = screen.getByRole('textbox', {name: /^Eindeutiger Bezeichner/});
+
+        fireEvent.change(key, {target: {value}});
+        fireEvent.blur(key);
+
+        expect(key).toHaveAttribute('aria-invalid', 'true');
+        expect(key).toHaveAccessibleDescription(expect.stringContaining(message));
+        fireEvent.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        expect(key).toHaveAccessibleDescription(expect.stringContaining(message));
+        expect(create).not.toHaveBeenCalled();
+    });
+
     it.each([
         {
             description: 'offers to reload after a lock version conflict',

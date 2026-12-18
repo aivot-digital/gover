@@ -2,6 +2,8 @@ Hallo,
 
 auf dem folgenden Host ist ein Fehler aufgetreten: [(${base.config.prosunaHostname})].
 
+Die Fehlermeldung kann vertrauliche Daten enthalten und steht deshalb nur im Protokoll des Servers.
+
 [# th:if="${additionalContext != null}"]
 Weitere Informationen:
 
@@ -10,9 +12,6 @@ Weitere Informationen:
 [/]
 
 [/]
-
-Die Fehlernachricht lautet:
-[(${message})]
 
 Stacktrace:
 [(${stackTrace})]
