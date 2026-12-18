@@ -1139,6 +1139,26 @@ class DataReviewActionNodeV1Test {
         verify(attachmentService).replace(eq(17L), argThat(keys -> Set.copyOf(keys).equals(Set.of(removed, removedWithRow))));
     }
 
+    @Test
+    void keepsAReplacedFileInUseThatAnotherDataKeyReferences() throws Exception {
+        var shared = UUID.randomUUID();
+        var replaced = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("document", List.of(file(shared, "antrag.pdf"), file(replaced, "anhang.pdf")));
+        task.getProcessData().put("archive", Map.of("files", List.of(file(shared, "antrag.pdf")), "uri", "process-instance-attachment:ungültig"));
+        task.getProcessData().put("children", List.of(Map.of()));
+
+        var update = staffView().data().putLiteral("document", List.of(file(replacement, "antrag-neu.pdf")))
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Dateien")
+                .putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("proof"), "correct");
+        staffEvent(EVENT_ACCEPT, update);
+
+        // Only the file without another reference leaves later steps.
+        verify(attachmentService).replace(17L, List.of(replaced));
+    }
+
     // region Helpers
 
     /** An upload field outside and inside the rows of the children. */

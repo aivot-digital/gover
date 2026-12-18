@@ -943,9 +943,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var earlierData = context.getThisTask().getProcessData();
         var processData = elementDataTransformService.buildUpdatedProcessData(definition, derived, earlierData);
-        // Hidden fields keep their files in the process data, and fields without a data key have theirs only here.
+        // Fields without a data key have their files only here. The process data also cover hidden fields and data keys
+        // outside the review, which may reference the same file.
         var currentFiles = attachmentKeys(definition, derived.getEffectiveValues());
-        currentFiles.addAll(attachmentKeys(definition, elementDataTransformService.buildEffectiveValues(definition, processData)));
+        currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         fileUploadMultipartInputService.replaceAttachments(definition, context.getThisProcessInstance().getId(), context.getThisTask().getId(),
                 attachmentKeys(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData)), currentFiles);
 

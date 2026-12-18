@@ -630,6 +630,23 @@ public class FileUploadMultipartInputService {
         }
     }
 
+    /** Returns the keys of the stored attachments that JSON data reference anywhere, no matter which element they belong to. */
+    @Nonnull
+    public static Set<UUID> findAttachmentKeys(@Nullable Object data) {
+        var attachmentKeys = new HashSet<UUID>();
+        if (data instanceof Map<?, ?> map) {
+            map.values().forEach(value -> attachmentKeys.addAll(findAttachmentKeys(value)));
+        } else if (data instanceof List<?> list) {
+            list.forEach(item -> attachmentKeys.addAll(findAttachmentKeys(item)));
+        } else if (data instanceof String uri) {
+            var attachmentKey = parseAttachmentKey(uri);
+            if (attachmentKey != null) {
+                attachmentKeys.add(attachmentKey);
+            }
+        }
+        return attachmentKeys;
+    }
+
     @Nullable
     private static UUID parseAttachmentKey(@Nullable String uri) {
         if (uri == null || !uri.startsWith(PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX)) {
