@@ -27,6 +27,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig;
@@ -168,6 +169,55 @@ class DataTypeValidationControlNodeV1Test {
         var invalid = execute(stored, data, invalidConfig);
         assertEquals("invalid", invalid.getViaPort());
         assertEquals("$.people[0].name", errors(invalid).getFirst().get("resolvedPath"));
+    }
+
+    @Test
+    void rejectsNewDynamicFieldsAndRowsEvenWhenAnotherFieldIsAlreadyDynamic() throws Exception {
+        var existing = storedRule("legacy", "$.originalPath");
+        var fixed = storedRule("fixed", null);
+        var saved = new AuthoredElementValues().putLiteral("rules", List.of(existing, fixed));
+        var edited = storedRule("legacy", "$.updatedPath");
+
+        assertDoesNotThrow(() -> node.requireConfigurationForSave(
+                new AuthoredElementValues().putLiteral("rules", List.of(fixed, edited)), saved));
+        var newRow = storedRule("new", "$.updatedPath");
+        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
+                new AuthoredElementValues().putLiteral("rules", List.of(existing, fixed, newRow)), saved));
+        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
+                new AuthoredElementValues().putLiteral("rules", List.of(existing, edited)), saved));
+
+        edited.getValues().put("expectedType", new LowCodeAuthoredInputValue("$.requiredType"));
+        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
+                new AuthoredElementValues().putLiteral("rules", List.of(edited, fixed)), saved));
+    }
+
+    @Test
+    void editedDynamicRuleWithoutAnIdCanStillExecute() throws Exception {
+        var previous = new AuthoredElementValues().putLiteral("rules", List.of(storedRule(null, "$.oldPath")));
+        var newRow = new AuthoredElementValues().putLiteral("rules", List.of(storedRule("new-row", "$.oldPath")));
+        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(newRow, previous));
+        var edited = new AuthoredElementValues().putLiteral("rules", List.of(storedRule(null, "$.newPath")));
+        node.requireConfigurationForSave(edited, previous);
+        var stored = new ProcessNodeEntity().setConfiguration(edited);
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), stored));
+        var data = new ProcessExecutionData()
+                .addProcessData("newPath", "person.name")
+                .addProcessData("person", Map.of("name", "Ada"));
+
+        var runtime = derivationService().derive(new ElementDerivationRequest(layout, edited, data), InputModeEvaluationContext.Runtime);
+
+        assertFalse(runtime.hasAnyError());
+        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), node.getNodeConfigurationClass());
+        assertEquals("valid", execute(stored, data, config).getViaPort());
+    }
+
+    private static ReplicatingContainerLayoutElementValue storedRule(@Nullable String id, @Nullable String dynamicPath) {
+        var values = new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string");
+        if (dynamicPath != null) {
+            values.put("path", new LowCodeAuthoredInputValue(dynamicPath));
+        }
+        return new ReplicatingContainerLayoutElementValue().setId(id).setValues(values);
     }
 
     @Test

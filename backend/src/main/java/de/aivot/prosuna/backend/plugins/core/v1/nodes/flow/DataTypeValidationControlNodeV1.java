@@ -19,6 +19,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.AuthoredInputValue;
 import de.aivot.prosuna.backend.elements.models.input.InputModePolicy;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
@@ -58,6 +59,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.IntPredicate;
 
@@ -217,6 +219,99 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         return layout;
     }
 
+    @Override
+    public void requireConfigurationForSave(@Nonnull AuthoredElementValues configuration,
+                                            @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
+        if (isDynamic(configuration.get(RULES_FIELD_ID))) {
+            if (previousConfiguration == null || !isDynamic(previousConfiguration.get(RULES_FIELD_ID))) {
+                throw newDynamicRuleValue();
+            }
+            return;
+        }
+
+        List<ReplicatingContainerLayoutElementValue> rows;
+        try {
+            rows = literalRuleRows(configuration);
+        } catch (IllegalArgumentException | JacksonException e) {
+            throw ResponseException.badRequest("Die Prüfregeln konnten nicht gelesen werden. Prüfen Sie die Konfiguration.");
+        }
+        if (rows.stream().noneMatch(row -> isDynamic(row, RULE_PATH_FIELD_ID) || isDynamic(row, RULE_TYPE_FIELD_ID))) {
+            return;
+        }
+
+        List<ReplicatingContainerLayoutElementValue> previousRows;
+        try {
+            previousRows = literalRuleRows(previousConfiguration);
+        } catch (IllegalArgumentException | JacksonException e) {
+            throw newDynamicRuleValue();
+        }
+        var previousRowsById = new HashMap<String, ReplicatingContainerLayoutElementValue>();
+        var legacyRows = new ArrayList<ReplicatingContainerLayoutElementValue>();
+        for (var row : previousRows) {
+            var id = StringUtils.toNullableTrimmedString(row.getId());
+            if (id == null) {
+                legacyRows.add(row);
+            } else {
+                previousRowsById.putIfAbsent(id, row);
+            }
+        }
+        var submittedIdCounts = new HashMap<String, Integer>();
+        for (var row : rows) {
+            var id = StringUtils.toNullableTrimmedString(row.getId());
+            if (id != null) {
+                submittedIdCounts.merge(id, 1, Integer::sum);
+            }
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            var dynamicPath = isDynamic(row, RULE_PATH_FIELD_ID);
+            var dynamicType = isDynamic(row, RULE_TYPE_FIELD_ID);
+            if (!dynamicPath && !dynamicType) {
+                continue;
+            }
+
+            var id = StringUtils.toNullableTrimmedString(row.getId());
+            if (id != null && submittedIdCounts.get(id) > 1) {
+                throw newDynamicRuleValue();
+            }
+            var previousRow = previousRowsById.get(id);
+            if (id == null) {
+                // Match unchanged rows without an ID even after earlier rows were removed. Edits to those rows
+                // can carry over the input modes at their original position.
+                var unchanged = legacyRows.stream().filter(saved -> Objects.equals(saved.getValues(), row.getValues())).findFirst();
+                if (unchanged.isPresent()) {
+                    previousRow = unchanged.get();
+                    legacyRows.remove(previousRow);
+                } else if (i < previousRows.size() && legacyRows.remove(previousRows.get(i))) {
+                    previousRow = previousRows.get(i);
+                }
+            }
+            if ((dynamicPath && !isDynamic(previousRow, RULE_PATH_FIELD_ID))
+                    || (dynamicType && !isDynamic(previousRow, RULE_TYPE_FIELD_ID))) {
+                throw newDynamicRuleValue();
+            }
+        }
+    }
+
+    @Nonnull
+    private static ResponseException newDynamicRuleValue() {
+        return ResponseException.badRequest(
+                "Dynamische Eingaben sind nur für bereits dynamisch gespeicherte Einstellungen zulässig. Verwenden Sie für neue Einstellungen feste Werte.");
+    }
+
+    @Nonnull
+    private static List<ReplicatingContainerLayoutElementValue> literalRuleRows(@Nullable AuthoredElementValues configuration) {
+        if (configuration == null) {
+            return List.of();
+        }
+        var rows = ReplicatingContainerLayoutElement._formatValue(configuration.getLiteral(RULES_FIELD_ID));
+        return rows == null ? List.of() : rows;
+    }
+
+    private static boolean isDynamic(@Nullable ReplicatingContainerLayoutElementValue row, @Nonnull String field) {
+        return row != null && row.getValues() != null && isDynamic(row.getValues().get(field));
+    }
+
     @Nonnull
     private static Set<String> dynamicRuleFields(@Nullable AuthoredElementValues configuration) {
         if (configuration == null) {
@@ -229,19 +324,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
 
         var fields = new HashSet<String>();
         try {
-            var rows = ReplicatingContainerLayoutElement._formatValue(configuration.getLiteral(RULES_FIELD_ID));
-            if (rows != null) {
-                for (var row : rows) {
-                    var values = row.getValues();
-                    if (values == null) {
-                        continue;
-                    }
-                    if (isDynamic(values.get(RULE_PATH_FIELD_ID))) {
-                        fields.add(RULE_PATH_FIELD_ID);
-                    }
-                    if (isDynamic(values.get(RULE_TYPE_FIELD_ID))) {
-                        fields.add(RULE_TYPE_FIELD_ID);
-                    }
+            for (var row : literalRuleRows(configuration)) {
+                if (isDynamic(row, RULE_PATH_FIELD_ID)) {
+                    fields.add(RULE_PATH_FIELD_ID);
+                }
+                if (isDynamic(row, RULE_TYPE_FIELD_ID)) {
+                    fields.add(RULE_TYPE_FIELD_ID);
                 }
             }
         } catch (IllegalArgumentException | JacksonException e) {

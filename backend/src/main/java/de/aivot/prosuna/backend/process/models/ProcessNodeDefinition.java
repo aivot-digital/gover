@@ -138,6 +138,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Checks constraints that must hold even for saved drafts. The previous configuration comes from the
+     * stored node before an update. It is absent for new, imported, or replaced nodes.
+     */
+    default void requireConfigurationForSave(@Nonnull AuthoredElementValues configuration,
+                                             @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
+    }
+
+    /**
      * Loads a configuration layout from a JSON resource.
      *
      * <p>This helper is intended for process nodes that keep their editor layout in a static resource instead of
