@@ -48,8 +48,6 @@ public class PaymentGroupPreset extends GroupLayoutElement {
                         Wählen Sie „Zahlung durchführen“, um beim Zahlungsanbieter zu bezahlen.
                         Die weitere Bearbeitung wartet auf die Zahlungsbestätigung.
                         
-                        Die Zahlung wird durch den Dienstleister **%s** abgewickelt.
-                        
                         
                         Zahlungsübersicht:
                         %s
@@ -58,7 +56,6 @@ public class PaymentGroupPreset extends GroupLayoutElement {
                         Gesamtbetrag: %s Euro%s
                         """
                         .formatted(
-                                StringUtils.quote(paymentProviderDefinition.getProviderName()),
                                 paymentPayload
                                         .getPaymentItems()
                                         .stream()

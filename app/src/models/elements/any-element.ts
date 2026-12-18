@@ -1,4 +1,5 @@
 import {PhoneNumberFieldElement} from './form/input/phone-number-field-element';
+import type {ProcessExecutionSummaryElement} from './form/content/process-execution-summary-element';
 import {EmailFieldElement} from './form/input/email-field-element';
 import {DurationFieldElement} from './form/input/duration-field-element';
 import {type FormLayoutElement} from './form-layout-element';
@@ -71,6 +72,7 @@ export type AnyElement =
     AnyFormElement;
 
 export type AnyElementType<T extends ElementType> =
+    T extends ElementType.ProcessExecutionSummary ? ProcessExecutionSummaryElement :
     T extends ElementType.PhoneNumber ? PhoneNumberFieldElement :
         T extends ElementType.Email ? EmailFieldElement :
             T extends ElementType.Duration ? DurationFieldElement :

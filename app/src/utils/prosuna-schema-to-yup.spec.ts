@@ -276,12 +276,13 @@ describe('authored input value validation', () => {
 });
 
 describe('select field validation', () => {
-    function selectSchema(required: boolean) {
+    function selectSchema(required: boolean, value?: object) {
         return prosunaSchemaToYup({
             id: 'environment',
             type: ElementType.Select,
             label: 'FIT-Connect-Umgebung',
             required,
+            value,
             options: [
                 {value: 'TEST', label: 'Test-Umgebung (TEST)'},
                 {value: 'STAGE', label: 'Stage-Umgebung (STAGE)'},
@@ -297,6 +298,14 @@ describe('select field validation', () => {
         literalAuthoredValue('   '),
     ])('names the required field for an empty selection %j', async (value) => {
         await expect(selectSchema(true).validate(value))
+            .rejects.toThrow('FIT-Connect-Umgebung ist ein Pflichtfeld.');
+    });
+
+    it('leaves an omitted required selection with a preselected value to the backend', async () => {
+        const schema = selectSchema(true, {type: 'NoCode', noCode: {type: 'StaticValue', value: 'PROD'}});
+
+        await expect(schema.validate(undefined)).resolves.toBeUndefined();
+        await expect(schema.validate(literalAuthoredValue(null)))
             .rejects.toThrow('FIT-Connect-Umgebung ist ein Pflichtfeld.');
     });
 

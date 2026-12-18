@@ -10,15 +10,15 @@ describe('ProcessAttachmentDisplayComponent', () => {
     it('formats byte sizes like the file upload and distinguishes empty files from unknown sizes', () => {
         render(<ProcessAttachmentDisplayComponent items={[
             {...createItem('1', 'empty.pdf'), sizeInBytes: 0},
-            {...createItem('2', 'small.pdf'), sizeInBytes: 245000},
-            {...createItem('3', 'large.pdf'), sizeInBytes: 1520000},
+            {...createItem('2', 'small.pdf'), sizeInBytes: 245 * 1024},
+            {...createItem('3', 'large.pdf'), sizeInBytes: 1.5 * 1024 * 1024},
             {...createItem('4', 'unknown.pdf'), sizeInBytes: null},
             createItem('5', 'legacy.pdf'),
         ]}/>);
         const rows = screen.getAllByRole('listitem');
         expect(rows[0]).toHaveTextContent('0 Bytes · Hochgeladen als OriginalFileName');
         expect(rows[1]).toHaveTextContent('245 KB · Hochgeladen als OriginalFileName');
-        expect(rows[2]).toHaveTextContent('1.52 MB · Hochgeladen als OriginalFileName');
+        expect(rows[2]).toHaveTextContent('1.50 MB · Hochgeladen als OriginalFileName');
         expect(rows[3]).not.toHaveTextContent(/Bytes|KB|MB|·/);
         expect(rows[4]).not.toHaveTextContent(/Bytes|KB|MB|·/);
     });

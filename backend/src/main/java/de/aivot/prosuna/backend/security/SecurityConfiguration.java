@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -127,13 +128,17 @@ public class SecurityConfiguration {
 
                 .authorizeHttpRequests(
                         requests -> requests
+                                // The servlet container forwards unhandled exceptions to Spring Boot's error
+                                // controller. Without this, anonymous requests such as public webhook calls would
+                                // answer with 401 instead of the error status. Direct requests to /error stay
+                                // authenticated, and application.yml keeps internal details out of the error body.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .requestMatchers("/api/public/**").permitAll()
                                 .requestMatchers(MONITORING_REQUESTS).permitAll()
                                 .requestMatchers("/api/auth/login").permitAll()
                                 .requestMatchers("/api/auth/refresh").permitAll()
                                 .requestMatchers("/api/auth/logout").permitAll()
                                 .requestMatchers("/api/auth/oidc-callback").permitAll()
-                                .requestMatchers("/api/error").permitAll()
                                 .anyRequest().access(AuthorizationManagers.allOf(
                                         AuthenticatedAuthorizationManager.authenticated(),
                                         this::authorizeActiveAccount
