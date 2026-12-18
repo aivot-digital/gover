@@ -28,6 +28,7 @@ import {generateElementWithDefaultValues} from '../../../../../../utils/generate
 import {ElementType} from '../../../../../../data/element-type/element-type';
 import {InputMode, InputVariableSource} from '../../../../../../models/input-mode';
 import {
+    ComputedElementValueSource,
     createDerivedRuntimeElementData,
     type DerivedRuntimeElementData,
     getLiteralElementValue,
@@ -192,7 +193,7 @@ describe('ProcessNodeEditor metadata loading', () => {
         Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
     });
 
-    it('lets older No-Code calculations keep their target path or receive a result name', async () => {
+    it('preserves older No-Code row IDs and derived formats when saving the element name and then naming a result', async () => {
         const layout = {
             ...generateElementWithDefaultValues(ElementType.GroupLayout),
             id: 'no-code',
@@ -202,6 +203,7 @@ describe('ProcessNodeEditor metadata loading', () => {
                 children: [
                     {...generateElementWithDefaultValues(ElementType.Text), id: 'resultName', required: false},
                     {...generateElementWithDefaultValues(ElementType.ProcessDataKeyInput), id: 'name', required: false},
+                    {...generateElementWithDefaultValues(ElementType.Select), id: 'targetType', label: 'Ergebnisformat'},
                 ],
             }],
         };
@@ -216,8 +218,19 @@ describe('ProcessNodeEditor metadata loading', () => {
         vi.mocked(ProcessNodeProviderApiService.prototype.getNodeProvider).mockResolvedValue({
             ...provider, key: definitionKey, componentKey: 'no-code', parentPluginKey: 'de.aivot.core',
         });
-        vi.spyOn(ProcessNodeApiService.prototype, 'deriveConfiguration').mockResolvedValue(createDerivedRuntimeElementData());
+        vi.spyOn(ProcessNodeApiService.prototype, 'deriveConfiguration').mockImplementation(async (_id, configuration) => {
+            const rows = getLiteralElementValue<ReplicatingContainerElementValues>(configuration, 'variables') ?? [];
+            return createDerivedRuntimeElementData({
+                effectiveValues: {variables: rows.map(({id}) => ({id, values: {targetType: 'any'}}))},
+                elementStates: {
+                    variables: {
+                        subStates: rows.map(({id}) => ({id, states: {targetType: {valueSource: ComputedElementValueSource.Derived}}})),
+                    },
+                },
+            });
+        });
         vi.mocked(ProcessNodeApiService.prototype.getConfigurationLayout).mockResolvedValue(layout);
+        testState.save.mockImplementationOnce(async (node: ProcessNodeEntity) => ({...node, configuration: structuredClone(node.configuration)}));
         renderEditor({realConfiguration: true});
 
         await waitFor(() => expect(ViewDispatcherComponent).toHaveBeenCalledWith(
@@ -226,19 +239,35 @@ describe('ProcessNodeEditor metadata loading', () => {
                 children: [expect.objectContaining({children: [
                     expect.objectContaining({id: 'resultName', required: false}),
                     expect.objectContaining({id: 'name', required: false}),
+                    expect.objectContaining({id: 'targetType'}),
                 ]})],
             })}),
             undefined,
         ));
-        const props = vi.mocked(ViewDispatcherComponent).mock.lastCall![0];
-        const rows = getLiteralElementValue<ReplicatingContainerElementValues>(props.authoredElementValues, 'variables')!;
+        const dispatcherProps = () => vi.mocked(ViewDispatcherComponent).mock.lastCall![0];
+        const rows = getLiteralElementValue<ReplicatingContainerElementValues>(dispatcherProps().authoredElementValues, 'variables')!;
         expect(rows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
+        const derivedRows = rows.map(({id}) => ({id, values: {targetType: 'any'}}));
+        await waitFor(() => expect(dispatcherProps().derivedData.effectiveValues.variables).toEqual(derivedRows));
+
+        const name = await findReadyTextbox(/^Name des Elementes/);
+        fireEvent.change(name, {target: {value: 'No-Code-Berechnung'}});
+        const save = screen.getByRole('button', {name: 'Konfiguration speichern'});
+        fireEvent.click(save);
+        await waitFor(() => expect(testState.trackDraft.mock.lastCall?.[0]).toMatchObject({base: {name: 'No-Code-Berechnung'}}));
+        expect(testState.save).toHaveBeenLastCalledWith(
+            expect.objectContaining({configuration: {variables: literalAuthoredValue([legacyValues, existingRow])}}),
+            expect.anything(),
+        );
+        expect(getLiteralElementValue(dispatcherProps().authoredElementValues, 'variables')).toEqual(rows);
+
         const namedLegacyRow = {...rows[0], values: {...rows[0].values, resultName: literalAuthoredValue('nettobetrag')}};
-        await act(async () => props.onAuthoredElementValuesChange(
+        await act(async () => dispatcherProps().onAuthoredElementValuesChange(
             {variables: literalAuthoredValue([namedLegacyRow, existingRow])},
             ['resultName'],
         ));
-        fireEvent.click(screen.getByRole('button', {name: 'Konfiguration speichern'}));
+        expect(dispatcherProps().derivedData.effectiveValues.variables).toMatchObject(derivedRows);
+        fireEvent.click(save);
         await waitFor(() => expect(testState.save).toHaveBeenLastCalledWith(
             expect.objectContaining({configuration: {variables: literalAuthoredValue([namedLegacyRow, existingRow])}}),
             expect.anything(),

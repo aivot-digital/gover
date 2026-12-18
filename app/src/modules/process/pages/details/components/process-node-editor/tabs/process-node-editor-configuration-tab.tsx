@@ -2,7 +2,7 @@ import {Box} from '@mui/material';
 import {TextFieldComponent} from '../../../../../../../components/text-field/text-field-component';
 import {useProcessNodeEditorContext} from '../process-node-editor-context';
 import {ElementDerivationContext} from '../../../../../../elements/components/element-derivation-context';
-import {useCallback, useMemo} from 'react';
+import {useCallback, useMemo, useRef} from 'react';
 import {useProcessDetailsPageContext} from '../../../process-details-page-context';
 import {
     type AuthoredElementValues,
@@ -30,6 +30,7 @@ export function ProcessNodeEditorConfigurationTab() {
     } = useProcessDetailsPageContext();
 
     const isEditableNoCodeAction = isEditable && localNode.processNodeDefinitionKey === 'de.aivot.core.no-code' && layout.id === 'no-code';
+    const legacyRowIds = useRef(new Map<string, string>());
 
     const handleAuthoredElementValuesChange = useCallback((authoredElementValues: AuthoredElementValues) => {
         setLocalNode({
@@ -39,8 +40,8 @@ export function ProcessNodeEditorConfigurationTab() {
     }, [localNode]);
 
     const editableConfiguration = useMemo(() => isEditableNoCodeAction
-        ? assignMissingCalculationRowIds(localNode.configuration)
-        : localNode.configuration, [isEditableNoCodeAction, localNode.configuration]);
+        ? assignMissingCalculationRowIds(localNode.configuration, localNode.id, legacyRowIds.current)
+        : localNode.configuration, [isEditableNoCodeAction, localNode.configuration, localNode.id]);
 
     return (
         <Box
@@ -101,19 +102,25 @@ export function ProcessNodeEditorConfigurationTab() {
     );
 }
 
-function assignMissingCalculationRowIds(configuration: AuthoredElementValues): AuthoredElementValues {
+function assignMissingCalculationRowIds(configuration: AuthoredElementValues, nodeId: number, legacyRowIds: Map<string, string>): AuthoredElementValues {
     const rows = getLiteralElementValue<unknown[]>(configuration, 'variables');
     if (!Array.isArray(rows)) {
         return configuration;
     }
 
-    // Older rows can be named and referenced as soon as they are edited. The editor saves the IDs with the next change.
-    const updatedRows = rows.map(row => {
+    // Keep derived values matched to legacy rows when saving other node fields returns a fresh configuration.
+    const updatedRows = rows.map((row, index) => {
         if (isReplicatingContainerElementValue(row) && typeof row.id === 'string' && row.id.trim()) {
             return row;
         }
         const values = resolveAuthoredReplicatingContainerElementValues(row);
-        return values == null ? row : {id: generateUUIDv7(), values};
+        if (values == null) {
+            return row;
+        }
+        const key = `${nodeId}:${index}`;
+        const id = legacyRowIds.get(key) ?? generateUUIDv7();
+        legacyRowIds.set(key, id);
+        return {id, values};
     });
 
     return updatedRows.some((row, index) => row !== rows[index])
