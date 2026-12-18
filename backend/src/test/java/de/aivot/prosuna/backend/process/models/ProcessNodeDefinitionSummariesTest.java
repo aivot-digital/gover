@@ -6,12 +6,14 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNode
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FitConnectSendJsonActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerConfigV1;
@@ -35,6 +37,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTr
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
@@ -132,12 +136,13 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(FileNumberAssignmentActionNodeV1.class, "Dem Vorgang wurde das Aktenzeichen „AZ\\-2026\\-0001“ durch „Ada Beispiel“ zugewiesen."),
                 Arguments.of(InstanceUnassignmentActionNodeV1.class, "Die Zuweisung des Vorgangs an „Ida Beispiel“ wurde automatisch aufgehoben."),
                 Arguments.of(PdfActionNodeV1.class, "Das PDF-Dokument „Bescheid\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
+                Arguments.of(AttachMediaFilesActionNodeV1.class, "2 Dateien wurden am 01.10.2026 um 12:00:00 Uhr als Anlagen hinzugefügt."),
                 Arguments.of(WriteExternalStorageActionNodeV1.class, "Die Ablage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
                 Arguments.of(HttpActionNodeV1.class, "Die HTTP-Schnittstelle wurde am 01.10.2026 um 12:00:00 Uhr aufgerufen."),
                 Arguments.of(FitConnectSendJsonActionNodeV1.class, "Der JSON-Datensatz wurde am 01.10.2026 um 12:00:00 Uhr über FIT-Connect eingereicht."),
                 Arguments.of(NoCodeActionNodeV1.class, "Die No-Code-Verarbeitung wurde abgeschlossen."),
                 Arguments.of(LowCodeActionNodeV1.class, "Die Low-Code-Verarbeitung wurde abgeschlossen."),
-                Arguments.of(DataMappingActionNodeV1.class, "Es wurde 1 Regel zur Bearbeitung der Vorgangsdaten ausgeführt."),
+                Arguments.of(DataMappingActionNodeV1.class, "Es wurde eine Regel zur Umstrukturierung der Vorgangsdaten verarbeitet."),
                 Arguments.of(DataTypeValidationControlNodeV1.class, "Die Prüfung hat keine Abweichungen von den festgelegten Regeln ergeben."),
                 Arguments.of(IfFlowControlNodeV1.class, "Für die Fortsetzung wurde der Ausgang „Bedingung erfüllt“ gewählt."
                         + "\n\nBedingung erfüllt\n:   Ja"),
@@ -158,6 +163,10 @@ class ProcessNodeDefinitionSummariesTest {
         if (config instanceof HttpActionNodeV1Config http) {
             http.url = "https://user:secret@example.org/call?token=secret#secret";
         }
+        if (config instanceof AttachMediaFilesActionNodeV1Config media) {
+            media.attachmentSetName = "Informationen";
+            task.getNodeData().put("files", List.of(Map.of("name", "Merkblatt.pdf"), Map.of("name", "Checkliste.pdf")));
+        }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";
         }
@@ -166,6 +175,20 @@ class ProcessNodeDefinitionSummariesTest {
         assertTrue(markdown.contains(expected), markdown);
         assertFalse(markdown.contains("secret"), markdown);
         assertFalse(markdown.contains("[TIMESTAMP]"), markdown);
+    }
+
+    @Test
+    void attachmentSummaryUsesSavedFileNamesAndEscapesMarkdown() throws Exception {
+        var config = new AttachMediaFilesActionNodeV1Config();
+        config.attachmentSetName = " Unterlagen ";
+        task.setNodeData(Map.of("files", List.of(Map.of("name", "Hinweise [neu].pdf"))));
+        node.setDescription("Unterlagen bereitstellen");
+
+        assertEquals("Eine Datei wurde am 01.10.2026 um 12:00:00 Uhr als Anlage hinzugefügt."
+                        + "\n\nAnlagensatz\n:   Unterlagen"
+                        + "\n\nDateien\n:   Hinweise \\[neu\\]\\.pdf"
+                        + "\n\nKurzbeschreibung\n:   Unterlagen bereitstellen",
+                summary(instantiate(AttachMediaFilesActionNodeV1.class), config));
     }
 
     @Test
@@ -252,7 +275,7 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void counterDescribesDecreaseAndNoChange() throws Exception {
         var definition = new CounterActionNodeV1(null);
-        var config = new CounterActionNodeV1.CounterActionNodeV1Configuration();
+        var config = new CounterActionNodeV1Config();
         task.getNodeData().put("increment", -2);
         assertTrue(summary(definition, config).contains("um 2 verringert"));
         task.getNodeData().put("increment", 0);
@@ -266,7 +289,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("**Wiederholungen** [zählen]");
         task.getNodeData().put("storageTarget", storageTarget);
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertEquals(
                 "Der Zähler „\\*\\*Wiederholungen\\*\\* \\[zählen\\]“ wurde um 3 erhöht."
@@ -283,7 +306,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName(nodeName);
         task.getNodeData().put("storageTarget", "");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „Zähler“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains("„counter“"), markdown);
@@ -294,10 +317,19 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("Wiederholungen zählen");
         task.getNodeData().put("storageTarget", "schleife.anzahl");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „schleife\\.anzahl“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains(node.getName()), markdown);
+    }
+
+    @Test
+    void counterIncludesTheConfiguredShortDescription() throws Exception {
+        node.setDescription("Durchläufe im [Teilprozess] zählen");
+
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
+
+        assertTrue(markdown.endsWith("\n\nKurzbeschreibung\n:   Durchläufe im \\[Teilprozess\\] zählen"), markdown);
     }
 
     @Test
@@ -382,14 +414,15 @@ class ProcessNodeDefinitionSummariesTest {
         var validation = summary(new DataTypeValidationControlNodeV1(), new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig());
         assertTrue(validation.startsWith("Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben."));
         assertTrue(validation.contains("name: Wert fehlt"));
-        task.getNodeData().put("mappedValues", List.of(
-                Map.of("originalPath", "a", "newPath", "b"),
-                Map.of("originalPath", "c", "newPath", "d", "cleanupSource", true),
-                Map.of("originalPath", "e", "deleteOnly", true)));
-        var mapping = summary(new DataMappingActionNodeV1(), new DataMappingActionNodeV1.DataMappingActionNodeV1Config());
-        assertTrue(mapping.contains("Kopierregel: a → b"));
-        assertTrue(mapping.contains("Verschieberegel: c → d"));
-        assertTrue(mapping.contains("Löschregel: e"));
+        task.getNodeData().put("mappedRuleCount", 3);
+        task.getNodeData().put("ruleResults", List.of(
+                Map.of("ruleNumber", 1, "operation", "copy", "source", "a", "target", "b", "status", "skipped"),
+                Map.of("ruleNumber", 2, "operation", "move", "source", "c", "target", "d", "status", "applied", "affectedCount", 2),
+                Map.of("ruleNumber", 3, "operation", "delete", "source", "e", "status", "applied", "affectedCount", 1)));
+        var mapping = summary(instantiate(DataMappingActionNodeV1.class), new DataMappingActionNodeV1Config());
+        assertTrue(mapping.contains("Regel 1 · Kopieren\n:   a → b · Übersprungen"));
+        assertTrue(mapping.contains("Regel 2 · Verschieben\n:   c → d · 2 Werte verarbeitet"));
+        assertTrue(mapping.contains("Regel 3 · Löschen\n:   e · 1 Wert verarbeitet"));
     }
 
     @Test

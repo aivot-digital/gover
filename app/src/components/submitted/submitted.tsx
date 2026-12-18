@@ -35,7 +35,7 @@ interface SubmittedProps {
 type Preparation =
     | {phase: 'preparing' | 'delayed' | 'unavailable'}
     | {phase: 'awaiting-payment' | 'completed'; taskAccessKey: string}
-    | {phase: 'failed'; taskAccessKey?: string; formTaskCompleted: boolean};
+    | {phase: 'failed'; taskAccessKey?: string};
 
 const cardTextRowMinHeight = '1.875rem';
 
@@ -48,9 +48,7 @@ function getPaymentPreparationMessage(preparation: Preparation): string | undefi
         case 'completed':
             return 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.';
         case 'failed':
-            return preparation.formTaskCompleted
-                ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
-                : 'Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.';
+            return 'Die Zahlung steht derzeit nicht zur Verfügung.';
     }
 }
 
@@ -101,10 +99,11 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     task?.status === ProcessTaskStatus.Failed ||
                     task?.status === ProcessTaskStatus.Aborted ||
                     task?.status === ProcessTaskStatus.DeadlineExceeded;
-                if (failed) {
+                // A completed form task means the submission was processed; later failures are internal to the process.
+                if (failed && task?.status !== ProcessTaskStatus.Completed) {
                     clearTimeout(preparationTimer);
                     // The PDF of the submitted values can still be available after a processing failure.
-                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey, formTaskCompleted: task?.status === ProcessTaskStatus.Completed});
+                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey});
                     return;
                 }
                 if (task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed) {
@@ -204,17 +203,6 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                         </Typography>
                     )}
                 </Stack>
-
-                {preparation.phase === 'failed' && (
-                    <AlertComponent
-                        color="error"
-                        title={preparation.formTaskCompleted ? 'Fehler im weiteren Ablauf' : 'Fehler bei der Weiterverarbeitung'}
-                    >
-                        {preparation.formTaskCompleted
-                            ? 'Wenden Sie sich bei Rückfragen an die verantwortliche Stelle.'
-                            : 'Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle. Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.'}
-                    </AlertComponent>
-                )}
 
                 {(preparationDelayed || statusUnavailable) && (
                     <AlertComponent

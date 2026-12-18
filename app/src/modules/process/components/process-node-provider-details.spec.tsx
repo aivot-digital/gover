@@ -1,6 +1,7 @@
 import {render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {Box, ThemeProvider} from '@mui/material';
+import AttachFileAdd from '@aivot/mui-material-symbols-400-n25-outlined/AttachFileAdd';
 import FileExport from '@aivot/mui-material-symbols-400-n25-outlined/FileExport';
 import {BaseTheme} from '../../../theming/base-theme';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -40,6 +41,15 @@ describe('ProcessNodeProviderDetails', () => {
     it('identifies the process instance export by its component key', () => {
         const provider = createProvider({key: 'de.aivot.core.export_process_instance', componentKey: 'export_process_instance'});
         expect(getProcessNodeProviderIcon(provider)).toBe(FileExport);
+    });
+
+    it('uses the attachment-add icon for the media attachment action', () => {
+        const provider = createProvider({
+            componentKey: 'attach_media_files',
+            key: 'de.aivot.core.attach_media_files',
+        });
+
+        expect(getProcessNodeProviderIcon(provider)).toBe(AttachFileAdd);
     });
 
     it('shows configuration-dependent guidance without a node and concrete ports for a saved node', () => {

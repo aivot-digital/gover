@@ -10,11 +10,11 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
@@ -62,7 +63,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description");
-        assertDynamicFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "increment");
+        assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(ExportProcessInstanceActionNodeV1Config.class, "fileName");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
         assertDynamicFields(
@@ -83,6 +84,12 @@ class ProcessNodeInputModePolicyTest {
         // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
+        assertLiteralOnlyFields(
+                AttachMediaFilesActionNodeV1Config.class,
+                AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.FILES_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID
+        );
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
@@ -106,7 +113,7 @@ class ProcessNodeInputModePolicyTest {
         );
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
-        assertLiteralOnlyFields(CounterActionNodeV1.CounterActionNodeV1Configuration.class, "variable");
+        assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(ExportProcessInstanceActionNodeV1Config.class, "scope", "firstDataKey");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
@@ -126,13 +133,14 @@ class ProcessNodeInputModePolicyTest {
 
         // Data destinations and rule definitions describe the process data shape available to later nodes.
         assertLiteralOnlyFields(
-                DataMappingActionNodeV1.DataMappingActionNodeV1Config.class,
-                "cleanupEmptyContainers",
-                "rules",
-                "source",
-                "cleanupSource",
-                "deleteOnly",
-                "target"
+                DataMappingActionNodeV1Config.class,
+                DataMappingActionNodeV1Config.CLEANUP_EMPTY_CONTAINERS_FIELD_ID,
+                DataMappingActionNodeV1Config.RULES_FIELD_ID,
+                DataMappingActionNodeV1Config.CLEANUP_SOURCE_FIELD_ID,
+                DataMappingActionNodeV1Config.DELETE_ONLY_FIELD_ID,
+                DataMappingActionNodeV1Config.OPERATION_FIELD_ID,
+                DataMappingActionNodeV1Config.SOURCE_FIELD_ID,
+                DataMappingActionNodeV1Config.TARGET_FIELD_ID
         );
         assertLiteralOnlyFields(
                 NoCodeActionNodeV1.NoCodeActionNodeConfiguration.class,
