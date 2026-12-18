@@ -12,7 +12,6 @@ import jakarta.annotation.Nullable;
 public class CreateTextFileActionNodeV1Config {
     public static final String MODE_FIELD_ID = "contentMode";
     public static final String FILE_NAME_FIELD_ID = "fileName";
-    public static final String TEXT_FIELD_ID = "text";
     public static final String TEXT_TEMPLATE_FIELD_ID = "textTemplate";
     public static final String TEXT_ENCODING_FIELD_ID = "textEncoding";
     public static final String JSON_SOURCE_FIELD_ID = "jsonSource";
@@ -25,8 +24,6 @@ public class CreateTextFileActionNodeV1Config {
     static final String JSON_SOURCE_PATH = "path";
     static final String JSON_SOURCE_PROCESS_DATA = "processData";
     static final String JSON_SOURCE_LOW_CODE = "lowCode";
-    private static final String TEXT_CONTENT_LABEL = "Dateiinhalt";
-    private static final String TEXT_CONTENT_HINT = "Schreiben Sie eine Textvorlage oder wählen Sie einen Eingabemodus, der den fertigen Dateiinhalt als Text liefert.";
 
     /** Selects how bytes are generated. New elements start in text mode. A missing mode is invalid. */
     @InputElementPOJOBinding(id = MODE_FIELD_ID, type = ElementType.Select, properties = {
@@ -49,28 +46,13 @@ public class CreateTextFileActionNodeV1Config {
     @Nullable
     public String fileName;
 
-    /** Text from a configuration saved before templates became the default. Required when that field is in use. */
-    @InputElementPOJOBinding(id = TEXT_FIELD_ID, type = ElementType.CodeInput,
-            allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode},
-            allowedVariableSources = {InputVariableSource.ProcessData, InputVariableSource.ElementData,
-                    InputVariableSource.ElementMetadata, InputVariableSource.ProtectedProcessData}, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = TEXT_CONTENT_LABEL),
-            @ElementPOJOBindingProperty(key = "hint", strValue = TEXT_CONTENT_HINT),
-            @ElementPOJOBindingProperty(key = "language", strValue = "plaintext"),
-            @ElementPOJOBindingProperty(key = "templateVariables", boolValue = true),
-            @ElementPOJOBindingProperty(key = "preserveWhitespace", boolValue = true),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true)
-    })
-    @Nullable
-    public String text;
-
     /** Template or already resolved text for the file content. A missing value is invalid in text mode. */
     @InputElementPOJOBinding(id = TEXT_TEMPLATE_FIELD_ID, type = ElementType.CodeInput,
             allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode},
             allowedVariableSources = {InputVariableSource.ProcessData, InputVariableSource.ElementData,
                     InputVariableSource.ElementMetadata, InputVariableSource.ProtectedProcessData}, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = TEXT_CONTENT_LABEL),
-            @ElementPOJOBindingProperty(key = "hint", strValue = TEXT_CONTENT_HINT),
+            @ElementPOJOBindingProperty(key = "label", strValue = "Dateiinhalt"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Schreiben Sie eine Textvorlage oder wählen Sie einen Eingabemodus, der den fertigen Dateiinhalt als Text liefert."),
             @ElementPOJOBindingProperty(key = "language", strValue = "plaintext"),
             @ElementPOJOBindingProperty(key = "templateVariables", boolValue = true),
             @ElementPOJOBindingProperty(key = "preserveWhitespace", boolValue = true),

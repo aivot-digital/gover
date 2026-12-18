@@ -66,8 +66,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1.LEGACY_JSON_INDENT_FIELD_ID;
-import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1.LEGACY_USE_TEXT_TEMPLATE_FIELD_ID;
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1Config.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -113,8 +111,8 @@ class CreateTextFileActionNodeV1Test {
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
         assertTrue(runtime.getElementStates().get(TEXT_TEMPLATE_FIELD_ID).getVisible());
-        assertFalse(runtime.getElementStates().containsKey(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID));
-        assertFalse(runtime.getElementStates().containsKey(TEXT_FIELD_ID));
+        assertFalse(runtime.getElementStates().containsKey("useTextTemplate"));
+        assertFalse(runtime.getElementStates().containsKey("text"));
         assertFalse(runtime.getElementStates().get(JSON_SOURCE_FIELD_ID).getVisible());
         assertFalse(runtime.getElementStates().get(JSON_PATH_FIELD_ID).getVisible());
         assertFalse(runtime.getElementStates().get(JSON_LOW_CODE_FIELD_ID).getVisible());
@@ -213,21 +211,16 @@ class CreateTextFileActionNodeV1Test {
         verifyNoInteractions(writer);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void rendersTheTextTemplateWithItsWhitespaceIntact(boolean previouslyOptedIntoTemplates) throws Exception {
+    @Test
+    void rendersTheTextTemplateWithItsWhitespaceIntact() throws Exception {
         data.addProcessData("brief", Map.of("nachricht", "Grüße <Team>"));
         var authored = definition.getInitialConfiguration()
                 .putLiteral(FILE_NAME_FIELD_ID, "brief.txt")
+                .putLiteral("text", "Vorbereiteter Text")
+                .putLiteral("useTextTemplate", false)
                 .putLiteral(TEXT_TEMPLATE_FIELD_ID, "  Betreff: {{ $.brief.nachricht }}\r\n");
-        if (previouslyOptedIntoTemplates) {
-            authored.putLiteral(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID, true)
-                    .putLiteral(TEXT_FIELD_ID, "Vorbereiteter Text");
-        }
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
-        assertFalse(runtime.getElementStates().containsKey(TEXT_FIELD_ID));
-        assertFalse(runtime.getElementStates().containsKey(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID));
         assertTrue(runtime.getElementStates().get(TEXT_TEMPLATE_FIELD_ID).getVisible());
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
 
@@ -235,28 +228,11 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @Test
-    void treatsPreviouslyEnteredLiteralTextAsATemplate() throws Exception {
-        var content = "  {{ $.csv }}\r\n";
-        var authored = definition.getInitialConfiguration()
-                .putLiteral(FILE_NAME_FIELD_ID, "text.txt")
-                .putLiteral(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID, false)
-                .putLiteral(TEXT_TEMPLATE_FIELD_ID, "Vorlage aus einem früheren Entwurf")
-                .putLiteral(TEXT_FIELD_ID, content);
-        var runtime = derive(authored);
-        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
-        assertTrue(runtime.getElementStates().get(TEXT_FIELD_ID).getVisible());
-        assertFalse(runtime.getElementStates().containsKey(TEXT_TEMPLATE_FIELD_ID));
-        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
-
-        assertEquals("  " + CSV_CONTENT + "\r\n", new String(render(config, "text.txt"), StandardCharsets.UTF_8));
-    }
-
-    @Test
-    void keepsPlaceholderSyntaxInTextFromAnExistingDynamicInput() throws Exception {
+    void keepsPlaceholderSyntaxInTextFromAVariable() throws Exception {
         var content = "  {{ $.csv }}\r\n";
         data.addProcessData("text", content);
         var authored = definition.getInitialConfiguration().putLiteral(FILE_NAME_FIELD_ID, "text.txt");
-        authored.put(TEXT_FIELD_ID, new VariableAuthoredInputValue(
+        authored.put(TEXT_TEMPLATE_FIELD_ID, new VariableAuthoredInputValue(
                 new InputVariableReference(InputVariableSource.ProcessData, "text", null, false)
         ));
         var runtime = derive(authored);
@@ -281,26 +257,28 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @ParameterizedTest
-    @CsvSource({"buchungen, buchungen.json", "export.csv, export.csv.json"})
+    @CsvSource({"buchungen, buchungen.json", "export.csv, export.csv.json", "export., export..json"})
     void jsonModeSerializesTheSelectedValueAndAddsTheExtension(String name, String expectedName) throws Exception {
         var authored = definition.getInitialConfiguration()
                 .putLiteral(MODE_FIELD_ID, MODE_JSON)
                 .putLiteral(TEXT_ENCODING_FIELD_ID, "Windows-1252")
                 .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
+                .putLiteral("jsonIndent", false)
                 .putLiteral(FILE_NAME_FIELD_ID, name);
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
-        assertFalse(runtime.getElementStates().containsKey(TEXT_FIELD_ID));
-        assertFalse(runtime.getElementStates().containsKey(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID));
         assertFalse(runtime.getElementStates().get(TEXT_TEMPLATE_FIELD_ID).getVisible());
         assertFalse(runtime.getElementStates().get(TEXT_ENCODING_FIELD_ID).getVisible());
         assertTrue(runtime.getElementStates().get(JSON_SOURCE_FIELD_ID).getVisible());
         assertTrue(runtime.getElementStates().get(JSON_PATH_FIELD_ID).getVisible());
         assertFalse(runtime.getElementStates().get(JSON_LOW_CODE_FIELD_ID).getVisible());
         assertTrue(runtime.getElementStates().get(JSON_MINIFY_FIELD_ID).getVisible());
+        assertFalse(runtime.getElementStates().containsKey("jsonIndent"));
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
 
-        var json = JsonMapperTestUtils.createMapper().readTree(render(config, expectedName));
+        var bytes = render(config, expectedName);
+        assertTrue(new String(bytes, StandardCharsets.UTF_8).contains("\n  "));
+        var json = JsonMapperTestUtils.createMapper().readTree(bytes);
         assertTrue(json.isArray());
         assertEquals(1, json.size());
         assertEquals(23, json.get(0).get("betrag").intValue());
@@ -375,6 +353,62 @@ class CreateTextFileActionNodeV1Test {
         assertFalse(data.getProcessData().containsKey("waehrung"));
     }
 
+    @Test
+    void lowCodePreservesNestedDatesAndJavaScriptPropertyOrder() throws Exception {
+        var config = jsonConfig(null);
+        config.jsonSource = JSON_SOURCE_LOW_CODE;
+        config.jsonLowCode = """
+                const datum = new Date("2026-12-18T10:00:00Z");
+                ({ z: { datum }, a: [datum] });
+                """;
+        assertEquals("""
+                {
+                  "z": {
+                    "datum": "2026-12-18T10:00:00.000Z"
+                  },
+                  "a": [
+                    "2026-12-18T10:00:00.000Z"
+                  ]
+                }""", new String(render(config, "export.json"), StandardCharsets.UTF_8));
+
+        clearInvocations(writer);
+        config.jsonMinify = true;
+        assertEquals("""
+                {"z":{"datum":"2026-12-18T10:00:00.000Z"},"a":["2026-12-18T10:00:00.000Z"]}""",
+                new String(render(config, "export.json"), StandardCharsets.UTF_8));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$", "$.buchungen"})
+    void lowCodeCanReturnProcessDataDirectly(String script) throws Exception {
+        var config = jsonConfig(null);
+        config.jsonSource = JSON_SOURCE_LOW_CODE;
+        config.jsonLowCode = script;
+        var mapper = JsonMapperTestUtils.createMapper();
+        var expected = script.equals("$") ? data.getProcessData() : data.getProcessData().get("buchungen");
+
+        assertEquals(mapper.valueToTree(expected), mapper.readTree(render(config, "export.json")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "new Map([['a', 1]]) | Map",
+            "new Set([1]) | Set",
+            "NaN | endliche Zahlen",
+            "Infinity | endliche Zahlen",
+            "-Infinity | endliche Zahlen",
+            "new Number(NaN) | endliche Zahlen"
+    })
+    void rejectsUnsupportedNestedLowCodeValuesBeforeWriting(String value, String hint) {
+        var config = jsonConfig(null);
+        config.jsonSource = JSON_SOURCE_LOW_CODE;
+        config.jsonLowCode = "({ liste: [{ wert: %s }] })".formatted(value);
+
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> definition.init(context(config)));
+        assertTrue(error.getMessage().contains(hint));
+        verifyNoInteractions(writer);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {JSON_SOURCE_PATH, JSON_SOURCE_PROCESS_DATA, JSON_SOURCE_LOW_CODE})
     void indentsJsonByDefaultAndMinifiesOnRequestForEachSource(String source) throws Exception {
@@ -393,30 +427,6 @@ class CreateTextFileActionNodeV1Test {
         if (JSON_SOURCE_LOW_CODE.equals(source)) {
             assertEquals(mapper.readTree("[23]"), mapper.readTree(indented));
         }
-    }
-
-    @ParameterizedTest
-    @CsvSource(value = {"missing, missing, false", "true, missing, false", "false, missing, true", "false, false, false", "true, true, true"},
-            nullValues = "missing")
-    void derivesTheJsonCheckboxFromTheNewSettingOrTheExplicitPreviousChoice(Boolean previousIndent, Boolean minify, boolean expectedMinify) throws Exception {
-        var authored = definition.getInitialConfiguration()
-                .putLiteral(MODE_FIELD_ID, MODE_JSON)
-                .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
-                .putLiteral(FILE_NAME_FIELD_ID, "export");
-        if (previousIndent != null) {
-            authored.putLiteral(LEGACY_JSON_INDENT_FIELD_ID, previousIndent);
-        }
-        if (minify != null) {
-            authored.putLiteral(JSON_MINIFY_FIELD_ID, minify);
-        }
-
-        var runtime = derive(authored);
-        assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
-        assertFalse(runtime.getElementStates().containsKey(LEGACY_JSON_INDENT_FIELD_ID));
-        var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
-
-        assertEquals(expectedMinify, Boolean.TRUE.equals(config.jsonMinify));
-        assertEquals(!expectedMinify, new String(render(config, "export.json"), StandardCharsets.UTF_8).contains("\n"));
     }
 
     @Test
@@ -453,7 +463,8 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"42", "'{}'", "null", "new Date()", "Promise.resolve({})", "const a = {}; a.a = a; a;"})
+    @ValueSource(strings = {"42", "'{}'", "null", "new Date()", "Promise.resolve({})",
+            "const a = {}; a.a = a; a;", "({ toJSON: () => 1 })"})
     void rejectsUnsupportedLowCodeResultsBeforeWriting(String script) {
         var config = jsonConfig(null);
         config.jsonSource = JSON_SOURCE_LOW_CODE;
@@ -538,7 +549,7 @@ class CreateTextFileActionNodeV1Test {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../export.json", "export\\data.json", ".json", "export.", "export\n.json"})
+    @ValueSource(strings = {"../export.json", "export\\data.json", ".json", ".", "..", "...", "export\n.json"})
     void rejectsInvalidJsonFileNamesDuringAuthoringAndAtRuntime(String fileName) {
         var config = jsonConfig("buchungen");
         config.fileName = fileName;
@@ -554,12 +565,14 @@ class CreateTextFileActionNodeV1Test {
     @CsvSource({
             "vorgang-{{ $$.caseNumber }}, vorgang-4711, vorgang-4711.json",
             "Buchungen {{ $.stichtag }}, Buchungen 14.12.2026, Buchungen 14.12.2026.json",
-            "Buchungen {{ $.stichtag }}.JSON, Buchungen 14.12.2026.JSON, Buchungen 14.12.2026.JSON"
+            "Buchungen {{ $.stichtag }}.JSON, Buchungen 14.12.2026.JSON, Buchungen 14.12.2026.JSON",
+            "Export {{ $.verein }}, Export Musterverein e.V., Export Musterverein e.V..json"
     })
     void jsonFileNameTemplatePassesAuthoringAndAddsTheExtensionAfterRendering(
             String template, String renderedName, String expectedName) throws Exception {
         data.getProcessMetadata().put("caseNumber", "4711");
         data.addProcessData("stichtag", "14.12.2026");
+        data.addProcessData("verein", "Musterverein e.V.");
         var authored = definition.getInitialConfiguration()
                 .putLiteral(MODE_FIELD_ID, MODE_JSON)
                 .putLiteral(JSON_PATH_FIELD_ID, "buchungen")
@@ -581,11 +594,12 @@ class CreateTextFileActionNodeV1Test {
         render(config, expectedName);
     }
 
-    @Test
-    void textFileNameTemplateWithoutARenderedExtensionFailsBeforeWriting() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "."})
+    void textFileNameTemplateWithoutARenderedExtensionFailsBeforeWriting(String suffix) throws Exception {
         data.addProcessData("nr", "4711");
         var authored = definition.getInitialConfiguration()
-                .putLiteral(FILE_NAME_FIELD_ID, "export-{{ $.nr }}")
+                .putLiteral(FILE_NAME_FIELD_ID, "export-{{ $.nr }}" + suffix)
                 .putLiteral(TEXT_TEMPLATE_FIELD_ID, CSV_CONTENT);
         var authoring = derive(authored, InputModeEvaluationContext.Authoring);
         assertFalse(authoring.hasAnyError(), () -> authoring.getElementStates().toString());
@@ -596,7 +610,7 @@ class CreateTextFileActionNodeV1Test {
         var runtime = derive(authored);
         assertFalse(runtime.hasAnyError(), () -> runtime.getElementStates().toString());
         var config = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), CreateTextFileActionNodeV1Config.class);
-        assertEquals("export-4711", config.fileName);
+        assertEquals("export-4711" + suffix, config.fileName);
         var errors = definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 node, config, runtime, ProcessNodeConfigurationValidationPhase.Runtime));
         assertNotNull(errors);

@@ -64,6 +64,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -78,8 +79,6 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     public static final String NODE_KEY = "create_text_file";
     private static final String PORT_OUTPUT = "output";
     private static final String OUTPUT_FILES = "files";
-    static final String LEGACY_USE_TEXT_TEMPLATE_FIELD_ID = "useTextTemplate";
-    static final String LEGACY_JSON_INDENT_FIELD_ID = "jsonIndent";
     private static final String JSON_EXTENSION = ".json";
     private static final String DEFAULT_TEXT_ENCODING = "UTF-8";
     private static final List<String> TEXT_ENCODINGS = List.of(DEFAULT_TEXT_ENCODING, "Windows-1252", "ISO-8859-1");
@@ -90,6 +89,20 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
                 vorgangskennung: $$.caseNumber,
             });
             """;
+
+    // Capture the JSON operations before evaluating the author’s script, which can redefine JavaScript globals.
+    private static final JavascriptCode LOW_CODE_JSON_SERIALIZER = JavascriptCode.of("""
+            ((stringify, isFinite, Map, Set, Number, unboxNumber) => (data, indentation) =>
+                stringify(data, (key, value) => {
+                    const number = value instanceof Number ? unboxNumber(value) : value;
+                    if (value instanceof Map || value instanceof Set ||
+                        (typeof number === "number" && !isFinite(number))) {
+                        throw new TypeError("Unsupported JSON value");
+                    }
+                    return value;
+                }, indentation)
+            )(JSON.stringify, Number.isFinite, Map, Set, Number, Function.prototype.call.bind(Number.prototype.valueOf))
+            """);
 
     private final ObjectWriter compactJsonWriter;
     private final ObjectWriter indentedJsonWriter;
@@ -229,10 +242,7 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
                 SelectInputElementOption.of(MODE_TEXT, "Text übernehmen"),
                 SelectInputElementOption.of(MODE_JSON, "Daten als JSON speichern")
         )));
-        var textField = textFieldId(context.thisNode());
-        var unusedTextField = TEXT_FIELD_ID.equals(textField) ? TEXT_TEMPLATE_FIELD_ID : TEXT_FIELD_ID;
-        layout.getChildren().removeIf(field -> unusedTextField.equals(field.getId()));
-        layout.findChild(textField, CodeInputElement.class).ifPresent(field -> field.setVisibility(
+        layout.findChild(TEXT_TEMPLATE_FIELD_ID, CodeInputElement.class).ifPresent(field -> field.setVisibility(
                 ElementVisibilityFunctions.of(isSelected(MODE_FIELD_ID, MODE_TEXT)).recalculateReferencedIds()
         ));
         layout.findChild(TEXT_ENCODING_FIELD_ID, SelectInputElement.class).ifPresent(field -> {
@@ -252,14 +262,9 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
                 .ifPresent(field -> field.setVisibility(jsonSourceVisibility(JSON_SOURCE_PATH)));
         layout.findChild(JSON_LOW_CODE_FIELD_ID, CodeInputElement.class)
                 .ifPresent(field -> field.setVisibility(jsonSourceVisibility(JSON_SOURCE_LOW_CODE)));
-        layout.findChild(JSON_MINIFY_FIELD_ID, CheckboxInputElement.class).ifPresent(field -> {
-            field.setVisibility(ElementVisibilityFunctions.of(isSelected(MODE_FIELD_ID, MODE_JSON)).recalculateReferencedIds());
-            var authored = context.thisNode().getConfiguration();
-            // An explicit choice from the previous editor is a fallback until the new checkbox is set.
-            if (authored != null && Boolean.FALSE.equals(authored.getLiteral(LEGACY_JSON_INDENT_FIELD_ID))) {
-                field.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(true)));
-            }
-        });
+        layout.findChild(JSON_MINIFY_FIELD_ID, CheckboxInputElement.class).ifPresent(field -> field.setVisibility(
+                ElementVisibilityFunctions.of(isSelected(MODE_FIELD_ID, MODE_JSON)).recalculateReferencedIds()
+        ));
         return layout;
     }
 
@@ -312,11 +317,10 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
             }
         }
         if (context.isAuthoring() && MODE_TEXT.equals(configuration.contentMode)) {
-            var textField = textFieldId(context.thisNode());
-            var template = rendersTextTemplate(context.thisNode(), textField) ? textContent(configuration, textField) : null;
+            var template = rendersTextTemplate(context.thisNode()) ? configuration.textTemplate : null;
             var diagnostics = templateRenderService.validateInterpolationSyntax(template);
             if (!diagnostics.isEmpty()) {
-                errors.put(textField, diagnostics.stream()
+                errors.put(TEXT_TEMPLATE_FIELD_ID, diagnostics.stream()
                         .map(diagnostic -> "Zeile %d: %s".formatted(diagnostic.lineNumber(), diagnostic.message()))
                         .toList());
             }
@@ -363,26 +367,10 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         return NoCodeExpression.of(NoCodeEqualsOperator.OPERATOR_ID, NoCodeReference.of(field), NoCodeStaticValue.of(value));
     }
 
-    @Nonnull
-    private static String textFieldId(@Nonnull ProcessNodeEntity node) {
-        // Existing configurations can contain both fields. Keep using the one previously selected.
+    private static boolean rendersTextTemplate(@Nonnull ProcessNodeEntity node) {
         var authored = node.getConfiguration();
-        if (authored != null && authored.containsKey(TEXT_FIELD_ID)
-                && !Boolean.TRUE.equals(authored.getLiteral(LEGACY_USE_TEXT_TEMPLATE_FIELD_ID))) {
-            return TEXT_FIELD_ID;
-        }
-        return TEXT_TEMPLATE_FIELD_ID;
-    }
-
-    private static boolean rendersTextTemplate(@Nonnull ProcessNodeEntity node, @Nonnull String textField) {
-        var authored = node.getConfiguration();
-        var value = authored == null ? null : authored.get(textField);
+        var value = authored == null ? null : authored.get(TEXT_TEMPLATE_FIELD_ID);
         return value == null || value instanceof LiteralAuthoredInputValue;
-    }
-
-    @Nullable
-    private static String textContent(@Nonnull CreateTextFileActionNodeV1Config configuration, @Nonnull String textField) {
-        return TEXT_FIELD_ID.equals(textField) ? configuration.text : configuration.textTemplate;
     }
 
     @Nonnull
@@ -412,11 +400,13 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         if (fileName.contains("/") || fileName.contains("\\") || fileName.codePoints().anyMatch(Character::isISOControl)) {
             return "Der Dateiname darf keine Pfadangaben oder Steuerzeichen enthalten.";
         }
-        var extensionStart = fileName.lastIndexOf('.');
-        if (extensionStart == 0 || fileName.endsWith(".") || (MODE_TEXT.equals(mode) && extensionStart < 0)) {
+        var finalName = withExtension(fileName, mode);
+        var extensionStart = finalName.lastIndexOf('.');
+        if (fileName.chars().allMatch(character -> character == '.') || extensionStart == 0
+                || finalName.endsWith(".") || (MODE_TEXT.equals(mode) && extensionStart < 0)) {
             return "Geben Sie einen Dateinamen mit einer gültigen Dateiendung ein.";
         }
-        if (withExtension(fileName, mode).length() > MAX_FILE_NAME_LENGTH) {
+        if (finalName.length() > MAX_FILE_NAME_LENGTH) {
             return "Der Dateiname einschließlich Dateiendung darf höchstens 255 Zeichen lang sein.";
         }
         return null;
@@ -437,12 +427,11 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
         if (!TEXT_ENCODINGS.contains(encoding)) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration("Wählen Sie eine der angebotenen Zeichenkodierungen für die Textdatei.");
         }
-        var textField = textFieldId(node);
-        var text = textContent(configuration, textField);
+        var text = configuration.textTemplate;
         if (text == null) {
             throw new ProcessNodeExecutionExceptionMissingValue("Geben Sie den Inhalt der Textdatei an.");
         }
-        if (rendersTextTemplate(node, textField)) {
+        if (rendersTextTemplate(node)) {
             try {
                 text = templateRenderService.interpolate(processData, text, TemplateOutputFormat.PlainText);
             } catch (RuntimeException e) {
@@ -468,14 +457,17 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     @Nonnull
     private byte[] encodeJson(@Nonnull CreateTextFileActionNodeV1Config configuration,
                               @Nonnull ProcessExecutionData processData) throws ProcessNodeExecutionException {
+        var minify = Boolean.TRUE.equals(configuration.jsonMinify);
+        if (JSON_SOURCE_LOW_CODE.equals(configuration.jsonSource)) {
+            return evaluateJsonScript(configuration.jsonLowCode, processData, minify).getBytes(StandardCharsets.UTF_8);
+        }
         var value = switch (configuration.jsonSource == null ? "" : configuration.jsonSource) {
             case JSON_SOURCE_PROCESS_DATA -> processData.getProcessData();
             case JSON_SOURCE_PATH -> resolveJsonValue(configuration.jsonPath, processData);
-            case JSON_SOURCE_LOW_CODE -> evaluateJsonScript(configuration.jsonLowCode, processData);
             default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration("Wählen Sie eine Datenquelle für die JSON-Datei aus.");
         };
         try {
-            var jsonWriter = Boolean.TRUE.equals(configuration.jsonMinify) ? compactJsonWriter : indentedJsonWriter;
+            var jsonWriter = minify ? compactJsonWriter : indentedJsonWriter;
             return jsonWriter.writeValueAsBytes(value);
         } catch (JacksonException e) {
             throw new ProcessNodeExecutionExceptionInvalidDataType(e, "Der Dateiinhalt konnte nicht als JSON gespeichert werden.");
@@ -483,29 +475,35 @@ public class CreateTextFileActionNodeV1 implements ProcessNodeDefinition<CreateT
     }
 
     @Nonnull
-    private Object evaluateJsonScript(@Nullable String script, @Nonnull ProcessExecutionData processData) throws ProcessNodeExecutionException {
+    private String evaluateJsonScript(@Nullable String script, @Nonnull ProcessExecutionData processData,
+                                      boolean minify) throws ProcessNodeExecutionException {
         if (StringUtils.isNullOrEmpty(script)) {
             throw new ProcessNodeExecutionExceptionMissingValue("Geben Sie ein Low-Code-Skript für die JSON-Datei ein.");
         }
 
         try (var engine = javascriptEngineFactory.getEngine()) {
             ProcessDataService.fillJsEngineWithData(processData, engine);
+            var serializer = engine.evaluateCode(LOW_CODE_JSON_SERIALIZER);
             var result = engine.evaluateCode(JavascriptCode.of(script));
-            Object value;
-            try {
-                value = result.asObject();
-            } catch (StackOverflowError e) {
+            if (!result.hasArrayElements() && !result.isPlainObject()) {
                 throw new ProcessNodeExecutionExceptionInvalidDataType(
-                        "Das Low-Code-Skript liefert zyklische oder zu tief verschachtelte Daten."
+                        "Das Low-Code-Skript für die JSON-Datei muss ein Objekt oder eine Liste ergeben. Das Ergebnis hat den Typ „%s“. Verwenden Sie für ein Objekt einen Ausdruck wie ({ betreff: $.brief.nachricht }).",
+                        result.describeType()
                 );
             }
-            if (value instanceof List<?> || (value instanceof Map<?, ?> && result.isPlainObject())) {
-                return value;
+
+            String json;
+            try {
+                json = serializer.applyAsString(result, minify ? 0 : 2);
+            } catch (JavascriptException e) {
+                throw new ProcessNodeExecutionExceptionInvalidDataType(e,
+                        "Das Ergebnis des Low-Code-Skripts konnte nicht als JSON gespeichert werden. Verwenden Sie nur endliche Zahlen, wandeln Sie Map und Set in Objekte oder Listen um und entfernen Sie zyklische Verweise.");
             }
-            throw new ProcessNodeExecutionExceptionInvalidDataType(
-                    "Das Low-Code-Skript für die JSON-Datei muss ein Objekt oder eine Liste ergeben. Das Ergebnis hat den Typ „%s“. Verwenden Sie für ein Objekt einen Ausdruck wie ({ betreff: $.brief.nachricht }).",
-                    result.describeType()
-            );
+            // A toJSON method on the result can change the root from an object or array to a scalar.
+            if (json == null || (!json.startsWith("{") && !json.startsWith("["))) {
+                throw new ProcessNodeExecutionExceptionInvalidDataType("Das Low-Code-Skript muss ein Objekt oder eine Liste ergeben, die Prosuna als JSON speichern kann.");
+            }
+            return json;
         } catch (ProcessNodeExecutionException e) {
             throw e;
         } catch (Exception e) {

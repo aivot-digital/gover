@@ -68,7 +68,6 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(
                 CreateTextFileActionNodeV1Config.class,
                 CreateTextFileActionNodeV1Config.FILE_NAME_FIELD_ID,
-                CreateTextFileActionNodeV1Config.TEXT_FIELD_ID,
                 CreateTextFileActionNodeV1Config.TEXT_TEMPLATE_FIELD_ID
         );
         assertDynamicFields(
