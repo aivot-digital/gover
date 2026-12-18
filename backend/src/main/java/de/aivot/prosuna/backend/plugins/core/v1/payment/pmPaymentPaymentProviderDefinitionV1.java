@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.payment.exceptions.PaymentSerializationException
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
+import de.aivot.prosuna.backend.payment.models.XBezahldiensteVersion;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
@@ -168,6 +169,8 @@ public class pmPaymentPaymentProviderDefinitionV1 implements PaymentProviderDefi
         paymentTransactionUrlInput.setValidation(urlValidation(PAYMENT_TRANSACTION_URL_FIELD));
         list.add(paymentTransactionUrlInput);
 
+        list.add(XBezahldiensteVersion.createConfigField());
+
         var group = new GroupLayoutElement();
         group.setId("pmPaymentConfig");
         group.setChildren(list);
@@ -208,14 +211,14 @@ public class pmPaymentPaymentProviderDefinitionV1 implements PaymentProviderDefi
 
         var paymentTransactionUrl = (String) effectiveValues.get(PAYMENT_TRANSACTION_URL_FIELD);
         var normalizedPaymentTransactionUrl = StringUtils.normalizeUrl(paymentTransactionUrl);
+        var version = XBezahldiensteVersion.of(config);
 
         var objectMapper = JsonMapperFactory
                 .getInstance();
 
         String body;
         try {
-            body = objectMapper
-                    .writeValueAsString(paymentRequest);
+            body = version.toRequestBody(objectMapper, paymentRequest);
         } catch (JacksonException e) {
             throw new PaymentException(e, "Die Zahlungsanforderung konnte nicht in das benötigte Datenformat umgewandelt werden.");
         }
@@ -229,11 +232,7 @@ public class pmPaymentPaymentProviderDefinitionV1 implements PaymentProviderDefi
                     .post(
                             URI.create(paymentPath),
                             body,
-                            HttpServiceHeaders
-                                    .create()
-                                    .withContentType(HttpServiceHeaders.APPLICATION_JSON)
-                                    .withAccept(HttpServiceHeaders.APPLICATION_JSON)
-                                    .withAuthorizationBearer(accessToken)
+                            createHeaders(accessToken, version)
                     );
         } catch (HttpConnectionException e) {
             throw new PaymentException(
@@ -264,6 +263,19 @@ public class pmPaymentPaymentProviderDefinitionV1 implements PaymentProviderDefi
     }
 
     @Nonnull
+    private static HttpServiceHeaders createHeaders(@Nonnull String accessToken, @Nonnull XBezahldiensteVersion version) {
+        var headers = HttpServiceHeaders
+                .create()
+                .withContentType(HttpServiceHeaders.APPLICATION_JSON)
+                .withAccept(HttpServiceHeaders.APPLICATION_JSON)
+                .withAuthorizationBearer(accessToken);
+        if (version.sendsHeader()) {
+            headers.with(XBezahldiensteVersion.HEADER, version.getValue());
+        }
+        return headers;
+    }
+
+    @Nonnull
     @Override
     public XBezahldienstePaymentTransaction onPaymentResultPull(
             @Nonnull PaymentProviderEntity paymentProviderEntity,
@@ -284,11 +296,7 @@ public class pmPaymentPaymentProviderDefinitionV1 implements PaymentProviderDefi
             response = httpService
                     .get(
                             URI.create(paymentPath),
-                            HttpServiceHeaders
-                                    .create()
-                                    .withContentType(HttpServiceHeaders.APPLICATION_JSON)
-                                    .withAccept(HttpServiceHeaders.APPLICATION_JSON)
-                                    .withAuthorizationBearer(accessToken)
+                            createHeaders(accessToken, XBezahldiensteVersion.of(config))
                     );
         } catch (HttpConnectionException e) {
             throw new PaymentException(e, "Der Zahlungsstatus konnte beim Zahlungsanbieter %s (%s) nicht abgerufen werden.", paymentProviderEntity.getName(), paymentProviderEntity.getKey());

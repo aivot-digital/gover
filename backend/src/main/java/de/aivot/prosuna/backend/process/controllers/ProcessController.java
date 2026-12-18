@@ -236,7 +236,7 @@ public class ProcessController {
                                     .formatted(node.getProcessNodeDefinitionKey(), node.getProcessNodeDefinitionVersion())));
             node.setConfiguration(provider.prefillConfigurationOnImport(node.getConfiguration()));
             provider.requireConfigurationForSave(node.getConfiguration(), null);
-            processDefinitionNodeService.requireReadableDepartmentSelections(
+            processDefinitionNodeService.requireWritableConfiguration(
                     execUser,
                     node,
                     provider,
@@ -512,7 +512,7 @@ public class ProcessController {
         );
 
         var deleted = processDefinitionService
-                .delete(id);
+                .delete(id, user);
 
         auditService.create()
                 .withUser(user)

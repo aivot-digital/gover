@@ -4,7 +4,10 @@ package de.aivot.prosuna.backend.utils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.security.SecureRandom;
 
@@ -21,6 +24,21 @@ public class StringUtils {
                         || Character.getType(codePoint) == Character.FORMAT ? ' ' : codePoint));
         var truncated = detail.codePointCount(0, detail.length()) > MAX_DIAGNOSTIC_CODE_POINTS;
         return excerpt.toString().strip() + (truncated ? " [truncated]" : "");
+    }
+
+    /**
+     * Whether a string anywhere in the given value, including map keys, nested collections and arrays, contains the NUL
+     * character. PostgreSQL cannot store it in text or jsonb columns, so received data is checked before it is stored.
+     */
+    public static boolean containsNulCharacter(@Nullable Object value) {
+        return switch (value) {
+            case String string -> string.indexOf('\0') >= 0;
+            case Map<?, ?> map -> map.entrySet().stream()
+                    .anyMatch(entry -> containsNulCharacter(entry.getKey()) || containsNulCharacter(entry.getValue()));
+            case Collection<?> collection -> collection.stream().anyMatch(StringUtils::containsNulCharacter);
+            case Object[] array -> Arrays.stream(array).anyMatch(StringUtils::containsNulCharacter);
+            case null, default -> false;
+        };
     }
 
     public static String truncate(String string, int length) {

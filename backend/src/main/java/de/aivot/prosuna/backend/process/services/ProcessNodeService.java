@@ -580,16 +580,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 .getConfigurationLayout(context);
     }
 
-    public void requireReadableDepartmentSelections(@Nonnull UserEntity user,
-                                                    @Nonnull ProcessNodeEntity node) throws ResponseException {
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node) throws ResponseException {
+        requireWritableConfiguration(user, node, null);
+    }
+
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
         var provider = processNodeProviderService
                 .getProcessNodeDefinition(node)
                 .orElseThrow(ResponseException::badRequest);
         var layout = getConfigLayoutElement(node, provider, user);
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, existingConfiguration);
     }
 
-    public <NodeConfig> void requireReadableDepartmentSelections(
+    public <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
@@ -602,18 +608,20 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 processVersion,
                 node
         ));
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, null);
     }
 
-    private <NodeConfig> void requireReadableDepartmentSelections(
+    private <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
-            @Nonnull ConfigLayoutElement layout
+            @Nonnull ConfigLayoutElement layout,
+            @Nullable AuthoredElementValues existingConfiguration
     ) throws ResponseException {
         var configuration = new AuthoredElementValues();
         configuration.putAll(provider.getInitialConfiguration());
         configuration.putAll(node.getConfiguration());
+        provider.requireConfigurationWritePermission(user, configuration, existingConfiguration);
 
         var departmentInputs = new LinkedList<DepartmentSelectInputElement>();
         ElementStreamUtils.applyAction(layout, element -> {
@@ -660,6 +668,30 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     public List<ProcessNodeEntity> findAllByProcessIdAndProcessVersion(Integer processId, Integer processVersion) {
         return processNodeRepository
                 .findAllByProcessIdAndProcessVersion(processId, processVersion);
+    }
+
+    /**
+     * Updates the error flag of every process element of a version after its configurations changed in the database,
+     * e.g. by a restore from the change history. References may have disappeared since, so elements that no longer
+     * validate, including ones whose type is unavailable, are flagged.
+     */
+    public void refreshSavedWithErrors(@Nonnull ProcessEntity process,
+                                       @Nonnull ProcessVersionEntity processVersion) {
+        for (var node : findAllByProcessIdAndProcessVersion(process.getId(), processVersion.getProcessVersion())) {
+            boolean hasErrors;
+            try {
+                var provider = processNodeProviderService.getProcessNodeDefinition(node);
+                hasErrors = provider.isEmpty() || validate(node, provider.get(), false, process, processVersion).isPresent();
+            } catch (ResponseException | RuntimeException e) {
+                // A configuration from an earlier state may no longer fit its element type.
+                hasErrors = true;
+            }
+
+            if (hasErrors != Boolean.TRUE.equals(node.getSavedWithErrors())) {
+                node.setSavedWithErrors(hasErrors);
+                processNodeRepository.save(node);
+            }
+        }
     }
 
     /**

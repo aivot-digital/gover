@@ -417,18 +417,51 @@ class PaymentPayloadCreationServiceTest {
 
     @ParameterizedTest
     @CsvSource({
-            "7.1234,  7.1234, 712.34, 10712.34",
-            "0.0001,  0.0001, 0.01,   10000.01",
-            "7.12344, 7.1234, 712.34, 10712.34",
-            "7.12345, 7.1235, 712.35, 10712.35"
+            "7.25,   7.2500,  725.00,  10725.00",
+            "0.01,   0.0100,  1.00,    10001.00",
+            "19,     19.0000, 1900.00, 11900.00",
+            "7.1000, 7.1000,  710.00,  10710.00"
     })
-    void shouldPreserveFourDecimalTaxRatesInPaymentPayload(
+    void shouldAcceptTaxRatesWithTwoDecimalPlaces(
             BigDecimal taxRate,
             BigDecimal expectedTaxRate,
             BigDecimal expectedTax,
             BigDecimal expectedTotal
     ) throws PaymentException {
-        var config = new PaymentConfigElementValue(
+        var request = createService().createRequest(taxRateConfig(taxRate), null, new ProcessExecutionData()).orElseThrow();
+        var item = request.getPaymentItems().getFirst();
+        var providerItem = item.toXBezahldienstePaymentItem().orElseThrow();
+
+        assertAll(
+                () -> assertEquals(expectedTaxRate, item.getTaxRate()),
+                () -> assertEquals(expectedTaxRate, providerItem.getTaxRate()),
+                () -> assertEquals(expectedTax, providerItem.getTotalTaxAmount()),
+                () -> assertEquals(expectedTotal, request.getTotal()),
+                () -> assertEquals(request.getTotal(), providerItem.getBruttoAmount())
+        );
+    }
+
+    // Process versions saved before tax rates were limited to two decimal places can still hold more.
+    @ParameterizedTest
+    @CsvSource({
+            "7.125,  '7,125'",
+            "7.1234, '7,1234'",
+            "0.001,  '0,001'"
+    })
+    void shouldRejectTaxRatesWithMoreThanTwoDecimalPlaces(BigDecimal taxRate, String shownTaxRate) {
+        var exception = assertThrows(
+                PaymentException.class,
+                () -> createService().createRequest(taxRateConfig(taxRate), null, new ProcessExecutionData())
+        );
+
+        assertEquals(
+                "Der Steuersatz der Zahlungsposition 1 darf höchstens zwei Nachkommastellen haben. Hinterlegt ist der Wert " + shownTaxRate + " %.",
+                exception.getMessage()
+        );
+    }
+
+    private static PaymentConfigElementValue taxRateConfig(BigDecimal taxRate) {
+        return new PaymentConfigElementValue(
                 null,
                 "Purpose",
                 "Description",
@@ -454,18 +487,6 @@ class PaymentPayloadCreationServiceTest {
                 )),
                 null,
                 null
-        );
-
-        var request = createService().createRequest(config, null, new ProcessExecutionData()).orElseThrow();
-        var item = request.getPaymentItems().getFirst();
-        var providerItem = item.toXBezahldienstePaymentItem().orElseThrow();
-
-        assertAll(
-                () -> assertEquals(expectedTaxRate, item.getTaxRate()),
-                () -> assertEquals(expectedTaxRate, providerItem.getTaxRate()),
-                () -> assertEquals(expectedTax, providerItem.getTotalTaxAmount()),
-                () -> assertEquals(expectedTotal, request.getTotal()),
-                () -> assertEquals(request.getTotal(), providerItem.getBruttoAmount())
         );
     }
 

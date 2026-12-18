@@ -49,6 +49,7 @@ import {HtmlTemplateInputView} from './html-template-input-view';
 import {StoragePathSelectorInputView} from './storage-path-selector-input-view';
 import {PaymentConfigView} from './payment-config-view';
 import {LinkButtonView} from './link-button-view';
+import {ProcessExecutionSummaryView} from '../modules/process/components/process-execution-summary-view';
 import {SecretSelectInputView} from './secret-select-input-view';
 import {AssetSelectInputView} from './asset-select-input-view';
 import {DepartmentSelectInputView} from './department-select-input-view';
@@ -111,4 +112,5 @@ export const views: Record<ElementType, BaseView<any, any> | null> = {
     [ElementType.ProcessAttachmentDisplay]: ProcessAttachmentDisplayView,
     [ElementType.PaymentConfigElement]: PaymentConfigView,
     [ElementType.LinkButton]: LinkButtonView,
+    [ElementType.ProcessExecutionSummary]: ProcessExecutionSummaryView,
 };

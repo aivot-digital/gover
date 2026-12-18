@@ -11,7 +11,6 @@ import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
-import de.aivot.prosuna.backend.storage.services.StorageService;
 import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,8 +34,8 @@ import java.util.List;
 public class StorageProvidersSeed implements SeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(StorageProvidersSeed.class);
 
-    // The staff UI enters provider limits in decimal megabytes, so this shows as 100 MB there.
-    private static final long DEFAULT_MAX_FILE_SIZE_IN_BYTES = 100L * 1000 * 1000;
+    // The staff UI enters provider limits in megabytes of 1024² bytes, like Spring, so this shows as 100 MB there.
+    private static final long DEFAULT_MAX_FILE_SIZE_IN_BYTES = DataSize.ofMegabytes(100).toBytes();
 
     private final StorageProviderRepository storageProviderRepository;
     private final SystemConfigRepository systemConfigRepository;
@@ -53,10 +52,9 @@ public class StorageProvidersSeed implements SeedProvider {
         this.systemConfigRepository = systemConfigRepository;
         this.localDiskStorageProviderDefinition = localDiskStorageProviderDefinition;
         this.localStorageProvidersEnabled = localStorageProvidersEnabled;
-        // Providers must not exceed the system upload limit, or their updates are rejected. Taking the configured
-        // number as decimal megabytes shows it unchanged in the staff UI and stays below Spring's binary value.
+        // Providers must not exceed the system upload limit, or their updates are rejected.
         this.maxFileSizeInBytes = maxUploadFileSize.toBytes() > 0
-                ? Math.min(DEFAULT_MAX_FILE_SIZE_IN_BYTES, (long) (StorageService.toMegabytes(maxUploadFileSize) * 1000 * 1000))
+                ? Math.min(DEFAULT_MAX_FILE_SIZE_IN_BYTES, maxUploadFileSize.toBytes())
                 : DEFAULT_MAX_FILE_SIZE_IN_BYTES;
     }
 

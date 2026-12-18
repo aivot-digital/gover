@@ -1,28 +1,39 @@
 package de.aivot.prosuna.backend;
 
+import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.exceptions.UserFriendlyResponseStatusException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.mail.dtos.TestMailRequestDTO;
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
-import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.models.dtos.ApiErrorDto;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
+import de.aivot.prosuna.backend.system.controllers.AuthController;
+import io.sentry.Sentry;
+import io.sentry.SentryEvent;
+import io.sentry.logback.SentryAppender;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
@@ -31,23 +42,30 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class GlobalExceptionHandlerTest {
     @Test
     @ExtendWith(OutputCaptureExtension.class)
-    void logsTheCauseOfServerErrorsWhilePreservingPublicDetails(CapturedOutput output) {
-        var handler = createHandler(mock(ExceptionMailService.class));
+    void logsServerErrorsWhilePreservingPublicDetails(CapturedOutput output) {
+        var handler = createHandler();
         var cause = new IllegalStateException("diagnostic for operations");
         var failure = ResponseException.internalServerErrorWithDetails(cause, "Öffentliche Meldung", null);
 
@@ -61,7 +79,93 @@ class GlobalExceptionHandlerTest {
         assertNull(body.getDetails());
         assertTrue(output.getAll().contains("Caused by: java.lang.IllegalStateException: diagnostic for operations"));
         assertFalse(output.getAll().contains("client error detail"));
-        assertFalse(output.getAll().contains("Server error without cause"));
+        assertTrue(output.getAll().contains("Server error without cause"));
+    }
+
+    @Test
+    void serverErrorsShouldBeReportedToSentryOnceAndClientErrorsNot() throws Throwable {
+        var handler = createHandler();
+        var withoutCause = ResponseException.internalServerError("Server error without cause");
+        var withCause = ResponseException.internalServerError("Server error with cause", new IllegalStateException());
+
+        var events = reportedEvents(() -> {
+            handler.handleBaseResponseException(ResponseException.badRequest("Ungültig", new Exception("client error")));
+            handler.handleBaseResponseException(withoutCause);
+            handler.handleBaseResponseException(withCause);
+        });
+
+        assertEquals(List.of(withoutCause, withCause), events.stream().map(SentryEvent::getThrowable).toList());
+    }
+
+    @Test
+    void springServerErrorsShouldBeReportedToSentryAndClientErrorsNot() throws Throwable {
+        var handler = createHandler();
+        var unavailable = new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+
+        var events = reportedEvents(() -> {
+            handler.handleException(new ResponseStatusException(HttpStatus.NOT_FOUND), new ServletWebRequest(new MockHttpServletRequest()));
+            handler.handleException(unavailable, new ServletWebRequest(new MockHttpServletRequest()));
+        });
+
+        assertEquals(List.of(unavailable), events.stream().map(SentryEvent::getThrowable).toList());
+    }
+
+    // AuthController logs the provider's failure and answers with a server error, which the handler reports as well.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void aFailedOidcLogoutShouldBeReportedToSentryExactlyOnce(boolean providerUnreachable) throws Throwable {
+        var httpService = mock(HttpService.class);
+        if (providerUnreachable) {
+            when(httpService.postFormUrlEncoded(any(), any())).thenThrow(new HttpConnectionException(new IOException("refused")));
+        } else {
+            var providerResponse = mock(HttpResponse.class);
+            when(providerResponse.statusCode()).thenReturn(502);
+            when(httpService.postFormUrlEncoded(any(), any())).thenReturn(providerResponse);
+        }
+        var authController = new AuthController(httpService, mock(CsrfTokenRepository.class), mock(StringRedisTemplate.class));
+        ReflectionTestUtils.setField(authController, "oidcHostname", "https://auth.example.com");
+        ReflectionTestUtils.setField(authController, "oidcInternalHostname", "https://auth.example.com");
+        ReflectionTestUtils.setField(authController, "oidcRealm", "prosuna");
+        ReflectionTestUtils.setField(authController, "oidcClientId", "prosuna-client");
+        var handler = createHandler();
+
+        var events = reportedEvents(() -> handler.handleBaseResponseException(assertThrows(
+                ResponseException.class,
+                () -> authController.logout(new MockHttpServletRequest(), new MockHttpServletResponse(), "refresh-token")
+        )));
+
+        assertEquals(1, events.size());
+    }
+
+    // Records what would leave Prosuna: the appender the Sentry starter registers reports logged errors, and every
+    // event passes the application's scrubber.
+    private static List<SentryEvent> reportedEvents(Executable action) throws Throwable {
+        List<SentryEvent> events = new CopyOnWriteArrayList<>();
+        Sentry.init(options -> {
+            options.setDsn("https://key@sentry.invalid/1");
+            // Record the event and drop it, so the test never sends anything.
+            options.setBeforeSend((event, hint) -> {
+                var scrubbed = SentryDataScrubbing.scrubEvent(event);
+                if (scrubbed != null) {
+                    events.add(scrubbed);
+                }
+                return null;
+            });
+        });
+        var rootLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        var appender = new SentryAppender();
+        appender.setContext(rootLogger.getLoggerContext());
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            action.execute();
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+            Sentry.close();
+        }
+        return events;
     }
 
     @Test
@@ -120,7 +224,7 @@ class GlobalExceptionHandlerTest {
                 "Die Kosten für das Formular konnten nicht berechnet werden: " + reason,
                 cause
         );
-        var handler = createHandler(mock(ExceptionMailService.class));
+        var handler = createHandler();
 
         var response = handler.handleBaseResponseException(exception);
 
@@ -137,7 +241,7 @@ class GlobalExceptionHandlerTest {
     private ApiErrorDto validationErrorBody(BeanPropertyBindingResult errors) throws Exception {
         var parameter = new MethodParameter(TestMailRequestDTO.class.getDeclaredConstructor(String.class), 0);
         var exception = new MethodArgumentNotValidException(parameter, errors);
-        var handler = createHandler(mock(ExceptionMailService.class));
+        var handler = createHandler();
 
         var response = handler.handleMethodArgumentNotValid(
                 exception,
@@ -166,11 +270,14 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    void handleOptimisticLockingFailureShouldReturnDisplayableConflictWithoutReporting() {
-        var mailService = mock(ExceptionMailService.class);
-        var handler = createHandler(mailService);
+    void handleOptimisticLockingFailureShouldReturnDisplayableConflictWithoutReporting() throws Throwable {
+        var handler = createHandler();
+        var result = new AtomicReference<ResponseEntity<Object>>();
 
-        var response = handler.handleOptimisticLockingFailure();
+        var events = reportedEvents(() -> result.set(handler.handleOptimisticLockingFailure()));
+
+        assertEquals(List.of(), events);
+        var response = result.get();
 
         assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
         assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
@@ -179,12 +286,11 @@ class GlobalExceptionHandlerTest {
         assertEquals(LockVersioned.CONFLICT_MESSAGE, body.getMessage());
         assertEquals(Map.of("reason", "lock_version_conflict"), body.getDetails());
         assertTrue(body.getDisplayableToUser());
-        verifyNoInteractions(mailService);
     }
 
     @Test
     void handleUserFriendlyResponseExceptionShouldShowTheReasonAsText() {
-        var handler = createHandler(mock(ExceptionMailService.class));
+        var handler = createHandler();
         var exception = new UserFriendlyResponseStatusException(
                 HttpStatus.NOT_FOUND,
                 "Der Antrag mit der ID <img src=x onerror=alert(1)> wurde nicht gefunden & ist gelöscht."
@@ -200,13 +306,16 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    void uploadsAboveTheSystemLimitReturnADisplayableMessageWithTheLimitsWithoutReporting() throws Exception {
-        var mailService = mock(ExceptionMailService.class);
-        var handler = createHandler(mailService);
+    void uploadsAboveTheSystemLimitReturnADisplayableMessageWithTheLimitsWithoutReporting() throws Throwable {
+        var handler = createHandler();
         var exception = new MaxUploadSizeExceededException(-1);
+        var result = new AtomicReference<ResponseEntity<Object>>();
 
         assertEquals("handleException", new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class).resolveMethod(exception).getName());
-        var response = handler.handleException(exception, new ServletWebRequest(new MockHttpServletRequest()));
+        var events = reportedEvents(() -> result.set(handler.handleException(exception, new ServletWebRequest(new MockHttpServletRequest()))));
+
+        assertEquals(List.of(), events);
+        var response = result.get();
 
         assertEquals(HttpStatus.CONTENT_TOO_LARGE, response.getStatusCode());
         var body = assertInstanceOf(ApiErrorDto.class, response.getBody());
@@ -215,10 +324,9 @@ class GlobalExceptionHandlerTest {
                 body.getMessage()
         );
         assertTrue(body.getDisplayableToUser());
-        verifyNoInteractions(mailService);
     }
 
-    private static GlobalExceptionHandler createHandler(ExceptionMailService mailService) {
-        return new GlobalExceptionHandler(mailService, mock(ProsunaConfig.class), DataSize.ofMegabytes(100), DataSize.ofMegabytes(500));
+    private static GlobalExceptionHandler createHandler() {
+        return new GlobalExceptionHandler(DataSize.ofMegabytes(100), DataSize.ofMegabytes(500));
     }
 }

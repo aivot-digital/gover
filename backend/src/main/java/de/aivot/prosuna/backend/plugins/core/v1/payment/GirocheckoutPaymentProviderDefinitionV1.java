@@ -8,11 +8,18 @@ import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SecretSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentHttpRequestException;
@@ -22,6 +29,7 @@ import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPayCallbackResponse;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPayPaymentRequest;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPaymentStartResponse;
@@ -37,6 +45,7 @@ import java.net.http.HttpResponse;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -44,9 +53,19 @@ import java.util.UUID;
 @Component
 public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderDefinition {
     private final static String MERCHANT_ID_FIELD = "sellerId";
+    private final static String CONNECTION_TYPE_FIELD = "connectionType";
+    private final static String PAYMENT_METHOD_CONNECTION = "paymentMethod";
+    private final static String PAYMENT_PAGE_CONNECTION = "paymentPage";
+    private final static String PAYMENT_PAGE_PATH = "paypage/init";
+    // Keeps its key from before payment pages were supported, so saved connections keep their payment method.
     private final static String PROJECT_ID_FIELD = "projectId";
+    private final static String PAYMENT_PAGE_ID_FIELD = "paymentPageId";
     private final static String PROJECT_PASSWORD_FIELD = "projectPasswordSecret";
-    private final static String PAYMENT_URL = "https://payment.girosolution.de/girocheckout/api/v2/transaction/start";
+    private final static String SYSTEM_FIELD = "system";
+    private final static String PRODUCTION_SYSTEM = "v2";
+    private final static String TEST_SYSTEM = "v2-test";
+    private final static String PRODUCTION_API_URL = "https://payment.girocheckout.de/girocheckout/v2/";
+    private final static String TEST_API_URL = "https://preprod-payment.girocheckout.de/girocheckout/v2/";
 
     private final SecretService secretService;
     private final ScopedAuditService auditService;
@@ -116,13 +135,26 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
     public GroupLayoutElement getPaymentConfigLayout() throws ResponseException {
         var list = new LinkedList<BaseFormElement>();
 
+        var connectionTypeInput = new SelectInputElement();
+        connectionTypeInput.setId(CONNECTION_TYPE_FIELD);
+        connectionTypeInput.setRequired(true);
+        connectionTypeInput.setLabel("Art der Anbindung");
+        connectionTypeInput.setHint("Mit einer Bezahlart zahlen Personen auf genau eine Weise, zum Beispiel per Kreditkarte. Auf einer Bezahlseite von GiroCheckout wählen sie zwischen mehreren Bezahlarten.");
+        connectionTypeInput.setOptions(List.of(
+                SelectInputElementOption.of(PAYMENT_METHOD_CONNECTION, "Bezahlart"),
+                SelectInputElementOption.of(PAYMENT_PAGE_CONNECTION, "Bezahlseite")
+        ));
+        // Connections saved before payment pages were supported start payments with a single payment method.
+        connectionTypeInput.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(PAYMENT_METHOD_CONNECTION)));
+        list.add(connectionTypeInput);
+
         var sellerIdInput = new TextInputElement();
         sellerIdInput.setType(ElementType.Text);
         sellerIdInput.setId(MERCHANT_ID_FIELD);
         sellerIdInput.setRequired(true);
-        sellerIdInput.setLabel("Verkäufer-ID");
-        sellerIdInput.setPlaceholder("Verkäufer-ID");
-        sellerIdInput.setHint("Die Verkäufer-ID finden Sie in Ihrem GiroCockpit.");
+        sellerIdInput.setLabel("Kundennummer");
+        sellerIdInput.setPlaceholder("Kundennummer");
+        sellerIdInput.setHint("Die Kundennummer finden Sie im Kundenportal von GiroCheckout.");
         sellerIdInput.setWeight(6.0d);
         list.add(sellerIdInput);
 
@@ -130,11 +162,23 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         projectIdInput.setType(ElementType.Text);
         projectIdInput.setId(PROJECT_ID_FIELD);
         projectIdInput.setRequired(true);
-        projectIdInput.setLabel("Projekt-ID");
-        projectIdInput.setPlaceholder("Projekt-ID");
-        projectIdInput.setHint("Die Projekt-ID finden Sie in Ihrem GiroCockpit.");
+        projectIdInput.setLabel("Bezahlart-ID");
+        projectIdInput.setPlaceholder("Bezahlart-ID");
+        projectIdInput.setHint("Die Bezahlart-ID finden Sie im Kundenportal von GiroCheckout.");
         projectIdInput.setWeight(6.0d);
+        projectIdInput.setVisibility(connectionTypeVisibility(PAYMENT_METHOD_CONNECTION));
         list.add(projectIdInput);
+
+        var paymentPageIdInput = new TextInputElement();
+        paymentPageIdInput.setType(ElementType.Text);
+        paymentPageIdInput.setId(PAYMENT_PAGE_ID_FIELD);
+        paymentPageIdInput.setRequired(true);
+        paymentPageIdInput.setLabel("Bezahlseiten-ID");
+        paymentPageIdInput.setPlaceholder("Bezahlseiten-ID");
+        paymentPageIdInput.setHint("Die Bezahlseiten-ID finden Sie im Kundenportal von GiroCheckout.");
+        paymentPageIdInput.setWeight(6.0d);
+        paymentPageIdInput.setVisibility(connectionTypeVisibility(PAYMENT_PAGE_CONNECTION));
+        list.add(paymentPageIdInput);
 
         var projectPasswordInput = new SecretSelectInputElement();
         projectPasswordInput.setId(PROJECT_PASSWORD_FIELD);
@@ -143,6 +187,18 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         projectPasswordInput.setPlaceholder("Projekt-Passwort");
         projectPasswordInput.setHint("Das Projekt-Passwort finden Sie in Ihrem GiroCockpit. Es muss zuvor unter \"Geheimnisse\" hinterlegt werden, um hier auswählbar zu sein.");
         list.add(projectPasswordInput);
+
+        var systemInput = new SelectInputElement();
+        systemInput.setId(SYSTEM_FIELD);
+        systemInput.setRequired(true);
+        systemInput.setLabel("GiroCheckout-System");
+        systemInput.setHint("Wählen Sie das Testsystem nur für Testzahlungen.");
+        systemInput.setOptions(List.of(
+                SelectInputElementOption.of(PRODUCTION_SYSTEM, "GiroCheckout 2.0"),
+                SelectInputElementOption.of(TEST_SYSTEM, "GiroCheckout 2.0 (Testsystem)")
+        ));
+        systemInput.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(PRODUCTION_SYSTEM)));
+        list.add(systemInput);
 
         var group = new GroupLayoutElement();
         group.setType(ElementType.GroupLayout);
@@ -163,22 +219,31 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
 
         var merchantId = (String) effectiveValues.get(MERCHANT_ID_FIELD);
         if (StringUtils.isNullOrEmpty(merchantId)) {
-            throw new PaymentMissingDataException("Verkäufer-ID", paymentProviderEntity);
+            throw new PaymentMissingDataException("Kundennummer", paymentProviderEntity);
         }
 
-        var projectId = (String) effectiveValues.get(PROJECT_ID_FIELD);
+        // Connections saved before payment pages were supported have no connection type and use a payment method.
+        var paymentPage = PAYMENT_PAGE_CONNECTION.equals(effectiveValues.get(CONNECTION_TYPE_FIELD));
+
+        var projectId = (String) effectiveValues.get(paymentPage ? PAYMENT_PAGE_ID_FIELD : PROJECT_ID_FIELD);
         if (StringUtils.isNullOrEmpty(projectId)) {
-            throw new PaymentMissingDataException("Projekt-ID", paymentProviderEntity);
+            throw new PaymentMissingDataException(paymentPage ? "Bezahlseiten-ID" : "Bezahlart-ID", paymentProviderEntity);
         }
 
         var passwordSecret = getPasswordSecret(paymentProviderEntity, config);
+
+        // GiroCheckout shut down its previous system, so connections saved with it or without a system use GiroCheckout 2.0.
+        var testSystem = TEST_SYSTEM.equals(effectiveValues.get(SYSTEM_FIELD));
+        var paymentUrl = (testSystem ? TEST_API_URL : PRODUCTION_API_URL) + (paymentPage ? PAYMENT_PAGE_PATH : "transaction/start");
 
         var notifyUrl = paymentRequest
                 .getRedirectUrl()
                 .replace("redirect", "notify");
 
-        var giroPayPaymentRequest = GiroPayPaymentRequest
-                .valueOf(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl);
+        var giroPayPaymentRequest = paymentPage
+                // The payment page shows its payment methods in test mode only on the test system, which is meant for test payments.
+                ? GiroPayPaymentRequest.forPaymentPage(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl, testSystem)
+                : GiroPayPaymentRequest.forTransactionStart(paymentRequest, merchantId, projectId, passwordSecret, notifyUrl);
 
         var xFormUrlEncoded = giroPayPaymentRequest.toApplicationXWwwFormUrlEncoded();
 
@@ -195,7 +260,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
         try {
             response = httpService
                     .post(
-                            URI.create(PAYMENT_URL),
+                            URI.create(paymentUrl),
                             xFormUrlEncoded,
                             HttpServiceHeaders
                                     .create()
@@ -234,7 +299,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
             );
         }
 
-        return transaction.toXBezahldienstePaymentTransaction(paymentRequest, PAYMENT_URL);
+        return transaction.toXBezahldienstePaymentTransaction(paymentRequest, paymentUrl);
     }
 
     @Nonnull
@@ -265,7 +330,7 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
 
         String desiredHash;
         try {
-            desiredHash = GiroPayCallbackResponse.generateHash(callbackResponse, projectPassword);
+            desiredHash = GiroPayCallbackResponse.generateHash(callbackData, projectPassword);
         } catch (NoSuchAlgorithmException | InvalidKeyException e) {
             throw new PaymentException(
                     e,
@@ -313,10 +378,25 @@ public class GirocheckoutPaymentProviderDefinitionV1 implements PaymentProviderD
             return false;
         }
 
+        // A payment page reports the ID of the payment made on it, not the ID of the page that paypage/init returned.
+        // The page allows a single payment attempt, so the merchant transaction ID, which is random for every payment
+        // request, identifies the payment.
+        var transactionUrl = paymentInformation.getTransactionUrl();
+        var startedOnPaymentPage = transactionUrl != null && transactionUrl.getPath().endsWith(PAYMENT_PAGE_PATH);
+
         return callbackResponse.getGcMerchantTxId().equals(paymentRequest.getRequestId())
-                && callbackResponse.getGcReference().equals(paymentInformation.getTransactionId())
+                && (startedOnPaymentPage || callbackResponse.getGcReference().equals(paymentInformation.getTransactionId()))
                 && callbackResponse.getGcAmount() == GiroPayPaymentRequest.toCents(paymentRequest.getGrosAmount())
                 && Objects.equals(callbackResponse.getGcCurrency(), paymentRequest.getCurrency());
+    }
+
+    @Nonnull
+    private static ElementVisibilityFunctions connectionTypeVisibility(@Nonnull String connectionType) {
+        return ElementVisibilityFunctions.of(NoCodeExpression.of(
+                NoCodeEqualsOperator.OPERATOR_ID,
+                NoCodeReference.of(CONNECTION_TYPE_FIELD),
+                NoCodeStaticValue.of(connectionType)
+        )).recalculateReferencedIds();
     }
 
     @Nonnull

@@ -22,12 +22,13 @@ const newUpload = {name: 'foto.png', size: 2, uri: 'blob:new'};
 describe('FileUploadView', () => {
     afterEach(() => {
         AppConfig.maxAttachmentFileSizeInBytes = 0;
+        AppConfig.maxUploadTotalSizeInBytes = -1;
         vi.unstubAllGlobals();
         dispatch.mockClear();
     });
 
     it('rejects files above the upload limit before they are added', () => {
-        AppConfig.maxAttachmentFileSizeInBytes = 1_500_000;
+        AppConfig.maxAttachmentFileSizeInBytes = 1.5 * 1024 * 1024;
         vi.stubGlobal('URL', {...URL, createObjectURL: () => 'blob:klein'});
         const setValue = vi.fn();
         const {container} = renderView([], setValue);
@@ -36,20 +37,39 @@ describe('FileUploadView', () => {
         fireEvent.change(container.querySelector('input[type="file"]')!, {
             target: {
                 files: [
-                    new File([new Uint8Array(1_500_001)], 'gross.pdf'),
-                    new File([new Uint8Array(1_500_000)], 'klein.pdf'),
+                    new File([new Uint8Array(1.5 * 1024 * 1024 + 1)], 'gross.pdf'),
+                    new File([new Uint8Array(1.5 * 1024 * 1024)], 'klein.pdf'),
                 ],
             },
         });
 
         expect(setValue).toHaveBeenCalledWith([
-            {name: 'klein.pdf', originalFileName: 'klein.pdf', uri: 'blob:klein', size: 1_500_000},
+            {name: 'klein.pdf', originalFileName: 'klein.pdf', uri: 'blob:klein', size: 1.5 * 1024 * 1024},
         ]);
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
             payload: expect.objectContaining({
                 message: 'Die Datei „gross.pdf“ ist zu groß. Jede Datei darf höchstens 1,5 MB groß sein.',
             }),
         }));
+    });
+
+    it.each([
+        {maxFileSize: 50, maxTotalSize: 500, hint: 'Höchstens 50 MB je Datei, alle Dateien zusammen höchstens 500 MB'},
+        {maxFileSize: 50, maxTotalSize: -1, hint: 'Höchstens 50 MB je Datei'},
+    ])('shows the upload limits before a file is selected: $hint', ({maxFileSize, maxTotalSize, hint}) => {
+        AppConfig.maxAttachmentFileSizeInBytes = maxFileSize * 1024 * 1024;
+        AppConfig.maxUploadTotalSizeInBytes = maxTotalSize * 1024 * 1024;
+
+        const {container} = renderView([], vi.fn());
+
+        expect(screen.getByText(hint)).toBeVisible();
+        expect(container.querySelector('input[type="file"]')).toHaveAccessibleDescription(expect.stringContaining(hint));
+    });
+
+    it('shows no upload limits if there are none', () => {
+        renderView([], vi.fn());
+
+        expect(screen.queryByText(/Höchstens/)).not.toBeInTheDocument();
     });
 
     it('offers download and removal for the stored uploads of the task and protects other documents', () => {

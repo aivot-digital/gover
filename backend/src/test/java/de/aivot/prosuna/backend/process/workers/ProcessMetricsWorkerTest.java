@@ -5,11 +5,13 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.projections.ProcessChangeTableSizeProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessInstanceStatusCountProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessNodeDefinitionCountProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessTaskStatusCountProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessVersionStatusCountProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessWorkBacklogProjection;
+import de.aivot.prosuna.backend.process.repositories.ProcessChangeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
@@ -47,10 +49,11 @@ class ProcessMetricsWorkerTest {
     private final ProcessInstanceRepository instances = mock(ProcessInstanceRepository.class);
     private final ProcessInstanceTaskRepository tasks = mock(ProcessInstanceTaskRepository.class);
     private final ProcessWorkRequestRepository workRequests = mock(ProcessWorkRequestRepository.class);
+    private final ProcessChangeRepository changes = mock(ProcessChangeRepository.class);
     private final Clock clock = mock(Clock.class);
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final ProcessMetricsWorker worker = new ProcessMetricsWorker(processes, versions, nodes, definitions, instances,
-            tasks, workRequests, new BusinessTime(ZoneOffset.UTC, clock), meterRegistry);
+            tasks, workRequests, changes, new BusinessTime(ZoneOffset.UTC, clock), meterRegistry);
 
     @BeforeEach
     void setup() {
@@ -151,6 +154,37 @@ class ProcessMetricsWorkerTest {
         assertEquals(2, gauge("prosuna.process.nodes.unresolved"));
         assertEquals(1, gauge("prosuna.process.nodes.saved.with.errors", "status", "Drafted"));
         assertEquals(0, gauge("prosuna.process.nodes.saved.with.errors", "status", "Published"));
+    }
+
+    @Test
+    void publishesTheSizeOfTheChangeHistoryInBytes() {
+        var entries = tableSize("process_changes", 4_096_000);
+        var seals = tableSize("process_change_seals", 81_920);
+        when(changes.measureTableSizes()).thenReturn(List.of(entries, seals));
+
+        worker.refreshChangeHistorySize();
+
+        assertEquals(4_096_000, gauge("prosuna.process.change.history.size", "table", "process_changes"));
+        assertEquals(81_920, gauge("prosuna.process.change.history.size", "table", "process_change_seals"));
+        assertEquals("bytes", meterRegistry.get("prosuna.process.change.history.size").gauge().getId().getBaseUnit());
+    }
+
+    @Test
+    void failedChangeHistoryMeasurementKeepsTheLastValues() {
+        var entries = tableSize("process_changes", 4_096_000);
+        when(changes.measureTableSizes()).thenReturn(List.of(entries)).thenThrow(new IllegalStateException("connection lost"));
+
+        worker.refreshChangeHistorySize();
+        worker.refreshChangeHistorySize();
+
+        assertEquals(4_096_000, gauge("prosuna.process.change.history.size", "table", "process_changes"));
+    }
+
+    private static ProcessChangeTableSizeProjection tableSize(String table, long bytes) {
+        var size = mock(ProcessChangeTableSizeProjection.class);
+        when(size.getTableName()).thenReturn(table);
+        when(size.getBytes()).thenReturn(bytes);
+        return size;
     }
 
     private double gauge(String name, String... tags) {

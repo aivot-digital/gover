@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class ElementConfigurationRulesTest {
     private static final String ITEMS_ERROR = "Die Mindestanzahl darf nicht größer als die Maximalanzahl sein.";
@@ -233,10 +234,52 @@ class ElementConfigurationRulesTest {
         assertEquals(Map.of("content", List.of("Geben Sie einen Text ein.")),
                 new RichTextContentElement().setContent("<p>&nbsp;</p>").validateConfiguration());
         assertEquals(Map.of(), new RichTextContentElement().setContent("<p>Text</p>").validateConfiguration());
-        assertEquals(Map.of("src", List.of("Geben Sie die URL des Bildes an oder wählen Sie ein Bild aus.")),
+        assertEquals(Map.of("src", List.of("Wählen Sie ein öffentliches Bild aus „Dateien und Medien“ aus.")),
                 new ImageContentElement().validateConfiguration());
         assertEquals(Map.of("attachmentSetKey", List.of("Wählen Sie den Anlagensatz aus, dessen Anlagen angezeigt werden sollen.")),
                 new ProcessAttachmentDisplayContentElement().validateConfiguration());
+    }
+
+    @Test
+    void shouldRequireAnAssetLinkForAnAuthoredImage() {
+        var image = new ImageContentElement().setSrc("https://media.example/image.png");
+        assertEquals(Map.of("src", List.of("Wählen Sie ein öffentliches Bild aus „Dateien und Medien“ aus.")),
+                image.validateConfiguration());
+
+        image.setSrc("/api/public/assets/07fa75a1-e1ef-4f94-9f75-7681b899866c/");
+        assertEquals(Map.of(), image.validateConfiguration());
+    }
+
+    @Test
+    void shouldResolveAssetImagesForPrintAgainstTheConfiguredOrigin() {
+        var origin = "https://prosuna.example";
+        var assetPath = "/api/public/assets/07fa75a1-e1ef-4f94-9f75-7681b899866c/";
+        var image = new ImageContentElement();
+
+        assertEquals(origin + assetPath, image.setSrc(assetPath).resolveImageSource(origin));
+        assertEquals(origin + assetPath, image.setSrc(origin + assetPath).resolveImageSource(origin));
+        assertEquals(origin + assetPath, image.setSrc(origin + ":443" + assetPath).resolveImageSource(origin));
+        assertEquals(origin + "/api/public/assets/1/files/Test%20bild.png",
+                image.setSrc("/api/public/assets/1/files/Test bild.png").resolveImageSource(origin));
+        var legacyPath = "/api/public/assets/1/files/Logo {neu}.png";
+        assertEquals(origin + "/api/public/assets/1/files/Logo%20%7Bneu%7D.png",
+                image.setSrc(legacyPath).resolveImageSource(origin));
+        assertEquals(Map.of(), image.validateConfiguration());
+        var mixedPath = "/api/public/assets/1/files/Logo%20{neu}\u00a0<1>.png";
+        assertEquals(origin + "/api/public/assets/1/files/Logo%20%7Bneu%7D%C2%A0%3C1%3E.png",
+                image.setSrc(origin + ":443" + mixedPath).resolveImageSource(origin));
+        assertEquals(Map.of(), image.validateConfiguration());
+        assertNull(image.setSrc(origin + ":8443" + assetPath).resolveImageSource(origin));
+        assertNull(image.setSrc("https://media.example" + assetPath).resolveImageSource(origin));
+        assertNull(image.setSrc("https://media.example/image.png").resolveImageSource(origin));
+    }
+
+    @Test
+    void shouldKeepTheInlinePaymentQrCodeForPrint() {
+        var qrCode = "data:image/png;base64,iVBORw0KGgo=";
+        var image = new ImageContentElement().setSrc(qrCode);
+
+        assertEquals(qrCode, image.resolveImageSource("https://prosuna.example"));
     }
 
     @Test
