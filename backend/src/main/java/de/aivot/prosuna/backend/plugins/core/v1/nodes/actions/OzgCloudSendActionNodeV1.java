@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
@@ -27,6 +28,9 @@ import de.aivot.prosuna.backend.identity.entities.IdentityProviderEntity;
 import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudPostfachAdresseType;
 import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudServiceKontoType;
 import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudControlData;
@@ -38,6 +42,7 @@ import de.aivot.prosuna.backend.ozgCloud.services.OZGCloudDataFormatService;
 import de.aivot.prosuna.backend.pdf.enums.FormPdfScope;
 import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
@@ -215,7 +220,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 - **„Zu übertragende Daten“** legt mit einer UI-Definition fest, welche Angaben in welcher Gliederung gesendet werden. Der Datenschlüssel eines Feldes bestimmt den Wert aus den Vorgangsdaten. Sie können auch die UI-Struktur eines anderen Prozesselements übernehmen.
                 - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
                 - **„Weitere Anlagensätze“** sind optional. Ihre Anlagen werden zusätzlich zu den Dateien aus Anlagen-Feldern der UI-Definition gesendet.
-                - **„Antragstellende Person“** ist optional. Ordnen Sie den Feldern Werte aus dem Vorgang zu, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person an.
+                - **„Antragstellende Person oder Organisation strukturiert übertragen“** ist optional. Schalten Sie die Option ein, um den Feldern Werte aus dem Vorgang zuzuordnen, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person oder Organisation an.
 
                 # Was passiert bei der Ausführung?
 
@@ -235,7 +240,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 Es kann nur das Postfach einer Identität übertragen werden. Unterstützt werden Postfächer der BundID, der BayernID und des Servicekontos Schleswig-Holstein. Bei anderen Identitäten werden die Daten ohne Postfach übertragen. Der Vorgangsverlauf enthält dann einen Hinweis.
 
-                Das PDF enthält nur die Felder aus „Zu übertragende Daten“. Angaben unter „Antragstellende Person“ erscheinen dort nur, wenn die UI-Definition sie ebenfalls enthält.
+                Das PDF enthält nur die Felder aus „Zu übertragende Daten“. Angaben unter „Antragstellende Person oder Organisation“ erscheinen dort nur, wenn die UI-Definition sie ebenfalls enthält.
 
                 Felder, die nur einen Monat oder ein Jahr erfassen, werden als erster Tag dieses Zeitraums übertragen, weil die OZG-Cloud nur vollständige Datumsangaben annimmt. Das PDF zeigt den ursprünglichen Wert.
 
@@ -276,9 +281,16 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         layout
                 .findChild(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
-                    var headline = new HeadlineContentElement().setContent("Antragstellende Person");
+                    group.setVisibility(ElementVisibilityFunctions
+                            .of(NoCodeExpression.of(
+                                    NoCodeEqualsOperator.OPERATOR_ID,
+                                    NoCodeReference.of(OzgCloudSendActionNodeV1Config.TRANSMIT_APPLICANT_FIELD_ID),
+                                    NoCodeStaticValue.of(true)
+                            ))
+                            .recalculateReferencedIds());
+                    var headline = new HeadlineContentElement().setContent("Antragstellende Person oder Organisation");
                     headline.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_headline");
-                    var description = new RichTextContentElement().setContent("Optional. Ordnen Sie die Angaben zu, die die OZG-Cloud als Daten der antragstellenden Person anzeigen soll. Leere Angaben werden nicht übertragen.");
+                    var description = new RichTextContentElement().setContent("Ordnen Sie die Angaben zu, die übertragen werden sollen. Leere Angaben werden ausgelassen.");
                     description.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_description");
                     group.getChildren().addAll(0, List.of(headline, description));
                 });
@@ -386,7 +398,10 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 resolveServiceAccount(context, configuration.identityId),
                 new OZGCloudControlData.Representations(pdfName)
         );
-        var formData = new ArrayList<>(buildApplicant(configuration.applicant));
+        var formData = new ArrayList<OZGCloudFormDataItem>();
+        if (Boolean.TRUE.equals(configuration.transmitApplicant)) {
+            formData.addAll(buildApplicant(configuration.applicant));
+        }
         formData.addAll(new OZGCloudDataFormatService().buildFormData(definition, new AuthoredElementValues(), derivedData));
         var payload = new OZGCloudPayload(control, formData);
 

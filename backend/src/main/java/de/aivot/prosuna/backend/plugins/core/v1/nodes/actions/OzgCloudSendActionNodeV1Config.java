@@ -19,6 +19,7 @@ public class OzgCloudSendActionNodeV1Config {
     public static final String DATA_DEFINITION_FIELD_ID = "dataDefinition";
     public static final String IDENTITY_ID_FIELD_ID = "identityId";
     public static final String ATTACHMENT_SET_DATA_KEYS_FIELD_ID = "attachmentSetDataKeys";
+    public static final String TRANSMIT_APPLICANT_FIELD_ID = "transmitApplicant";
     public static final String APPLICANT_GROUP_ID = "applicant";
 
     /** Receiving system. It is literal-only so that process data cannot redirect the transfer. */
@@ -66,6 +67,15 @@ public class OzgCloudSendActionNodeV1Config {
     })
     @Nullable
     public List<String> attachmentSetDataKeys;
+
+    /** Shows {@link #applicant}. Without it, OZG-Cloud receives no applicant. */
+    @InputElementPOJOBinding(id = TRANSMIT_APPLICANT_FIELD_ID, type = ElementType.Checkbox, properties = {
+            @ElementPOJOBindingProperty(key = "label", strValue = "Antragstellende Person oder Organisation strukturiert übertragen"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Die OZG-Cloud zeigt die zugeordneten Angaben dann als Daten der antragstellenden Person oder Organisation an."),
+            @ElementPOJOBindingProperty(key = "variant", strValue = "switch")
+    })
+    @Nullable
+    public Boolean transmitApplicant;
 
     @Nonnull
     public Applicant applicant = new Applicant();

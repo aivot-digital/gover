@@ -112,7 +112,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
-        assertLiteralOnlyFields(OzgCloudSendActionNodeV1Config.class, "endpoint", "dataDefinition", "identityId", "attachmentSetDataKeys");
+        assertLiteralOnlyFields(OzgCloudSendActionNodeV1Config.class, "endpoint", "dataDefinition", "identityId", "attachmentSetDataKeys", "transmitApplicant");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(

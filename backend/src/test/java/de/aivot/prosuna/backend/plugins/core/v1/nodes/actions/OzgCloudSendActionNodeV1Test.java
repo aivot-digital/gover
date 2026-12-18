@@ -5,15 +5,20 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.entities.IdentityProviderEntity;
 import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
@@ -24,6 +29,7 @@ import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryServi
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.pdf.enums.FormPdfScope;
 import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -101,23 +107,25 @@ class OzgCloudSendActionNodeV1Test {
             .setAccessKey("access-key")
             .setIdentities(new IdentityDataMap());
     private final OzgCloudSendActionNodeV1Config configuration = new OzgCloudSendActionNodeV1Config();
+    private ElementDerivationService elementDerivationService;
     private OzgCloudSendActionNodeV1 node;
 
     @BeforeEach
     void setUp() throws Exception {
         var authoredInputValueService = new AuthoredInputValueService(jsonMapper);
+        elementDerivationService = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                authoredInputValueService,
+                new InputVariableResolver(),
+                new AssetSelectionValidationService(mock(AssetRepository.class))
+        );
         node = new OzgCloudSendActionNodeV1(
                 httpService,
                 pdfService,
-                new ElementDerivationService(
-                        new JavascriptEngineFactoryService(List.of()),
-                        new NoCodeEvaluationService(List.of()),
-                        new ElementDataTransformService(),
-                        new CodeListElementOptionsService(null, null),
-                        authoredInputValueService,
-                        new InputVariableResolver(),
-                        new AssetSelectionValidationService(mock(AssetRepository.class))
-                ),
+                elementDerivationService,
                 new ElementDataTransformService(),
                 authoredInputValueService,
                 new FileUploadMultipartInputService(attachmentService, attachmentSetService, mock(AVService.class)),
@@ -286,6 +294,7 @@ class OzgCloudSendActionNodeV1Test {
 
     @Test
     void sendsTheMappedApplicantUnderTheNamesOfOzgCloud() throws Exception {
+        configuration.transmitApplicant = true;
         configuration.applicant.firstName = "Maxine";
         configuration.applicant.lastName = " ";
         configuration.applicant.birthDate = "1990-01-23";
@@ -305,8 +314,35 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @ParameterizedTest
+    @CsvSource({"true, Maxine", "false,", ","})
+    void usesTheApplicantFieldsOnlyIfTheSwitchIsOn(Boolean transmitApplicant, String expectedFirstName) throws Exception {
+        var values = new AuthoredElementValues().putLiteral("applicantFirstName", "Maxine");
+        if (transmitApplicant != null) values.putLiteral("transmitApplicant", transmitApplicant);
+
+        var derivedData = elementDerivationService.derive(
+                new ElementDerivationRequest(node.getConfigurationLayout(null), values, new ElementDerivationOptions(), new ProcessExecutionData()),
+                new IdentityDataMap(),
+                new ElementDerivationLogger()
+        );
+
+        assertEquals(expectedFirstName != null, derivedData.getElementStates().get("applicant").getVisible());
+        var derivedConfiguration = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), OzgCloudSendActionNodeV1Config.class);
+        assertEquals(expectedFirstName, derivedConfiguration.applicant.firstName);
+    }
+
+    @Test
+    void sendsNoApplicantIfTheSwitchIsOff() throws Exception {
+        configuration.applicant.firstName = "Maxine";
+
+        node.init(context());
+
+        assertEquals("field-name", ((Map<?, ?>) ((List<?>) sentPayload().get("formData")).getFirst()).get("name"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"23.01.1990", "1990-01", "1990-00-00"})
     void sendsOtherBirthDatesAsText(String birthDate) throws Exception {
+        configuration.transmitApplicant = true;
         configuration.applicant.birthDate = birthDate;
 
         node.init(context());
