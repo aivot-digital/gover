@@ -21,6 +21,11 @@ public class OzgCloudSendActionNodeV1Config {
     public static final String ATTACHMENT_SET_DATA_KEYS_FIELD_ID = "attachmentSetDataKeys";
     public static final String TRANSMIT_APPLICANT_FIELD_ID = "transmitApplicant";
     public static final String APPLICANT_GROUP_ID = "applicant";
+    public static final String APPLICANT_TYPE_FIELD_ID = "applicantType";
+    public static final String APPLICANT_TYPE_OPTION_PERSON = "person";
+    public static final String APPLICANT_TYPE_OPTION_ORGANIZATION = "organization";
+    public static final String APPLICANT_PERSON_GROUP_ID = "applicantPerson";
+    public static final String APPLICANT_ORGANIZATION_GROUP_ID = "applicantOrganization";
 
     /** Receiving system. It is literal-only so that process data cannot redirect the transfer. */
     @InputElementPOJOBinding(id = ENDPOINT_FIELD_ID, type = ElementType.Text, properties = {
@@ -71,7 +76,7 @@ public class OzgCloudSendActionNodeV1Config {
     /** Shows {@link #applicant}. Without it, OZG-Cloud receives no applicant. */
     @InputElementPOJOBinding(id = TRANSMIT_APPLICANT_FIELD_ID, type = ElementType.Checkbox, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Antragstellende Person oder Organisation strukturiert übertragen"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Die OZG-Cloud zeigt die zugeordneten Angaben dann als Daten der antragstellenden Person oder Organisation an."),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Die OZG-Cloud zeigt die zugeordneten Angaben dann als Daten der antragstellenden Person oder Organisation an. Leere Angaben werden ausgelassen."),
             @ElementPOJOBindingProperty(key = "variant", strValue = "switch")
     })
     @Nullable
@@ -80,99 +85,185 @@ public class OzgCloudSendActionNodeV1Config {
     @Nonnull
     public Applicant applicant = new Applicant();
 
-    /** Person or organization that OZG-Cloud shows as applicant. Every field is optional and usually a variable. */
+    /** The type decides which of the two groups is shown and transmitted. Their fields are usually variables. */
     @LayoutElementPOJOBinding(id = APPLICANT_GROUP_ID, type = ElementType.GroupLayout)
     public static class Applicant {
-        @InputElementPOJOBinding(id = "applicantOrganizationName", type = ElementType.Text,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Name der Organisation"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Nur bei Organisationen. Die OZG-Cloud behandelt die übrigen Angaben dann als Kontaktperson und die Anschrift als Anschrift der Organisation.")
+        @InputElementPOJOBinding(id = APPLICANT_TYPE_FIELD_ID, type = ElementType.Select, properties = {
+                @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
+                @ElementPOJOBindingProperty(key = "label", strValue = "Antragstellung durch"),
+                @ElementPOJOBindingProperty(key = "hint", strValue = "Die Auswahl bestimmt, welche Angaben Sie zuordnen können und wie die OZG-Cloud sie anzeigt."),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true)
         })
         @Nullable
-        public String organizationName;
+        public String type;
 
-        @InputElementPOJOBinding(id = "applicantSalutation", type = ElementType.Text,
+        @Nonnull
+        public PrivatePerson person = new PrivatePerson();
+
+        @Nonnull
+        public Organization organization = new Organization();
+    }
+
+    /** Private person as applicant. Every field is optional. */
+    @LayoutElementPOJOBinding(id = APPLICANT_PERSON_GROUP_ID, type = ElementType.GroupLayout)
+    public static class PrivatePerson {
+        @InputElementPOJOBinding(id = "applicantPersonSalutation", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Anrede")
         })
         @Nullable
         public String salutation;
 
-        @InputElementPOJOBinding(id = "applicantFirstName", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonFirstName", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Vorname")
         })
         @Nullable
         public String firstName;
 
-        @InputElementPOJOBinding(id = "applicantLastName", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonLastName", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Nachname")
         })
         @Nullable
         public String lastName;
 
-        @InputElementPOJOBinding(id = "applicantBirthName", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonBirthName", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Geburtsname")
         })
         @Nullable
         public String birthName;
 
-        @InputElementPOJOBinding(id = "applicantBirthDate", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonBirthDate", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Geburtsdatum")
         })
         @Nullable
         public String birthDate;
 
-        @InputElementPOJOBinding(id = "applicantBirthPlace", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonBirthPlace", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Geburtsort")
         })
         @Nullable
         public String birthPlace;
 
-        @InputElementPOJOBinding(id = "applicantEmail", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonEmail", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "E-Mail-Adresse")
         })
         @Nullable
         public String email;
 
-        @InputElementPOJOBinding(id = "applicantPhone", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonPhone", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Telefonnummer")
         })
         @Nullable
         public String phone;
 
-        @InputElementPOJOBinding(id = "applicantStreet", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonStreet", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Straße")
         })
         @Nullable
         public String street;
 
-        @InputElementPOJOBinding(id = "applicantHouseNumber", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonHouseNumber", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Hausnummer")
         })
         @Nullable
         public String houseNumber;
 
-        @InputElementPOJOBinding(id = "applicantPostalCode", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonPostalCode", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Postleitzahl")
         })
         @Nullable
         public String postalCode;
 
-        @InputElementPOJOBinding(id = "applicantCity", type = ElementType.Text,
+        @InputElementPOJOBinding(id = "applicantPersonCity", type = ElementType.Text,
                 allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Ort")
         })
         @Nullable
         public String city;
+    }
+
+    /** Organization as applicant with its address and a contact person. A blank runtime name fails the task. */
+    @LayoutElementPOJOBinding(id = APPLICANT_ORGANIZATION_GROUP_ID, type = ElementType.GroupLayout)
+    public static class Organization {
+        @InputElementPOJOBinding(id = "applicantOrganizationName", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Name der Organisation"),
+                @ElementPOJOBindingProperty(key = "required", boolValue = true)
+        })
+        @Nullable
+        public String name;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationStreet", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Straße")
+        })
+        @Nullable
+        public String street;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationHouseNumber", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Hausnummer")
+        })
+        @Nullable
+        public String houseNumber;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationPostalCode", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Postleitzahl")
+        })
+        @Nullable
+        public String postalCode;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationCity", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Ort")
+        })
+        @Nullable
+        public String city;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationSalutation", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Anrede")
+        })
+        @Nullable
+        public String salutation;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationFirstName", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Vorname")
+        })
+        @Nullable
+        public String firstName;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationLastName", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Nachname")
+        })
+        @Nullable
+        public String lastName;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationEmail", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "E-Mail-Adresse")
+        })
+        @Nullable
+        public String email;
+
+        @InputElementPOJOBinding(id = "applicantOrganizationPhone", type = ElementType.Text,
+                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
+                @ElementPOJOBindingProperty(key = "label", strValue = "Telefonnummer")
+        })
+        @Nullable
+        public String phone;
     }
 }

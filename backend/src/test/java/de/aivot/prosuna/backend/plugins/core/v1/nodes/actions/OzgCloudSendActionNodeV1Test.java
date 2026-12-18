@@ -9,8 +9,11 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -40,6 +43,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -76,6 +80,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -293,11 +299,12 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @Test
-    void sendsTheMappedApplicantUnderTheNamesOfOzgCloud() throws Exception {
-        configuration.transmitApplicant = true;
-        configuration.applicant.firstName = "Maxine";
-        configuration.applicant.lastName = " ";
-        configuration.applicant.birthDate = "1990-01-23";
+    void sendsAPrivatePersonUnderTheNamesOfOzgCloud() throws Exception {
+        selectApplicant("person");
+        configuration.applicant.person.firstName = "Maxine";
+        configuration.applicant.person.lastName = " ";
+        configuration.applicant.person.birthDate = "1990-01-23";
+        configuration.applicant.organization.name = "Nicht ausgewählt";
 
         node.init(context());
 
@@ -313,11 +320,61 @@ class OzgCloudSendActionNodeV1Test {
         assertEquals("field-name", ((Map<?, ?>) formData.get(1)).get("name"));
     }
 
+    @Test
+    void sendsAnOrganizationWithItsContactPerson() throws Exception {
+        selectApplicant("organization");
+        configuration.applicant.organization.name = "Muster GmbH";
+        configuration.applicant.organization.city = "Musterstadt";
+        configuration.applicant.organization.lastName = "Mustermann";
+        configuration.applicant.person.birthDate = "1990-01-23";
+
+        node.init(context());
+
+        assertEquals(Map.of(
+                "name", "antragsteller",
+                "label", "Antragstellende Organisation",
+                "formItems", List.of(
+                        Map.of("name", "firmaName", "label", "Name der Organisation", "stringValue", "Muster GmbH"),
+                        Map.of("name", "ort", "label", "Ort", "stringValue", "Musterstadt"),
+                        Map.of("name", "nachname", "label", "Nachname", "stringValue", "Mustermann")
+                )
+        ), ((List<?>) sentPayload().get("formData")).getFirst());
+    }
+
+    @Test
+    void sendsNothingIfTheNameOfTheOrganizationIsMissing() throws Exception {
+        selectApplicant("organization");
+        configuration.applicant.organization.lastName = "Mustermann";
+
+        assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context()));
+
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+    }
+
+    @Test
+    void sendsNothingIfTheTypeOfTheApplicantIsMissing() throws Exception {
+        selectApplicant(null);
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context()));
+
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+    }
+
     @ParameterizedTest
-    @CsvSource({"true, Maxine", "false,", ","})
-    void usesTheApplicantFieldsOnlyIfTheSwitchIsOn(Boolean transmitApplicant, String expectedFirstName) throws Exception {
-        var values = new AuthoredElementValues().putLiteral("applicantFirstName", "Maxine");
+    @CsvSource({
+            // switch, type, visible groups, missing type is reported
+            "true, person, applicant applicantPerson, false",
+            "true, organization, applicant applicantOrganization, false",
+            "true, , applicant, true",
+            "false, person, '', false",
+            ", , '', false",
+    })
+    void showsOnlyTheFieldsOfTheSelectedApplicant(Boolean transmitApplicant, String type, String visibleGroups, boolean typeMissing) throws Exception {
+        var values = new AuthoredElementValues()
+                .putLiteral("applicantPersonFirstName", "Maxine")
+                .putLiteral("applicantOrganizationName", "Muster GmbH");
         if (transmitApplicant != null) values.putLiteral("transmitApplicant", transmitApplicant);
+        if (type != null) values.putLiteral("applicantType", type);
 
         var derivedData = elementDerivationService.derive(
                 new ElementDerivationRequest(node.getConfigurationLayout(null), values, new ElementDerivationOptions(), new ProcessExecutionData()),
@@ -325,14 +382,34 @@ class OzgCloudSendActionNodeV1Test {
                 new ElementDerivationLogger()
         );
 
-        assertEquals(expectedFirstName != null, derivedData.getElementStates().get("applicant").getVisible());
-        var derivedConfiguration = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), OzgCloudSendActionNodeV1Config.class);
-        assertEquals(expectedFirstName, derivedConfiguration.applicant.firstName);
+        var states = derivedData.getElementStates();
+        assertEquals(visibleGroups, Stream.of("applicant", "applicantPerson", "applicantOrganization")
+                .filter(id -> states.get(id).getVisible())
+                .collect(Collectors.joining(" ")));
+        assertEquals(typeMissing, states.get("applicantType").getError() != null);
+        // Values of hidden fields must not reach the execution.
+        var applicant = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), OzgCloudSendActionNodeV1Config.class).applicant;
+        assertEquals(visibleGroups.contains("applicantPerson") ? "Maxine" : null, applicant.person.firstName);
+        assertEquals(visibleGroups.contains("applicantOrganization") ? "Muster GmbH" : null, applicant.organization.name);
+    }
+
+    @Test
+    void labelsTheFieldsOfBothApplicantTypes() throws Exception {
+        var layout = node.getConfigurationLayout(null);
+
+        assertEquals(List.of("# Angaben zur Privatperson", "Anrede", "Vorname", "Nachname", "Geburtsname", "Geburtsdatum", "Geburtsort",
+                "# Kontaktdaten", "E-Mail-Adresse", "Telefonnummer",
+                "# Anschrift", "Straße", "Hausnummer", "Postleitzahl", "Ort"), labels(layout, "applicantPerson"));
+        assertEquals(List.of("# Angaben zur Organisation", "Name der Organisation",
+                "# Anschrift der Organisation", "Straße", "Hausnummer", "Postleitzahl", "Ort",
+                "# Kontaktperson der Organisation", "Anrede", "Vorname", "Nachname", "E-Mail-Adresse", "Telefonnummer"), labels(layout, "applicantOrganization"));
     }
 
     @Test
     void sendsNoApplicantIfTheSwitchIsOff() throws Exception {
-        configuration.applicant.firstName = "Maxine";
+        selectApplicant("person");
+        configuration.transmitApplicant = false;
+        configuration.applicant.person.firstName = "Maxine";
 
         node.init(context());
 
@@ -342,8 +419,8 @@ class OzgCloudSendActionNodeV1Test {
     @ParameterizedTest
     @ValueSource(strings = {"23.01.1990", "1990-01", "1990-00-00"})
     void sendsOtherBirthDatesAsText(String birthDate) throws Exception {
-        configuration.transmitApplicant = true;
-        configuration.applicant.birthDate = birthDate;
+        selectApplicant("person");
+        configuration.applicant.person.birthDate = birthDate;
 
         node.init(context());
 
@@ -405,6 +482,19 @@ class OzgCloudSendActionNodeV1Test {
         ));
 
         assertEquals(valid, errors == null);
+    }
+
+    private void selectApplicant(String type) {
+        configuration.transmitApplicant = true;
+        configuration.applicant.type = type;
+    }
+
+    private static List<String> labels(ConfigLayoutElement layout, String groupId) {
+        return layout.findChild(groupId, GroupLayoutElement.class).orElseThrow().getChildren().stream()
+                .map(child -> child instanceof HeadlineContentElement headline
+                        ? "# " + headline.getContent()
+                        : ((BaseInputElement<?>) child).getLabel())
+                .toList();
     }
 
     private void selectIdentity(IdentityProviderType providerType, Map<String, String> attributes) {

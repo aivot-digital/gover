@@ -12,8 +12,9 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
@@ -97,7 +98,6 @@ import java.util.UUID;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
-import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.safeUrl;
 
 /**
  * Sends process data in the structure of a UI definition to OZG-Cloud, together with a PDF and attachments. The wire
@@ -220,7 +220,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 - **„Zu übertragende Daten“** legt mit einer UI-Definition fest, welche Angaben in welcher Gliederung gesendet werden. Der Datenschlüssel eines Feldes bestimmt den Wert aus den Vorgangsdaten. Sie können auch die UI-Struktur eines anderen Prozesselements übernehmen.
                 - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
                 - **„Weitere Anlagensätze“** sind optional. Ihre Anlagen werden zusätzlich zu den Dateien aus Anlagen-Feldern der UI-Definition gesendet.
-                - **„Antragstellende Person oder Organisation strukturiert übertragen“** ist optional. Schalten Sie die Option ein, um den Feldern Werte aus dem Vorgang zuzuordnen, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person oder Organisation an.
+                - **„Antragstellende Person oder Organisation strukturiert übertragen“** ist optional. Schalten Sie die Option ein und wählen Sie aus, ob eine Privatperson oder eine Organisation den Antrag stellt. Ordnen Sie dann den angezeigten Feldern Werte aus dem Vorgang zu, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person oder Organisation an.
 
                 # Was passiert bei der Ausführung?
 
@@ -230,7 +230,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 Die übertragenen Daten und die Namen der übertragenen Dateien stehen in den Elementdaten bereit. Die Vorgangsdaten bleiben unverändert.
 
-                Die Zusammenfassung im Vorgangsverlauf zeigt das Zielsystem, die zuständige Stelle, die übertragenen Dateien und ob ein Postfach übermittelt wurde. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt.
+                Die Zusammenfassung im Vorgangsverlauf zeigt die zuständige Stelle, die übertragenen Dateien und ob ein Postfach übermittelt wurde. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -240,13 +240,15 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 Es kann nur das Postfach einer Identität übertragen werden. Unterstützt werden Postfächer der BundID, der BayernID und des Servicekontos Schleswig-Holstein. Bei anderen Identitäten werden die Daten ohne Postfach übertragen. Der Vorgangsverlauf enthält dann einen Hinweis.
 
-                Das PDF enthält nur die Felder aus „Zu übertragende Daten“. Angaben unter „Antragstellende Person oder Organisation“ erscheinen dort nur, wenn die UI-Definition sie ebenfalls enthält.
+                Das PDF enthält nur die Felder aus „Zu übertragende Daten“. Zugeordnete Angaben zur antragstellenden Person oder Organisation erscheinen dort nur, wenn die UI-Definition sie ebenfalls enthält.
+
+                Können in einem Prozess sowohl Privatpersonen als auch Organisationen einen Antrag stellen, verwenden Sie für jeden Fall ein eigenes Prozesselement, zum Beispiel nach dem Prozesselement „Bedingte Verzweigung“.
 
                 Felder, die nur einen Monat oder ein Jahr erfassen, werden als erster Tag dieses Zeitraums übertragen, weil die OZG-Cloud nur vollständige Datumsangaben annimmt. Das PDF zeigt den ursprünglichen Wert.
 
                 Die Übertragung erfolgt ohne Anmeldung an der OZG-Cloud. Der Zugriff muss dort für Ihre Prosuna-Instanz freigegeben sein, zum Beispiel über ihre IP-Adresse.
 
-                Lehnt die OZG-Cloud die Daten ab, ist sie nicht erreichbar oder fehlt eine Anlage, schlägt die Aufgabe fehl. Prüfen Sie nach einem Verbindungsfehler in der OZG-Cloud, ob die Daten bereits angekommen sind, bevor Sie die Aufgabe erneut ausführen. Sonst werden sie möglicherweise doppelt übertragen.
+                Lehnt die OZG-Cloud die Daten ab, ist sie nicht erreichbar oder fehlt eine Anlage oder der Name der antragstellenden Organisation, schlägt die Aufgabe fehl. Prüfen Sie nach einem Verbindungsfehler in der OZG-Cloud, ob die Daten bereits angekommen sind, bevor Sie die Aufgabe erneut ausführen. Sonst werden sie möglicherweise doppelt übertragen.
 
                 Ein ausgewählter Anlagensatz muss im Vorgang vorhanden sein und mindestens eine Anlage enthalten. Für freiwillige Nachweise verwenden Sie stattdessen ein Anlagen-Feld in der UI-Definition.
 
@@ -278,24 +280,50 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
 
+        showWhenEquals(layout, OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID,
+                OzgCloudSendActionNodeV1Config.TRANSMIT_APPLICANT_FIELD_ID, true);
         layout
-                .findChild(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID, GroupLayoutElement.class)
-                .ifPresent(group -> {
-                    group.setVisibility(ElementVisibilityFunctions
-                            .of(NoCodeExpression.of(
-                                    NoCodeEqualsOperator.OPERATOR_ID,
-                                    NoCodeReference.of(OzgCloudSendActionNodeV1Config.TRANSMIT_APPLICANT_FIELD_ID),
-                                    NoCodeStaticValue.of(true)
-                            ))
-                            .recalculateReferencedIds());
-                    var headline = new HeadlineContentElement().setContent("Antragstellende Person oder Organisation");
-                    headline.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_headline");
-                    var description = new RichTextContentElement().setContent("Ordnen Sie die Angaben zu, die übertragen werden sollen. Leere Angaben werden ausgelassen.");
-                    description.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_description");
-                    group.getChildren().addAll(0, List.of(headline, description));
-                });
+                .findChild(OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_FIELD_ID, SelectInputElement.class)
+                .ifPresent(element -> element.setOptions(List.of(
+                        SelectInputElementOption.of(OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_PERSON, "Privatperson"),
+                        SelectInputElementOption.of(OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_ORGANIZATION, "Organisation")
+                )));
+
+        var person = showWhenEquals(layout, OzgCloudSendActionNodeV1Config.APPLICANT_PERSON_GROUP_ID,
+                OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_FIELD_ID, OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_PERSON);
+        addHeadline(person, "applicantPersonSalutation", "Angaben zur Privatperson", false);
+        addHeadline(person, "applicantPersonEmail", "Kontaktdaten", true);
+        addHeadline(person, "applicantPersonStreet", "Anschrift", true);
+
+        var organization = showWhenEquals(layout, OzgCloudSendActionNodeV1Config.APPLICANT_ORGANIZATION_GROUP_ID,
+                OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_FIELD_ID, OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_ORGANIZATION);
+        addHeadline(organization, "applicantOrganizationName", "Angaben zur Organisation", false);
+        addHeadline(organization, "applicantOrganizationStreet", "Anschrift der Organisation", true);
+        addHeadline(organization, "applicantOrganizationSalutation", "Kontaktperson der Organisation", true);
 
         return layout;
+    }
+
+    @Nonnull
+    private static GroupLayoutElement showWhenEquals(@Nonnull ConfigLayoutElement layout,
+                                                     @Nonnull String groupId,
+                                                     @Nonnull String fieldId,
+                                                     @Nonnull Object value) {
+        var group = layout.findChild(groupId, GroupLayoutElement.class).orElseThrow();
+        group.setVisibility(ElementVisibilityFunctions
+                .of(NoCodeExpression.of(NoCodeEqualsOperator.OPERATOR_ID, NoCodeReference.of(fieldId), NoCodeStaticValue.of(value)))
+                .recalculateReferencedIds());
+        return group;
+    }
+
+    private static void addHeadline(@Nonnull GroupLayoutElement group,
+                                    @Nonnull String firstFieldId,
+                                    @Nonnull String content,
+                                    boolean small) {
+        var headline = new HeadlineContentElement().setContent(content).setSmall(small);
+        headline.setId(firstFieldId + "_headline");
+        var firstField = group.findChild(firstFieldId).orElseThrow();
+        group.getChildren().add(group.getChildren().indexOf(firstField), headline);
     }
 
     @Nonnull
@@ -538,24 +566,48 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         };
     }
 
-    /** OZG-Cloud recognizes the applicant by the fixed names of this section and its fields. */
+    /**
+     * OZG-Cloud recognizes the applicant by the fixed names of this section and its fields. The field „firmaName“ makes
+     * it an organization: the address then belongs to the organization and the other fields to its contact person.
+     */
     @Nonnull
-    private static List<OZGCloudFormDataItem> buildApplicant(@Nonnull OzgCloudSendActionNodeV1Config.Applicant applicant) {
+    private static List<OZGCloudFormDataItem> buildApplicant(@Nonnull OzgCloudSendActionNodeV1Config.Applicant applicant) throws ProcessNodeExecutionException {
         var items = new ArrayList<OZGCloudFormDataItem>();
-        addApplicantField(items, "firmaName", "Name der Organisation", applicant.organizationName);
-        addApplicantField(items, "anrede", "Anrede", applicant.salutation);
-        addApplicantField(items, "vorname", "Vorname", applicant.firstName);
-        addApplicantField(items, "nachname", "Nachname", applicant.lastName);
-        addApplicantField(items, "geburtsname", "Geburtsname", applicant.birthName);
-        addApplicantField(items, "geburtsdatum", "Geburtsdatum", applicant.birthDate);
-        addApplicantField(items, "geburtsort", "Geburtsort", applicant.birthPlace);
-        addApplicantField(items, "email", "E-Mail-Adresse", applicant.email);
-        addApplicantField(items, "telefon", "Telefonnummer", applicant.phone);
-        addApplicantField(items, "strasse", "Straße", applicant.street);
-        addApplicantField(items, "hausnummer", "Hausnummer", applicant.houseNumber);
-        addApplicantField(items, "plz", "Postleitzahl", applicant.postalCode);
-        addApplicantField(items, "ort", "Ort", applicant.city);
-        return items.isEmpty() ? List.of() : List.of(OZGCloudFormDataItem.section("antragsteller", "Antragstellende Person", items));
+        if (OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_PERSON.equals(applicant.type)) {
+            var person = applicant.person;
+            addApplicantField(items, "anrede", "Anrede", person.salutation);
+            addApplicantField(items, "vorname", "Vorname", person.firstName);
+            addApplicantField(items, "nachname", "Nachname", person.lastName);
+            addApplicantField(items, "geburtsname", "Geburtsname", person.birthName);
+            addApplicantField(items, "geburtsdatum", "Geburtsdatum", person.birthDate);
+            addApplicantField(items, "geburtsort", "Geburtsort", person.birthPlace);
+            addApplicantField(items, "email", "E-Mail-Adresse", person.email);
+            addApplicantField(items, "telefon", "Telefonnummer", person.phone);
+            addApplicantField(items, "strasse", "Straße", person.street);
+            addApplicantField(items, "hausnummer", "Hausnummer", person.houseNumber);
+            addApplicantField(items, "plz", "Postleitzahl", person.postalCode);
+            addApplicantField(items, "ort", "Ort", person.city);
+            return items.isEmpty() ? List.of() : List.of(OZGCloudFormDataItem.section("antragsteller", "Antragstellende Person", items));
+        }
+        if (OzgCloudSendActionNodeV1Config.APPLICANT_TYPE_OPTION_ORGANIZATION.equals(applicant.type)) {
+            var organization = applicant.organization;
+            // Without the name, OZG-Cloud would show the contact person as a private applicant.
+            if (StringUtils.toNullableTrimmedString(organization.name) == null) {
+                throw new ProcessNodeExecutionExceptionMissingValue("Der Name der antragstellenden Organisation fehlt.");
+            }
+            addApplicantField(items, "firmaName", "Name der Organisation", organization.name);
+            addApplicantField(items, "strasse", "Straße", organization.street);
+            addApplicantField(items, "hausnummer", "Hausnummer", organization.houseNumber);
+            addApplicantField(items, "plz", "Postleitzahl", organization.postalCode);
+            addApplicantField(items, "ort", "Ort", organization.city);
+            addApplicantField(items, "anrede", "Anrede", organization.salutation);
+            addApplicantField(items, "vorname", "Vorname", organization.firstName);
+            addApplicantField(items, "nachname", "Nachname", organization.lastName);
+            addApplicantField(items, "email", "E-Mail-Adresse", organization.email);
+            addApplicantField(items, "telefon", "Telefonnummer", organization.phone);
+            return List.of(OZGCloudFormDataItem.section("antragsteller", "Antragstellende Organisation", items));
+        }
+        throw new ProcessNodeExecutionExceptionInvalidConfiguration("Es ist nicht ausgewählt, ob eine Privatperson oder eine Organisation den Antrag stellt.");
     }
 
     private static void addApplicantField(@Nonnull List<OZGCloudFormDataItem> items,
@@ -717,7 +769,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         var summary = new ExecutionSummaryMarkdown(context);
         var control = map(map(summary.data(OUTPUT_TRANSMITTED_DATA)).get("control"));
         var hasMailbox = map(control.get("serviceKonto")).get("postfachAddress") != null;
-        return "Die Daten wurden erfolgreich an die OZG-Cloud (Zielsystem: " + safeUrl(context.configurationOfExecutingNode().endpoint) + ") übertragen."
+        return "Die Daten wurden erfolgreich an die OZG-Cloud übertragen."
                 + detail("Zuständige Stelle", control.get("zustaendigeStelle"))
                 + detail("Postfach", hasMailbox ? "Übermittelt" : "Nicht übermittelt")
                 + detail("Übertragene Dateien", String.join(", ", list(summary.data(OUTPUT_FILE_NAMES)).stream().map(String::valueOf).toList()))
