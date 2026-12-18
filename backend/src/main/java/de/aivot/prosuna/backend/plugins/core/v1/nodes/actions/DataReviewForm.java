@@ -13,6 +13,8 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -27,6 +29,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Ch
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Entry;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -45,6 +48,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.document;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.timestamp;
 
@@ -289,6 +293,41 @@ final class DataReviewForm {
         return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
     }
 
+    /** Links the files that an entry removed or added. For staff only, because participants cannot open these links. */
+    @Nonnull
+    static String describeFiles(@Nonnull Entry entry) {
+        var oldFiles = new LinkedHashMap<String, String>();
+        var newFiles = new LinkedHashMap<String, String>();
+        entry.changes().forEach(change -> {
+            collectFiles(change.oldValue(), oldFiles);
+            collectFiles(change.newValue(), newFiles);
+        });
+        return fileLinks("Frühere Dateien", oldFiles, newFiles) + fileLinks("Neue Dateien", newFiles, oldFiles);
+    }
+
+    @Nonnull
+    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files, @Nonnull Map<String, String> others) {
+        var links = files.entrySet().stream()
+                .filter(file -> !others.containsKey(file.getKey()))
+                .map(file -> document(file.getKey(), file.getValue()))
+                .collect(Collectors.joining(", "));
+        return links.isEmpty() ? "" : ". " + label + ": " + links;
+    }
+
+    /** Collects the original names of the stored files in a value by their attachment keys, also from rows. */
+    private static void collectFiles(@Nullable Object value, @Nonnull Map<String, String> files) {
+        if (value instanceof List<?> list) {
+            list.forEach(item -> collectFiles(item, files));
+        } else if (value instanceof Map<?, ?> map) {
+            var prefix = FileUploadMultipartInputService.PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX;
+            if (map.get("uri") instanceof String uri && uri.startsWith(prefix)) {
+                files.put(uri.substring(prefix.length()), String.valueOf(map.get("originalFileName") != null ? map.get("originalFileName") : map.get("name")));
+            } else {
+                map.values().forEach(item -> collectFiles(item, files));
+            }
+        }
+    }
+
     /**
      * Escapes plain text for Markdown. The frontend links URLs before it resolves escapes, so the colon is escaped as
      * well, which keeps URLs as plain text.
@@ -318,7 +357,8 @@ final class DataReviewForm {
                     var newValue = after.getEffectiveValues().get(input.getId());
                     return new Change(keyPrefix + input.getId(), label(input),
                             DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
-                            display(input, oldValue), display(input, newValue));
+                            display(input, oldValue),
+                            input instanceof FileUploadInputElement upload ? displayFiles(upload, newValue, oldValue) : display(input, newValue));
                 })
                 .toList();
     }
@@ -479,7 +519,34 @@ final class DataReviewForm {
                     .map(row -> displayRow(container, row.getValues()))
                     .collect(Collectors.joining(" | "));
         }
+        if (input instanceof FileUploadInputElement upload) {
+            return displayFiles(upload, value, null);
+        }
         return input instanceof PrintableElement<?> printable ? printable.display(value) : String.valueOf(value);
+    }
+
+    /**
+     * People know files by the name under which they were uploaded, while the stored names repeat after a replacement.
+     * A new file with the name of an earlier one is marked, because the change would otherwise be invisible.
+     */
+    @Nonnull
+    private static String displayFiles(@Nonnull FileUploadInputElement upload, @Nullable Object value, @Nullable Object earlierValue) {
+        var files = upload.formatValue(value);
+        if (files == null) {
+            return upload.toDisplayValue(null);
+        }
+        var earlierFiles = Objects.requireNonNullElse(upload.formatValue(earlierValue), List.<FileUploadInputElementItem>of());
+        return files.stream()
+                .map(file -> earlierFiles.stream().noneMatch(earlier -> Objects.equals(earlier.getUri(), file.getUri()))
+                        && earlierFiles.stream().anyMatch(earlier -> originalName(earlier).equals(originalName(file)))
+                        ? originalName(file) + " (neu)"
+                        : originalName(file))
+                .collect(Collectors.joining(", "));
+    }
+
+    @Nonnull
+    private static String originalName(@Nonnull FileUploadInputElementItem file) {
+        return Objects.requireNonNullElse(file.getOriginalFileName(), Objects.requireNonNullElse(file.getName(), "Unbenannte Datei"));
     }
 
     @Nonnull

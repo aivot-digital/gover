@@ -86,7 +86,10 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.AfterEach;
@@ -100,6 +103,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -107,8 +111,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Runs the review with the real derivation, so that visibility, validation and locked inputs behave as in the task views. */
@@ -118,6 +126,7 @@ class DataReviewActionNodeV1Test {
     private final AssignmentContextAssigneeResolverService assigneeResolver = mock(AssignmentContextAssigneeResolverService.class);
     private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
     private final ProsunaConfig prosunaConfig = mock(ProsunaConfig.class);
+    private final ProcessInstanceAttachmentService attachmentService = mock(ProcessInstanceAttachmentService.class);
 
     private final ProcessNodeEntity nodeEntity = new ProcessNodeEntity().setId(1).setProcessId(2).setProcessVersion(3)
             .setName("Antrag prüfen").setDescription("Antragsdaten prüfen.");
@@ -145,7 +154,8 @@ class DataReviewActionNodeV1Test {
                 new AssetSelectionValidationService(mock(AssetRepository.class))
         );
         node = new DataReviewActionNodeV1(assigneeResolver, assignmentService, new ElementDataTransformService(),
-                derivationService, authoredInputValueService, mock(VDepartmentShadowedService.class), prosunaConfig);
+                derivationService, authoredInputValueService, mock(VDepartmentShadowedService.class), prosunaConfig,
+                new FileUploadMultipartInputService(attachmentService, mock(ProcessInstanceAttachmentSetService.class), null), attachmentService);
 
         var identities = new IdentityDataMap();
         identities.put(IDENTITY_ID, new IdentityData("session", IDENTITY_ID, IdentityType.Email, null, null, null,
@@ -1026,7 +1036,96 @@ class DataReviewActionNodeV1Test {
 
     // endregion
 
+    @Test
+    void keepsEveryFileThatWasHandedOverButOnlyTheAcceptedOnesInUse() throws Exception {
+        var submitted = UUID.randomUUID();
+        var byStaff = UUID.randomUUID();
+        var byParticipant = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("children", List.of(Map.of("proof", List.of(file(submitted, "impfpass.pdf"))), Map.of()));
+
+        // Staff replace the submitted file of a row, and the participant replaces it once more under the same name.
+        var update = staffView().data().putLiteral(choice("children"), "correct").putLiteral(choice("document"), "correct");
+        putInRow(update, 0, choice("proof"), "corrected");
+        putInRow(update, 0, note("proof"), "Aktueller Impfpass");
+        putInRow(update, 0, "proof", List.of(file(byStaff, "impfpass-neu.pdf")));
+        putInRow(update, 1, choice("proof"), "correction_needed");
+        putInRow(update, 1, note("proof"), "Bitte hochladen");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        verify(attachmentService).retain(17L, Set.of(byStaff));
+        // The inputs may lack files of fields that were left as they are, so the handed over values decide.
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byStaff), Map.of());
+
+        var view = participantView();
+        var input = view.data();
+        putInRow(input, 0, choice("proof"), "changed");
+        putInRow(input, 0, "proof", List.of(file(byParticipant, "impfpass-neu.pdf")));
+        putInRow(input, 1, choice("proof"), "kept");
+        putInRow(input, 1, note("proof"), "Liegt nicht vor");
+        participantEvent(view, input);
+        verify(attachmentService).retain(17L, Set.of(byParticipant));
+        verify(attachmentService, never()).replace(17L, List.of(submitted));
+        clearInvocations(attachmentService);
+
+        var accept = staffView().data();
+        putInRow(accept, 0, choice("proof"), "correct");
+        putInRow(accept, 1, choice("proof"), "correct");
+        staffEvent(EVENT_ACCEPT, accept);
+        // The service flags the own uploads of the task, the node names the submitted file it replaces.
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byParticipant), Map.of());
+        verify(attachmentService).replace(17L, List.of(submitted));
+
+        var changes = DataReviewState.from(task.getNodeData()).history().stream().flatMap(entry -> entry.changes().stream()).toList();
+        assertEquals(List.of("impfpass.pdf", "impfpass-neu.pdf"), changes.stream().map(DataReviewState.Change::oldText).toList());
+        assertEquals(List.of("impfpass-neu.pdf", "impfpass-neu.pdf (neu)"), changes.stream().map(DataReviewState.Change::newText).toList());
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        List.of(submitted, byStaff, byParticipant).forEach(key -> assertTrue(summary.contains("/api/process-instance-attachments/" + key + "/file/"), summary));
+    }
+
+    @Test
+    void rejectedReviewsRetainFilesThatWereRemovedWithTheirRowOrWithoutReplacement() throws Exception {
+        var removed = UUID.randomUUID();
+        var removedWithRow = UUID.randomUUID();
+        var kept = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("document", List.of(file(removed, "antrag.pdf")));
+        task.getProcessData().put("children", List.of(
+                Map.of("proof", List.of(file(removedWithRow, "a.pdf"))), Map.of("proof", List.of(file(kept, "b.pdf")))));
+
+        var update = staffView().data().putLiteral("document", null)
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei")
+                .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+        rows(update).removeFirst();
+        putInRow(update, 0, choice("proof"), "correct");
+        staffEvent(EVENT_REJECT, update);
+
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(kept), Map.of());
+        verify(attachmentService).replace(eq(17L), argThat(keys -> Set.copyOf(keys).equals(Set.of(removed, removedWithRow))));
+    }
+
     // region Helpers
+
+    /** An upload field outside and inside the rows of the children. */
+    private void useUploads() {
+        useChildren();
+        var rows = configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow();
+        rows.setChildren(List.of(upload("proof")));
+        configuration.dataDefinition = group("data", upload("document"), rows);
+    }
+
+    private static FileUploadInputElement upload(String id) {
+        var upload = new FileUploadInputElement();
+        upload.setId(id);
+        upload.setLabel("Nachweis");
+        upload.setDestinationKey(id);
+        return upload;
+    }
+
+    private static Map<String, Object> file(UUID key, String originalName) {
+        return Map.of("name", "Nachweis.pdf", "originalFileName", originalName,
+                "uri", FileUploadMultipartInputService.buildAttachmentUri(key), "size", 10);
+    }
 
     private void useChildren() {
         var rows = new ReplicatingContainerLayoutElement();

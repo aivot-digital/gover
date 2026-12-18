@@ -1111,6 +1111,26 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void replaceAttachments_RetainsEarlierFilesAndLetsOwnUploadsFollowTheNewValues() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var layout = createLayout(createUpload("documents", "document"));
+        normalizeSingleUpload(service, layout, List.of(), "own.pdf", 9L);
+        var ownKey = attachmentService.createdAttachments().getFirst().getKey();
+        var replacedKey = UUID.fromString("00000000-0000-0000-0000-00000000000a");
+        var keptKey = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+
+        service.replaceAttachments(layout, 42L, 9L, Set.of(replacedKey, keptKey), Set.of(keptKey, ownKey));
+
+        assertEquals(List.of(replacedKey), attachmentService.replacedKeys);
+        assertEquals(
+                new RemovedUploadUpdate(9L, List.of(attachmentSetService.createdSets().getFirst().getId()), Set.of(keptKey, ownKey), Map.of()),
+                attachmentService.removedUploadUpdates().getLast()
+        );
+    }
+
+    @Test
     void findRemovableAttachmentKeys_NamesTheUploadsOfTheTaskInTheSetsOfItsUploadFields() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var attachmentSetService = new TestProcessInstanceAttachmentSetService();
@@ -1280,6 +1300,7 @@ class FileUploadMultipartInputServiceTest {
     private static final class TestProcessInstanceAttachmentService extends ProcessInstanceAttachmentService {
         private final List<ProcessInstanceAttachmentEntity> createdAttachments = new ArrayList<>();
         private final List<RemovedUploadUpdate> removedUploadUpdates = new ArrayList<>();
+        private final List<UUID> replacedKeys = new ArrayList<>();
 
         private TestProcessInstanceAttachmentService() {
             super(null, null, null, null);
@@ -1310,6 +1331,12 @@ class FileUploadMultipartInputServiceTest {
                     Set.copyOf(referencedAttachmentKeys),
                     Map.copyOf(attachmentPositions)
             ));
+        }
+
+        @Override
+        public void replace(Long processInstanceId, Collection<UUID> attachmentKeys) {
+            assertEquals(42L, processInstanceId);
+            replacedKeys.addAll(attachmentKeys);
         }
 
         private List<RemovedUploadUpdate> removedUploadUpdates() {

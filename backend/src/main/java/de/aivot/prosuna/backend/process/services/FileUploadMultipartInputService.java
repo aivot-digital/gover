@@ -493,6 +493,26 @@ public class FileUploadMultipartInputService {
     }
 
     /**
+     * Settles the attachments when a task replaces values of its instance. Attachments that only the earlier values
+     * reference are hidden from later steps but retained, also those of other tasks. The task's own uploads follow the
+     * new values, even if the last inputs still contain files of fields that the task did not take.
+     *
+     * @param earlierKeys the keys that the replaced values reference
+     * @param currentKeys the keys that the new values reference
+     */
+    public void replaceAttachments(@Nonnull BaseElement layout,
+                                   @Nonnull Long processInstanceId,
+                                   @Nonnull Long processInstanceTaskId,
+                                   @Nonnull Set<UUID> earlierKeys,
+                                   @Nonnull Set<UUID> currentKeys) throws ResponseException {
+        updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, currentKeys, Map.of());
+        processInstanceAttachmentService.replace(processInstanceId, earlierKeys
+                .stream()
+                .filter(key -> !currentKeys.contains(key))
+                .toList());
+    }
+
+    /**
      * Returns the keys of the stored attachments that the upload fields of the task view may remove. These are the
      * task's own uploads, which are flagged once its inputs no longer reference them. Documents of other tasks stay
      * protected.

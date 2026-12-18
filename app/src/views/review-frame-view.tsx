@@ -30,6 +30,7 @@ import {
 import {ViewDispatcherComponent} from '../components/view-dispatcher/view-dispatcher.component';
 import {DialogTitleWithClose} from '../components/dialog-title-with-close/dialog-title-with-close';
 import {MarkdownContent} from '../components/markdown-content/markdown-content';
+import {RemovableFileUploadAttachmentsProvider} from '../components/file-upload-field/removable-file-upload-attachments-context';
 
 const icons: Record<ReviewFrameIcon, ComponentType<{fontSize?: 'small' | 'medium'; sx?: object}>> = {
     [ReviewFrameIcon.Pending]: RadioButtonUncheckedIcon,
@@ -106,8 +107,10 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                 {
                     // The first child is the reviewed element. Instruction and choice follow it, so the field keeps
                     // the full width; further children, such as the comment the choice unlocks, come after them.
-                    children.slice(0, 1).map(renderChild)
                 }
+                <RemovableFileUploadAttachmentsProvider value="all">
+                    {children.slice(0, 1).map(renderChild)}
+                </RemovableFileUploadAttachmentsProvider>
 
                 <Grid size={12}>
                     <Box

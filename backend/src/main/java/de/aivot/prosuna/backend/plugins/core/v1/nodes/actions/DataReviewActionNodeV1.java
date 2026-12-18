@@ -67,7 +67,9 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
 import de.aivot.prosuna.backend.process.models.processContext.*;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
@@ -151,6 +153,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private final AuthoredInputValueService authoredInputValueService;
     private final VDepartmentShadowedService vDepartmentShadowedService;
     private final ProsunaConfig prosunaConfig;
+    private final FileUploadMultipartInputService fileUploadMultipartInputService;
+    private final ProcessInstanceAttachmentService processInstanceAttachmentService;
 
     public DataReviewActionNodeV1(AssignmentContextAssigneeResolverService assigneeResolverService,
                                   ProcessAssignmentService processAssignmentService,
@@ -158,7 +162,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                   ElementDerivationService elementDerivationService,
                                   AuthoredInputValueService authoredInputValueService,
                                   VDepartmentShadowedService vDepartmentShadowedService,
-                                  ProsunaConfig prosunaConfig) {
+                                  ProsunaConfig prosunaConfig,
+                                  FileUploadMultipartInputService fileUploadMultipartInputService,
+                                  ProcessInstanceAttachmentService processInstanceAttachmentService) {
         this.assigneeResolverService = assigneeResolverService;
         this.processAssignmentService = processAssignmentService;
         this.elementDataTransformService = elementDataTransformService;
@@ -166,6 +172,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         this.authoredInputValueService = authoredInputValueService;
         this.vDepartmentShadowedService = vDepartmentShadowedService;
         this.prosunaConfig = prosunaConfig;
+        this.fileUploadMultipartInputService = fileUploadMultipartInputService;
+        this.processInstanceAttachmentService = processInstanceAttachmentService;
     }
 
     // region Definition
@@ -260,6 +268,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen.
 
+                Hat die Prüfung Dateien ersetzt oder entfernt, arbeiten spätere Prozesselemente nur noch mit den aktuellen Anlagen. Frühere Dateien, die eingereicht oder an die andere Seite übergeben wurden, bleiben bis zur Löschung des Vorgangs erhalten. Sie sind im Vorgangsverlauf verlinkt. Von dort erreichen Sie alle früheren Stände auch über **„Im Prozessmodell ansehen“** und **„Anlagensätze anzeigen“**.
+
                 In den Elementdaten stehen die Entscheidung, der Prüfvermerk, die Anzahl der Runden, die letzte Bewertung jedes Feldes und der gesamte Austausch bereit. Der Austausch hält zu jeder Änderung fest, wer sie wann mit welchem Kommentar vorgenommen hat und welcher Wert vorher galt. Stimmen Beteiligte einer Korrektur zu, hält er auch die Einigung fest. Der Vorgangsverlauf enthält dann den Eintrag **„Angaben geeint“**.
 
                 Der Vorgangsverlauf fasst die Entscheidung, den Prüfvermerk sowie alle Korrekturen und Kommentare zusammen.
@@ -280,7 +290,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. In einer **„Feldgruppe für mehrere Einträge“** wird jedes Feld jedes Eintrags einzeln bewertet. Die Bewertung der Feldgruppe selbst legt fest, ob Einträge hinzugefügt oder entfernt werden dürfen. Feldgruppen innerhalb eines Eintrags werden als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
 
-                Endet die Aufgabe durch eine Fristüberschreitung, bleiben die Vorgangsdaten unverändert. Die bis dahin übermittelten Korrekturen stehen nur in den Elementdaten.
+                Entfernt die Prüfung die letzte Datei eines Anlagensatzes ohne Ersatz, schlagen spätere Prozesselemente fehl, die Dateien aus diesem Anlagensatz erwarten.
+
+                Endet die Aufgabe durch eine Fristüberschreitung, bleiben die Vorgangsdaten unverändert. Die bis dahin übermittelten Korrekturen stehen nur in den Elementdaten. Neu hochgeladene Dateien bleiben neben den bisherigen im Anlagensatz.
                 """;
     }
 
@@ -911,7 +923,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private ProcessNodeExecutionResult decide(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                               @Nonnull AuthoredElementValues update,
                                               @Nonnull Review review,
-                                              @Nonnull String port) {
+                                              @Nonnull String port) throws ResponseException {
         var definition = context.getConfigurationOfExecutingNode().dataDefinition;
         var derived = review.derived();
         var accepted = PORT_ACCEPTED.equals(port);
@@ -922,6 +934,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         nodeData.put(OUTPUT_DATA, elementDataTransformService.buildPayload(definition, derived.getEffectiveValues(), derived.getElementStates()));
         nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
         nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
+
+        var earlierData = context.getThisTask().getProcessData();
+        var processData = elementDataTransformService.buildUpdatedProcessData(definition, derived, earlierData);
+        // Hidden fields keep their files in the process data, and fields without a data key have theirs only here.
+        var currentFiles = attachmentKeys(definition, derived.getEffectiveValues());
+        currentFiles.addAll(attachmentKeys(definition, elementDataTransformService.buildEffectiveValues(definition, processData)));
+        fileUploadMultipartInputService.replaceAttachments(definition, context.getThisProcessInstance().getId(), context.getThisTask().getId(),
+                attachmentKeys(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData)), currentFiles);
 
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
@@ -937,7 +957,26 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return ProcessNodeExecutionResultTaskCompleted.of(port)
                 .setNodeData(nodeData)
                 .setRuntimeData(Map.of())
-                .setProcessData(elementDataTransformService.buildUpdatedProcessData(definition, derived, context.getThisTask().getProcessData()));
+                .setProcessData(processData);
+    }
+
+    /**
+     * Keeps the files that one side hands over to the other, so that every version stays available in a dispute. Files
+     * that someone removed before choosing to leave the field as it is are in use again.
+     */
+    private void handOverFiles(@Nonnull ProcessNodeExecutionContextBase context,
+                               @Nonnull GroupLayoutElement definition,
+                               @Nonnull DataReviewState state) throws ResponseException {
+        var instanceId = context.getThisProcessInstance().getId();
+        var files = attachmentKeys(definition, Objects.requireNonNullElse(state.values(), Map.of()));
+        fileUploadMultipartInputService.replaceAttachments(definition, instanceId, context.getThisTask().getId(), Set.of(), files);
+        processInstanceAttachmentService.retain(instanceId, files);
+    }
+
+    @Nonnull
+    private Set<UUID> attachmentKeys(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values) {
+        return fileUploadMultipartInputService.findReferencedAttachmentKeys(definition,
+                authoredInputValueService.toLiteralAuthoredElementValues(definition, values));
     }
 
     @Nonnull
@@ -945,11 +984,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                          @Nonnull AuthoredElementValues update,
                                                          @Nonnull Review review,
                                                          @Nonnull String subject,
-                                                         @Nullable String content) throws ProcessNodeExecutionException {
+                                                         @Nullable String content) throws ResponseException, ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
         var state = recordStaffReview(context, update, review, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
+        handOverFiles(context, configuration.dataDefinition, state);
 
         var markdown = content;
         if (state.notice() != null) {
@@ -1233,7 +1273,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public Optional<ProcessNodeExecutionResult> onEventFromCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
                                                                             @Nonnull AuthoredElementValues update,
                                                                             @Nonnull DerivedRuntimeElementData derived,
-                                                                            @Nonnull String event) throws ProcessNodeExecutionException {
+                                                                            @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
         if (!EVENT_SUBMIT.equals(event)) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     "Das Ereignis %s wird von diesem Prozesselement nicht unterstützt.",
@@ -1262,6 +1302,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
                 review.derived().getEffectiveValues(), fields, entries);
+        handOverFiles(context, configuration.dataDefinition, state);
 
         var previousReviewerId = review.state().history().stream()
                 .filter(Entry::staff)
@@ -1342,7 +1383,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var state = DataReviewState.from(context.thisTask().getNodeData());
         var exchange = state.history().stream()
                 .filter(DataReviewForm::isNoteworthy)
-                .map(entry -> "- " + ExecutionSummaryMarkdown.text(entry.label()) + ": " + DataReviewForm.describe(entry, true))
+                .map(entry -> "- " + ExecutionSummaryMarkdown.text(entry.label()) + ": " + DataReviewForm.describe(entry, true)
+                        + DataReviewForm.describeFiles(entry))
                 .collect(Collectors.joining("\n"));
         return "Die Daten wurden" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor()
                 + (PORT_ACCEPTED.equals(context.viaPort()) ? " akzeptiert." : " endgültig abgelehnt.")

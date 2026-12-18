@@ -11,6 +11,8 @@ import type {ProcessInstanceTaskEntity} from '../entities/process-instance-task-
 export interface ProcessInstanceAttachmentSetListItem {
     attachmentSet: ProcessInstanceAttachmentSetEntity;
     attachments: ProcessInstanceAttachmentEntity[];
+    /** Versions that were replaced or removed. They are kept for traceability only. */
+    replacedAttachments?: ProcessInstanceAttachmentEntity[];
     createdByLabel?: string;
     createdBySubLabel?: string;
 }
@@ -171,6 +173,39 @@ function AttachmentSetItem(props: AttachmentSetItemProps): React.JSX.Element {
                         />
                 }
             </Box>
+
+            {
+                props.item.replacedAttachments != null && props.item.replacedAttachments.length > 0 &&
+                <Box
+                    role="group"
+                    aria-label="Frühere Stände"
+                    sx={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 0.75,
+                        mt: 1,
+                        pt: 1,
+                        borderTop: '1px solid',
+                        borderColor: 'divider',
+                    }}
+                >
+                    <Typography variant="subtitle2">
+                        Frühere Stände
+                    </Typography>
+                    <Typography variant="caption" color="textSecondary">
+                        Diese Dateien wurden ersetzt oder entfernt. Spätere Prozesselemente verwenden sie nicht mehr.
+                    </Typography>
+                    {
+                        props.item.replacedAttachments.map((attachment) => (
+                            <AttachmentItem
+                                key={attachment.key}
+                                attachment={attachment}
+                                onDownload={props.onDownload}
+                            />
+                        ))
+                    }
+                </Box>
+            }
         </Box>
     );
 }

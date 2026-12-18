@@ -95,6 +95,46 @@ describe('ReviewFrameView', () => {
         expect(choice.compareDocumentPosition(comment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
+    it('lets people remove earlier uploads once the field is unlocked', async () => {
+        const stored = {name: 'Anlage.pdf', originalFileName: 'impfpass.pdf', uri: 'process-instance-attachment:stored', size: 10};
+        const upload = {id: 'proof', type: ElementType.FileUpload, label: 'Nachweis', extensions: ['pdf']};
+        const Review = () => {
+            const [values, setValues] = useState<AuthoredElementValues>({proof: literalAuthoredValue([stored])});
+            return (
+                <ElementDerivationContext
+                    element={layout({children: [upload]})}
+                    authoredElementValues={values}
+                    onAuthoredElementValuesChange={setValues}
+                    onDerive={(inputs) => Promise.resolve({
+                        effectiveValues: {frame: getLiteralElementValue(inputs, 'frame'), proof: getLiteralElementValue(inputs, 'proof')},
+                        elementStates: {
+                            root: {visible: true},
+                            frame: {visible: true, disabled: false},
+                            proof: {
+                                visible: true,
+                                disabled: getLiteralElementValue(inputs, 'frame') !== 'corrected',
+                                valueSource: ComputedElementValueSource.Authored,
+                            },
+                        },
+                    })}
+                />
+            );
+        };
+        render(<Review/>);
+        const statusButton = await screen.findByRole('button', {name: 'Bewertung: Name: Nicht bewertet'});
+        await waitFor(() => expect(statusButton).toBeEnabled());
+        expect(screen.getByRole('button', {name: 'Anlage.pdf herunterladen'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Anlage.pdf entfernen'})).not.toBeInTheDocument();
+
+        fireEvent.click(statusButton);
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Selbst korrigieren'}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Anlage.pdf entfernen'}));
+
+        // The field is empty again, so it takes the new file.
+        expect(await screen.findByRole('button', {name: /Datei auswählen/})).toBeEnabled();
+        expect(screen.queryByText('Anlage.pdf')).not.toBeInTheDocument();
+    });
+
     it('lets people take back a choice that is not required', async () => {
         render(<TaskView frame={{required: false}}/>);
         fireEvent.click(await screen.findByRole('button', {name: 'Bewertung: Name: Nicht bewertet'}));

@@ -1,12 +1,12 @@
 import React from 'react';
-import {render, screen, within} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 import {
     ProcessInstanceAttachmentSetList,
     type ProcessInstanceAttachmentSetListItem,
 } from './process-instance-attachment-set-list';
 import type {ProcessInstanceAttachmentEntity} from '../entities/process-instance-attachment-entity';
 import type {ProcessInstanceAttachmentSetEntity} from '../entities/process-instance-attachment-set-entity';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 
 describe('ProcessInstanceAttachmentSetList', () => {
     it('should render attachments without groups flat', () => {
@@ -79,6 +79,22 @@ describe('ProcessInstanceAttachmentSetList', () => {
 
         expect(within(group).getByText('dog.pdf')).toBeInTheDocument();
         expect(screen.getByText('root.pdf').closest('[role="group"]')).toBeNull();
+    });
+
+    it('should offer replaced attachments separately from the current ones', () => {
+        const onDownload = vi.fn();
+        const replaced = createAttachment('1', 'replaced.pdf');
+        render(
+            <ProcessInstanceAttachmentSetList
+                items={[{...createItem([createAttachment('2', 'current.pdf')]), replacedAttachments: [replaced]}]}
+                onDownload={onDownload}
+            />,
+        );
+
+        const group = screen.getByRole('group', {name: 'Frühere Stände'});
+        expect(within(group).queryByText('current.pdf')).not.toBeInTheDocument();
+        fireEvent.click(within(group).getByRole('button', {name: 'replaced.pdf herunterladen'}));
+        expect(onDownload).toHaveBeenCalledWith(replaced);
     });
 });
 

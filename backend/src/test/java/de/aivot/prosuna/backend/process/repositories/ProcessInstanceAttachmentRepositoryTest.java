@@ -35,6 +35,7 @@ class ProcessInstanceAttachmentRepositoryTest {
     private static final UUID REMOVED = key(3);
     private static final UUID OTHER_TASK = key(4);
     private static final UUID DUE = key(5);
+    private static final UUID RETAINED = key(6);
 
     @Autowired
     private EntityManager em;
@@ -48,19 +49,21 @@ class ProcessInstanceAttachmentRepositoryTest {
                     key uuid primary key, file_name varchar(255), original_file_name varchar(255), "group" text,
                     position int, attachment_set_id int, process_instance_id bigint, process_instance_task_id bigint,
                     storage_provider_id int, storage_path_from_root text, uploaded_by_user_id varchar(36),
-                    removed_at timestamp with time zone, deletion_due_at timestamp with time zone
+                    removed_at timestamp with time zone, deletion_due_at timestamp with time zone,
+                    retained boolean not null default false
                 )
                 """);
-        // Set 3 of task 9 holds two referenced uploads and one removed upload; set 4 belongs to task 8, whose removed
-        // upload is due for deletion.
+        // Set 3 of task 9 holds two referenced uploads, one removed upload and one that is retained although it was
+        // removed; set 4 belongs to task 8, whose removed upload is due for deletion.
         sql("""
                 insert into process_instance_attachments values
-                    ('%s', 'b.pdf', 'b.pdf', null, 2, 3, 42, 9, 5, '/b.pdf', null, null, null),
-                    ('%s', 'a.pdf', 'a.pdf', null, 1, 3, 42, 9, 5, '/a.pdf', null, null, null),
-                    ('%s', 'c.pdf', 'c.pdf', null, 3, 3, 42, 9, 5, '/c.pdf', null, '2026-10-28 08:00:00+00', null),
-                    ('%s', 'd.pdf', 'd.pdf', null, 1, 4, 42, 8, 5, '/d.pdf', null, null, null),
-                    ('%s', 'e.pdf', 'e.pdf', null, 2, 4, 42, 8, 5, '/e.pdf', null, '2026-10-28 08:00:00+00', '2026-10-28 09:00:00+00')
-                """.formatted(SECOND, FIRST, REMOVED, OTHER_TASK, DUE));
+                    ('%s', 'b.pdf', 'b.pdf', null, 2, 3, 42, 9, 5, '/b.pdf', null, null, null, true),
+                    ('%s', 'a.pdf', 'a.pdf', null, 1, 3, 42, 9, 5, '/a.pdf', null, null, null, false),
+                    ('%s', 'c.pdf', 'c.pdf', null, 3, 3, 42, 9, 5, '/c.pdf', null, '2026-10-28 08:00:00+00', null, false),
+                    ('%s', 'd.pdf', 'd.pdf', null, 1, 4, 42, 8, 5, '/d.pdf', null, null, null, false),
+                    ('%s', 'e.pdf', 'e.pdf', null, 2, 4, 42, 8, 5, '/e.pdf', null, '2026-10-28 08:00:00+00', '2026-10-28 09:00:00+00', false),
+                    ('%s', 'f.pdf', 'f.pdf', null, 4, 3, 42, 9, 5, '/f.pdf', null, '2026-10-28 08:00:00+00', null, true)
+                """.formatted(SECOND, FIRST, REMOVED, OTHER_TASK, DUE, RETAINED));
         attachments = new JpaRepositoryFactory(em).getRepository(ProcessInstanceAttachmentRepository.class);
     }
 
@@ -72,7 +75,7 @@ class ProcessInstanceAttachmentRepositoryTest {
     @Test
     void processInstanceReadsLeaveOutRemovedUploadsUnlessAllRowsAreNeeded() {
         assertEquals(3, attachments.findAllByProcessInstanceIdAndRemovedAtIsNull(42L).size());
-        assertEquals(5, attachments.findAllByProcessInstanceId(42L).size());
+        assertEquals(6, attachments.findAllByProcessInstanceId(42L).size());
     }
 
     @Test
@@ -85,10 +88,16 @@ class ProcessInstanceAttachmentRepositoryTest {
     }
 
     @Test
+    void filterListsOnlyRetainedEarlierVersionsOnRequest() {
+        assertEquals(List.of(RETAINED), keys(attachments.findAll(
+                ProcessInstanceAttachmentFilter.create().setProcessInstanceId(42L).setReplaced(true).build())));
+    }
+
+    @Test
     void taskReadsFindTheRemovedAndAllUploadsOfTheTask() {
-        assertEquals(List.of(REMOVED), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L)));
-        assertEquals(List.of(), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(8L)));
-        assertEquals(3, attachments.findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(9L, List.of(3, 4)).size());
+        assertEquals(List.of(REMOVED), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L)));
+        assertEquals(List.of(), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(8L)));
+        assertEquals(4, attachments.findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(9L, List.of(3, 4)).size());
         assertTrue(attachments.existsByAttachmentSetId(4));
         assertFalse(attachments.existsByAttachmentSetId(5));
     }

@@ -7,7 +7,7 @@ import type {FileUploadElement, FileUploadElementItem} from '../../models/elemen
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {FileUploadAttachmentDownloadProvider} from './file-upload-attachment-download-context';
 import {FileUploadView} from './file-upload.view';
-import {RemovableFileUploadAttachmentsProvider} from './removable-file-upload-attachments-context';
+import {type RemovableFileUploadAttachments, RemovableFileUploadAttachmentsProvider} from './removable-file-upload-attachments-context';
 
 const dispatch = vi.hoisted(() => vi.fn());
 
@@ -69,6 +69,19 @@ describe('FileUploadView', () => {
         expect(setValue).toHaveBeenCalledWith([earlierDocument, newUpload]);
     });
 
+    it('lets unlocked fields remove every stored upload if the surrounding view keeps earlier versions', () => {
+        const setValue = vi.fn();
+        const {unmount} = renderView([earlierDocument], setValue, 'all');
+
+        fireEvent.click(screen.getByRole('button', {name: 'antrag.pdf entfernen'}));
+        expect(setValue).toHaveBeenCalledWith(null);
+        unmount();
+
+        renderView([earlierDocument], setValue, 'all', undefined, {disabled: true});
+        expect(screen.getByRole('button', {name: 'antrag.pdf herunterladen'})).toBeEnabled();
+        expect(screen.queryByRole('button', {name: 'antrag.pdf entfernen'})).not.toBeInTheDocument();
+    });
+
     it('protects stored uploads outside of task views', () => {
         renderView([ownUpload], vi.fn());
 
@@ -89,13 +102,15 @@ describe('FileUploadView', () => {
 function renderView(
     value: FileUploadElementItem[],
     setValue: (value: FileUploadElementItem[] | null) => void,
-    removableAttachmentKeys?: ReadonlySet<string>,
+    removableAttachmentKeys?: RemovableFileUploadAttachments,
     downloadAttachment?: (attachmentKey: string) => Promise<Blob>,
+    elementProps: Partial<FileUploadElement> = {},
 ) {
     const element: FileUploadElement = {
         ...generateElementWithDefaultValues(ElementType.FileUpload) as FileUploadElement,
         label: 'Nachweise',
         isMultifile: true,
+        ...elementProps,
     };
     const uploadView = (
         <FileUploadView

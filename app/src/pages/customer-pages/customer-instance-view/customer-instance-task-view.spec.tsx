@@ -15,11 +15,12 @@ import {
 } from '../../../modules/process/services/process-instance-task-api-service';
 import {CustomerInstanceTaskView} from './customer-instance-task-view';
 import {CustomerTaskViewApiService, type TaskViewResponse} from './customer-task-view-api-service';
+import {type RemovableFileUploadAttachments} from '../../../components/file-upload-field/removable-file-upload-attachments-context';
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     elementDerivationProps: undefined as any,
-    removableAttachmentKeys: undefined as ReadonlySet<string> | undefined,
+    removableAttachmentKeys: undefined as RemovableFileUploadAttachments | undefined,
     downloadAttachment: undefined as ((attachmentKey: string) => Promise<Blob>) | undefined,
     invalidateInstanceTasks: vi.fn(),
     navigate: vi.fn(),
