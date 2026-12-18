@@ -132,10 +132,12 @@ export function renderProcessLabel(name: string, version: number): ReactNode {
 export function CopyableProcessValue({
     value,
     label,
+    copyAriaLabel,
     children,
 }: {
     value?: string | null;
     label: string;
+    copyAriaLabel?: string;
     children?: ReactNode;
 }): ReactNode {
     if (value == null || value.trim().length === 0) return <ProcessEmptyValue>Nicht hinterlegt</ProcessEmptyValue>;
@@ -168,7 +170,7 @@ export function CopyableProcessValue({
                     verticalAlign: 'top',
                 }}
                 tooltip={`${label} kopieren`}
-                ariaLabel={`${label} kopieren`}
+                ariaLabel={copyAriaLabel}
                 errorMessage="Der Wert konnte nicht in die Zwischenablage kopiert werden."
             />
         </Box>
@@ -192,7 +194,8 @@ export function ProcessFileNumbers({values}: {values?: string[]}): ReactNode {
                 <CopyableProcessValue
                     key={`${index}-${value}`}
                     value={value}
-                    label={`Aktenzeichen`}
+                    label="Aktenzeichen"
+                    copyAriaLabel={`Aktenzeichen ${value} kopieren`}
                 />
             ))}
         </Box>
