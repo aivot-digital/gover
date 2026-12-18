@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1.DataTypeValidationRuleConfig;
@@ -177,28 +178,30 @@ class DataTypeValidationControlNodeV1Test {
         var fixed = storedRule("fixed", null);
         var saved = new AuthoredElementValues().putLiteral("rules", List.of(existing, fixed));
         var edited = storedRule("legacy", "$.updatedPath");
+        var submitted = new ProcessNodeEntity().setName("Personendaten prüfen").setDataKey("personenpruefung");
 
         assertDoesNotThrow(() -> node.requireConfigurationForSave(
-                new AuthoredElementValues().putLiteral("rules", List.of(fixed, edited)), saved));
+                submitted.setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(fixed, edited))), saved));
         var newRow = storedRule("new", "$.updatedPath");
         assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
-                new AuthoredElementValues().putLiteral("rules", List.of(existing, fixed, newRow)), saved));
+                submitted.setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(existing, fixed, newRow))), saved));
         assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
-                new AuthoredElementValues().putLiteral("rules", List.of(existing, edited)), saved));
+                submitted.setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(existing, edited))), saved));
 
         edited.getValues().put("expectedType", new LowCodeAuthoredInputValue("$.requiredType"));
         assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(
-                new AuthoredElementValues().putLiteral("rules", List.of(edited, fixed)), saved));
+                submitted.setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(edited, fixed))), saved));
     }
 
     @Test
     void editedDynamicRuleWithoutAnIdCanStillExecute() throws Exception {
         var previous = new AuthoredElementValues().putLiteral("rules", List.of(storedRule(null, "$.oldPath")));
         var newRow = new AuthoredElementValues().putLiteral("rules", List.of(storedRule("new-row", "$.oldPath")));
-        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(newRow, previous));
+        var stored = new ProcessNodeEntity().setConfiguration(newRow);
+        assertThrows(ResponseException.class, () -> node.requireConfigurationForSave(stored, previous));
         var edited = new AuthoredElementValues().putLiteral("rules", List.of(storedRule(null, "$.newPath")));
-        node.requireConfigurationForSave(edited, previous);
-        var stored = new ProcessNodeEntity().setConfiguration(edited);
+        stored.setConfiguration(edited);
+        node.requireConfigurationForSave(stored, previous);
         var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
                 null, new ProcessEntity(), new ProcessVersionEntity(), stored));
         var data = new ProcessExecutionData()
@@ -404,7 +407,19 @@ class DataTypeValidationControlNodeV1Test {
         assertEquals(2, layout.getChildren().size());
         assertEquals(AlertType.Warning, warning.getAlertType());
         assertEquals("Die Beispieldaten konnten nicht erstellt werden.", warning.getTitle());
-        assertEquals("Geben Sie in Regel 1 einen Datenschlüssel an.", warning.getText());
+        assertEquals("Geben Sie in Regel 1 einen Datenschlüssel an.", MarkdownRenderer.renderPlainText(warning.getText()));
+    }
+
+    @Test
+    void preservesWildcardNotationWhenRenderingAnInvalidPathWarning() throws Exception {
+        var config = config(rule("personen[*]..name", "string"));
+
+        var layout = node.getTestingLayout(testingContext(config));
+        var warning = layout.findChild("example-data-warning", AlertContentElement.class).orElseThrow();
+
+        assertEquals("""
+                <p>Der Datenschlüssel „personen[*]..name“ in Regel 1 ist ungültig. Gültige Beispiele sind person.name, personen[0].name und personen[*].name.</p>
+                """, MarkdownRenderer.renderHtml(warning.getText()));
     }
 
     @Test
@@ -495,7 +510,7 @@ class DataTypeValidationControlNodeV1Test {
         assertTrue(layout.findChild("example-data", RichTextContentElement.class).isEmpty());
         var warning = layout.findChild("example-data-warning", AlertContentElement.class).orElseThrow();
         assertEquals("Die Regeln 1 und 2 verlangen für „$.people[0].name“ unterschiedliche Datentypen („Text“ und „Zahl“).",
-                warning.getText());
+                MarkdownRenderer.renderPlainText(warning.getText()));
     }
 
     private ProcessNodeDefinitionTestingLayoutContext<DataTypeValidationControlNodeConfig> testingContext(

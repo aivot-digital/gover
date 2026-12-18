@@ -1324,14 +1324,25 @@ class ProcessNodeServiceTest {
         assertSame(fixed, stored.getConfiguration());
     }
 
-    @Test
-    void createRejectsDynamicValidationFields() {
+    @ParameterizedTest
+    @CsvSource({"path, einen dynamischen Datenschlüssel", "expectedType, einen dynamischen Datentyp"})
+    void createIdentifiesTheElementAndRuleWhenRejectingADynamicValidationField(String field, String description) {
         var definition = new DataTypeValidationControlNodeV1();
         var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
-        var submitted = createNode(2, "new").setProcessNodeDefinitionKey(definition.getKey())
-                .setConfiguration(validationRules("path", "$.selection"));
+        var fixed = new ReplicatingContainerLayoutElementValue().setId("fixed-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string"));
+        var dynamic = new ReplicatingContainerLayoutElementValue().setId("dynamic-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.age").putLiteral("expectedType", "number"));
+        dynamic.getValues().put(field, new LowCodeAuthoredInputValue("$.selection"));
+        var submitted = createNode(2, "personenpruefung").setName("Personendaten prüfen")
+                .setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(fixed, dynamic)));
 
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class, () -> nodes.create(submitted)).getStatus());
+        var error = assertThrows(ResponseException.class, () -> nodes.create(submitted));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("Regel 2 im Prozesselement „Personendaten prüfen“ (Datenschlüssel „personenpruefung“) verwendet "
+                + description + ". Verwenden Sie für neue Einstellungen feste Werte.", error.getMessage());
         verify(processNodeRepository, never()).saveAndFlush(any(ProcessNodeEntity.class));
     }
 

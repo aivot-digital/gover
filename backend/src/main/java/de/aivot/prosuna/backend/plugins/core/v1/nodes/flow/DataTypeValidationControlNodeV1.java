@@ -29,6 +29,7 @@ import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
@@ -66,6 +67,7 @@ import java.util.function.IntPredicate;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 
 @Component
 public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig> {
@@ -220,11 +222,14 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     }
 
     @Override
-    public void requireConfigurationForSave(@Nonnull AuthoredElementValues configuration,
+    public void requireConfigurationForSave(@Nonnull ProcessNodeEntity node,
                                             @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
+        var configuration = node.getConfiguration();
         if (isDynamic(configuration.get(RULES_FIELD_ID))) {
             if (previousConfiguration == null || !isDynamic(previousConfiguration.get(RULES_FIELD_ID))) {
-                throw newDynamicRuleValue();
+                throw ResponseException.badRequest(
+                        "Die Liste der Prüfregeln im %s wird dynamisch erzeugt. Verwenden Sie für neue Einstellungen feste Werte.",
+                        describeNode(node));
             }
             return;
         }
@@ -233,7 +238,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         try {
             rows = literalRuleRows(configuration);
         } catch (IllegalArgumentException | JacksonException e) {
-            throw ResponseException.badRequest("Die Prüfregeln konnten nicht gelesen werden. Prüfen Sie die Konfiguration.");
+            throw ResponseException.badRequest("Die Prüfregeln im %s konnten nicht gelesen werden. Prüfen Sie die Konfiguration.",
+                    describeNode(node));
         }
         if (rows.stream().noneMatch(row -> isDynamic(row, RULE_PATH_FIELD_ID) || isDynamic(row, RULE_TYPE_FIELD_ID))) {
             return;
@@ -243,7 +249,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         try {
             previousRows = literalRuleRows(previousConfiguration);
         } catch (IllegalArgumentException | JacksonException e) {
-            throw newDynamicRuleValue();
+            // An unreadable previous configuration cannot establish that a submitted dynamic value already existed.
+            previousRows = List.of();
         }
         var previousRowsById = new HashMap<String, ReplicatingContainerLayoutElementValue>();
         var legacyRows = new ArrayList<ReplicatingContainerLayoutElementValue>();
@@ -272,7 +279,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
 
             var id = StringUtils.toNullableTrimmedString(row.getId());
             if (id != null && submittedIdCounts.get(id) > 1) {
-                throw newDynamicRuleValue();
+                throw newDynamicRuleValue(node, i + 1, dynamicPath);
             }
             var previousRow = previousRowsById.get(id);
             if (id == null) {
@@ -286,17 +293,25 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                     previousRow = previousRows.get(i);
                 }
             }
-            if ((dynamicPath && !isDynamic(previousRow, RULE_PATH_FIELD_ID))
-                    || (dynamicType && !isDynamic(previousRow, RULE_TYPE_FIELD_ID))) {
-                throw newDynamicRuleValue();
+            var newDynamicPath = dynamicPath && !isDynamic(previousRow, RULE_PATH_FIELD_ID);
+            var newDynamicType = dynamicType && !isDynamic(previousRow, RULE_TYPE_FIELD_ID);
+            if (newDynamicPath || newDynamicType) {
+                throw newDynamicRuleValue(node, i + 1, newDynamicPath);
             }
         }
     }
 
     @Nonnull
-    private static ResponseException newDynamicRuleValue() {
+    private ResponseException newDynamicRuleValue(@Nonnull ProcessNodeEntity node, int ruleNumber, boolean dynamicPath) {
         return ResponseException.badRequest(
-                "Dynamische Eingaben sind nur für bereits dynamisch gespeicherte Einstellungen zulässig. Verwenden Sie für neue Einstellungen feste Werte.");
+                "Regel %d im %s verwendet %s. Verwenden Sie für neue Einstellungen feste Werte.",
+                ruleNumber, describeNode(node), dynamicPath ? "einen dynamischen Datenschlüssel" : "einen dynamischen Datentyp");
+    }
+
+    @Nonnull
+    private String describeNode(@Nonnull ProcessNodeEntity node) {
+        return "Prozesselement %s (Datenschlüssel %s)".formatted(
+                StringUtils.quote(node.resolveName(this)), StringUtils.quote(node.getDataKey()));
     }
 
     @Nonnull
@@ -468,7 +483,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             var warning = new AlertContentElement()
                     .setAlertType(AlertType.Warning)
                     .setTitle("Die Beispieldaten konnten nicht erstellt werden.")
-                    .setText(message);
+                    .setText(text(message));
             warning.setId("example-data-warning");
             groupLayout.addChild(warning);
         }

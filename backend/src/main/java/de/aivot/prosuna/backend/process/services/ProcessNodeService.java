@@ -239,10 +239,10 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         var initialConfiguration = new AuthoredElementValues();
         initialConfiguration.putAll(provider.getInitialConfiguration());
         initialConfiguration.putAll(entity.getConfiguration());
-        if (!fromExistingVersion) {
-            provider.requireConfigurationForSave(initialConfiguration, null);
-        }
         entity.setConfiguration(initialConfiguration);
+        if (!fromExistingVersion) {
+            provider.requireConfigurationForSave(entity, null);
+        }
 
         try {
             return processNodeRepository.saveAndFlush(entity);
@@ -312,7 +312,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         var provider = processNodeProviderService
                 .getProcessNodeDefinition(entity)
                 .orElseThrow(ResponseException::badRequest);
-        provider.requireConfigurationForSave(entity.getConfiguration(),
+        provider.requireConfigurationForSave(entity,
                 structureChanged ? null : existingEntity.getConfiguration());
 
         // Update fields

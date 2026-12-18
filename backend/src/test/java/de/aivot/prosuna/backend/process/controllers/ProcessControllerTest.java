@@ -47,7 +47,6 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
@@ -100,15 +99,16 @@ class ProcessControllerTest {
         );
         var configuration = new AuthoredElementValues();
         configuration.put("rules", new LowCodeAuthoredInputValue("$.rules"));
-        var node = new ProcessNodeEntity().setId(5).setProcessNodeDefinitionKey(definition.getKey())
-                .setProcessNodeDefinitionVersion(1).setConfiguration(configuration);
+        var node = new ProcessNodeEntity().setId(5).setName("Personendaten prüfen").setDataKey("personenpruefung")
+                .setProcessNodeDefinitionKey(definition.getKey()).setProcessNodeDefinitionVersion(1).setConfiguration(configuration);
         var export = new ProcessExportService.ProcessExport("5.0.0", "1", Instant.EPOCH, "Test",
                 new ProcessEntity().setDepartmentId(10), new ProcessVersionEntity(), List.of(node), List.of());
 
         var error = assertThrows(ResponseException.class, () -> controller.importProc(null, export));
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
-        assertTrue(error.getMessage().contains("feste Werte"));
+        assertEquals("Die Liste der Prüfregeln im Prozesselement „Personendaten prüfen“ (Datenschlüssel „personenpruefung“) "
+                + "wird dynamisch erzeugt. Verwenden Sie für neue Einstellungen feste Werte.", error.getMessage());
         verify(processService, never()).create(any());
         verify(nodeService, never()).create(any());
     }

@@ -139,10 +139,10 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Checks constraints that must hold even for saved drafts. The previous configuration comes from the
-     * stored node before an update. It is absent for new, imported, or replaced nodes.
+     * Checks the submitted node configuration, including when saving an incomplete draft. The previous
+     * configuration comes from the stored node before an update and is absent for new, imported, or replaced nodes.
      */
-    default void requireConfigurationForSave(@Nonnull AuthoredElementValues configuration,
+    default void requireConfigurationForSave(@Nonnull ProcessNodeEntity node,
                                              @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
     }
 

@@ -235,7 +235,7 @@ public class ProcessController {
                             .badRequest("Eine Prozesselementdefinition mit dem Schlüssel „%s“ und der Version „%d“ ist nicht verfügbar."
                                     .formatted(node.getProcessNodeDefinitionKey(), node.getProcessNodeDefinitionVersion())));
             node.setConfiguration(provider.prefillConfigurationOnImport(node.getConfiguration()));
-            provider.requireConfigurationForSave(node.getConfiguration(), null);
+            provider.requireConfigurationForSave(node, null);
             processDefinitionNodeService.requireWritableConfiguration(
                     execUser,
                     node,
