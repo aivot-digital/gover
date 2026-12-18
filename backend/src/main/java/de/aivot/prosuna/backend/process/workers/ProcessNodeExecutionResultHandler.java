@@ -182,7 +182,8 @@ public class ProcessNodeExecutionResultHandler {
                     "%s",
                     unusableResultMessage(currentNode, provider)
             );
-            throw new ProcessNodeExecutionExceptionBrokenImplementation("Das Prozesselement hat kein Ergebnis zurückgegeben.")
+            throw new ProcessNodeExecutionExceptionBrokenImplementation(
+                    "Der Prozesselementanbieter %s hat kein Ergebnis zurückgegeben.", StringUtils.quote(provider.getKey()))
                     .setAlreadyLogged(true);
         }
 
@@ -234,7 +235,8 @@ public class ProcessNodeExecutionResultHandler {
                 // Do nothing here.
             }
             default -> throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                    "Das Prozesselement hat ein Ergebnis mit einem unbekannten Typ geliefert."
+                    "Der Prozesselementanbieter %s hat ein Ergebnis mit dem unbekannten Typ %s geliefert.",
+                    StringUtils.quote(provider.getKey()), StringUtils.quote(executionResult.getClass().getName())
             ).setHistoryMessage(unusableResultMessage(currentNode, provider)).setHistoryDetails(Map.of(
                     "providerName", provider.getName(),
                     "resultClass", executionResult.getClass().getName()
@@ -267,7 +269,7 @@ public class ProcessNodeExecutionResultHandler {
         }
         var resolution = processNodeService.resolvePorts(node, provider, configuration);
         if (!resolution.problems().isEmpty()) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(String.join(" ", resolution.problems()));
+            throw portResolutionError(node, provider, resolution.problems());
         }
         return resolution.deadlineDefinitions().stream()
                 .filter(definition -> definition.key().equals(result.getNewDeadlineKey()))
@@ -704,7 +706,7 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     @Nonnull
-    private static String unusableResultMessage(@Nonnull ProcessNodeEntity node, @Nonnull ProcessNodeDefinition<?> provider) {
+    static String unusableResultMessage(@Nonnull ProcessNodeEntity node, @Nonnull ProcessNodeDefinition<?> provider) {
         return ("Das Prozesselement %s hat kein verwertbares Ergebnis geliefert. "
                 + "Bitte wenden Sie sich an den technischen Support.")
                 .formatted(StringUtils.quote(node.resolveName(provider)));
@@ -1277,30 +1279,58 @@ public class ProcessNodeExecutionResultHandler {
         var task = context.processInstanceTask;
         var resolution = processNodeService.resolvePorts(currentNode, provider, context.configurationOfExecutingNode);
         if (!resolution.problems().isEmpty()) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(String.join(" ", resolution.problems()));
+            throw portResolutionError(currentNode, provider, resolution.problems());
         }
         var port = resolution.ports().stream()
                 .filter(candidate -> candidate.key().equals(viaPort))
                 .findFirst()
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Für das Prozesselement %s wird durch den Prozesselement-Funktionsanbieter %s kein Ausgangsport mit dem Schlüssel %s bereitgestellt.",
-                        StringUtils.quote(currentNode.resolveName(provider)),
-                        StringUtils.quote(provider.getName()),
-                        StringUtils.quote(viaPort)
-                ));
+                .orElseThrow(() -> completionPathError(
+                        provider, viaPort,
+                        "Der Prozesselementanbieter %s stellt den gewählten Ausgangsport nicht bereit.",
+                        ("Für das Prozesselement %s stellt der Anbieter %s keinen Ausgangsport mit dem Schlüssel %s bereit. "
+                                + "Bitte wenden Sie sich an den technischen Support.")
+                                .formatted(StringUtils.quote(currentNode.resolveName(provider)),
+                                        StringUtils.quote(provider.getName()), StringUtils.quote(viaPort))));
 
         if (port.deadlineKey() != null
                 && (task.getDeadline() == null || !port.deadlineKey().equals(task.getDeadlineKey()))) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                    "Der Ausgangsport „%s“ gehört nicht zur aktiven Frist dieser Aufgabe.", port.label());
+            throw completionPathError(provider, viaPort,
+                    "Der gewählte Ausgangsport des Prozesselementanbieters %s gehört nicht zur aktiven Frist.",
+                    "Der Ausgangsport %s des Prozesselements %s gehört nicht zur aktiven Frist dieser Aufgabe."
+                            .formatted(StringUtils.quote(port.label()), StringUtils.quote(currentNode.resolveName(provider))));
         }
         var edge = processDefinitionEdgeRepository.findByFromNodeIdAndViaPort(currentNode.getId(), viaPort)
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Für das Prozesselement %s wurde keine Verbindung für den Ausgangsport %s definiert. Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.",
-                        StringUtils.quote(currentNode.resolveName(provider)),
-                        StringUtils.quote(port.label())
-                ));
+                .orElseThrow(() -> completionPathError(
+                        provider, viaPort,
+                        "Für den gewählten Ausgangsport des Prozesselementanbieters %s fehlt eine Verbindung.",
+                        ("Für den Ausgangsport %s des Prozesselements %s fehlt eine Verbindung. "
+                                + "Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.")
+                                .formatted(StringUtils.quote(port.label()), StringUtils.quote(currentNode.resolveName(provider)))));
         return new CompletionPath(port, edge);
+    }
+
+    private static ProcessNodeExecutionExceptionBrokenImplementation completionPathError(
+            @Nonnull ProcessNodeDefinition<?> provider,
+            @Nullable String portKey,
+            @Nonnull String message,
+            @Nonnull String historyMessage) {
+        var error = new ProcessNodeExecutionExceptionBrokenImplementation(message, StringUtils.quote(provider.getKey()));
+        error.setHistoryMessage(historyMessage);
+        if (portKey != null) {
+            error.setHistoryDetails(Map.of("portKey", portKey));
+        }
+        return error;
+    }
+
+    private static ProcessNodeExecutionExceptionBrokenImplementation portResolutionError(
+            @Nonnull ProcessNodeEntity node, @Nonnull ProcessNodeDefinition<?> provider, @Nonnull List<String> problems) {
+        var error = new ProcessNodeExecutionExceptionBrokenImplementation(
+                "Die Ausgangsports und Fristen des Prozesselementanbieters %s konnten nicht ermittelt werden.",
+                StringUtils.quote(provider.getKey()));
+        error.setHistoryMessage("Die Ausgangsports und Fristen des Prozesselements %s konnten nicht ermittelt werden. %s"
+                .formatted(StringUtils.quote(node.resolveName(provider)), String.join(" ", problems)))
+                .setHistoryDetails(Map.of("problems", problems));
+        return error;
     }
 
     private record CompletionPath(ProcessNodePort port, ProcessEdgeEntity edge) {

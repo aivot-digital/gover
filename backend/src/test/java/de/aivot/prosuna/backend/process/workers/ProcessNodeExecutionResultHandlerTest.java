@@ -115,6 +115,8 @@ class ProcessNodeExecutionResultHandlerTest {
         var exception = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(
                 logger, null, new TestProcessNodeDefinition("Interner Anbieter"), new AuthoredElementValues(),
                 processNode("Prüfung zu 100 %"), processInstance(), processInstanceTask(null), null, null));
+        assertTrue(exception.getMessage().contains("test.task"));
+        assertFalse(exception.getMessage().contains("Prüfung zu 100 %"));
         logger.logException(exception);
 
         var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
@@ -148,6 +150,11 @@ class ProcessNodeExecutionResultHandlerTest {
         var exception = assertThrows(exceptionType, () -> handler.handleResult(
                 logger, null, new TestProcessNodeDefinition("Interner Anbieter"), new AuthoredElementValues(),
                 processNode("Prüfung"), processInstance(), processInstanceTask(previousAssignedUserId), null, result));
+        if ("resultClass".equals(detailKey)) {
+            assertTrue(exception.getMessage().contains("test.task"));
+            assertTrue(exception.getMessage().contains(detailValue));
+            assertFalse(exception.getMessage().contains("Prüfung"));
+        }
         verifyNoInteractions(repository);
         logger.logException(exception);
 
@@ -1525,7 +1532,6 @@ class ProcessNodeExecutionResultHandlerTest {
         assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Assigned User");
     }
 
-    // The exception message reaches the application log and Sentry, the history message names the person.
     private static void assertNamedOnlyInTheHistory(ProcessNodeExecutionException exception, String name) {
         assertFalse(exception.getMessage().contains(name));
         assertTrue(exception.getHistoryMessage().contains(name));

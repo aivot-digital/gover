@@ -43,7 +43,8 @@ public abstract class ProcessNodeExecutionException extends Exception {
 
     /**
      * The message the process history shows instead of {@link #getMessage()}. Set it when the history needs details
-     * such as names or email addresses: the exception message reaches the application log and Sentry.
+     * such as names or email addresses. The exception message is written to the application log.
+     * Sentry strips exception messages before sending events.
      */
     @Nullable
     public String getHistoryMessage() {
