@@ -325,9 +325,12 @@ public class StorageProviderEntity implements LockVersioned {
         return maxFileSizeInBytes;
     }
 
+    /**
+     * The limit in megabytes of 1024² bytes, the unit the staff UI uses for it and Spring for the system-wide limits.
+     */
     @JsonIgnore
     public double getMaxFileSizeInMegabytes() {
-        return ((double) maxFileSizeInBytes) / (1000.0d * 1000.0d);
+        return ((double) maxFileSizeInBytes) / (1024.0d * 1024.0d);
     }
 
     public StorageProviderEntity setMaxFileSizeInBytes(@Nonnull Long maxFileSizeInBytes) {

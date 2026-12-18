@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.dtos.ProcessDataStructureResponseDTO.Category;
 import de.aivot.prosuna.backend.process.models.ProcessSystemDataFields;
@@ -480,6 +481,23 @@ class ProcessNodeServiceTest {
         assertEquals(false, soft.getDeadlines().get("processing").strict());
         assertEquals(3, soft.getDeadlines().get("processing").days());
         assertEquals(false, soft.getSavedWithErrors());
+    }
+
+    @Test
+    void refreshSavedWithErrorsFlagsOnlyElementsThatNoLongerValidate() {
+        var valid = createNode(1, "valid").setSavedWithErrors(true);
+        var unchanged = createNode(2, "unchanged");
+        var unavailableType = createNode(3, "unavailable").setProcessNodeDefinitionKey("test.process.removed-node");
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(valid, unchanged, unavailableType));
+
+        service.refreshSavedWithErrors(createProcess(), createProcessVersion());
+
+        assertEquals(false, valid.getSavedWithErrors());
+        assertEquals(true, unavailableType.getSavedWithErrors());
+        verify(processNodeRepository).save(valid);
+        verify(processNodeRepository).save(unavailableType);
+        verify(processNodeRepository, never()).save(unchanged);
     }
 
     @Test
@@ -1083,7 +1101,8 @@ class ProcessNodeServiceTest {
                 .setPrivacyDepartmentId(4)
                 .setAccessibilityDepartmentId(5);
         var versionService = new ProcessVersionService(processVersionRepository, processRepository, processNodeService,
-                definitions, mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class));
+                definitions, mock(CaseNumberGeneratorService.class), mock(LegacyNoCodePublicationPolicy.class),
+                mock(AuditService.class));
 
         var problems = versionService.validate(version);
 

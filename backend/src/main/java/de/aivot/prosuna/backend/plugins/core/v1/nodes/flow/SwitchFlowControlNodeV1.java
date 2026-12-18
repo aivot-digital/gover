@@ -1,25 +1,20 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.flow;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerLayoutElementElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerRowIdPOJOBinding;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.NoCodeInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config.SwitchCaseConfig;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
@@ -37,25 +32,22 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
-import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.CONDITION_LOW_CODE_FIELD_ID;
-import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.CONDITION_NO_CODE_FIELD_ID;
-import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.CONDITION_TYPE_FIELD_ID;
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.CONDITION_TYPE_VALUE_LOW_CODE;
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.FlowConditionSupport.CONDITION_TYPE_VALUE_NO_CODE;
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config.CASES_FIELD_ID;
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config.MAX_PORT_LABEL_LENGTH;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 
 @Component
-public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlowControlNodeV1.SwitchFlowControlNodeConfig> {
+public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlowControlNodeV1Config> {
     public static final String NODE_KEY = "switch";
-    static final String CASES_FIELD_ID = "cases";
-    static final String CASE_LABEL_FIELD_ID = "caseLabel";
-    static final String DEFAULT_PORT_LABEL_FIELD_ID = "defaultPortLabel";
 
     static final String PORT_NAME_DEFAULT = "default";
     static final String DEFAULT_PORT_LABEL = "Standard";
@@ -75,16 +67,15 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<SwitchFlowControlNodeConfig> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<SwitchFlowControlNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         if (Boolean.TRUE.equals(summary.data(OUTPUT_NAME_DEFAULT_USED))) {
-            return "Keiner der Fälle trifft zu. Für die Fortsetzung wurde der Standardausgang „"
-                    + text(getDefaultPortLabel(context.configurationOfExecutingNode())) + "“ gewählt."
+            return "Der Vorgang wurde über den Standardausgang „"
+                    + text(getDefaultPortLabel(context.configurationOfExecutingNode())) + "“ fortgesetzt, weil kein Fall zutraf."
                     + detail("Kurzbeschreibung", context.thisNode().getDescription());
         }
         var caseLabel = summary.value(OUTPUT_NAME_MATCHED_CASE_LABEL);
-        return "Als erster zutreffender Fall wurde „" + caseLabel + "“ ermittelt. Für die Fortsetzung wurde der Ausgang „"
-                + caseLabel + "“ gewählt."
+        return "Der Vorgang wurde über den Ausgang „" + caseLabel + "“ fortgesetzt, weil seine Bedingung zuerst erfüllt war."
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
@@ -142,12 +133,12 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
 
                 # Was richten Sie ein?
 
-                Legen Sie unter „Fälle“ mindestens einen Eintrag an. Jeder Fall erhält eine „Bezeichnung des Ausgangs“ und eine „Bedingung“. Benennen Sie den Ausgang so, dass der Fall fachlich erkennbar ist, zum Beispiel „Betrag über 1.000 Euro“.
+                Legen Sie unter **„Fälle“** mindestens einen Eintrag an. Geben Sie jedem Fall eine **„Bedingung“** und eine **„Bezeichnung des Ausgangs“**, zum Beispiel „Betrag über 1.000 Euro“.
 
-                Wählen Sie für jeden Fall die „Bedingungsart“:
+                Stellen Sie für jeden Fall die **„Bedingungsart“** ein.
 
-                - **No-Code:** Stellen Sie die Bedingung mit den verfügbaren Funktionen und Wertquellen zusammen. Diese Art ist für neue Fälle vorbelegt.
-                - **Low-Code (JavaScript):** Hinterlegen Sie die Bedingung als eigenes Skript. Das Ergebnis des letzten Ausdrucks muss `true` für „erfüllt“ oder `false` für „nicht erfüllt“ sein.
+                - Mit **No-Code** stellen Sie die Bedingung aus Funktionen und Wertquellen zusammen. Bei neuen Fällen ist diese Bedingungsart vorausgewählt.
+                - Mit **Low-Code (JavaScript)** hinterlegen Sie ein Skript. Der letzte Ausdruck muss den Wahrheitswert `true` oder `false` ergeben.
 
                 Beide Arten können Vorgangsdaten, geschützte Vorgangsdaten und Elementdaten verwenden. In einem Low-Code-Skript greifen Sie mit `$` auf die Vorgangsdatenebene zu, zum Beispiel `$.betrag`. `$$` steht für die geschützte Vorgangsdatenebene und `_` für die Elementdatenebene.
 
@@ -155,17 +146,15 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna prüft die erste Fallbedingung. Ist sie nicht erfüllt, folgt die nächste. Sobald eine Bedingung erfüllt ist, steht der Ausgang fest; die späteren Fallbedingungen werden nicht mehr ausgewertet.
-
-                Sind alle Fallbedingungen nicht erfüllt, wird der Standardausgang gewählt. Kann eine tatsächlich geprüfte Bedingung nicht ausgewertet werden, schlägt die Aufgabe fehl.
+                Prosuna prüft die Fälle in der angezeigten Reihenfolge und setzt den Vorgang über den Ausgang des ersten zutreffenden Falls fort. Trifft kein Fall zu, wird der Standardausgang gewählt. Kann Prosuna eine der geprüften Bedingungen nicht auswerten, schlägt die Aufgabe fehl.
 
                 # Welches Ergebnis steht danach bereit?
 
-                Die Elementdaten enthalten die Kennung und die Bezeichnung des gewählten Falls. Außerdem wird unter „Standardausgang gewählt“ ein Ja/Nein-Wert gespeichert. Wird der Standardausgang gewählt, ist dieser Wert `true`; Kennung und Bezeichnung eines gewählten Falls sind dann `null`.
+                In den Elementdaten stehen die Kennung und die Bezeichnung des gewählten Falls. Beim Standardausgang enthält **„Standardausgang gewählt“** den Wert `true`. Kennung und Bezeichnung des Falls sind dann `null`.
 
                 Diese Ergebnisse können Sie in weiteren Schritten verwenden oder über eine Ausgangsdatenzuordnung in die Vorgangsdaten übernehmen. Die bisherigen Vorgangsdaten werden weitergegeben. Eingerichtete Ausgangsdatenzuordnungen schreiben die ausgewählten Ergebnisse an die festgelegten Speicherorte und ersetzen dort vorhandene Werte.
 
-                Die Zusammenfassung im Vorgangsverlauf nennt den ersten zutreffenden Fall beziehungsweise den gewählten Standardausgang. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt. Beschreiben Sie dort den fachlichen Zweck der Fallunterscheidung.
+                Die Zusammenfassung im Vorgangsverlauf nennt den gewählten Ausgang und eine hinterlegte Kurzbeschreibung. Beschreiben Sie dort den fachlichen Zweck der Fallunterscheidung.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -198,7 +187,7 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(SwitchFlowControlNodeConfig.class);
+            layout = ElementPOJOMapper.createFromPOJO(SwitchFlowControlNodeV1Config.class);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für „Fallunterscheidung“ konnten nicht geladen werden.");
         }
@@ -210,13 +199,13 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
 
     @Nonnull
     @Override
-    public Class<SwitchFlowControlNodeConfig> getNodeConfigurationClass() {
-        return SwitchFlowControlNodeConfig.class;
+    public Class<SwitchFlowControlNodeV1Config> getNodeConfigurationClass() {
+        return SwitchFlowControlNodeV1Config.class;
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull SwitchFlowControlNodeConfig configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull SwitchFlowControlNodeV1Config configuration) {
         var cases = getCases(configuration);
         var ports = new ArrayList<ProcessNodePort>(cases.size() + 1);
         for (var i = 0; i < cases.size(); i++) {
@@ -263,19 +252,22 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
 
     @Nullable
     @Override
-    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<SwitchFlowControlNodeConfig> context) {
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<SwitchFlowControlNodeV1Config> context) {
         var configuration = context.configuration();
         var cases = getCases(configuration);
 
-        // Port labels must stay distinguishable in the process model; the effective default label belongs to the default port.
+        // Fallback labels for invalid drafts keep the ports visible. The text fields already report overlong labels.
         var labelOwners = new HashMap<String, String>();
-        labelOwners.put(normalizeLabel(getDefaultPortLabel(configuration)), "den Standardausgang");
+        var defaultLabel = Objects.requireNonNullElse(
+                StringUtils.toNullableTrimmedString(configuration.defaultPortLabel), DEFAULT_PORT_LABEL);
+        if (defaultLabel.length() <= MAX_PORT_LABEL_LENGTH) {
+            labelOwners.put(normalizeLabel(defaultLabel), "den Standardausgang");
+        }
 
         var errors = new ArrayList<String>();
         for (var i = 0; i < cases.size(); i++) {
             var label = StringUtils.toNullableTrimmedString(cases.get(i).caseLabel);
-            if (label == null) {
-                // The required check of the label field reports missing labels.
+            if (label == null || label.length() > MAX_PORT_LABEL_LENGTH) {
                 continue;
             }
             var owner = labelOwners.putIfAbsent(normalizeLabel(label), "Fall " + (i + 1));
@@ -292,34 +284,38 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
     }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<SwitchFlowControlNodeConfig> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<SwitchFlowControlNodeV1Config> context) throws ProcessNodeExecutionException {
         var cases = getCases(context.getConfigurationOfExecutingNode());
+        var executionData = context.getCurrentProcessExecutionData();
 
         // Only the first matching case selects the port; later cases are not evaluated.
         for (var i = 0; i < cases.size(); i++) {
             var caseConfig = cases.get(i);
             var label = getCaseLabel(caseConfig, i);
-            if (evaluateCase(context, caseConfig, label)) {
-                var nodeData = new HashMap<String, Object>();
-                nodeData.put(OUTPUT_NAME_MATCHED_CASE_ID, caseConfig.id);
-                nodeData.put(OUTPUT_NAME_MATCHED_CASE_LABEL, label);
-                nodeData.put(OUTPUT_NAME_DEFAULT_USED, false);
-                return new ProcessNodeExecutionResultTaskCompleted()
-                        .setViaPort(getPortKey(caseConfig))
-                        .setNodeData(nodeData);
+            if (evaluateCase(executionData, caseConfig, label)) {
+                return complete(executionData, getPortKey(caseConfig), caseConfig.id, label);
             }
         }
 
-        var nodeData = new HashMap<String, Object>();
-        nodeData.put(OUTPUT_NAME_MATCHED_CASE_ID, null);
-        nodeData.put(OUTPUT_NAME_MATCHED_CASE_LABEL, null);
-        nodeData.put(OUTPUT_NAME_DEFAULT_USED, true);
+        return complete(executionData, PORT_NAME_DEFAULT, null, null);
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionResult complete(@Nonnull ProcessExecutionData executionData,
+                                                       @Nonnull String port,
+                                                       @Nullable String matchedCaseId,
+                                                       @Nullable String matchedCaseLabel) {
+        var nodeData = new LinkedHashMap<String, Object>();
+        nodeData.put(OUTPUT_NAME_MATCHED_CASE_ID, matchedCaseId);
+        nodeData.put(OUTPUT_NAME_MATCHED_CASE_LABEL, matchedCaseLabel);
+        nodeData.put(OUTPUT_NAME_DEFAULT_USED, PORT_NAME_DEFAULT.equals(port));
         return new ProcessNodeExecutionResultTaskCompleted()
-                .setViaPort(PORT_NAME_DEFAULT)
+                .setViaPort(port)
+                .setProcessData(executionData.getProcessData())
                 .setNodeData(nodeData);
     }
 
-    private boolean evaluateCase(@Nonnull ProcessNodeExecutionInitContext<SwitchFlowControlNodeConfig> context,
+    private boolean evaluateCase(@Nonnull ProcessExecutionData executionData,
                                  @Nonnull SwitchCaseConfig caseConfig,
                                  @Nonnull String label) throws ProcessNodeExecutionException {
         var subject = "des Falls " + StringUtils.quote(label);
@@ -335,7 +331,7 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
                     );
                 }
                 yield FlowConditionSupport
-                        .evaluateLowCode(javascriptEngineFactoryService, context.getCurrentProcessExecutionData(), lowCodeCondition, subject)
+                        .evaluateLowCode(javascriptEngineFactoryService, executionData, lowCodeCondition, subject)
                         .conditionValue();
             }
             case CONDITION_TYPE_VALUE_NO_CODE -> {
@@ -347,7 +343,7 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
                     );
                 }
                 yield FlowConditionSupport
-                        .evaluateNoCode(noCodeEvaluationService, context.getCurrentProcessExecutionData(), noCodeCondition, subject)
+                        .evaluateNoCode(noCodeEvaluationService, executionData, noCodeCondition, subject)
                         .conditionValue();
             }
             default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration(
@@ -359,7 +355,7 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
     }
 
     @Nonnull
-    private static List<SwitchCaseConfig> getCases(@Nonnull SwitchFlowControlNodeConfig configuration) {
+    private static List<SwitchCaseConfig> getCases(@Nonnull SwitchFlowControlNodeV1Config configuration) {
         return configuration.cases != null ? configuration.cases : List.of();
     }
 
@@ -372,80 +368,25 @@ public class SwitchFlowControlNodeV1 implements ProcessNodeDefinition<SwitchFlow
         return caseConfig.id != null ? caseConfig.id.replace("-", "") : "";
     }
 
-    /** Falls back to the case number while the required label is still missing, so the other ports stay resolvable. */
     @Nonnull
     private static String getCaseLabel(@Nonnull SwitchCaseConfig caseConfig, int index) {
-        return Objects.requireNonNullElse(StringUtils.toNullableTrimmedString(caseConfig.caseLabel), "Fall " + (index + 1));
+        return portLabelOrFallback(caseConfig.caseLabel, "Fall " + (index + 1));
     }
 
     @Nonnull
-    private static String getDefaultPortLabel(@Nonnull SwitchFlowControlNodeConfig configuration) {
-        return Objects.requireNonNullElse(StringUtils.toNullableTrimmedString(configuration.defaultPortLabel), DEFAULT_PORT_LABEL);
+    private static String getDefaultPortLabel(@Nonnull SwitchFlowControlNodeV1Config configuration) {
+        return portLabelOrFallback(configuration.defaultPortLabel, DEFAULT_PORT_LABEL);
+    }
+
+    @Nonnull
+    private static String portLabelOrFallback(@Nullable String value, @Nonnull String fallback) {
+        var label = StringUtils.toNullableTrimmedString(value);
+        // The text field reports an invalid length. Keep the ports available while the draft is corrected.
+        return label == null || label.length() > MAX_PORT_LABEL_LENGTH ? fallback : label;
     }
 
     @Nonnull
     private static String normalizeLabel(@Nonnull String label) {
         return label.trim().toLowerCase(Locale.ROOT);
-    }
-
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class SwitchFlowControlNodeConfig {
-        public List<SwitchCaseConfig> cases;
-
-        @InputElementPOJOBinding(id = DEFAULT_PORT_LABEL_FIELD_ID, type = ElementType.Text, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bezeichnung des Standardausgangs"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Dieser Ausgang wird gewählt, wenn keine Fallbedingung erfüllt ist. Ohne eigene Bezeichnung heißt er „Standard“."),
-                @ElementPOJOBindingProperty(key = "placeholder", strValue = DEFAULT_PORT_LABEL),
-                @ElementPOJOBindingProperty(key = "maxCharacters", intValue = 64)
-        })
-        public String defaultPortLabel;
-    }
-
-    @ReplicatingContainerLayoutElementElementPOJOBinding(id = CASES_FIELD_ID, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Fälle"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Die Fälle werden von oben nach unten geprüft. Sobald eine Fallbedingung erfüllt ist, wird ihr Ausgang gewählt. Spätere Fallbedingungen werden nicht mehr ausgewertet."),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true),
-            @ElementPOJOBindingProperty(key = "headlineTemplate", strValue = "Fall #"),
-            @ElementPOJOBindingProperty(key = "addLabel", strValue = "Fall hinzufügen"),
-            @ElementPOJOBindingProperty(key = "removeLabel", strValue = "Fall entfernen"),
-            @ElementPOJOBindingProperty(key = "sortable", boolValue = true)
-    })
-    public static class SwitchCaseConfig {
-        @ReplicatingContainerRowIdPOJOBinding
-        public String id;
-
-        @InputElementPOJOBinding(id = CASE_LABEL_FIELD_ID, type = ElementType.Text, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bezeichnung des Ausgangs"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Die Bezeichnung erscheint am Ausgang und im Ergebnis der Fallunterscheidung. Verwenden Sie eine eindeutige Bezeichnung, die sich von den anderen Fällen und dem Standardausgang unterscheidet."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "maxCharacters", intValue = 64)
-        })
-        public String caseLabel;
-
-        @InputElementPOJOBinding(id = CONDITION_TYPE_FIELD_ID, type = ElementType.Select, properties = {
-                @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingungsart"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie, ob Sie die Bedingung als No-Code-Ausdruck oder als Low-Code-Skript in JavaScript festlegen."),
-                @ElementPOJOBindingProperty(key = "toggleButtons", boolValue = true),
-                @ElementPOJOBindingProperty(key = "displayInline", boolValue = true),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String conditionType;
-
-        @InputElementPOJOBinding(id = CONDITION_LOW_CODE_FIELD_ID, type = ElementType.CodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Das Ergebnis des letzten JavaScript-Ausdrucks muss true (erfüllt) oder false (nicht erfüllt) sein, zum Beispiel $.betrag > 1000."),
-                @ElementPOJOBindingProperty(key = "editorHeight", intValue = 140),
-                @ElementPOJOBindingProperty(key = "wordWrap", boolValue = true),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public String condition;
-
-        @InputElementPOJOBinding(id = CONDITION_NO_CODE_FIELD_ID, type = ElementType.NoCodeInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bedingung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Stellen Sie eine Bedingung zusammen, die „Wahr“ (erfüllt) oder „Falsch“ (nicht erfüllt) ergibt."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public NoCodeInputElementItem conditionNoCode;
     }
 }

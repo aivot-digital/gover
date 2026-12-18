@@ -13,7 +13,14 @@ import java.util.Optional;
 
 public class PaymentItem {
     /**
-     * Tax rates are percentages with up to four decimal places, e.g. 7.1234 %.
+     * Tax rates are configured as percentages with up to two decimal places, e.g. 7.25 %. pmPayment rejects
+     * payments whose tax rates have more decimal places.
+     */
+    public static final int MAX_CONFIGURED_TAX_RATE_DECIMALS = 2;
+
+    /**
+     * Calculation scale of tax rates. Payloads stored before tax rates were limited to two decimal places can hold
+     * up to four, e.g. 7.1234 %, and are still sent and shown with the rate they were created with.
      */
     public static final int TAX_RATE_SCALE = 4;
     private static final int MONEY_SCALE = 2;

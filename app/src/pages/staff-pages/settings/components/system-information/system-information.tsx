@@ -29,6 +29,7 @@ import BugReport from '@aivot/mui-material-symbols-400-n25-outlined/BugReport';
 import Category from '@aivot/mui-material-symbols-400-n25-outlined/Category';
 import RouteIcon from '@aivot/mui-material-symbols-400-n25-outlined/Route';
 import AttachFileIcon from '@aivot/mui-material-symbols-400-n25-outlined/AttachFile';
+import UploadFileIcon from '@aivot/mui-material-symbols-400-n25-outlined/UploadFile';
 import ScheduleIcon from '@aivot/mui-material-symbols-400-n25-outlined/Schedule';
 import DnsIcon from '@aivot/mui-material-symbols-400-n25-outlined/Dns';
 import TravelExploreIcon from '@aivot/mui-material-symbols-400-n25-outlined/TravelExplore';
@@ -43,6 +44,7 @@ import {
     getCurrentApplicationDate,
 } from '../../../../../utils/temporal-utils';
 import {formatLocalDate} from '../../../../../utils/date-utils';
+import {formatMegabytes} from '../../../../../utils/bytes-megabytes-conversion';
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
     return value != null && typeof value === 'object';
@@ -54,6 +56,11 @@ function formatCount(count: number, singular: string, plural: string): string {
 
 function formatFileExtension(extension: string): string {
     return extension.startsWith('.') ? extension : `.${extension}`;
+}
+
+// Spring reports an unlimited system-wide limit as -1, a storage provider without a limit as 0.
+function formatUploadLimit(bytes: number, unlimitedLabel: string, suffix = ''): string {
+    return bytes > 0 ? `${formatMegabytes(bytes)}${suffix}` : unlimitedLabel;
 }
 
 function renderOptionalConfigValue(value: string | null | undefined): React.ReactNode {
@@ -552,6 +559,45 @@ export function SystemInformation(): React.ReactElement {
                         </Stack>
                     )
                     : undefined,
+            },
+            {
+                alignTop: true,
+                label: 'Uploadgrenzen',
+                icon: <UploadFileIcon/>,
+                children: (
+                    <TableContainer>
+                        <Table size="small">
+                            <TableBody>
+                                {
+                                    [
+                                        ['Systemweit je Datei', formatUploadLimit(AppConfig.maxUploadFileSizeInBytes, 'Keine Grenze')],
+                                        ['Systemweit je Upload', formatUploadLimit(AppConfig.maxUploadTotalSizeInBytes, 'Keine Grenze', ' für alle gemeinsam gesendeten Dateien')],
+                                        ['Speicheranbieter für Vorgangsanlagen', formatUploadLimit(AppConfig.maxAttachmentStorageProviderFileSizeInBytes, 'Keine zusätzliche Grenze', ' je Datei')],
+                                        ['Wirksam für Anlagen', formatUploadLimit(AppConfig.maxAttachmentFileSizeInBytes, 'Keine Grenze', ' je Datei')],
+                                    ].map(([label, value]) => (
+                                        <TableRow key={label}>
+                                            <TableCell
+                                                sx={{
+                                                    p: 0,
+                                                }}
+                                            >
+                                                {label}
+                                            </TableCell>
+                                            <TableCell
+                                                sx={{
+                                                    p: 0,
+                                                    pl: 2,
+                                                }}
+                                            >
+                                                {value}
+                                            </TableCell>
+                                        </TableRow>
+                                    ))
+                                }
+                            </TableBody>
+                        </Table>
+                    </TableContainer>
+                ),
             },
         ];
     }, [

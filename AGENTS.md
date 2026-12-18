@@ -108,6 +108,7 @@
 - Staff frontend build: run `npm run build:staff` from `app/` when the staff build is affected.
 - Customer frontend build: run `npm run build:customer` from `app/` when the customer build is affected.
 - Backend tests: run `mvn --batch-mode test` from `backend/`; select a class with `mvn --batch-mode -Dtest=<TestClass> test`.
+- Backend tests of database logic that H2 cannot run, such as triggers and Flyway migrations, use `PostgresTestDatabase` and run only when `PROSUNA_TEST_DB_URL` (plus `PROSUNA_TEST_DB_USERNAME` and `PROSUNA_TEST_DB_PASSWORD`) points to a PostgreSQL 18 server whose user may create databases, for example the development database. Each test creates and drops its own database; CI provides the server and fails if it is missing.
 - Mail template build: run `npm run build:dev` from `backend/mails/` when mail templates are affected.
 - Add or update tests when behavior changes.
 - Report checks that could not be run instead of claiming successful verification.

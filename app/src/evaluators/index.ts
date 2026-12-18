@@ -81,4 +81,5 @@ export const evaluators: {
     [ElementType.StoragePathSelector]: StoragePathSelectorInputEvaluator,
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
+    [ElementType.ProcessExecutionSummary]: null,
 };
