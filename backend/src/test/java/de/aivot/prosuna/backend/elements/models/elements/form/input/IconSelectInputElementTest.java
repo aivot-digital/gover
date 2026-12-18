@@ -18,7 +18,7 @@ class IconSelectInputElementTest {
         element.setDestinationKey("kontakt.symbol");
         var mapper = JsonMapperFactory.getInstance();
         var serialized = mapper.writeValueAsString(element);
-        assertEquals(58, mapper.readTree(serialized).get("type").asInt());
+        assertEquals(59, mapper.readTree(serialized).get("type").asInt());
         var restored = assertInstanceOf(IconSelectInputElement.class, mapper.readValue(serialized, BaseElement.class));
         assertEquals("kontakt.symbol", restored.getDestinationKey());
         assertEquals(element, restored);

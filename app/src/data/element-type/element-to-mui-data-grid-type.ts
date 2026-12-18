@@ -61,4 +61,5 @@ export const ElementToMuiDataGridType: Record<ElementType, GridColDef['type'] | 
     [ElementType.StoragePathSelector]: 'string',
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
+    [ElementType.ProcessExecutionSummary]: null,
 };

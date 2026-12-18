@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.*;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
@@ -80,11 +81,13 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(AiCompletionActionNodeV1.class),
                 automatic(AiProcessDataTransformationActionNodeV1.class),
                 manual(ApprovalActionNodeV1.class),
+                automatic(AttachMediaFilesActionNodeV1.class),
                 mixedAutomatic(CommunicationMessageActionNodeV1.class),
                 automatic(CounterActionNodeV1.class),
                 manual(DataChangeActionNodeV1.class),
                 automatic(DataMappingActionNodeV1.class),
                 mixedAutomatic(EMailActionNodeV1.class),
+                automaticOrManual(FileNumberAssignmentActionNodeV1.class),
                 automatic(HttpActionNodeV1.class),
                 automatic(LowCodeActionNodeV1.class),
                 manual(ManualActionNodeV1.class),
@@ -118,6 +121,13 @@ class ProcessNodeDefinitionExecutionTypeTest {
         );
     }
 
+
+    private static ExecutionTypeExpectation automaticOrManual(Class<? extends ProcessNodeDefinition<?>> definitionClass) {
+        return new ExecutionTypeExpectation(
+                definitionClass,
+                new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic, ProcessNodeExecutionType.Manual}
+        );
+    }
 
     private static ExecutionTypeExpectation manual(Class<? extends ProcessNodeDefinition<?>> definitionClass) {
         return new ExecutionTypeExpectation(

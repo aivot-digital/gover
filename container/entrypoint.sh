@@ -31,6 +31,16 @@ if [ "$1" = "serve" ]; then
 else
   echo "app" > /app/runtime-mode
 
+  case "${PROSUNA_CSP_REPORTING_ENABLED:-false}" in
+    [Tt][Rr][Uu][Ee])
+      mkdir -p /etc/nginx/csp-reporting || exit 1
+      cp /app/csp-reporting.conf /etc/nginx/csp-reporting/enabled.conf || exit 1
+      ;;
+    *)
+      rm -f /etc/nginx/csp-reporting/enabled.conf || exit 1
+      ;;
+  esac
+
   # The actuator only listens on the internal management port of the API, so wait for a public endpoint instead.
   echo "Waiting for the API to be available at ${PROSUNA_HOSTNAME}/api/public/system/app-config.js…"
   until curl --output /dev/null --silent --head --fail "${PROSUNA_HOSTNAME}/api/public/system/app-config.js"; do

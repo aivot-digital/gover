@@ -240,6 +240,12 @@
             <artifactId>sentry-spring-boot-4</artifactId>
             <version>${sentry.version}</version>
         </dependency>
+        <!-- The starter registers its Logback appender only when this module is present. -->
+        <dependency>
+            <groupId>io.sentry</groupId>
+            <artifactId>sentry-logback</artifactId>
+            <version>${sentry.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>

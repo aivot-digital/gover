@@ -226,7 +226,7 @@ export const inputElementDescriptions: Partial<Record<ElementType, ReactNode>> =
                 '- **„Erlaubte Dateiendungen“:** Legen Sie fest, welche Dateiarten angenommen werden. **„Dateiname bei Übermittlung“** bestimmt den Namen für die weitere Verarbeitung.',
                 '- **„Mehrere Anlagen zulässig“** erlaubt mehrere Dateien. **„Mindestanzahl an Anlagen“** und **„Maximalanzahl an Anlagen“** begrenzen dann die Anzahl.',
             ].join('\n')}
-            notes="Pro Datei sind höchstens 10 MB zulässig. Weitere Grenzen bei der Übertragung an Folgesysteme hängen von der jeweiligen Anbindung ab. Für bereits vorhandene Anlagen eines Vorgangs verwenden Sie **„Anlagensatz-Anzeige“**."
+            notes="Die zulässige Dateigröße ergibt sich aus den systemweiten Uploadgrenzen und der Grenze des Speicheranbieters für Vorgangsanlagen. Das Feld zeigt sie vor der Auswahl an. Weitere Grenzen bei der Übertragung an Folgesysteme hängen von der jeweiligen Anbindung ab. Für bereits vorhandene Anlagen eines Vorgangs verwenden Sie **„Anlagensatz-Anzeige“**."
             technicalDetails={[
                 '- Datentyp: Liste (`List`) von Dateiobjekten, auch wenn nur eine Anlage erlaubt ist.',
                 '- Nach dem Hochladen enthält ein Eintrag `name`, `uri` und `size`; zusätzlich kann `originalFileName` den ursprünglichen Dateinamen enthalten. `size` gibt die Dateigröße in Byte an.',

@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.process.services;
 
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,17 +24,14 @@ public class ProcessInstanceRetentionCleanupService {
 
     private final ProcessInstanceRepository processInstanceRepository;
     private final ProcessInstanceRetentionDeletionService retentionDeletionService;
-    private final ExceptionMailService exceptionMailService;
     private final int cleanupBatchSize;
     private final AtomicBoolean cleanupRunning = new AtomicBoolean(false);
 
     public ProcessInstanceRetentionCleanupService(ProcessInstanceRepository processInstanceRepository,
                                                   ProcessInstanceRetentionDeletionService retentionDeletionService,
-                                                  ExceptionMailService exceptionMailService,
                                                   @Value("${prosuna.process-instance-retention-cleanup.batch-size:500}") Integer cleanupBatchSize) {
         this.processInstanceRepository = processInstanceRepository;
         this.retentionDeletionService = retentionDeletionService;
-        this.exceptionMailService = exceptionMailService;
         this.cleanupBatchSize = cleanupBatchSize != null && cleanupBatchSize > 0
                 ? cleanupBatchSize
                 : DEFAULT_CLEANUP_BATCH_SIZE;
@@ -114,7 +110,6 @@ public class ProcessInstanceRetentionCleanupService {
                             processInstance.getId(),
                             e
                     );
-                    exceptionMailService.send(e);
                 }
             }
 

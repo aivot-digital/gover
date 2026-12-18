@@ -29,7 +29,6 @@ import {TimeFieldComponentModelMode, TimeFieldElement} from '../models/elements/
 import {ImageElement} from '../models/elements/form/content/image-element';
 import {SubmittedStepElement} from '../models/elements/steps/submitted-step-element';
 import {FileUploadElement} from '../models/elements/form/input/file-upload-element';
-import {AppInfo} from '../app-info';
 import {ChipInputFieldElement} from '../models/elements/form/input/chip-input-field-element';
 import {DateTimeFieldElement} from '../models/elements/form/input/date-time-field-element';
 import {DateRangeFieldElement} from '../models/elements/form/input/date-range-field-element';
@@ -54,6 +53,7 @@ import {SummaryLayoutElement} from '../models/elements/form/layout/summary-layou
 import {ProcessDataKeyInputFieldElement} from '../models/elements/form/input/process-data-key-input-field-element';
 import {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
 import {ProcessAttachmentDisplayElement} from '../models/elements/form/content/process-attachment-display-element';
+import type {ProcessExecutionSummaryElement} from '../models/elements/form/content/process-execution-summary-element';
 import {ProcessInstanceAttachmentSetSelectElement} from '../models/elements/form/input/process-instance-attachment-set-select-element';
 import {ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
 import {SecretSelectInputElement} from '../models/elements/form/input/secret-select-input-element';
@@ -164,6 +164,7 @@ const elementConstructors: {
     [ElementType.PaymentConfigElement]: (id: string) => PaymentConfigElement;
     [ElementType.ProcessAttachmentDisplay]: (id: string) => ProcessAttachmentDisplayElement;
     [ElementType.LinkButton]: (id: string) => LinkButtonElement;
+    [ElementType.ProcessExecutionSummary]: (id: string) => ProcessExecutionSummaryElement;
 } = {
     [ElementType.FormLayout]: (id) => ({
         ...makeBase(ElementType.FormLayout, id),
@@ -374,8 +375,8 @@ const elementConstructors: {
     }),
     [ElementType.Image]: (id) => ({
         ...makeFormBase(ElementType.Image, id),
-        alt: 'Beispiel-Grafik mit weißem Prosuna Logo auf blauem Hintergrund (bitte ersetzen)',
-        src: `${AppInfo.mode == 'staff' ? '/staff' : ''}/assets/images/prosuna-beispiel-grafik.jpg`,
+        alt: undefined,
+        src: undefined,
         height: undefined,
         width: undefined,
         caption: undefined,
@@ -579,6 +580,11 @@ const elementConstructors: {
         customerTaskEvent: undefined,
         variant: 'contained',
         color: 'primary',
+    }),
+    [ElementType.ProcessExecutionSummary]: (id) => ({
+        ...makeFormBase(ElementType.ProcessExecutionSummary, id),
+        title: '',
+        markdown: '',
     }),
 };
 

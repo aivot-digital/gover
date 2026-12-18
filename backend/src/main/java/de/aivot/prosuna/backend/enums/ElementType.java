@@ -76,7 +76,8 @@ public enum ElementType implements Identifiable<Integer> {
     Duration(55),
     PhoneNumber(56),
     Email(57),
-    IconSelectInput(58),
+    ProcessExecutionSummary(58),
+    IconSelectInput(59),
     ;
 
     public static final String ID_FormLayout = "0";
@@ -136,7 +137,8 @@ public enum ElementType implements Identifiable<Integer> {
     public static final String ID_Duration = "55";
     public static final String ID_PhoneNumber = "56";
     public static final String ID_Email = "57";
-    public static final String ID_IconSelectInput = "58";
+    public static final String ID_ProcessExecutionSummary = "58";
+    public static final String ID_IconSelectInput = "59";
 
     private final Integer key;
 
@@ -228,6 +230,7 @@ public enum ElementType implements Identifiable<Integer> {
             case StoragePathSelector -> new StoragePathSelectorInputElement();
             case PaymentConfig -> new PaymentConfigElement();
             case LinkButton -> new LinkButtonContentElement();
+            case ProcessExecutionSummary -> new ProcessExecutionSummaryContentElement();
             case SecretSelectInput -> new SecretSelectInputElement();
             case AssetSelectInput -> new AssetSelectInputElement();
             case DepartmentSelectInput -> new DepartmentSelectInputElement();

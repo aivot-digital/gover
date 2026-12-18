@@ -106,6 +106,7 @@ const ElementIcons: Record<ElementType, SvgIconComponent> = {
     [ElementType.ProcessAttachmentDisplay]: AttachFileOutlinedIcon,
     [ElementType.PaymentConfigElement]: PaymentsOutlinedIcon,
     [ElementType.LinkButton]: TouchAppOutlinedIcon,
+    [ElementType.ProcessExecutionSummary]: DescriptionOutlinedIcon,
 };
 
 export function getElementIcon(element: AnyElement): SvgIconComponent {

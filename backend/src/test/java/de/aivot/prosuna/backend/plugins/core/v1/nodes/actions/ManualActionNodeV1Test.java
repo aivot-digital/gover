@@ -5,7 +5,9 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
@@ -19,6 +21,7 @@ import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -32,6 +35,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
@@ -57,6 +61,7 @@ import tools.jackson.core.JacksonException;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.TestData.authored;
 import static org.junit.jupiter.api.Assertions.*;
@@ -100,7 +105,7 @@ class ManualActionNodeV1Test {
 
     @Test
     void offersTheManualPhaseDeadline() {
-        var config = new ManualActionNodeV1.ManualActionNodeConfig();
+        var config = new ManualActionNodeV1Config();
         assertEquals(List.of("processing"), node.getDeadlines(config).stream().map(definition -> definition.key()).toList());
     }
 
@@ -110,13 +115,24 @@ class ManualActionNodeV1Test {
                 null, new ProcessEntity().setId(PROCESS_ID),
                 new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION), processNode(configuration())));
 
-        var uiDefinition = layout.findChild(ManualActionNodeV1.ManualActionNodeConfig.UI_DEFINITION_FIELD_ID,
+        var uiDefinition = layout.findChild(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID,
                 UiDefinitionInputElement.class).orElseThrow();
         assertEquals("Angaben zur Aufgabe", uiDefinition.getLabel());
-        var assignmentContext = layout.findChild(ManualActionNodeV1.ManualActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID,
+        var assignmentContext = layout.findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID,
                 AssignmentContextInputElement.class).orElseThrow();
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
                 assignmentContext.getText());
+    }
+
+    @Test
+    void cleanConfigurationForExportKeepsDescriptionAndUiDefinition() {
+        var configuration = configuration();
+
+        var exported = node.cleanConfigurationForExport(configuration.clone());
+
+        assertEquals(Set.of("task_description", "ui_definition"), exported.keySet());
+        assertEquals(configuration.get("task_description"), exported.get("task_description"));
+        assertEquals(configuration.get("ui_definition"), exported.get("ui_definition"));
     }
 
     @ParameterizedTest
@@ -202,7 +218,7 @@ class ManualActionNodeV1Test {
                 logger(),
                 processNode(configuration()),
                 processInstance("process-owner"),
-                task(77, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
+                task(77L, Map.of(), Map.of(), Map.of("applicant", Map.of("name", "Ada"))),
                 null,
                 processData,
                 nodeConfiguration(configuration())
@@ -211,6 +227,7 @@ class ManualActionNodeV1Test {
 
         var taskAssigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, result);
         assertEquals("user-1", taskAssigned.getAssignedUserId());
+        assertEquals(Map.of(), taskAssigned.getNodeData());
         assertEquals(
                 Map.of(
                         "applicant", Map.of("name", "Ada"),
@@ -222,7 +239,7 @@ class ManualActionNodeV1Test {
         assertEquals(PROCESS_ID, assigneeResolverService.processId);
         assertEquals(PROCESS_VERSION, assigneeResolverService.processVersion);
         assertEquals(PROCESS_INSTANCE_ID, assigneeResolverService.processInstanceId);
-        assertEquals(77, assigneeResolverService.previousProcessNodeId);
+        assertEquals(77L, assigneeResolverService.previousProcessInstanceTaskId);
         assertEquals("process-owner", assigneeResolverService.processInstanceAssignedUserId);
         assertEquals(assignmentContext(), assigneeResolverService.assignmentContext);
         assertEquals(List.of("process_instance.edit_task"), assigneeResolverService.requiredPermissions);
@@ -237,7 +254,7 @@ class ManualActionNodeV1Test {
                 processNode(configuration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(
                                 ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                 authored(
@@ -284,7 +301,7 @@ class ManualActionNodeV1Test {
                 processNode(configuration()),
                 processInstance("process-owner"),
                 task(
-                        77,
+                        77L,
                         Map.of(),
                         Map.of(),
                         processData
@@ -321,7 +338,7 @@ class ManualActionNodeV1Test {
                                 processNode(configuration()),
                                 processInstance("process-owner"),
                                 task(
-                                        77,
+                                        77L,
                                         Map.of(),
                                         Map.of("existing", "node-data"),
                                         processData
@@ -356,7 +373,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of("keep", "value"),
                                 Map.of("existing", "node-data"),
                                 processData
@@ -400,7 +417,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(
                                         ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY,
                                         authored(
@@ -445,6 +462,38 @@ class ManualActionNodeV1Test {
     }
 
     @Test
+    void onEventFromStaffTaskView_CompleteStoresValuesMadeVisibleByProcessData() throws Exception {
+        var result = node.onEventFromStaffTaskView(
+                staffContextWithConditionalRequiredField(),
+                authored("applicantName", "Grace"),
+                "complete"
+        );
+
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, result.orElseThrow());
+        assertEquals("output", completed.getViaPort());
+        assertEquals(
+                node.getOutputs().stream().map(ProcessNodeOutput::key).collect(Collectors.toSet()),
+                completed.getNodeData().keySet()
+        );
+        assertEquals(Map.of("requiresApplicantName", true, "applicant", Map.of("name", "Grace")), completed.getProcessData());
+        assertEquals(Map.of("applicant", Map.of("name", "Grace")), completed.getNodeData().get("data"));
+        assertEquals(Map.of("applicantName", "Grace"), completed.getNodeData().get("unmapped"));
+    }
+
+    @Test
+    void onEventFromStaffTaskView_CompleteRejectsMissingRequiredValueWhenVisibleByProcessData() throws Exception {
+        var context = staffContextWithConditionalRequiredField();
+
+        var error = assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(
+                context, new AuthoredElementValues(), "complete"
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails());
+        assertNotNull(details.getElementStates().get("applicantName").getError());
+    }
+
+    @Test
     void onEventFromStaffTaskView_CompleteKeepsEquivalentTemporalValuesStable() throws Exception {
         var processData = Map.<String, Object>of(
                 "date", "2026-05-09",
@@ -457,7 +506,7 @@ class ManualActionNodeV1Test {
                         processNode(configurationWithTemporalFields()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -508,7 +557,7 @@ class ManualActionNodeV1Test {
                         processNode(configuration),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -551,7 +600,7 @@ class ManualActionNodeV1Test {
                         processNode(configurationWithoutUi()),
                         processInstance("process-owner"),
                         task(
-                                77,
+                                77L,
                                 Map.of(),
                                 Map.of(),
                                 processData
@@ -572,6 +621,22 @@ class ManualActionNodeV1Test {
         assertEquals(Map.of(), completed.getNodeData().get("data"));
         assertFalse(completed.getNodeData().containsKey("diff"));
         assertEquals("<p>Telefonisch bestätigt.</p>", completed.getNodeData().get("remark"));
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithConditionalRequiredField()
+            throws ElementDataConversionException {
+        var configuration = configuration();
+        var config = nodeConfiguration(configuration);
+        var field = config.uiDefinition.findChild("applicantName", TextInputElement.class).orElseThrow();
+        field.setRequired(true);
+        field.setVisibility(ElementVisibilityFunctions.of(new NoCodeProcessDataReference("requiresApplicantName")));
+
+        var processData = Map.<String, Object>of("requiresApplicantName", true);
+        return new ProcessNodeExecutionContextUIStaff<>(
+                logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(), Map.of(), processData), null, user("staff-1"),
+                config, currentProcessData(processData)
+        );
     }
 
     private static AuthoredElementValues configuration() {
@@ -655,23 +720,23 @@ class ManualActionNodeV1Test {
                 .setOutputMappings(Map.of());
     }
 
-    private static ManualActionNodeV1.ManualActionNodeConfig nodeConfiguration(AuthoredElementValues configuration)
+    private static ManualActionNodeV1Config nodeConfiguration(AuthoredElementValues configuration)
             throws ElementDataConversionException {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("task_description", configuration.getLiteral("task_description"));
         effectiveValues.put("ui_definition", configuration.getLiteral("ui_definition"));
         effectiveValues.put("assignment_context", configuration.getLiteral("assignment_context"));
-        return ElementPOJOMapper.mapToPOJO(effectiveValues, ManualActionNodeV1.ManualActionNodeConfig.class);
+        return ElementPOJOMapper.mapToPOJO(effectiveValues, ManualActionNodeV1Config.class);
     }
 
     private static ProcessExecutionData currentProcessData(Map<String, Object> processData) {
         return new ProcessExecutionData().addProcessData(processData);
     }
 
-    private static ProcessNodeExecutionInitContext<ManualActionNodeV1.ManualActionNodeConfig> initContext(
-            ManualActionNodeV1.ManualActionNodeConfig config) {
+    private static ProcessNodeExecutionInitContext<ManualActionNodeV1Config> initContext(
+            ManualActionNodeV1Config config) {
         return new ProcessNodeExecutionInitContext<>(logger(), processNode(configuration()),
-                processInstance("process-owner"), task(77, Map.of(), Map.of(), Map.of()),
+                processInstance("process-owner"), task(77L, Map.of(), Map.of(), Map.of()),
                 null, new ProcessExecutionData(), config);
     }
 
@@ -694,7 +759,7 @@ class ManualActionNodeV1Test {
     }
 
     private static ProcessInstanceTaskEntity task(
-            Integer previousProcessNodeId,
+            Long previousProcessInstanceTaskId,
             Map<String, Object> runtimeData,
             Map<String, Object> nodeData,
             Map<String, Object> processData
@@ -708,8 +773,7 @@ class ManualActionNodeV1Test {
                 .setProcessId(PROCESS_ID)
                 .setProcessVersion(PROCESS_VERSION)
                 .setProcessNodeId(NODE_ID)
-                .setPreviousProcessInstanceTaskId(null)
-                .setPreviousProcessNodeId(previousProcessNodeId)
+                .setPreviousProcessInstanceTaskId(previousProcessInstanceTaskId)
                 .setPreviousProcessNodePortKey(null)
                 .setStatus(ProcessTaskStatus.Running)
                 .setAssignedUserId("staff-1")
@@ -749,7 +813,7 @@ class ManualActionNodeV1Test {
         private Integer processId;
         private Integer processVersion;
         private Long processInstanceId;
-        private Integer previousProcessNodeId;
+        private Long previousProcessInstanceTaskId;
         private String processInstanceAssignedUserId;
         private AssignmentContextInputElementValue assignmentContext;
         private List<String> requiredPermissions;
@@ -768,14 +832,14 @@ class ManualActionNodeV1Test {
                                                 Long processInstanceId,
                                                 Integer currentProcessNodeId,
                                                 Long currentProcessInstanceTaskId,
-                                                Integer previousProcessNodeId,
+                                                Long previousProcessInstanceTaskId,
                                                 String processInstanceAssignedUserId,
                                                 AssignmentContextInputElementValue assignmentContext,
                                                 List<String> requiredPermissions) {
             this.processId = processId;
             this.processVersion = processVersion;
             this.processInstanceId = processInstanceId;
-            this.previousProcessNodeId = previousProcessNodeId;
+            this.previousProcessInstanceTaskId = previousProcessInstanceTaskId;
             this.processInstanceAssignedUserId = processInstanceAssignedUserId;
             this.assignmentContext = assignmentContext;
             this.requiredPermissions = requiredPermissions;

@@ -114,7 +114,8 @@ function authoredInputValueToYup(element: AnyInputElement, literalValueSchema: S
 
     return yup.lazy((value: unknown) => {
         if (value === undefined) {
-            return element.required ?
+            // Without an authored value, the backend derives and checks the value of the value function, e.g. a preselected option.
+            return element.required && element.value?.type == null ?
                 yup.mixed().required(requiredMessage) :
                 yup.mixed().notRequired();
         }
