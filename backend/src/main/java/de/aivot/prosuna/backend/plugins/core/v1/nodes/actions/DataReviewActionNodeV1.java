@@ -262,6 +262,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einer Korrektur, die zur Einigung vorgelegt wurde, stimmen sie zu, sie ändern die Angabe oder widersprechen mit einem Kommentar. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
+                Widersprechen die Beteiligten einer Korrektur, die geeint werden muss, können Sie die Angabe nicht als korrekt bewerten. Korrigieren Sie sie erneut oder wählen Sie **„Korrektur durch …“**. Behalten die Beteiligten die Angabe danach mit einem Kommentar bei, stimmen sie der Korrektur damit zu.
+
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
 
                 # Welches Ergebnis steht danach bereit?
@@ -572,7 +574,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                             + (state.fields().stream().anyMatch(field -> field.rating() == Action.NotRated)
                             ? " Bewerten Sie die geänderten und kommentierten Felder erneut."
                             : " Kein Feld muss neu bewertet werden.")
-                            + (state.history().stream().anyMatch(entry -> entry.round() == state.round() - 1 && entry.action() == Action.Agreed)
+                            + (state.history().stream().anyMatch(entry -> entry.round() == state.round() - 1 && entry.action() == Action.Agreed
+                            && state.rating(entry.elementId()) == Action.Correct)
                             ? " Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt."
                             : ""))
                     .setAlertType(AlertType.Info);
@@ -663,6 +666,27 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .filter(entry -> entry.getValue() == Action.Agreed)
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toSet());
+    }
+
+    /**
+     * Fields with a correction by staff that still needs the participant's agreement. An objection leaves the corrected
+     * value in place, so the correction stays open through later ratings until the participant agrees or changes the value.
+     */
+    @Nonnull
+    private static Set<String> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state) {
+        var open = new HashSet<String>();
+        if (!configuration.requiresAgreement()) {
+            return open;
+        }
+        for (var entry : state.history()) {
+            switch (entry.action()) {
+                case Corrected -> open.add(entry.elementId());
+                case Agreed, Changed -> open.remove(entry.elementId());
+                default -> {
+                }
+            }
+        }
+        return open;
     }
 
     /** The data without anything that staff entered since the last hand-over. */
@@ -775,6 +799,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var review = reviewByStaff(context, update);
+        var openProposals = openProposals(configuration, review.state());
         var errors = new DerivedRuntimeElementData();
         for (var field : review.fields()) {
             var states = field.errorStates(errors);
@@ -794,6 +819,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             if (field.choice() == Action.Corrected && EVENT_ACCEPT.equals(event) && configuration.requiresAgreement()) {
                 DataReviewForm.putError(states, choiceId, "Ihre Korrektur braucht die Zustimmung der Beteiligten. Legen Sie sie mit „Korrektur anfordern“ vor oder ändern Sie die Bewertung.");
+            }
+            // Rating the value as correct must not settle a correction without the participant, not even in a later round.
+            if (field.choice() == Action.Correct && !EVENT_REJECT.equals(event) && openProposals.contains(field.id())) {
+                DataReviewForm.putError(states, choiceId, "Beteiligte haben dieser Korrektur nicht zugestimmt. Korrigieren Sie die Angabe erneut oder wählen Sie "
+                        + StringUtils.quote(participantChoiceLabel(context.getThisProcessInstance(), configuration)) + ".");
             }
             if (field.choice() != Action.CorrectionNeeded) {
                 states.putAll(field.errors());
@@ -873,8 +903,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         (key, choice) -> Action.Corrected.key().equals(choice))
                         .forEach(id -> draft.putLiteral(id, ReplicatingContainerLayoutElement.keepKnownRows(
                                 known.getLiteral(id), draft.getLiteral(id))));
+                var openProposals = openProposals(context.getConfigurationOfExecutingNode(), review.state());
                 review.fields().stream()
-                        .filter(field -> field.choice() == null && field.errors().isEmpty())
+                        .filter(field -> field.choice() == null && field.errors().isEmpty() && !openProposals.contains(field.id()))
                         .forEach(field -> putChoice(draft, field, Action.Correct));
                 yield onAutoSaveFromStaffTaskView(context, draft);
             }
@@ -1134,6 +1165,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var isRequested = rating == Action.CorrectionNeeded;
         var isProposed = needsAgreement(configuration, rating);
+        var isDisputed = isRequested && openProposals(configuration, state).contains(key);
         var pending = switch (rating) {
             case CorrectionNeeded -> new ReviewFrameStatus(null, "Korrektur nötig", ReviewFrameTone.Warning, ReviewFrameIcon.Attention);
             case Corrected -> new ReviewFrameStatus(null, "Wert wurde korrigiert", ReviewFrameTone.Neutral, ReviewFrameIcon.Pending);
@@ -1156,6 +1188,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         DataReviewForm.note(DataReviewForm.changeNoteId(field), field, "Erläutern Sie bei Bedarf Ihre Änderung.", false, Action.Changed),
                         // The rating is fixed while participants answer, so it alone decides whether keeping needs a comment.
                         DataReviewForm.note(DataReviewForm.noteId(field), field, isProposed ? "Begründen Sie, warum Sie der Korrektur widersprechen."
+                                : isDisputed ? "Erläutern Sie, warum die Angabe richtig ist. Damit stimmen Sie der Korrektur der Prüfung zu."
                                 : isRequested ? "Erläutern Sie, warum die Angabe richtig ist."
                                 : "Erläutern Sie bei Bedarf, warum Sie die Angabe beibehalten.", isProposed || isRequested, Action.Kept)
                 ));
@@ -1292,11 +1325,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var review = reviewByParticipant(context, derived);
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
+        var openProposals = openProposals(configuration, review.state());
         var entries = review.fields().stream()
                 .filter(field -> field.isAnswered() || field.choice() == Action.Agreed)
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
                         !field.changes().isEmpty() ? Action.Changed
                                 : field.choice() == Action.Agreed ? Action.Agreed
+                                // The value is the correction by staff, so confirming it when asked to correct it is the agreement.
+                                : field.previousRating() == Action.CorrectionNeeded && openProposals.contains(field.id()) ? Action.Agreed
                                 : field.previousRating() == Action.CorrectionNeeded || needsAgreement(configuration, field.previousRating()) ? Action.Objected
                                 : Action.Commented))
                 .toList();

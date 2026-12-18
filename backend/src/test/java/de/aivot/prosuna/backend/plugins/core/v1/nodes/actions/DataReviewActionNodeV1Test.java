@@ -655,6 +655,77 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anObjectedCorrectionCannotBeSettledWithoutTheParticipant() throws Exception {
+        objectToCorrectedName();
+
+        // Neither accepting nor another round for a different field may pass the value as correct.
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")), choice("name"));
+        assertErrors(staffErrors(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")), choice("name"));
+        // The shortcut for the other fields leaves it open.
+        var confirmed = node.onEventFromStaffTaskView(staffContext(), staffView().data(), EVENT_CONFIRM_REMAINING).orElseThrow();
+        assertFalse(json(confirmed.getRuntimeData()).toString().contains(choice("name")));
+        // Rejecting needs no agreement.
+        assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                staffEvent(EVENT_REJECT, staffView().data().putLiteral(choice("name"), "correct")));
+    }
+
+    @Test
+    void anObjectedCorrectionOfAListCannotBeAccepted() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        useChildren();
+        task.getProcessData().put("children", List.of(Map.of(), Map.of()));
+        var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+        rows(update).removeFirst();
+        othersCorrect(update);
+        for (var field : DataReviewForm.rowFields(configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow())) {
+            putInRow(update, 0, choice(field.getId()), "correct");
+        }
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("children"), "kept").putLiteral(note("children"), "Beide gehören dazu"));
+
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class,
+                staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("children"), "correct")).getDetails());
+        assertNotNull(errors.getElementStates().get(choice("children")).getError());
+    }
+
+    @Test
+    void keepingAnObjectedCorrectionOnRequestAgreesToIt() throws Exception {
+        objectToCorrectedName();
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster"));
+
+        var view = participantView();
+        assertEquals("Erläutern Sie, warum die Angabe richtig ist. Damit stimmen Sie der Korrektur der Prüfung zu.",
+                element(view.layout(), note("name"), TextInputElement.class).getHint());
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt doch"));
+
+        // Staff still have to read the comment, so the field is geeint but not rated yet.
+        var staffView = staffView();
+        assertNull(staffView.data().getLiteral(choice("name")));
+        assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
+        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Bewerten Sie die geänderten und kommentierten Felder erneut.",
+                element(staffView.layout(), "data-review-round", AlertContentElement.class).getText());
+        assertEquals(DataReviewState.Action.Agreed, DataReviewState.from(task.getNodeData()).history().getLast().action());
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                staffEvent(EVENT_ACCEPT, staffView.data().putLiteral(choice("name"), "correct")));
+        assertEquals("Ida Muster", completed.getProcessData().get("name"));
+    }
+
+    @Test
+    void aValueThatTheParticipantChangedAfterAnObjectionCanBeAccepted() throws Exception {
+        objectToCorrectedName();
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster"));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral("name", "Ida Mustr-Muster").putLiteral(choice("name"), "changed"));
+
+        var completed = staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct"));
+        assertEquals("Ida Mustr-Muster", completed.getProcessData().get("name"));
+    }
+
+    @Test
     void participantsSeeCommentsButNoInternalDetails() throws Exception {
         configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
@@ -1160,6 +1231,15 @@ class DataReviewActionNodeV1Test {
     }
 
     // region Helpers
+
+    /** Staff correct the name, which needs the participant's agreement, and the participant objects. */
+    private void objectToCorrectedName() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+    }
 
     /** An upload field outside and inside the rows of the children. */
     private void useUploads() {
