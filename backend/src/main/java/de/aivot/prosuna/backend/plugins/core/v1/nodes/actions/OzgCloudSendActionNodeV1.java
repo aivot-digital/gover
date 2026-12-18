@@ -80,7 +80,10 @@ import jakarta.annotation.Nullable;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -112,6 +115,8 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
     private static final String OUTPUT_TRANSMITTED_DATA = "transmittedData";
     private static final String OUTPUT_FILE_NAMES = "fileNames";
+    private static final String OUTPUT_CASE_NUMBER = "ozgCloudCaseNumber";
+    private static final String OUTPUT_CASE_ID = "ozgCloudCaseId";
 
     private static final String PART_FORM_DATA = "formData";
     private static final String PART_REPRESENTATION = "representation";
@@ -228,9 +233,9 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 # Welches Ergebnis steht danach bereit?
 
-                Die übertragenen Daten und die Namen der übertragenen Dateien stehen in den Elementdaten bereit. Die Vorgangsdaten bleiben unverändert.
+                Die übertragenen Daten, die Namen der übertragenen Dateien sowie Vorgangsnummer und Vorgangs-ID aus der OZG-Cloud stehen in den Elementdaten bereit. Mit der Vorgangsnummer finden Sie den Vorgang in der OZG-Cloud. Die Vorgangsdaten bleiben unverändert.
 
-                Die Zusammenfassung im Vorgangsverlauf zeigt die zuständige Stelle, die übertragenen Dateien und ob ein Postfach übermittelt wurde. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt.
+                Die Zusammenfassung im Vorgangsverlauf zeigt die Vorgangsnummer in der OZG-Cloud, die zuständige Stelle, die übertragenen Dateien und ob ein Postfach übermittelt wurde. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -362,6 +367,18 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                         "Übertragene Dateien",
                         "Die Namen der Dateien, die an die OZG-Cloud gesendet wurden.",
                         "Array<string>"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_CASE_NUMBER,
+                        "Vorgangsnummer in der OZG-Cloud",
+                        "Die Nummer, unter der der Vorgang in der OZG-Cloud angezeigt und gefunden wird. Leer, wenn die OZG-Cloud keine Nummer zurückgibt.",
+                        "string | null"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_CASE_ID,
+                        "Vorgangs-ID in der OZG-Cloud",
+                        "Die technische ID des Vorgangs in der OZG-Cloud. Leer, wenn die OZG-Cloud keine ID zurückgibt.",
+                        "string | null"
                 )
         );
     }
@@ -442,11 +459,13 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
             addFile(body, fileNames, PART_ATTACHMENT, normalizeFileName(attachment.getFileName()), loadAttachment(attachment));
         }
 
-        send(endpoint, body);
+        var ozgCloudCase = readCase(send(endpoint, body));
 
         var nodeData = new LinkedHashMap<String, Object>();
         nodeData.put(OUTPUT_TRANSMITTED_DATA, jsonMapper.convertValue(payload, Map.class));
         nodeData.put(OUTPUT_FILE_NAMES, fileNames);
+        nodeData.put(OUTPUT_CASE_NUMBER, ozgCloudCase.path("vorgangNummer").asString(null));
+        nodeData.put(OUTPUT_CASE_ID, ozgCloudCase.path("vorgangId").asString(null));
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
@@ -736,7 +755,18 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 : fileName.substring(0, extensionStart).replaceAll("\\W+", "_") + fileName.substring(extensionStart);
     }
 
-    private void send(@Nonnull URI endpoint, @Nonnull MultipartUtils.MultipartBodyPublisher body) throws ProcessNodeExecutionException {
+    /** The interface documentation does not describe the answer. The data has arrived, so an unknown answer is no error. */
+    @Nonnull
+    private JsonNode readCase(@Nullable byte[] responseBody) {
+        try {
+            return jsonMapper.readTree(responseBody == null ? new byte[0] : responseBody).path("vorgang");
+        } catch (JacksonException e) {
+            return MissingNode.getInstance();
+        }
+    }
+
+    @Nullable
+    private byte[] send(@Nonnull URI endpoint, @Nonnull MultipartUtils.MultipartBodyPublisher body) throws ProcessNodeExecutionException {
         ResponseEntity<byte[]> response;
         try {
             response = httpService.request(
@@ -761,6 +791,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                     response.getStatusCode().value()
             );
         }
+        return response.getBody();
     }
 
     @Nonnull
@@ -770,6 +801,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         var control = map(map(summary.data(OUTPUT_TRANSMITTED_DATA)).get("control"));
         var hasMailbox = map(control.get("serviceKonto")).get("postfachAddress") != null;
         return "Die Daten wurden erfolgreich an die OZG-Cloud übertragen."
+                + detail("Vorgangsnummer in der OZG-Cloud", summary.data(OUTPUT_CASE_NUMBER))
                 + detail("Zuständige Stelle", control.get("zustaendigeStelle"))
                 + detail("Postfach", hasMailbox ? "Übermittelt" : "Nicht übermittelt")
                 + detail("Übertragene Dateien", String.join(", ", list(summary.data(OUTPUT_FILE_NAMES)).stream().map(String::valueOf).toList()))

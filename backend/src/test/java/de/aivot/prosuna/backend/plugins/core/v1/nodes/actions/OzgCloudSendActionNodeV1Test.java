@@ -64,6 +64,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ByteArrayResource;
@@ -446,6 +447,31 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @Test
+    void returnsTheCaseOfOzgCloud() throws Exception {
+        respondWith(202, """
+                {"transactionId": "2026-0042", "vorgang": {"vorgangId": "id-1", "vorgangNummer": "6C18-K7M2XP", "status": "NEU", "statusSince": "2026-12-18T15:10:00+01:00"}}
+                """);
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+
+        assertEquals("6C18-K7M2XP", result.getNodeData().get("ozgCloudCaseNumber"));
+        assertEquals("id-1", result.getNodeData().get("ozgCloudCaseId"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "OK", "[]", "{}", "{\"vorgang\": null}", "{\"vorgang\": {\"vorgangNummer\": null}}"})
+    void completesTheTaskWithoutAKnownAnswer(String body) throws Exception {
+        respondWith(202, body);
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+
+        assertTrue(result.getNodeData().containsKey("ozgCloudCaseNumber"));
+        assertNull(result.getNodeData().get("ozgCloudCaseNumber"));
+        assertNull(result.getNodeData().get("ozgCloudCaseId"));
+    }
+
+    @Test
     void failsIfOzgCloudRejectsTheData() throws Exception {
         respondWith(422);
 
@@ -513,8 +539,12 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     private void respondWith(int status) throws Exception {
+        respondWith(status, "response body");
+    }
+
+    private void respondWith(int status, String body) throws Exception {
         when(httpService.request(eq(HttpMethod.POST), eq(URI.create(ENDPOINT)), any(MultipartUtils.MultipartBodyPublisher.class), any()))
-                .thenReturn(ResponseEntity.status(status).body("response body".getBytes(StandardCharsets.UTF_8)));
+                .thenReturn(ResponseEntity.status(status).body(body == null ? null : body.getBytes(StandardCharsets.UTF_8)));
     }
 
     @SuppressWarnings("unchecked")
