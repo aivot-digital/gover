@@ -38,6 +38,7 @@ public class TemplateRenderService {
     private static final Set<String> IF_STOP_DIRECTIVES = Set.of("else", "endif");
     private static final Set<String> FOR_STOP_DIRECTIVES = Set.of("endfor");
     private static final Set<String> BLOCK_STOP_DIRECTIVES = Set.of("endblock");
+    private static final Pattern END_RAW_DIRECTIVE_PATTERN = Pattern.compile("\\{%\\s*endraw\\s*%\\}");
     private static final Pattern FOR_DIRECTIVE_PATTERN = Pattern.compile("([A-Za-z_$][\\w$]*)\\s+in\\s+(.+)", Pattern.DOTALL);
     private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z_$][\\w$]*");
 
@@ -365,8 +366,13 @@ public class TemplateRenderService {
                 return null;
             }
 
-            if (directive.equals("endblock")) {
+            if (directive.equals("endblock") || directive.equals("endraw")) {
                 diagnostics.add(source.diagnostic(start, "Unerwartete Anweisung '{% " + directive + " %}'."));
+                return null;
+            }
+
+            if (directive.equals("raw")) {
+                parseRawBlock(nodes, start);
                 return null;
             }
 
@@ -395,6 +401,18 @@ public class TemplateRenderService {
 
             diagnostics.add(source.diagnostic(start, "Unbekannte Anweisung '{% " + directive + " %}'."));
             return null;
+        }
+
+        private void parseRawBlock(@Nonnull List<TemplateNode> nodes, int sourceIndex) {
+            // Inside a raw block, only its closing directive has template meaning.
+            var closingDirective = END_RAW_DIRECTIVE_PATTERN.matcher(source.template);
+            if (closingDirective.find(index)) {
+                appendText(nodes, index, closingDirective.start());
+                index = closingDirective.end();
+            } else {
+                diagnostics.add(source.diagnostic(sourceIndex, "Dem raw-Block fehlt die schließende Anweisung '{% endraw %}'."));
+                index = source.length();
+            }
         }
 
         @Nonnull

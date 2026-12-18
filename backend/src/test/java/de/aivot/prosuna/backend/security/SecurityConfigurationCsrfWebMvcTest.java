@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.security;
 
+import de.aivot.prosuna.backend.security.reporting.CspReportController;
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.entities.UserApiKeyEntity;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
@@ -43,6 +44,8 @@ import java.util.Optional;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -156,6 +159,27 @@ class SecurityConfigurationCsrfWebMvcTest {
                 .perform(post("/api/public/csrf-test/")
                         .cookie(accessCookie()))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void passesBearerTokensThatAreNoApiKeysToPublicEndpoints() throws Exception {
+        // Webhook triggers check their own bearer tokens, so the token must not be decoded as a JWT and rejected.
+        mockMvc
+                .perform(post("/api/public/csrf-test/")
+                        .header("Authorization", "Bearer webhook-token"))
+                .andExpect(status().isOk());
+
+        verify(jwtDecoder, never()).decode("webhook-token");
+    }
+
+    @Test
+    void acceptsCspReportsWithoutAuthenticatingCookiesOrAccessingRedis() throws Exception {
+        mockMvc.perform(post(CspReportController.PATH)
+                        .cookie(new Cookie(AuthController.ACCESS_COOKIE_NAME, "stale-token")))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist(RedisCsrfTokenRepository.HEADER_NAME));
+
+        verifyNoInteractions(redis, jwtDecoder);
     }
 
     @Test
@@ -303,6 +327,11 @@ class SecurityConfigurationCsrfWebMvcTest {
         @PostMapping("/api/public/csrf-test/")
         public String changePublic() {
             return "changed";
+        }
+
+        @PostMapping(CspReportController.PATH)
+        public String reportCsp() {
+            return "accepted";
         }
     }
 }

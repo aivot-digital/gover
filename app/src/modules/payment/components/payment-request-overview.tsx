@@ -23,7 +23,6 @@ export function PaymentRequestOverview(props: PaymentRequestOverviewProps) {
                 }}
             >
                 Für diesen Vorgang ist eine Zahlung erforderlich.
-                Die Zahlung wird durch den Dienstleister <strong>{request.paymentProviderName}</strong> abgewickelt.
                 Bitte achten Sie darauf, dass Sie die Zahlungs&shy;informationen korrekt eingeben und den Zahlungsvorgang abschließen.
             </Typography>
 

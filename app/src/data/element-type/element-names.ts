@@ -61,6 +61,7 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.ProcessAttachmentDisplay]: 'Anlagensatz-Anzeige',
     [ElementType.PaymentConfigElement]: 'Zahlungskonfiguration',
     [ElementType.LinkButton]: 'Schaltfläche (Button)',
+    [ElementType.ProcessExecutionSummary]: 'Zusammenfassung der Ausführung',
 };
 
 export function getElementName(element: AnyElement): string {

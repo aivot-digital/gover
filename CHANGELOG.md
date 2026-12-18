@@ -29,6 +29,12 @@
 * **App:** Let customers enter formatted text in forms and form requests with the Markdown field. Customers get a short toolbar with bold, italic and lists and cannot create links. New Markdown fields are limited to 5,000 characters.
 * **App:** Limit the rich text editor to what mails, PDFs and the app can show. Underline, superscript, subscript and highlight are no longer available, Markdown the editor cannot edit is shown as a protected part, and opening a field no longer changes its value.
 * **App:** Let authors choose whether a variable is inserted into a Markdown field as text or with its formatting. Payment texts and text slots of HTML templates offer the variable picker as well. Identity descriptions no longer offer variables, as they were never filled in.
+* **Payment:** Add a required XBezahldienste version setting (1.0.0, 1.1.0 or 1.2.0) to ePayBL, ePay21 and pmPayment connections. It preselects 1.0.0, which connections saved without a version keep using; switch it once the payment provider supports the newer version. Tax rates are sent without trailing zeros, e.g. `19` instead of `19.0000`.
+* **Payment:** Move GiroCheckout connections to GiroCheckout 2.0, as the previous GiroCheckout system no longer exists. A required GiroCheckout system setting chooses between GiroCheckout 2.0, which it preselects, and the GiroCheckout 2.0 test system. GiroCheckout payments are recorded with the payment method „Sonstige“, as giropay is no longer available.
+* **Payment:** Let GiroCheckout connections start payments on a payment page („Bezahlseite“), where payers choose between several payment methods, or with a single payment method („Bezahlart“) as before. The settings use the GiroCheckout 2.0 terms „Kundennummer“, „Bezahlart-ID“ and „Bezahlseiten-ID“; saved connections keep their values and use „Bezahlart“.
+* **Payment:** Stop naming the payment service provider in the payment notes shown to participants, e.g. „ePayBL“, which payers do not know as the operator of the payment.
+* **App:** Let staff save the settings of payment, communication and storage providers and data objects when a required field keeps its preselected value.
+* **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)
 

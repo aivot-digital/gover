@@ -18,11 +18,9 @@
                         auf dem folgenden Host ist ein Fehler aufgetreten: <b th:text="${base.config.prosunaHostname}">https://prosuna.de</b>.
                     </p>
 
-                    <h2>Fehlermeldung</h2>
-
-                    <div style="background-color:#f5f6f7;border-left:4px solid #9aa0a6;padding:16px;word-break:break-word;">
-                        <span th:text="${message}">Beispiel-Fehlermeldung</span>
-                    </div>
+                    <p>
+                        Die Fehlermeldung kann vertrauliche Daten enthalten und steht deshalb nur im Protokoll des Servers.
+                    </p>
 
                     <div th:if="${additionalContext != null && !additionalContext.isEmpty()}">
                         <h2>Weitere Informationen</h2>
