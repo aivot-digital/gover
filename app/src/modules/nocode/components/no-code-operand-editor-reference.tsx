@@ -58,6 +58,7 @@ export function NoCodeOperandEditorReference(props: NoCodeOperandEditorReference
 
     if (isCalculation) {
         return <SelectFieldComponent
+            required
             label={label}
             hint={hint}
             value={operand.elementId}
