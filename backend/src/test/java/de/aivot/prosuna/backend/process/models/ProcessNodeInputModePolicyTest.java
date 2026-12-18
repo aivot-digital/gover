@@ -11,7 +11,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationA
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
@@ -187,7 +187,7 @@ class ProcessNodeInputModePolicyTest {
                 "retention_unit"
         );
         assertLiteralOnlyFields(
-                DataChangeActionNodeV1.DataChangeActionNodeConfig.class,
+                DataChangeActionNodeV1Config.class,
                 "data_definition",
                 "assignment_context"
         );
