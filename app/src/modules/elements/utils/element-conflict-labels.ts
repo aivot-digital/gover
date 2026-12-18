@@ -142,6 +142,7 @@ const ElementPropertyLabels = {
     title: 'Titel',
     toggleButtons: 'Auswahl über Schaltflächen',
     type: 'Elementtyp',
+    uniqueAcrossRows: 'Identitäten je Liste nur einmal auswählen',
     uppercase: 'In Großbuchstaben anzeigen',
     validation: 'Validierung',
     validationMode: 'Prüfung',

@@ -420,6 +420,28 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
+    void staffTriggeredInvitationRecordsWhoSentItAndHowTheAssignmentWasMade() throws Exception {
+        var recipient = identity("first").withTitle("Antragstellende Person");
+        var instance = processInstance(recipient);
+        var task = processInstanceTask(null).setAccessKey("initial-access");
+        var communication = mock(CommunicationService.class);
+        var logger = new RecordingProcessNodeExecutionLogger();
+        var staff = new UserEntity().setId("staff").setFullName("Ada Beispiel");
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
+
+        handler.handleResult(logger, staff, new TestProcessNodeDefinition("Signatur anfordern"), new AuthoredElementValues(),
+                processNode("Signatur anfordern"), instance, task, null,
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite(recipient.identityId(), invitationMessage(), "Aufgabe öffnen"));
+
+        var assignment = logger.events.getLast();
+        assertEquals("Aufgabe neu zugewiesen", assignment.title());
+        assertEquals("„Ada Beispiel“ hat den Versand der Einladung ausgelöst. "
+                + "Prosuna hat die Aufgabe der Identität „Antragstellende Person“ zugewiesen.", assignment.message());
+        assertTrue(assignment.auditable());
+        assertEquals("first", task.getAssignedCustomerIdentityId());
+    }
+
+    @Test
     void failedHandoffDeliveryCanRetryWithTheSameKeyAndPreserveSubmittedData() throws Exception {
         var recipient = identity("next");
         var instance = processInstance(recipient);

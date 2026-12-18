@@ -92,17 +92,25 @@ export function CustomerInstanceView() {
         return createAppTheme(instanceStatus.theme, BaseTheme, baseTheme.palette.mode);
     }, [baseTheme, instanceStatus]);
 
-    const refreshInstanceStatus = useCallback(async (): Promise<void> => {
+    const refreshInstanceStatus = useCallback(async (scope: 'task' | 'instance' = 'task'): Promise<void> => {
         const requestGeneration = ++statusRequestGenerationRef.current;
         try {
             const status = await new CustomerTaskViewApiService()
-                .getInstanceStatus(instanceAccessKey, taskAccessKey);
+                .getInstanceStatus(instanceAccessKey, scope === 'instance' ? undefined : taskAccessKey);
 
             if (requestGeneration === statusRequestGenerationRef.current) {
-                setLoadedInstanceStatus({
-                    status,
-                    taskAccessKey,
-                });
+                if (scope === 'instance') {
+                    // The hand-off receipt outlives its task link. Refresh the header without replacing the task list.
+                    setLoadedInstanceStatus(current => current == null || current === 'failed' ? current : {
+                        ...current,
+                        status: {...current.status, status: status.status},
+                    });
+                } else {
+                    setLoadedInstanceStatus({
+                        status,
+                        taskAccessKey,
+                    });
+                }
             }
         } catch (error) {
             if (requestGeneration === statusRequestGenerationRef.current) {
@@ -169,6 +177,7 @@ export function CustomerInstanceView() {
     const currentSubmission = taskSubmission?.instanceAccessKey === instanceAccessKey && taskSubmission.taskAccessKey === taskAccessKey
         ? taskSubmission : null;
     const keepTaskView = currentSubmission != null;
+    const showingHandoffReceipt = currentSubmission?.showingReceipt === true;
     const taskIsActive = currentSubmission != null
         ? !currentSubmission.showingReceipt
         : selectedTask != null && activeCustomerTasks.includes(selectedTask);
@@ -187,17 +196,18 @@ export function CustomerInstanceView() {
     }, [instanceAccessKey, taskAccessKey]);
 
     useEffect(() => {
-        if (keepTaskView) return;
-        fetchInstanceStatus();
+        if (keepTaskView && !showingHandoffReceipt) return;
+        const pollStatus = showingHandoffReceipt
+            ? () => { void refreshInstanceStatus('instance').catch(() => undefined); }
+            : fetchInstanceStatus;
+        pollStatus();
 
-        const intervalId = setInterval(() => {
-            fetchInstanceStatus();
-        }, INSTANCE_POLL_INTERVAL_MS);
+        const intervalId = setInterval(pollStatus, INSTANCE_POLL_INTERVAL_MS);
 
         return () => {
             clearInterval(intervalId);
         };
-    }, [fetchInstanceStatus, keepTaskView]);
+    }, [fetchInstanceStatus, keepTaskView, refreshInstanceStatus, showingHandoffReceipt]);
 
     useEffect(() => {
         if (keepTaskView || instanceStatus == null || instanceStatus === 'failed' || instanceStatus.tasks == null) {

@@ -58,7 +58,8 @@ public class SimpleSignatureRequestActionNodeV1Config {
         @InputElementPOJOBinding(id = IDENTITY_ID_FIELD_ID, type = ElementType.ProcessIdentityIdInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Identität der unterzeichnenden Person"),
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "requiresCommunication", boolValue = true)
+                @ElementPOJOBindingProperty(key = "requiresCommunication", boolValue = true),
+                @ElementPOJOBindingProperty(key = "uniqueAcrossRows", boolValue = true)
         })
         public String identityId;
     }

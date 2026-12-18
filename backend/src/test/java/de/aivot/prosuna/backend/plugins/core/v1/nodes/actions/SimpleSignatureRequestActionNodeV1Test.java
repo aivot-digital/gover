@@ -8,7 +8,9 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAtt
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
@@ -17,6 +19,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -130,8 +133,16 @@ class SimpleSignatureRequestActionNodeV1Test {
         assertEquals(handoffReceipt.title(), heading.getContent());
         var notice = completedView.layout().findChild("customer-task-receipt-content", RichTextContentElement.class).orElseThrow();
         assertEquals("Ihre elektronische Signatur ist für die angezeigten Dokumente im Vorgang gespeichert.", notice.getContent());
-        assertEquals(notice.getContent() + " Sobald alle erforderlichen Signaturen vorliegen, wird der Vorgang fortgesetzt.",
+        assertEquals(notice.getContent()
+                        + " Weitere Beteiligte werden noch um ihre Signatur gebeten. Für diese Unterzeichnung müssen Sie nichts weiter tun.",
                 handoffReceipt.text());
+        var signatureEvents = inOrder(logger);
+        signatureEvents.verify(logger).logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null,
+                "first", "Erste Identität", "Einfache elektronische Signatur erfasst", Map.of(),
+                "Die Identität %s hat die Dokumente einfach elektronisch unterzeichnet.", "„Erste Identität“");
+        signatureEvents.verify(logger).logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null,
+                "second", "Zweite Identität", "Einfache elektronische Signatur erfasst", Map.of(),
+                "Die Identität %s hat die Dokumente einfach elektronisch unterzeichnet.", "„Zweite Identität“");
         assertTrue(completedView.layout().findChild("customer-task-receipt-hint").isEmpty());
         assertTrue(completedView.data().isEmpty());
         assertTrue(completedView.events().isEmpty());
@@ -222,6 +233,14 @@ class SimpleSignatureRequestActionNodeV1Test {
                 new DerivedRuntimeElementData(), phase);
         assertTrue(node.validateConfiguration(context).containsKey("recipients"));
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(initContext()));
+    }
+
+    @Test
+    void enablesUniqueRecipientSelectionInTheConfigurationLayout() throws Exception {
+        var layout = ElementPOJOMapper.createFromPOJO(SimpleSignatureRequestActionNodeV1Config.class);
+        var recipient = layout.findChild("identityId", ProcessIdentityIdInputElement.class).orElseThrow();
+
+        assertEquals(Boolean.TRUE, recipient.getUniqueAcrossRows());
     }
 
     @Test

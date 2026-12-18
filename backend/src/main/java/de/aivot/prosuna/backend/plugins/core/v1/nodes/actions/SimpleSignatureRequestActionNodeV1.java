@@ -403,10 +403,11 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
             result = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
                     recipients.get(signaturesSoFar + 1), invitationMessage(configuration, invitation), TASK_LINK_LABEL,
                     signatureReceipt(configuration, true)).setRuntimeData(invitation.runtimeData());
-            context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null, currentIdentity,
-                    identity.title(), "Einfache elektronische Signatur erfasst", Map.of(),
-                    "Eine beteiligte Person hat die Dokumente einfach elektronisch unterzeichnet.");
         }
+        context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null, currentIdentity,
+                identity.title(), "Einfache elektronische Signatur erfasst", Map.of(),
+                "Die Identität %s hat die Dokumente einfach elektronisch unterzeichnet.",
+                StringUtils.quote(ProcessHistoryLabels.nameOrId(currentIdentity, identity.title())));
         return Optional.of(result.setNodeData(data).setProcessData(task.getProcessData()));
     }
 
@@ -439,7 +440,7 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
                                                                boolean awaitingMoreSignatures) {
         var text = "Ihre elektronische Signatur ist für die angezeigten Dokumente im Vorgang gespeichert.";
         if (awaitingMoreSignatures) {
-            text += " Sobald alle erforderlichen Signaturen vorliegen, wird der Vorgang fortgesetzt.";
+            text += " Weitere Beteiligte werden noch um ihre Signatur gebeten. Für diese Unterzeichnung müssen Sie nichts weiter tun.";
         }
         return new ProcessNodeCustomerReceipt(
                 "Ihre Signatur wurde erfasst",

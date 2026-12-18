@@ -214,12 +214,14 @@ describe('CustomerInstanceView', () => {
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
-    it('retains the task outlet during submission and for the receipt after its link disappears', async () => {
+    it('refreshes the instance status while retaining the receipt after its task link disappears', async () => {
         mocks.params.taskAccessKey = 'signing-task';
-        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+        const getInstanceStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValueOnce(createStatus([createTask('signing-task', ProcessTaskStatus.AwaitingCustomer)]))
-            .mockResolvedValue(createStatus([]));
-        render(<CustomerInstanceView/>);
+            .mockResolvedValueOnce(createStatus([]))
+            .mockResolvedValueOnce(createStatus([]))
+            .mockResolvedValue({...createStatus([]), status: ProcessInstanceStatus.Completed});
+        const {unmount} = render(<CustomerInstanceView/>);
         expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'true');
 
         const finishSubmission = mocks.outletContext!.beginTaskSubmission;
@@ -229,10 +231,23 @@ describe('CustomerInstanceView', () => {
         expect(screen.getByText('Aufgabenansicht')).toBeVisible();
         expect(mocks.navigate).not.toHaveBeenCalled();
 
-        act(() => finish(true));
-        expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
-        expect(screen.queryByText('Aktuell nichts zu bearbeiten')).not.toBeInTheDocument();
-        expect(mocks.navigate).not.toHaveBeenCalled();
+        vi.useFakeTimers();
+        try {
+            await act(async () => finish(true));
+            expect(getInstanceStatus).toHaveBeenLastCalledWith('instance-key', undefined);
+            expect(screen.getByText('Vorgang in Bearbeitung')).toBeInTheDocument();
+
+            await act(async () => vi.advanceTimersByTimeAsync(2000));
+
+            expect(getInstanceStatus).toHaveBeenLastCalledWith('instance-key', undefined);
+            expect(screen.getByText('Vorgang abgeschlossen')).toBeInTheDocument();
+            expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
+            expect(screen.queryByText('Aktuell nichts zu bearbeiten')).not.toBeInTheDocument();
+            expect(mocks.navigate).not.toHaveBeenCalled();
+        } finally {
+            unmount();
+            vi.useRealTimers();
+        }
     });
 
     it('shows the instance page when only task history remains', async () => {

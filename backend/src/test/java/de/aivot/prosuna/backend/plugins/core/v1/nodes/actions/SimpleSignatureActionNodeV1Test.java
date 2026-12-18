@@ -30,12 +30,13 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.utils.IsoTimestampUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,7 +114,8 @@ class SimpleSignatureActionNodeV1Test {
         assertEquals("actual-signer", signature.get("userId"));
         assertEquals("Ada Beispiel", signature.get("name"));
         assertEquals(SimpleSignatureSupport.DECLARATION, signature.get("declaration"));
-        assertDoesNotThrow(() -> Instant.parse((String) signature.get("signedAt")));
+        var signedAt = (String) signature.get("signedAt");
+        assertEquals(IsoTimestampUtils.toOffsetString(OffsetDateTime.parse(signedAt).toInstant()), signedAt);
     }
 
     @Test

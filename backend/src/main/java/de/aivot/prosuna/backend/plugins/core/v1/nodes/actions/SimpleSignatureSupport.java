@@ -15,6 +15,7 @@ import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.utils.IsoTimestampUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -133,7 +134,7 @@ class SimpleSignatureSupport {
     static Map<String, Object> addSignature(@Nonnull Map<String, Object> nodeData, @Nonnull Map<String, Object> signer, boolean complete) {
         var declaration = declarationFor(nodeData);
         var signature = new LinkedHashMap<>(signer);
-        signature.put("signedAt", Instant.now().toString());
+        signature.put("signedAt", IsoTimestampUtils.toOffsetString(Instant.now()));
         signature.put(SIGNED_DECLARATION_KEY, declaration);
 
         var signatures = new ArrayList<>(entries(nodeData, SIGNATURES));

@@ -1278,6 +1278,9 @@ public class ProcessNodeExecutionResultHandler {
                     "Die Aufgabe wurde an die Identität %s weitergegeben.",
                     StringUtils.quote(ProcessHistoryLabels.nameOrId(assignedCustomer.identityId(), assignedCustomer.title())));
         } else if (context.triggeringUser != null) {
+            var message = context.result.getTaskLinkLabel() != null
+                    ? "%s hat den Versand der Einladung ausgelöst. Prosuna hat die Aufgabe der Identität %s zugewiesen."
+                    : "Die Aufgabe wurde durch %s der Identität %s zugewiesen.";
             context.logger.logf(
                     ProcessNodeExecutionLogLevel.Info,
                     false,
@@ -1288,7 +1291,7 @@ public class ProcessNodeExecutionResultHandler {
                     null,
                     "Aufgabe neu zugewiesen",
                     Map.of(),
-                    "Die Aufgabe wurde durch %s der Identität %s zugewiesen.",
+                    message,
                     ProcessHistoryLabels.quotedUser(context.triggeringUser),
                     StringUtils.quote(ProcessHistoryLabels.nameOrId(assignedCustomer.identityId(), assignedCustomer.title()))
             );
