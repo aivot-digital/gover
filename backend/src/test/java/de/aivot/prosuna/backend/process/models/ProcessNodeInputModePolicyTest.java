@@ -68,12 +68,6 @@ class ProcessNodeInputModePolicyTest {
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
         );
-        assertDynamicFields(
-                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
-                "rules",
-                "path",
-                "expectedType"
-        );
     }
 
     @Test
@@ -129,6 +123,12 @@ class ProcessNodeInputModePolicyTest {
         );
 
         // Data destinations and rule definitions describe the process data shape available to later nodes.
+        assertLiteralOnlyFields(
+                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
+                "rules",
+                "path",
+                "expectedType"
+        );
         assertLiteralOnlyFields(
                 DataMappingActionNodeV1Config.class,
                 DataMappingActionNodeV1Config.CLEANUP_EMPTY_CONTAINERS_FIELD_ID,
