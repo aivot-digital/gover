@@ -8,6 +8,7 @@ import {SearchInput} from '../../components/search-input/search-input';
 
 interface IconPickerDialogProps {
     open: boolean;
+    dialogId?: string;
     onClose: () => void;
     onSelect: (iconId: string) => void;
     selectedIconId?: string;
@@ -19,6 +20,7 @@ interface IconPickerDialogProps {
 
 export function IconPickerDialog({
                                      open,
+                                     dialogId,
                                      onClose,
                                      onSelect,
                                      selectedIconId,
@@ -31,12 +33,12 @@ export function IconPickerDialog({
     const [search, setSearch] = useState('');
 
     const fuse = useMemo(() => new Fuse(icons, {
-        keys: ['label'],
+        keys: ['label', 'keywords'],
         threshold: 0.4,
     }), [icons]);
 
-    const filteredIcons = search
-        ? fuse.search(search).map(result => result.item)
+    const filteredIcons = search.trim()
+        ? fuse.search(search.trim()).map(result => result.item)
         : icons;
 
     const handleSelect = (id: string) => {
@@ -63,6 +65,7 @@ export function IconPickerDialog({
     return (
         <Dialog
             open={open}
+            slotProps={{paper: {id: dialogId}}}
             onClose={onClose}
             maxWidth="md"
             fullWidth
@@ -75,6 +78,7 @@ export function IconPickerDialog({
             </DialogTitleWithClose>
             <DialogContent sx={{maxHeight: '70vh', overflow: 'hidden', display: 'flex', flexDirection: 'column'}}>
                 <SearchInput
+                    autoFocus
                     value={search}
                     onChange={setSearch}
                     label="Symbol suchen"

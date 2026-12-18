@@ -32,6 +32,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
@@ -85,6 +86,8 @@ class ProcessNodeDefinitionSummariesTest {
         var data = new HashMap<String, Object>();
         data.put("processedAt", "2026-10-01T08:00:00Z");
         data.put("started", "2026-10-01T09:00:00Z");
+        data.put("startedByUserId", "ada");
+        data.put("startedByName", "Ada Beispiel");
         data.put("increment", 3);
         data.put("previousValue", 2);
         data.put("value", 5);
@@ -146,6 +149,7 @@ class ProcessNodeDefinitionSummariesTest {
                         + "\n\nBedingung erfüllt\n:   Ja"),
                 Arguments.of(DefaultTerminationNodeV1.class, "Die Aufbewahrungsfrist endet am 01.10.2027 um 12:00:00 Uhr."),
                 Arguments.of(WebhookTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch einen Aufruf über einen Webhook ausgelöst (angegebene Herkunft: https://example\\.org/form)."),
+                Arguments.of(ManualTriggerNodeV1.class, "„Ada Beispiel“ hat den Vorgang am 01.10.2026 um 11:00:00 Uhr manuell gestartet."),
                 Arguments.of(FitConnectTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch eine über FIT-Connect empfangene Einreichung ausgelöst."),
                 Arguments.of(FormTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch die Übermittlung des Formulars „Testformular“ ausgelöst. Die Zahlung wurde bestätigt."),
                 Arguments.of(AiCompletionActionNodeV1.class, "Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),

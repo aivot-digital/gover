@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.A
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
@@ -97,6 +98,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(DataTypeValidationControlNodeV1.class),
                 automatic(IfFlowControlNodeV1.class),
                 automatic(DefaultTerminationNodeV1.class),
+                manual(ManualTriggerNodeV1.class),
                 automatic(WebhookTriggerNodeV1.class),
                 semiAutomatic(FormTriggerNodeV1.class)
         );

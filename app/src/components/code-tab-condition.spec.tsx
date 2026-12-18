@@ -12,6 +12,17 @@ describe('CodeTabCondition', () => {
         vi.restoreAllMocks();
     });
 
+    it('offers icon labels and stores their keys when comparing an icon selection', async () => {
+        const element = generateElementWithDefaultValues(ElementType.IconSelectInput);
+        const onChange = vi.fn();
+        const condition = {reference: element.id, operator: ConditionOperator.Equals, value: ''};
+        render(<CodeTabCondition allElements={[{element, parents: []}]} cond={condition} index={0}
+                                 onDelete={vi.fn()} onChange={onChange} editable/>);
+        fireEvent.mouseDown(screen.getByRole('combobox', {name: 'Wert'}));
+        fireEvent.click(await screen.findByRole('option', {name: 'Telefonanruf'}));
+        expect(onChange).toHaveBeenLastCalledWith({...condition, value: 'call'});
+    });
+
     it('uses codelist options for legacy no-code values', async () => {
         vi.spyOn(BaseApiService.prototype, 'get').mockResolvedValue([
             {label: 'Berlin', value: 'BE'},

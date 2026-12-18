@@ -58,6 +58,7 @@ import {ProcessInstanceAttachmentSetSelectElement} from '../models/elements/form
 import {ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
 import {SecretSelectInputElement} from '../models/elements/form/input/secret-select-input-element';
 import {AssetSelectInputElement} from '../models/elements/form/input/asset-select-input-element';
+import type {IconSelectInputElement} from '../models/elements/form/input/icon-select-input-element';
 import {DepartmentSelectInputElement} from '../models/elements/form/input/department-select-input-element';
 import {AssetVisibility} from '../modules/assets/models/asset-visibility';
 import {getDefaultElementWeight} from './element-widths';
@@ -156,6 +157,7 @@ const elementConstructors: {
     [ElementType.ProcessIdentityIdInput]: (id: string) => ProcessIdentityIdInputElement;
     [ElementType.SecretSelectInput]: (id: string) => SecretSelectInputElement;
     [ElementType.AssetSelectInput]: (id: string) => AssetSelectInputElement;
+    [ElementType.IconSelectInput]: (id: string) => IconSelectInputElement;
     [ElementType.DepartmentSelectInput]: (id: string) => DepartmentSelectInputElement;
     [ElementType.HtmlTemplateInput]: (id: string) => HtmlTemplateInputElement;
     [ElementType.StoragePathSelector]: (id: string) => StoragePathSelectorInputElement;
@@ -527,6 +529,10 @@ const elementConstructors: {
         ...makeInputBase(ElementType.SecretSelectInput, id),
         label: 'Geheimnis',
         placeholder: 'Geheimnis auswählen',
+    }),
+    [ElementType.IconSelectInput]: (id) => ({
+        ...makeInputBase(ElementType.IconSelectInput, id),
+        label: 'Symbol',
     }),
     [ElementType.AssetSelectInput]: (id) => ({
         ...makeInputBase(ElementType.AssetSelectInput, id),

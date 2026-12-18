@@ -1,5 +1,6 @@
 import {NoCodeDataType} from '../../../data/no-code-data-type';
 import {ElementType} from '../../../data/element-type/element-type';
+import {StepIcons} from '../../../data/step-icons';
 import {NoCodeParameter, NoCodeParameterOption} from '../../../models/dtos/no-code-operator-details-dto';
 import {OptionsSourceType} from '../../../models/elements/form/input/options-source-type';
 import {ElementWithParents, flattenElementsWithParents} from '../../../utils/flatten-elements';
@@ -83,6 +84,8 @@ export function getReferencedElementOptions(
     switch (element.type) {
         case ElementType.Checkbox:
             return NO_CODE_BOOLEAN_OPTIONS;
+        case ElementType.IconSelectInput:
+            return StepIcons.map(({id, label}) => ({value: id, label}));
         case ElementType.Select:
             if ((element.optionsSource ?? OptionsSourceType.Manual) === OptionsSourceType.Manual && element.options != null) {
                 return element.options.map((option) => (

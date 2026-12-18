@@ -92,6 +92,7 @@ export const ElementAutofillMapping: Record<ElementType, string[]> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: [],
     [ElementType.ProcessIdentityIdInput]: [],
     [ElementType.SecretSelectInput]: [],
+    [ElementType.IconSelectInput]: [],
     [ElementType.AssetSelectInput]: [],
     [ElementType.DepartmentSelectInput]: [],
     [ElementType.HtmlTemplateInput]: [],

@@ -54,6 +54,7 @@ export const ElementToMuiDataGridType: Record<ElementType, GridColDef['type'] | 
     [ElementType.ProcessInstanceAttachmentSetSelect]: 'string',
     [ElementType.ProcessIdentityIdInput]: 'string',
     [ElementType.SecretSelectInput]: 'string',
+    [ElementType.IconSelectInput]: 'string',
     [ElementType.AssetSelectInput]: 'string',
     [ElementType.DepartmentSelectInput]: 'number',
     [ElementType.HtmlTemplateInput]: null,
