@@ -83,6 +83,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(AttachMediaFilesActionNodeV1.class),
                 mixedAutomatic(CommunicationMessageActionNodeV1.class),
                 automatic(CounterActionNodeV1.class),
+                automatic(ExportProcessInstanceActionNodeV1.class),
                 manual(DataChangeActionNodeV1.class),
                 automatic(DataMappingActionNodeV1.class),
                 mixedAutomatic(EMailActionNodeV1.class),

@@ -1,0 +1,194 @@
+# Prosuna case export
+
+[Deutsche Fassung](README.md)
+
+**Start with [history.pdf](history.pdf).** This report shows when each task was
+handled and what the results were. The first page shows the case number, the
+status and the time of export.
+
+<!-- package-summary -->
+
+The package captures the case as it stood at the time of export. If Prosuna
+created the package automatically while processing the case, the report ends
+just before the task that triggered the export.
+
+> **Before sharing this package**
+>
+> Check all files for internal notes and personal information. Even if you selected
+> only a few attachments, the package includes data for every task in the report
+> and a complete list of attachments. That list may reveal the names of other
+> documents.
+
+## How do I find an attachment?
+
+1. Extract the ZIP file if you haven't already done so.
+2. Open the `attachments` folder, then open `files`.
+3. Search for the file name, for example `Lageplan.pdf` (site plan).
+   Each attachment has its own folder so you can keep both files even if
+   they have the same name.
+
+**Missing a file?** Open the [attachment index](attachments/index.json) in a
+text editor and search for the file name. For example, “Nicht ausgewählt”
+means the file was left out because it was not selected for export.
+A history package lists attachments without including the files. Prosuna
+also lists earlier ZIP exports of this case without including them again.
+
+## How do I find information about a task?
+
+Suppose you want to check where an event was originally going to take place.
+Find the relevant task in the report and note its number. For **task 2**,
+open the folder under `tasks` whose name starts with `002-`. Prosuna assigns
+the number after the hyphen to identify the task uniquely.
+
+The folder contains four files. The `.json` extension means the information is
+stored in a format that other programs can process. You can open these files
+in a text editor and search for a word such as “Stadtpark” (city park).
+
+| What do you want to know? | Which file should you open? |
+| --- | --- |
+| When was the task handled and what happened? | `task.json` contains the status, times and events for this task. |
+| What information was available at the time? | `process-data.json` shows the case data recorded for this task, such as the event venue. |
+| What was the outcome? | `node-data.json` contains the results of this step, such as an approval decision. |
+| What changed since the previous task? | `changes.json` shows which details were added, changed or removed. |
+
+In `changes.json`, look for the old value under `before` and the new one under
+`after`. If `before` says “Rathaus” and `after` says “Stadtpark”, the event
+moved from the town hall to the city park.
+
+## How is the package organized?
+
+This example shows a case package with two tasks and a site plan.
+The numbers and file names in your package may differ. The long folder name
+for the site plan is shortened here. Empty folders are omitted.
+
+```text
+Vorgangspaket-V-2026-00478.zip
+├── README.md
+├── README.en.md
+├── manifest.json
+├── process-instance.json
+├── history.pdf
+├── history.json
+├── events.json
+├── tasks/
+│   ├── 001-4711/
+│   │   ├── task.json
+│   │   ├── process-data.json
+│   │   ├── node-data.json
+│   │   └── changes.json
+│   └── 002-4712/
+│       ├── task.json
+│       ├── process-data.json
+│       ├── node-data.json
+│       └── changes.json
+└── attachments/
+    ├── index.json
+    └── files/
+        └── 7bca9a31…/
+            └── Lageplan.pdf
+```
+
+## What other files are there?
+
+| File | Contents |
+| --- | --- |
+| [process-instance.json](process-instance.json) | Details of the case as a whole, including the case number, file references and status |
+| [history.json](history.json) | Tasks in the same order and with the same numbers as in the report |
+| [events.json](events.json) | Individual events, including those from previous attempts to run a task |
+| [manifest.json](manifest.json) | The time and scope of the export, plus information you can use to check files for changes |
+
+## Technical notes for processing the data
+
+You can skip this section if you only need the PDF and the attached files.
+
+### Matching cases and tasks
+
+- In `process-instance.json`, `caseNumber` identifies the case and `fileNumbers`
+  lists external file references. For a test case, `test` is set to `true`.
+- In the folder name `002-4712`, `002` is the task number in the report
+  (`number`) and `4712` is the unique task identifier (`taskId`). Use `taskId`
+  to match events and attachments to tasks. Events without a task relate to
+  the case as a whole.
+- In `task.json`, `dataKey` is the data key of the process node. If the task
+  was restarted, `restartForTaskId` points to the previous attempt. Superseded
+  attempts do not have their own task folders.
+
+### Reading changes
+
+`changes.json` compares the case data with the data recorded for the task
+identified by `previousTaskId`. For the first task, the comparison starts
+with an empty data set. If `available: false`, the data needed for comparison
+is missing. If `available: true` and the `changes` list is empty, the data
+sets match.
+
+In the venue example, the `changes` list contains an entry for the `ort` field.
+
+```json
+{
+  "path": ["veranstaltung", "ort"],
+  "kind": "changed",
+  "before": "Rathaus",
+  "after": "Stadtpark"
+}
+```
+
+Here, `path` leads through `veranstaltung` (event) to `ort` (venue). The
+`kind` field indicates whether a value was added (`added`), removed (`removed`)
+or changed (`changed`). Lists are compared as a whole.
+
+### Checking the export scope and attachments
+
+In `manifest.json`, `exportedAt` gives the time of export. The `scope` field
+identifies a history package (`History`) or a case package (`Instance`).
+If `attachmentSelection: true`, attachments were selected individually.
+
+In `attachments/index.json`, `key` identifies the attachment and `setId`
+identifies its attachment set, if any. The `path` field gives the location
+of the file in the extracted package. An omitted file has no path. Its entry
+provides a stable code (`exclusionCode`) and a German explanation
+(`exclusionReason`). Use the code for automated processing.
+
+| Code | Why was the file omitted? |
+| --- | --- |
+| `NOT_SELECTED` | The attachment was not selected for this export. |
+| `HISTORY_ONLY` | A history package lists attachments without including the files. |
+| `PREVIOUS_EXPORT` | The attachment is an earlier ZIP export of this case. |
+
+Prosuna uses English names for the folders and files it creates for this export.
+The report is in German. Labels, data keys and case details retain their original
+language, as do the names of attachments. Prosuna replaces unsuitable characters
+and shortens very long file names if needed. You can find the original name under
+`originalFileName` in the attachment index.
+
+### Which details from other systems are included?
+
+If the process looks up an address in a register and saves it as case data,
+you can find the address in `process-data.json`. You can see changes to it in
+`changes.json`. This also applies if the process saves the entire response as
+text.
+
+For HTTP requests, `node-data.json` includes the status code (`statusCode`).
+This file omits the response headers (`headers`), the original response text
+(`rawBody`) and the processed response (`processedResponse`).
+
+### What should I check before sharing the package?
+
+Prosuna omits runtime data, access keys, internal storage paths and links to
+the payment page and payment status service. The payment status and reference
+remain available. Where Prosuna recognizes such links or keys in text or file
+names, it replaces them with `[entfernt]` (removed). Purely technical events
+may have no message text.
+
+Prosuna filters known credential fields such as `password` and `access_token`,
+including those in JSON responses saved as case data. Free text and fields
+with other names may contain confidential information. Pay particular attention
+to responses from other systems and to attachments. The contents of the
+attached files remain unchanged.
+
+### Checking files for changes
+
+In `manifest.json`, `formatVersion` identifies the export format version.
+The `sha256` section contains a checksum for every other file in the package.
+Calculate the SHA-256 checksum of the extracted file and compare it with the
+entry for the same file path. A mismatch indicates that the file has changed
+or is damaged. Checksums do not replace a digital signature.
