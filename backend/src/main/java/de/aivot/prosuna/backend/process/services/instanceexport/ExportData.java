@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
@@ -7,7 +8,9 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.net.URI;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -21,10 +24,15 @@ final class ExportData {
             "authorization", "cookie", "setcookie", "apikey", "clientsecret", "secret", "password",
             "token", "accesstoken", "refreshtoken", "idtoken");
     private static final Pattern ATTACHMENT_LINK = Pattern.compile("\\[([^]]*)]\\(/api/process-instance-attachments/([^/]+)/file/\\?download=false\\)");
+    private static final Set<String> PAYMENT_LINK_FIELDS = Set.of("transactionUrl", "transactionRedirectUrl");
+    private final JsonMapper json;
+    private final Set<String> paymentLinks = new HashSet<>();
     private final Pattern keys;
     private final Set<String> internalMappings = new HashSet<>();
 
-    ExportData(@Nullable String instanceAccess, @Nonnull List<ProcessInstanceTaskEntity> tasks, @Nonnull Collection<ProcessNodeEntity> nodes) {
+    ExportData(@Nonnull JsonMapper json, @Nullable String instanceAccess, @Nonnull List<ProcessInstanceTaskEntity> tasks,
+               @Nonnull Collection<ProcessNodeEntity> nodes) {
+        this.json = json;
         for (var node : nodes) {
             if (node.getOutputMappings() == null) continue;
             node.getOutputMappings().forEach((key, path) -> {
@@ -35,8 +43,10 @@ final class ExportData {
         secrets.add(instanceAccess);
         for (var task : tasks) {
             secrets.add(task.getAccessKey());
-            collectReferences(task.getNodeData(), secrets);
+            collectReferences(task.getNodeData(), secrets, true);
+            collectReferences(task.getProcessData(), secrets, false);
         }
+        secrets.addAll(paymentLinks);
         // The same reference can be plain in an event and escaped in an execution summary.
         secrets.removeIf(value -> value == null || value.isBlank());
         secrets.addAll(secrets.stream().map(ExecutionSummaryMarkdown::text).toList());
@@ -45,24 +55,31 @@ final class ExportData {
         keys = pattern.isEmpty() ? null : Pattern.compile(pattern);
     }
 
-    private static void collectReferences(@Nullable Object value, @Nonnull Set<String> secrets) {
-        if (value instanceof List<?> list) {
-            list.forEach(item -> collectReferences(item, secrets));
+    private void collectReferences(@Nullable Object value, @Nonnull Set<String> secrets, boolean nodeData) {
+        if (value instanceof XBezahldienstePaymentInformation payment) {
+            collectPaymentLink(payment.getTransactionUrl());
+            collectPaymentLink(payment.getTransactionRedirectUrl());
+        } else if (value instanceof List<?> list) {
+            list.forEach(item -> collectReferences(item, secrets, nodeData));
         } else if (value instanceof Map<?, ?> map) {
-            map.forEach((key, item) -> {
-                switch (key.toString()) {
-                    case "paymentUrl", "paymentTransactionKey", "storagePathFromRoot" -> {
-                        if (item instanceof String reference) secrets.add(reference);
-                    }
-                    case "storagePathsFromRoot" -> {
-                        if (item instanceof List<?> paths) {
-                            for (var path : paths) if (path instanceof String reference) secrets.add(reference);
-                        }
-                    }
-                    default -> collectReferences(item, secrets);
+            // Persisted payment details are maps. Other services may use the same URL field names.
+            if (map.get("paymentDetails") instanceof Map<?, ?> details) {
+                PAYMENT_LINK_FIELDS.forEach(field -> collectPaymentLink(details.get(field)));
+            }
+            if (nodeData) {
+                for (var field : List.of("paymentUrl", "paymentTransactionKey", "storagePathFromRoot")) {
+                    if (map.get(field) instanceof String reference) secrets.add(reference);
                 }
-            });
+                if (map.get("storagePathsFromRoot") instanceof List<?> paths) {
+                    for (var path : paths) if (path instanceof String reference) secrets.add(reference);
+                }
+            }
+            map.values().forEach(item -> collectReferences(item, secrets, nodeData));
         }
+    }
+
+    private void collectPaymentLink(@Nullable Object value) {
+        if (value instanceof URI || value instanceof String) paymentLinks.add(value.toString());
     }
 
     @Nullable
@@ -103,6 +120,7 @@ final class ExportData {
         var result = new LinkedHashMap<String, Object>();
         if (source != null) source.forEach((key, value) -> {
             var name = key.toString();
+            if (PAYMENT_LINK_FIELDS.contains(name) && paymentLinks.contains(Objects.toString(value, null))) return;
             if (!internal(name)) {
                 result.put(text(name), projectValue(value));
             }
@@ -113,6 +131,8 @@ final class ExportData {
     @Nullable
     private Object projectValue(@Nullable Object value) {
         return switch (value) {
+            case XBezahldienstePaymentInformation payment -> project(json.convertValue(payment, Map.class));
+            case URI uri -> text(uri.toString());
             case Map<?, ?> map -> project(map);
             case List<?> list -> list.stream().map(this::projectValue).toList();
             case String string -> text(string);

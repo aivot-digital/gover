@@ -70,7 +70,7 @@ class ProcessInstanceExportTransactionTest {
             var instance = new ProcessInstanceEventLogDTO.InstanceContext(17L, "17", Instant.EPOCH, null, null);
             when(events.getEventLog(eq(17L), isNull(), eq(true), isNull(), eq(false), isNull(), isNull(), isNull(), isNull(), any()))
                     .thenReturn(new ProcessInstanceEventLogDTO(instance, null, Page.empty()));
-            return new ExportSource(processes, mock(), mock(), mock(), events, files, mock());
+            return new ExportSource(processes, mock(), mock(), mock(), events, files, mock(), JsonMapperTestUtils.createMapper());
         }
 
         @Bean

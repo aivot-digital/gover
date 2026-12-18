@@ -4,8 +4,10 @@ import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.*;
@@ -33,6 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -95,7 +98,7 @@ class ProcessInstanceExportServiceTest {
 
     private ProcessInstanceExportService service(DataSize limit) {
         var log = new ProcessInstanceEventLogService(events, instances, tasks, nodes, definitions, mock(UserRepository.class));
-        var source = new ExportSource(processes, tasks, nodes, definitions, log, files, mock());
+        var source = new ExportSource(processes, tasks, nodes, definitions, log, files, mock(), json);
         var config = new ProsunaConfig();
         config.setProsunaHostname("https://prosuna.example.org");
         var permissions = new PermissionService(null, null, system, null, null, null, instances);
@@ -315,12 +318,55 @@ class ProcessInstanceExportServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void hidesPaymentProviderLinksAndTheirCopiesButKeepsPaymentEvidence(boolean persisted) throws Exception {
+        var status = URI.create("https://provider.example.org/status/a-b");
+        var redirect = URI.create("https://provider.example.org/pay/id_42?key=42");
+        var unrelated = "https://register.example.org/case/17";
+        var payment = new XBezahldienstePaymentInformation();
+        payment.setTransactionUrl(status);
+        payment.setTransactionRedirectUrl(redirect);
+        payment.setTransactionReference("K-42");
+        payment.setTransactionTimestamp("2026-09-10T10:00:00Z");
+        payment.setStatus(XBezahldienstStatus.INITIAL);
+        Object details = persisted ? json.convertValue(payment, Map.class) : payment;
+        last.setNodeData(Map.of("paymentDetails", details))
+                .setExecutionSummaryMarkdown(ExecutionSummaryMarkdown.detail("Zahlung", redirect.toString()));
+        last.setProcessData(Map.of("receipts", List.of(details), "link", status,
+                "register", Map.of("transactionUrl", unrelated)));
+        current.setNodeData(Map.of("note", "Aufruf " + redirect));
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(8, 3L, "Zahlung").setMessage("Status " + status))));
+
+        var scope = persisted ? ExportScope.Instance : ExportScope.History;
+        var entries = unzip(service.download(actor, 17, new ExportRequest(scope, null, null, null)).bytes());
+        var node = json.readTree(entries.get("tasks/002-3/node-data.json")).get("paymentDetails");
+        assertFalse(node.has("transactionUrl"));
+        assertFalse(node.has("transactionRedirectUrl"));
+        assertEquals("K-42", node.get("transactionReference").asText());
+        assertEquals("INITIAL", node.get("status").asText());
+        assertEquals("2026-09-10T10:00:00Z", node.get("transactionTimestamp").asText());
+        var data = json.readTree(entries.get("tasks/002-3/process-data.json"));
+        assertEquals(node, data.get("receipts").get(0));
+        assertEquals("[entfernt]", data.get("link").asText());
+        assertEquals(unrelated, data.get("register").get("transactionUrl").asText());
+        assertEquals("Aufruf [entfernt]", json.readTree(entries.get("tasks/003-4/node-data.json")).get("note").asText());
+        assertEquals("Status [entfernt]", json.readTree(entries.get("events.json")).get(0).get("message").asText());
+        entries.forEach((name, bytes) -> assertFalse(new String(bytes, StandardCharsets.UTF_8).contains("provider.example"), name));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        assertFalse(body.getValue().contains("provider.example"));
+        assertEquals(redirect, payment.getTransactionRedirectUrl());
+        assertEquals(status, payment.getTransactionUrl());
+    }
+
     @Test
     void redactsIndexedMappingsWithoutShiftingLaterItemsOrCreatingMissingOnes() {
         var node = new ProcessNodeEntity().setOutputMappings(Map.of(
                 "headers", "items[0]", "rawBody", "items[1]", "processedResponse", "rows[*].values[1]",
                 "storageProviderId", "items[8]"));
-        var projection = new ExportData(null, List.of(), List.of(node));
+        var projection = new ExportData(json, null, List.of(), List.of(node));
         var original = List.of("first", "second", "keep");
         var projected = projection.projectProcessData(Map.of("items", original, "rows",
                 List.of(Map.of("values", original), Map.of("name", "no values"))));
@@ -331,7 +377,7 @@ class ProcessInstanceExportServiceTest {
     @Test
     void removesSensitiveMappingsFromCopiesIncludingWildcardDestinations() {
         var node = new ProcessNodeEntity().setOutputMappings(Map.of("headers", "items[*].response", "rawBody", "reply"));
-        var projection = new ExportData(null, List.of(), List.of(node));
+        var projection = new ExportData(json, null, List.of(), List.of(node));
         var data = Map.<String, Object>of("items", List.of(Map.of("response", "hidden", "name", "a"), Map.of("response", "hidden")), "reply", "hidden");
         var result = projection.projectProcessData(data);
         assertEquals(Map.of("items", List.of(Map.of("name", "a"), Map.of())), result);

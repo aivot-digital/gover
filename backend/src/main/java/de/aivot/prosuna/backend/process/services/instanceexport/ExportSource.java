@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.*;
@@ -34,10 +35,12 @@ class ExportSource {
     private final ProcessInstanceEventLogService eventLog;
     private final ProcessInstanceAttachmentRepository attachments;
     private final ProcessInstanceAttachmentSetRepository sets;
+    private final JsonMapper json;
 
     ExportSource(ProcessRepository processes, ProcessInstanceTaskRepository tasks, ProcessNodeRepository nodes,
                  @Lazy ProcessNodeDefinitionService definitions, @Lazy ProcessInstanceEventLogService eventLog,
-                 ProcessInstanceAttachmentRepository attachments, ProcessInstanceAttachmentSetRepository sets) {
+                 ProcessInstanceAttachmentRepository attachments, ProcessInstanceAttachmentSetRepository sets,
+                 JsonMapper json) {
         this.processes = processes;
         this.tasks = tasks;
         this.nodes = nodes;
@@ -45,6 +48,7 @@ class ExportSource {
         this.eventLog = eventLog;
         this.attachments = attachments;
         this.sets = sets;
+        this.json = json;
     }
 
     record Source(@Nonnull List<ProcessInstanceTaskEntity> all, @Nonnull List<ProcessInstanceTaskEntity> visible,
@@ -65,7 +69,7 @@ class ExportSource {
                 .toList();
         var byId = nodes.findAllById(all.stream().map(ProcessInstanceTaskEntity::getProcessNodeId).distinct().toList())
                 .stream().collect(Collectors.toMap(ProcessNodeEntity::getId, Function.identity()));
-        var filter = new ExportData(instance.getAccessKey(), all, byId.values());
+        var filter = new ExportData(json, instance.getAccessKey(), all, byId.values());
         if (!includeAttachments) return new Source(all, visible, byId, List.of(), Set.of(), filter);
 
         var exportKey = PluginUtils.combineComponentKey(CorePlugin.PLUGIN_KEY, ExportProcessInstanceActionNodeV1.NODE_KEY);
