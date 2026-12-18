@@ -172,7 +172,6 @@ public class PdfService {
                                           ProcessInstanceEntity processInstance,
                                           FormTriggerConfigV1 formTriggerConfig,
                                           ProcessNodeEntity processNode) throws IOException, InterruptedException, URISyntaxException, ResponseException {
-        var dto = new HashMap<String, Object>();
         var derivedRuntimeElementData = elementDerivationService
                 .derive(
                         new ElementDerivationRequest(
@@ -185,21 +184,41 @@ public class PdfService {
                         new ElementDerivationLogger()
                 );
 
+        return generateSummary(
+                new PrintableFormPdfData()
+                        .setSlug(formTriggerConfig.formSlug)
+                        .setInternalTitle(processNode.getName())
+                        .setVersion(processInstance.getInitialProcessVersion())
+                        .setPublicTitle(formLayoutElement.getPublicTitle())
+                        .setRootElement(formLayoutElement)
+                        .setPdfTemplateKey(formLayoutElement.getPdfTemplateKey()),
+                derivedRuntimeElementData,
+                scope,
+                processInstance,
+                processNode
+        );
+    }
 
+    /**
+     * Prints values that are already derived, so that the document matches data the caller uses elsewhere.
+     *
+     * @param form the titles and the layout to print; its root element must be set
+     */
+    public byte[] generateSummary(@Nonnull PrintableFormPdfData form,
+                                  @Nonnull DerivedRuntimeElementData derivedRuntimeElementData,
+                                  @Nonnull FormPdfScope scope,
+                                  @Nonnull ProcessInstanceEntity processInstance,
+                                  @Nonnull ProcessNodeEntity processNode) throws IOException, InterruptedException, URISyntaxException, ResponseException {
+        var formLayoutElement = Objects.requireNonNull(form.getRootElement());
+
+        var dto = new HashMap<String, Object>();
         dto.put("elements", PdfElementsGenerator.generatePdfElements(
                 formLayoutElement,
                 derivedRuntimeElementData,
                 scope != FormPdfScope.Staff,
                 false
         ));
-        dto.put("form", new PrintableFormPdfData()
-                .setSlug(formTriggerConfig.formSlug)
-                .setInternalTitle(processNode.getName())
-                .setVersion(processInstance.getInitialProcessVersion())
-                .setPublicTitle(formLayoutElement.getPublicTitle())
-                .setRootElement(formLayoutElement)
-                .setPdfTemplateKey(formLayoutElement.getPdfTemplateKey())
-        );
+        dto.put("form", form);
         dto.put("submission", Map.of(
                 "created", processInstance.getStarted(),
                 "caseNumber", processInstance.getCaseNumber()

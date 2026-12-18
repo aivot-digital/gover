@@ -1,0 +1,619 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
+import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
+import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.enums.ElementType;
+import de.aivot.prosuna.backend.identity.entities.IdentityProviderEntity;
+import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
+import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudPostfachAdresseType;
+import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudServiceKontoType;
+import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudControlData;
+import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudPayload;
+import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudPostfachAdresse;
+import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudServiceKontoData;
+import de.aivot.prosuna.backend.ozgCloud.services.OZGCloudDataFormatService;
+import de.aivot.prosuna.backend.pdf.enums.FormPdfScope;
+import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
+import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.exceptions.ExternalServiceResponseException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
+import de.aivot.prosuna.backend.process.models.ProcessNodePort;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.services.PdfService;
+import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.utils.MultipartUtils;
+import de.aivot.prosuna.backend.utils.StringUtils;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.safeUrl;
+
+/**
+ * Sends process data in the structure of a UI definition to OZG-Cloud, together with a PDF and attachments. The wire
+ * format is the one of the OZG-Cloud destination in version 4.6.
+ */
+@Component
+public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudSendActionNodeV1Config> {
+    public static final String NODE_KEY = "ozg_cloud_send";
+
+    private static final String PORT_NAME = "output";
+
+    private static final String OUTPUT_TRANSMITTED_DATA = "transmittedData";
+    private static final String OUTPUT_FILE_NAMES = "fileNames";
+
+    private static final String PART_FORM_DATA = "formData";
+    private static final String PART_REPRESENTATION = "representation";
+    private static final String PART_ATTACHMENT = "attachment";
+    private static final String DATA_FILE_NAME = "Antrag.json";
+
+    private static final String TRUST_LEVEL_ATTRIBUTE = "trust_level_authentication";
+    private static final String SH_ID_MAILBOX_ATTRIBUTE = "dataport_inbox_id";
+    private static final String BAYERN_ID_MAILBOX_ATTRIBUTE = "legacy_postkorb_handle";
+
+    private final HttpService httpService;
+    private final PdfService pdfService;
+    private final ElementDerivationService elementDerivationService;
+    private final ElementDataTransformService elementDataTransformService;
+    private final AuthoredInputValueService authoredInputValueService;
+    private final FileUploadMultipartInputService fileUploadMultipartInputService;
+    private final ProcessInstanceAttachmentService processInstanceAttachmentService;
+    private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
+    private final StorageService storageService;
+    private final IdentityProviderRepository identityProviderRepository;
+    private final ProcessVersionRepository processVersionRepository;
+    private final JsonMapper jsonMapper;
+
+    public OzgCloudSendActionNodeV1(HttpService httpService,
+                                    PdfService pdfService,
+                                    ElementDerivationService elementDerivationService,
+                                    ElementDataTransformService elementDataTransformService,
+                                    AuthoredInputValueService authoredInputValueService,
+                                    FileUploadMultipartInputService fileUploadMultipartInputService,
+                                    ProcessInstanceAttachmentService processInstanceAttachmentService,
+                                    ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
+                                    StorageService storageService,
+                                    IdentityProviderRepository identityProviderRepository,
+                                    ProcessVersionRepository processVersionRepository,
+                                    JsonMapper jsonMapper) {
+        this.httpService = httpService;
+        this.pdfService = pdfService;
+        this.elementDerivationService = elementDerivationService;
+        this.elementDataTransformService = elementDataTransformService;
+        this.authoredInputValueService = authoredInputValueService;
+        this.fileUploadMultipartInputService = fileUploadMultipartInputService;
+        this.processInstanceAttachmentService = processInstanceAttachmentService;
+        this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
+        this.storageService = storageService;
+        this.identityProviderRepository = identityProviderRepository;
+        this.processVersionRepository = processVersionRepository;
+        this.jsonMapper = jsonMapper;
+    }
+
+    @Nonnull
+    @Override
+    public String getComponentKey() {
+        return NODE_KEY;
+    }
+
+    @Nonnull
+    @Override
+    public String getComponentVersion() {
+        return "1.0.0";
+    }
+
+    @Nonnull
+    @Override
+    public String getParentPluginKey() {
+        return CorePlugin.PLUGIN_KEY;
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeType getType() {
+        return ProcessNodeType.Action;
+    }
+
+    @Nonnull
+    @Override
+    public ProcessNodeExecutionType[] getExecutionTypes() {
+        return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
+    }
+
+    @Nonnull
+    @Override
+    public String getName() {
+        return "Datenübertragung an OZG-Cloud";
+    }
+
+    @Nonnull
+    @Override
+    public String getAbstract() {
+        return "Überträgt ausgewählte Vorgangsdaten mit einem PDF und den zugehörigen Anlagen an die OZG-Cloud.";
+    }
+
+    @Nonnull
+    @Override
+    public String getDescription() {
+        return """
+                # Wofür verwenden Sie dieses Prozesselement?
+
+                Übergeben Sie die Daten eines Vorgangs an die OZG-Cloud, damit die zuständige Stelle sie dort weiterbearbeiten kann.
+
+                # Was richten Sie ein?
+
+                - **„Adresse der OZG-Cloud (URL)“** ist die Adresse, unter der die OZG-Cloud Daten entgegennimmt.
+                - **„Zuständige Stelle“** ist die „OrganisationsEinheitID“ aus der OZG-Cloud. Sie können sie fest eingeben oder aus den Vorgangsdaten übernehmen, zum Beispiel nach einer Zuständigkeitsprüfung.
+                - **„Zu übertragende Daten“** legt mit einer UI-Definition fest, welche Angaben in welcher Gliederung gesendet werden. Der Datenschlüssel eines Feldes bestimmt den Wert aus den Vorgangsdaten. Sie können auch die UI-Struktur eines anderen Prozesselements übernehmen.
+                - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
+                - **„Weitere Anlagensätze“** sind optional. Ihre Anlagen werden zusätzlich zu den Dateien aus Anlagen-Feldern der UI-Definition gesendet.
+
+                # Was passiert bei der Ausführung?
+
+                Prosuna liest die Werte der Felder aus den Vorgangsdaten und erstellt daraus ein PDF. Die strukturierten Daten, das PDF, die Datei `Antrag.json` und die Anlagen werden gemeinsam an die OZG-Cloud gesendet. Felder, die nach ihren Sichtbarkeitsregeln ausgeblendet sind, werden nicht übertragen. Nimmt die OZG-Cloud die Daten an, wird der Vorgang über den Ausgang „Daten übertragen“ fortgesetzt.
+
+                # Welches Ergebnis steht danach bereit?
+
+                Die übertragenen Daten und die Namen der übertragenen Dateien stehen in den Elementdaten bereit. Die Vorgangsdaten bleiben unverändert.
+
+                Die Zusammenfassung im Vorgangsverlauf zeigt das Zielsystem, die zuständige Stelle, die übertragenen Dateien und ob ein Postfach übermittelt wurde. Eine hinterlegte Kurzbeschreibung wird ebenfalls angezeigt.
+
+                # Wie sieht ein Beispiel aus?
+
+                Die Stadt Musterstadt nimmt Anzeigen zur Hundehaltung über ein Formular entgegen. Übernehmen Sie unter „Zu übertragende Daten“ die UI-Struktur des Formulars und wählen Sie die Identität der anzeigenden Person aus. Die Fachabteilung erhält die Angaben, das PDF und die hochgeladenen Nachweise in der OZG-Cloud.
+
+                # Was ist zu beachten?
+
+                Es kann nur das Postfach einer Identität übertragen werden. Unterstützt werden Postfächer der BayernID und des Servicekontos Schleswig-Holstein. Bei anderen Identitäten, auch bei der BundID, werden die Daten ohne Postfach übertragen. Der Vorgangsverlauf enthält dann einen Hinweis.
+
+                Die Übertragung erfolgt ohne Anmeldung an der OZG-Cloud. Der Zugriff muss dort für Ihre Prosuna-Instanz freigegeben sein, zum Beispiel über ihre IP-Adresse.
+
+                Lehnt die OZG-Cloud die Daten ab, ist sie nicht erreichbar oder fehlt eine Anlage, schlägt die Aufgabe fehl. Prüfen Sie nach einem Verbindungsfehler in der OZG-Cloud, ob die Daten bereits angekommen sind, bevor Sie die Aufgabe erneut ausführen. Sonst werden sie möglicherweise doppelt übertragen.
+
+                Ein ausgewählter Anlagensatz muss im Vorgang vorhanden sein und mindestens eine Anlage enthalten. Für freiwillige Nachweise verwenden Sie stattdessen ein Anlagen-Feld in der UI-Definition.
+
+                Sonderzeichen und Umlaute in Dateinamen werden bei der Übertragung durch Unterstriche ersetzt.
+                """;
+    }
+
+    @Nonnull
+    @Override
+    public Class<OzgCloudSendActionNodeV1Config> getNodeConfigurationClass() {
+        return OzgCloudSendActionNodeV1Config.class;
+    }
+
+    @Nonnull
+    @Override
+    @JsonIgnore
+    public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
+        ConfigLayoutElement layout;
+        try {
+            layout = ElementPOJOMapper.createFromPOJO(OzgCloudSendActionNodeV1Config.class);
+        } catch (ElementDataConversionException e) {
+            throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
+        }
+
+        layout
+                .findChild(OzgCloudSendActionNodeV1Config.DATA_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
+                .ifPresent(element -> {
+                    element.setElementType(ElementType.GroupLayout);
+                    element.setDisplayContext(ElementDisplayContext.StaffFacing);
+                });
+
+        return layout;
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
+        configuration.remove(OzgCloudSendActionNodeV1Config.ENDPOINT_FIELD_ID);
+        configuration.remove(OzgCloudSendActionNodeV1Config.RESPONSIBLE_UNIT_ID_FIELD_ID);
+        configuration.remove(OzgCloudSendActionNodeV1Config.IDENTITY_ID_FIELD_ID);
+        return configuration;
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodePort> getPorts(@Nonnull OzgCloudSendActionNodeV1Config configuration) {
+        return List.of(
+                new ProcessNodePort(
+                        PORT_NAME,
+                        "Daten übertragen",
+                        "Der Vorgang wird fortgesetzt, nachdem die OZG-Cloud die Daten angenommen hat."
+                )
+        );
+    }
+
+    @Nonnull
+    @Override
+    public List<ProcessNodeOutput> getOutputs() {
+        return List.of(
+                new ProcessNodeOutput(
+                        OUTPUT_TRANSMITTED_DATA,
+                        "Übertragene Daten",
+                        "Die strukturierten Daten, wie sie an die OZG-Cloud gesendet wurden.",
+                        "{ control: Record<string, unknown>; formData: Array<Record<string, unknown>>; }"
+                ),
+                new ProcessNodeOutput(
+                        OUTPUT_FILE_NAMES,
+                        "Übertragene Dateien",
+                        "Die Namen der Dateien, die an die OZG-Cloud gesendet wurden.",
+                        "Array<string>"
+                )
+        );
+    }
+
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<OzgCloudSendActionNodeV1Config> context) {
+        var endpoint = StringUtils.toNullableTrimmedString(context.configuration().endpoint);
+        // A missing address is already reported by the required field.
+        return endpoint == null || parseEndpoint(endpoint) != null ? null : Map.of(
+                OzgCloudSendActionNodeV1Config.ENDPOINT_FIELD_ID,
+                List.of("Geben Sie eine vollständige Adresse ein, die mit https:// oder http:// beginnt.")
+        );
+    }
+
+    @Nullable
+    private static URI parseEndpoint(@Nullable String endpoint) {
+        try {
+            var uri = new URI(endpoint == null ? "" : endpoint.trim());
+            var isHttp = "https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme());
+            return isHttp && uri.getHost() != null ? uri : null;
+        } catch (URISyntaxException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context) throws ProcessNodeExecutionException {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var instance = context.getThisProcessInstance();
+        var node = context.getThisNode();
+
+        var endpoint = parseEndpoint(configuration.endpoint);
+        if (endpoint == null) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration("Die Adresse der OZG-Cloud fehlt oder ist ungültig.");
+        }
+        var responsibleUnitId = StringUtils.toNullableTrimmedString(configuration.responsibleUnitId);
+        if (responsibleUnitId == null) {
+            throw new ProcessNodeExecutionExceptionMissingValue("Die zuständige Stelle für die OZG-Cloud fehlt.");
+        }
+        var definition = configuration.dataDefinition;
+        if (definition == null) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration("Die UI-Definition der zu übertragenden Daten fehlt.");
+        }
+
+        var title = processVersionRepository
+                .findById(ProcessVersionEntityId.of(node.getProcessId(), node.getProcessVersion()))
+                .map(ProcessVersionEntity::getPublicTitle)
+                .orElseThrow(() -> new ProcessNodeExecutionExceptionUnknown("Die Prozessversion wurde nicht gefunden."));
+
+        // The payload and the PDF use the same derived data, so they cannot contradict each other.
+        var document = createDocument(title, definition);
+        var derivedData = derive(context, document);
+
+        var control = new OZGCloudControlData(
+                instance.getCaseNumber(),
+                responsibleUnitId,
+                List.of(),
+                node.getProcessId().toString(),
+                title,
+                resolveServiceAccount(context, configuration.identityId)
+        );
+        var formData = new OZGCloudDataFormatService()
+                .buildFormData(definition, new AuthoredElementValues(), derivedData);
+        var payload = new OZGCloudPayload(control, formData);
+
+        var fileNames = new ArrayList<String>();
+        var body = new MultipartUtils.MultipartBodyPublisher()
+                // OZG-Cloud expects this part without a file name.
+                .addPart(PART_FORM_DATA, null, jsonMapper.writeValueAsBytes(payload));
+        addFile(body, fileNames, PART_REPRESENTATION, normalizeFileName(title + ".pdf"), createPdf(context, document, title, derivedData));
+        addFile(body, fileNames, PART_ATTACHMENT, DATA_FILE_NAME, jsonMapper.writeValueAsBytes(
+                elementDataTransformService.buildPayload(definition, derivedData.getEffectiveValues(), derivedData.getElementStates())
+        ));
+        for (var attachment : resolveAttachments(context, definition, derivedData)) {
+            addFile(body, fileNames, PART_ATTACHMENT, normalizeFileName(attachment.getFileName()), loadAttachment(attachment));
+        }
+
+        send(endpoint, body);
+
+        var nodeData = new LinkedHashMap<String, Object>();
+        nodeData.put(OUTPUT_TRANSMITTED_DATA, jsonMapper.convertValue(payload, Map.class));
+        nodeData.put(OUTPUT_FILE_NAMES, fileNames);
+
+        return new ProcessNodeExecutionResultTaskCompleted()
+                .setViaPort(PORT_NAME)
+                .setProcessData(context.getCurrentProcessExecutionData().getProcessData())
+                .setNodeData(nodeData);
+    }
+
+    @Nonnull
+    private static FormLayoutElement createDocument(@Nonnull String title, @Nonnull GroupLayoutElement definition) {
+        var step = new GenericStepElement()
+                .setTitle("Übertragene Daten")
+                .setChildren(List.of(definition));
+        step.setId(NODE_KEY + "_step");
+
+        var document = new FormLayoutElement()
+                .setPublicTitle(title)
+                .setChildren(List.of(step));
+        document.setId(NODE_KEY + "_document");
+        return document;
+    }
+
+    @Nonnull
+    private DerivedRuntimeElementData derive(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
+                                             @Nonnull FormLayoutElement document) {
+        var executionData = context.getCurrentProcessExecutionData();
+        var values = authoredInputValueService.toLiteralAuthoredElementValues(
+                document,
+                elementDataTransformService.buildEffectiveValues(document, executionData.getProcessData())
+        );
+        // The data was validated where it was entered; the definition only selects and structures it here.
+        var options = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
+        return elementDerivationService.derive(
+                new ElementDerivationRequest(document, values, options, executionData),
+                context.getThisProcessInstance().getIdentities(),
+                new ElementDerivationLogger()
+        );
+    }
+
+    @Nullable
+    private OZGCloudServiceKontoData resolveServiceAccount(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
+                                                           @Nullable String identityId) {
+        if (StringUtils.isNullOrEmpty(identityId)) {
+            return null;
+        }
+
+        var identity = context.getThisProcessInstance().getIdentities().get(identityId);
+        if (identity == null) {
+            logMissingMailbox(context, "Die ausgewählte Identität ist in diesem Vorgang nicht vorhanden.");
+            return null;
+        }
+
+        var providerType = identity.providerKey() == null ? null : identityProviderRepository
+                .findById(identity.providerKey())
+                .map(IdentityProviderEntity::getType)
+                .orElse(null);
+
+        // BundID is missing on purpose: the service account type that OZG-Cloud expects for it is not known yet.
+        OZGCloudServiceKontoType type;
+        String mailboxAttribute;
+        if (providerType == IdentityProviderType.ShId) {
+            type = OZGCloudServiceKontoType.OSI;
+            mailboxAttribute = SH_ID_MAILBOX_ATTRIBUTE;
+        } else if (providerType == IdentityProviderType.BayernId) {
+            type = OZGCloudServiceKontoType.BAYERN_ID;
+            mailboxAttribute = BAYERN_ID_MAILBOX_ATTRIBUTE;
+        } else {
+            logMissingMailbox(context, "Das Postfach der ausgewählten Identität wird für die OZG-Cloud nicht unterstützt.");
+            return null;
+        }
+
+        var mailbox = identity.attributes().get(mailboxAttribute);
+        if (StringUtils.isNullOrEmpty(mailbox)) {
+            logMissingMailbox(context, "Die ausgewählte Identität enthält kein Postfach.");
+        }
+
+        return new OZGCloudServiceKontoData(
+                type,
+                identity.attributes().getOrDefault(TRUST_LEVEL_ATTRIBUTE, "Keine Angaben"),
+                StringUtils.isNullOrEmpty(mailbox)
+                        ? null
+                        : new OZGCloudPostfachAdresse(mailbox, OZGCloudPostfachAdresseType.Citizen)
+        );
+    }
+
+    private static void logMissingMailbox(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
+                                          @Nonnull String reason) {
+        context.getLogger().logf(
+                ProcessNodeExecutionLogLevel.Warn, false, true,
+                "Kein Postfach für die OZG-Cloud",
+                "%s Die Daten werden ohne Postfach übertragen.",
+                reason
+        );
+    }
+
+    @Nonnull
+    private byte[] createPdf(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
+                             @Nonnull FormLayoutElement document,
+                             @Nonnull String title,
+                             @Nonnull DerivedRuntimeElementData derivedData) throws ProcessNodeExecutionException {
+        var form = new PrintableFormPdfData()
+                .setInternalTitle(title)
+                .setPublicTitle(title)
+                .setVersion(context.getThisNode().getProcessVersion())
+                .setRootElement(document);
+        try {
+            return pdfService.generateSummary(form, derivedData, FormPdfScope.Staff, context.getThisProcessInstance(), context.getThisNode());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ProcessNodeExecutionExceptionUnknown(e, "Die Erstellung des PDFs für die OZG-Cloud wurde unterbrochen.");
+        } catch (IOException | URISyntaxException | ResponseException e) {
+            throw new ProcessNodeExecutionExceptionUnknown(e, "Das PDF für die OZG-Cloud konnte nicht erstellt werden.");
+        }
+    }
+
+    /** Returns the files of visible upload fields and of the selected attachment sets, each attachment once. */
+    @Nonnull
+    private Collection<ProcessInstanceAttachmentEntity> resolveAttachments(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
+                                                                           @Nonnull GroupLayoutElement definition,
+                                                                           @Nonnull DerivedRuntimeElementData derivedData) throws ProcessNodeExecutionException {
+        var instanceId = context.getThisProcessInstance().getId();
+        var attachments = new LinkedHashMap<UUID, ProcessInstanceAttachmentEntity>();
+
+        var referencedKeys = fileUploadMultipartInputService.findReferencedAttachmentKeys(
+                definition,
+                authoredInputValueService.toLiteralAuthoredElementValues(definition, derivedData.getEffectiveValues())
+        );
+        for (var key : referencedKeys) {
+            attachments.put(key, retrieveAttachment(instanceId, key));
+        }
+
+        var dataKeys = context.getConfigurationOfExecutingNode().attachmentSetDataKeys;
+        for (var dataKey : dataKeys == null ? List.<String>of() : dataKeys) {
+            var setAttachments = processInstanceAttachmentSetService
+                    .findAllByProcessInstanceIdAndDataKey(instanceId, dataKey)
+                    .stream()
+                    .flatMap(set -> processInstanceAttachmentService.findAllByAttachmentSetId(set.getId()).stream())
+                    .toList();
+            if (setAttachments.isEmpty()) {
+                throw new ProcessNodeExecutionExceptionMissingValue(
+                        "Der Anlagensatz mit dem Datenschlüssel %s fehlt im Vorgang oder enthält keine Anlagen.",
+                        StringUtils.quote(dataKey)
+                );
+            }
+            setAttachments.forEach(attachment -> attachments.put(attachment.getKey(), attachment));
+        }
+
+        return attachments.values();
+    }
+
+    @Nonnull
+    private ProcessInstanceAttachmentEntity retrieveAttachment(@Nonnull Long instanceId, @Nonnull UUID key) throws ProcessNodeExecutionException {
+        try {
+            return processInstanceAttachmentService
+                    .retrieve(key)
+                    // Process data can contain any key, so a key alone must not give access to files of other instances.
+                    .filter(attachment -> instanceId.equals(attachment.getProcessInstanceId()))
+                    .orElseThrow(() -> new ProcessNodeExecutionExceptionMissingValue(
+                            "Eine Datei aus den zu übertragenden Daten wurde im Vorgang nicht gefunden."
+                    ));
+        } catch (ResponseException e) {
+            throw new ProcessNodeExecutionExceptionUnknown(e, "Eine Datei aus den zu übertragenden Daten konnte nicht geladen werden.");
+        }
+    }
+
+    @Nonnull
+    private byte[] loadAttachment(@Nonnull ProcessInstanceAttachmentEntity attachment) throws ProcessNodeExecutionException {
+        try (var content = storageService.getDocumentContent(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot())) {
+            return content.readAllBytes();
+        } catch (IOException | ResponseException e) {
+            throw new ProcessNodeExecutionExceptionUnknown(
+                    e,
+                    "Die Anlage %s konnte für die Übertragung an die OZG-Cloud nicht geladen werden.",
+                    StringUtils.quote(attachment.getFileName())
+            );
+        }
+    }
+
+    private static void addFile(@Nonnull MultipartUtils.MultipartBodyPublisher body,
+                                @Nonnull List<String> fileNames,
+                                @Nonnull String partName,
+                                @Nonnull String fileName,
+                                @Nonnull byte[] content) {
+        body.addPart(partName, fileName, content);
+        fileNames.add(fileName);
+    }
+
+    /** Replaces special characters like version 4.6 did, because OZG-Cloud is known to accept these names. */
+    @Nonnull
+    private static String normalizeFileName(@Nonnull String fileName) {
+        var extensionStart = fileName.lastIndexOf('.');
+        return extensionStart < 0
+                ? fileName.replaceAll("\\W+", "_")
+                : fileName.substring(0, extensionStart).replaceAll("\\W+", "_") + fileName.substring(extensionStart);
+    }
+
+    private void send(@Nonnull URI endpoint, @Nonnull MultipartUtils.MultipartBodyPublisher body) throws ProcessNodeExecutionException {
+        ResponseEntity<byte[]> response;
+        try {
+            response = httpService.request(
+                    HttpMethod.POST,
+                    endpoint,
+                    body,
+                    HttpServiceHeaders.create().withContentType(HttpServiceHeaders.MULTIPART_FORM_DATA)
+            );
+        } catch (HttpConnectionException e) {
+            throw new ProcessNodeExecutionExceptionIO(
+                    e,
+                    "%s",
+                    "Die Verbindung zur OZG-Cloud ist fehlgeschlagen. Prüfen Sie dort, ob die Daten bereits angekommen sind, bevor Sie die Aufgabe erneut ausführen."
+            );
+        }
+
+        if (!response.getStatusCode().is2xxSuccessful()) {
+            var responseBody = response.getBody();
+            throw new ProcessNodeExecutionExceptionIO(
+                    new ExternalServiceResponseException(responseBody == null ? null : new String(responseBody, StandardCharsets.UTF_8)),
+                    "Die OZG-Cloud hat die Daten nicht angenommen und mit dem Statuscode %d geantwortet.",
+                    response.getStatusCode().value()
+            );
+        }
+    }
+
+    @Nonnull
+    @Override
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<OzgCloudSendActionNodeV1Config> context) {
+        var summary = new ExecutionSummaryMarkdown(context);
+        var control = map(map(summary.data(OUTPUT_TRANSMITTED_DATA)).get("control"));
+        var hasMailbox = map(control.get("serviceKonto")).get("postfachAddress") != null;
+        return "Die Daten wurden erfolgreich an die OZG-Cloud (Zielsystem: " + safeUrl(context.configurationOfExecutingNode().endpoint) + ") übertragen."
+                + detail("Zuständige Stelle", control.get("zustaendigeStelle"))
+                + detail("Postfach", hasMailbox ? "Übermittelt" : "Nicht übermittelt")
+                + detail("Übertragene Dateien", String.join(", ", list(summary.data(OUTPUT_FILE_NAMES)).stream().map(String::valueOf).toList()))
+                + detail("Kurzbeschreibung", context.thisNode().getDescription());
+    }
+}

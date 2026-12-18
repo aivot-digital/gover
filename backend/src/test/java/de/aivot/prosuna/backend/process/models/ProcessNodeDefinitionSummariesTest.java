@@ -31,6 +31,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.OzgCloudSendActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.OzgCloudSendActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
@@ -137,6 +139,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(WriteExternalStorageActionNodeV1.class, "Die Ablage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
                 Arguments.of(HttpActionNodeV1.class, "Die HTTP-Schnittstelle wurde am 01.10.2026 um 12:00:00 Uhr aufgerufen."),
                 Arguments.of(FitConnectSendJsonActionNodeV1.class, "Der JSON-Datensatz wurde am 01.10.2026 um 12:00:00 Uhr über FIT-Connect eingereicht."),
+                Arguments.of(OzgCloudSendActionNodeV1.class, "Die Daten wurden erfolgreich an die OZG-Cloud (Zielsystem: https://example\\.org/call) übertragen."),
                 Arguments.of(NoCodeActionNodeV1.class, "Die No-Code-Verarbeitung wurde abgeschlossen."),
                 Arguments.of(LowCodeActionNodeV1.class, "Die Low-Code-Verarbeitung wurde abgeschlossen."),
                 Arguments.of(DataMappingActionNodeV1.class, "Es wurde eine Regel zur Umstrukturierung der Vorgangsdaten verarbeitet."),
@@ -159,6 +162,9 @@ class ProcessNodeDefinitionSummariesTest {
         var config = definition.getNodeConfigurationClass().getConstructor().newInstance();
         if (config instanceof HttpActionNodeV1Config http) {
             http.url = "https://user:secret@example.org/call?token=secret#secret";
+        }
+        if (config instanceof OzgCloudSendActionNodeV1Config ozgCloud) {
+            ozgCloud.endpoint = "https://user:secret@example.org/call?token=secret#secret";
         }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";

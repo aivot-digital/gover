@@ -1,0 +1,396 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.av.services.AVService;
+import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.identity.entities.IdentityProviderEntity;
+import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
+import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.pdf.enums.FormPdfScope;
+import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
+import de.aivot.prosuna.backend.services.PdfService;
+import de.aivot.prosuna.backend.services.pdf.PdfElementsGenerator;
+import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.utils.MultipartUtils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.util.MultiValueMap;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class OzgCloudSendActionNodeV1Test {
+    private static final String ENDPOINT = "https://ozg-cloud.example.org/antrag";
+    private static final UUID PROVIDER_KEY = UUID.randomUUID();
+    private static final UUID UPLOAD_KEY = UUID.randomUUID();
+
+    private final JsonMapper jsonMapper = JsonMapperTestUtils.createMapper();
+    private final HttpService httpService = mock(HttpService.class);
+    private final PdfService pdfService = mock(PdfService.class);
+    private final ProcessInstanceAttachmentService attachmentService = mock(ProcessInstanceAttachmentService.class);
+    private final ProcessInstanceAttachmentSetService attachmentSetService = mock(ProcessInstanceAttachmentSetService.class);
+    private final StorageService storageService = mock(StorageService.class);
+    private final IdentityProviderRepository identityProviderRepository = mock(IdentityProviderRepository.class);
+    private final ProcessVersionRepository processVersionRepository = mock(ProcessVersionRepository.class);
+    private final ProcessNodeExecutionLogger logger = mock(ProcessNodeExecutionLogger.class);
+    private final ProcessInstanceEntity instance = new ProcessInstanceEntity()
+            .setId(1L)
+            .setCaseNumber("2026-0042")
+            .setAccessKey("access-key")
+            .setIdentities(new IdentityDataMap());
+    private final OzgCloudSendActionNodeV1Config configuration = new OzgCloudSendActionNodeV1Config();
+    private OzgCloudSendActionNodeV1 node;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        var authoredInputValueService = new AuthoredInputValueService(jsonMapper);
+        node = new OzgCloudSendActionNodeV1(
+                httpService,
+                pdfService,
+                new ElementDerivationService(
+                        new JavascriptEngineFactoryService(List.of()),
+                        new NoCodeEvaluationService(List.of()),
+                        new ElementDataTransformService(),
+                        new CodeListElementOptionsService(null, null),
+                        authoredInputValueService,
+                        new InputVariableResolver(),
+                        new AssetSelectionValidationService(mock(AssetRepository.class))
+                ),
+                new ElementDataTransformService(),
+                authoredInputValueService,
+                new FileUploadMultipartInputService(attachmentService, attachmentSetService, mock(AVService.class)),
+                attachmentService,
+                attachmentSetService,
+                storageService,
+                identityProviderRepository,
+                processVersionRepository,
+                jsonMapper
+        );
+
+        configuration.endpoint = ENDPOINT;
+        configuration.responsibleUnitId = "unit-7";
+        configuration.dataDefinition = definition();
+
+        when(processVersionRepository.findById(ProcessVersionEntityId.of(42, 7)))
+                .thenReturn(Optional.of(new ProcessVersionEntity().setPublicTitle("Hund anmelden")));
+        when(pdfService.generateSummary(any(), any(), any(), any(), any())).thenReturn(new byte[]{1});
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(attachment(UPLOAD_KEY, 1L, "Nachweis für Müller.pdf")));
+        when(storageService.getDocumentContent(any(), any())).thenAnswer(ignored -> new ByteArrayInputStream(new byte[]{2}));
+        respondWith(202);
+    }
+
+    @Test
+    void sendsTheDataOfTheDefinitionWithPdfAndFiles() throws Exception {
+        var setAttachmentKey = UUID.randomUUID();
+        configuration.attachmentSetDataKeys = List.of("bescheid");
+        when(attachmentSetService.findAllByProcessInstanceIdAndDataKey(1L, "bescheid"))
+                .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(5)));
+        // The upload is part of the set as well and must be sent once only.
+        when(attachmentService.findAllByAttachmentSetId(5)).thenReturn(List.of(
+                attachment(UPLOAD_KEY, 1L, "Nachweis für Müller.pdf"),
+                attachment(setAttachmentKey, 1L, "Bescheid")
+        ));
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+
+        var parts = sentParts();
+        var formDataPart = (ByteArrayResource) parts.getFirst("formData");
+        assertNull(formDataPart.getFilename());
+        var payload = jsonMapper.readValue(formDataPart.getByteArray(), Map.class);
+        assertEquals(Map.of(
+                "control", Map.of(
+                        "transactionId", "2026-0042",
+                        "zustaendigeStelle", "unit-7",
+                        "leikaIds", List.of(),
+                        "formId", "42",
+                        "name", "Hund anmelden"
+                ),
+                "formData", List.of(
+                        Map.of("name", "field-name", "label", "Name", "stringValue", "Bello"),
+                        ((List<?>) payload.get("formData")).get(1)
+                )
+        ), payload);
+        assertFalse(new String(formDataPart.getByteArray(), StandardCharsets.UTF_8).contains("access-key"));
+
+        assertEquals("Hund_anmelden.pdf", ((ByteArrayResource) parts.getFirst("representation")).getFilename());
+        assertEquals(
+                List.of("Antrag.json", "Nachweis_f_r_M_ller.pdf", "Bescheid"),
+                parts.get("attachment").stream().map(part -> ((ByteArrayResource) part).getFilename()).toList()
+        );
+        var submission = jsonMapper.readValue(((ByteArrayResource) parts.getFirst("attachment")).getByteArray(), Map.class);
+        assertEquals("Bello", ((Map<?, ?>) submission.get("hund")).get("name"));
+        assertFalse(submission.containsKey("intern"));
+
+        assertEquals("output", result.getViaPort());
+        assertEquals(processData(), result.getProcessData());
+        assertEquals(payload, result.getNodeData().get("transmittedData"));
+        assertEquals(
+                List.of("Hund_anmelden.pdf", "Antrag.json", "Nachweis_f_r_M_ller.pdf", "Bescheid"),
+                result.getNodeData().get("fileNames")
+        );
+    }
+
+    @Test
+    void printsTheTransmittedValues() throws Exception {
+        node.init(context());
+
+        var form = ArgumentCaptor.forClass(PrintableFormPdfData.class);
+        var derivedData = ArgumentCaptor.forClass(DerivedRuntimeElementData.class);
+        verify(pdfService).generateSummary(form.capture(), derivedData.capture(), eq(FormPdfScope.Staff), eq(instance), any());
+
+        var steps = PdfElementsGenerator.generatePdfElements(form.getValue().getRootElement(), derivedData.getValue(), false, false);
+        assertEquals(1, steps.size());
+        assertTrue(steps.toString().contains("Bello"), steps.toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ShId, dataport_inbox_id, OSI",
+            "BayernId, legacy_postkorb_handle, BAYERN_ID",
+    })
+    void sendsTheMailboxOfTheSelectedIdentity(IdentityProviderType providerType, String attribute, String expectedType) throws Exception {
+        selectIdentity(providerType, Map.of(attribute, "mailbox-1", "trust_level_authentication", "STORK-QAA-Level-3"));
+
+        node.init(context());
+
+        assertEquals(Map.of(
+                "type", expectedType,
+                "trustLevel", "STORK-QAA-Level-3",
+                "postfachAddress", Map.of("identifier", "mailbox-1", "type", "Citizen")
+        ), sentControl().get("serviceKonto"));
+        verifyMissingMailboxIsLogged(false);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IdentityProviderType.class, names = {"BundId", "MUK", "Custom"})
+    void sendsTheDataWithoutAnUnsupportedMailbox(IdentityProviderType providerType) throws Exception {
+        selectIdentity(providerType, Map.of("legacy_postkorb_handle", "mailbox-1"));
+
+        node.init(context());
+
+        assertFalse(sentControl().containsKey("serviceKonto"));
+        verifyMissingMailboxIsLogged(true);
+    }
+
+    @Test
+    void sendsTheDataWithoutAMailboxIfTheIdentityIsMissing() throws Exception {
+        configuration.identityId = "customer";
+
+        node.init(context());
+
+        assertFalse(sentControl().containsKey("serviceKonto"));
+        verifyMissingMailboxIsLogged(true);
+    }
+
+    @Test
+    void sendsNoPlaceholderForAnIdentityWithoutMailbox() throws Exception {
+        selectIdentity(IdentityProviderType.ShId, Map.of());
+
+        node.init(context());
+
+        assertEquals(Map.of("type", "OSI", "trustLevel", "Keine Angaben"), sentControl().get("serviceKonto"));
+        verifyMissingMailboxIsLogged(true);
+    }
+
+    @Test
+    void doesNotSendFilesOfOtherInstances() throws Exception {
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(attachment(UPLOAD_KEY, 2L, "Fremd.pdf")));
+
+        assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context()));
+
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+        verify(storageService, never()).getDocumentContent(any(), any());
+    }
+
+    @Test
+    void failsIfASelectedAttachmentSetHasNoFiles() {
+        configuration.attachmentSetDataKeys = List.of("bescheid");
+
+        assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context()));
+    }
+
+    @Test
+    void failsIfOzgCloudRejectsTheData() throws Exception {
+        respondWith(422);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context()));
+
+        assertEquals("Die OZG-Cloud hat die Daten nicht angenommen und mit dem Statuscode 422 geantwortet.", exception.getMessage());
+        assertTrue(exception.getCause().getMessage().contains("response body"));
+    }
+
+    @Test
+    void warnsAboutADuplicateTransferAfterAConnectionError() throws Exception {
+        when(httpService.request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any()))
+                .thenThrow(mock(HttpConnectionException.class));
+
+        ProcessNodeExecutionException exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context()));
+
+        assertTrue(exception.getMessage().contains("ob die Daten bereits angekommen sind"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "https://ozg-cloud.example.org/antrag, true",
+            "http://ozg-cloud:8080/antrag, true",
+            "ozg-cloud.example.org/antrag, false",
+            "ftp://ozg-cloud.example.org/antrag, false",
+            "https://, false",
+            "https://ozg cloud/antrag, false",
+    })
+    void acceptsOnlyCompleteHttpAddresses(String endpoint, boolean valid) {
+        configuration.endpoint = endpoint;
+
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+
+        assertEquals(valid, errors == null);
+    }
+
+    private void selectIdentity(IdentityProviderType providerType, Map<String, String> attributes) {
+        configuration.identityId = "customer";
+        var identities = new IdentityDataMap();
+        identities.put("customer", new IdentityData(null, "customer", IdentityType.IdentityProvider, PROVIDER_KEY,
+                "provider", "unique-id", null, attributes, null, Map.of(), "Anzeigende Person"));
+        instance.setIdentities(identities);
+        when(identityProviderRepository.findById(PROVIDER_KEY))
+                .thenReturn(Optional.of(new IdentityProviderEntity().setType(providerType)));
+    }
+
+    private void verifyMissingMailboxIsLogged(boolean logged) {
+        verify(logger, times(logged ? 1 : 0))
+                .logf(any(), anyBoolean(), anyBoolean(), eq("Kein Postfach für die OZG-Cloud"), any(String.class), any(Object[].class));
+    }
+
+    private void respondWith(int status) throws Exception {
+        when(httpService.request(eq(HttpMethod.POST), eq(URI.create(ENDPOINT)), any(MultipartUtils.MultipartBodyPublisher.class), any()))
+                .thenReturn(ResponseEntity.status(status).body("response body".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private MultiValueMap<String, Object> sentParts() throws Exception {
+        var body = ArgumentCaptor.forClass(MultipartUtils.MultipartBodyPublisher.class);
+        verify(httpService).request(any(), any(), body.capture(), any());
+        return (MultiValueMap<String, Object>) body.getValue().build();
+    }
+
+    private Map<?, ?> sentControl() throws Exception {
+        var payload = jsonMapper.readValue(((ByteArrayResource) sentParts().getFirst("formData")).getByteArray(), Map.class);
+        return (Map<?, ?>) payload.get("control");
+    }
+
+    private static GroupLayoutElement definition() {
+        var name = new TextInputElement();
+        name.setId("field-name");
+        name.setLabel("Name");
+        name.setDestinationKey("hund.name");
+        var upload = new FileUploadInputElement();
+        upload.setId("field-upload");
+        upload.setLabel("Nachweise");
+        upload.setDestinationKey("nachweise");
+        upload.setIsMultifile(true);
+        var definition = new GroupLayoutElement();
+        definition.setId("definition");
+        definition.setChildren(List.of(name, upload));
+        return definition;
+    }
+
+    private static Map<String, Object> processData() {
+        return Map.of(
+                "hund", Map.of("name", "Bello"),
+                "intern", "Nicht Teil der Definition",
+                "nachweise", List.of(Map.of(
+                        "name", "Nachweis für Müller.pdf",
+                        "uri", "process-instance-attachment:" + UPLOAD_KEY,
+                        "size", 1
+                ))
+        );
+    }
+
+    private static ProcessInstanceAttachmentEntity attachment(UUID key, long instanceId, String fileName) {
+        var attachment = new ProcessInstanceAttachmentEntity();
+        attachment.setKey(key);
+        attachment.setProcessInstanceId(instanceId);
+        attachment.setFileName(fileName);
+        attachment.setStorageProviderId(3);
+        attachment.setStoragePathFromRoot("path/" + key);
+        return attachment;
+    }
+
+    private static ProcessNodeEntity processNode() {
+        return new ProcessNodeEntity().setId(9).setProcessId(42).setProcessVersion(7);
+    }
+
+    private ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context() {
+        return new ProcessNodeExecutionInitContext<>(
+                logger,
+                processNode(),
+                instance,
+                new ProcessInstanceTaskEntity().setId(2L),
+                null,
+                new ProcessExecutionData().addProcessData(processData()),
+                configuration
+        );
+    }
+}
