@@ -1,15 +1,15 @@
 package de.aivot.prosuna.backend.process.services;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
-import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -28,7 +28,8 @@ class ProcessChangeIntegrityServiceTest {
     private final Query problemQuery = mock(Query.class);
     private final Query headQuery = mock(Query.class);
     private final Query redactionQuery = mock(Query.class);
-    private final ExceptionMailService exceptionMailService = mock(ExceptionMailService.class);
+    private final Logger logger = (Logger) LoggerFactory.getLogger(ProcessChangeIntegrityService.class);
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
     private ProcessChangeIntegrityService service;
 
     @BeforeEach
@@ -43,10 +44,14 @@ class ProcessChangeIntegrityServiceTest {
         when(problemQuery.getResultList()).thenReturn(List.of());
         when(headQuery.getResultList()).thenReturn(List.of());
         when(redactionQuery.getResultList()).thenReturn(List.of());
-        var prosunaConfig = mock(ProsunaConfig.class);
-        when(prosunaConfig.getSentryServer()).thenReturn("");
-        service = new ProcessChangeIntegrityService(entityManager, mock(PlatformTransactionManager.class), prosunaConfig,
-                exceptionMailService);
+        service = new ProcessChangeIntegrityService(entityManager, mock(PlatformTransactionManager.class));
+        appender.start();
+        logger.addAppender(appender);
+    }
+
+    @AfterEach
+    void detachAppender() {
+        logger.detachAppender(appender);
     }
 
     @Test
@@ -59,22 +64,31 @@ class ProcessChangeIntegrityServiceTest {
     }
 
     @Test
-    void reportsProblemsWithoutSentryByMail() {
+    void doesNotReportEachFailedSealingAttempt() {
+        when(sealQuery.getSingleResult()).thenThrow(new IllegalStateException("connection lost"));
+
+        service.sealPendingChanges();
+
+        assertEquals(1, appender.list.size());
+        assertEquals(List.of(), reported());
+    }
+
+    @Test
+    void reportsProblemsAsTheLoggedException() {
         when(problemQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 345L, "NODE", "7", "ENTRY_CHANGED"}));
 
         service.checkNightly();
 
-        var exception = ArgumentCaptor.forClass(Exception.class);
-        verify(exceptionMailService).send(exception.capture());
-        assertTrue(exception.getValue().getMessage().contains("1 problem(s)"), exception.getValue().getMessage());
-        assertTrue(exception.getValue().getMessage().contains("ENTRY_CHANGED"), exception.getValue().getMessage());
+        var message = reportedMessage();
+        assertTrue(message.contains("1 problem(s)"), message);
+        assertTrue(message.contains("ENTRY_CHANGED"), message);
     }
 
     @Test
     void reportsNothingForAnIntactHistory() {
         service.checkNightly();
 
-        verifyNoInteractions(exceptionMailService);
+        assertEquals(List.of(), reported());
     }
 
     @Test
@@ -83,7 +97,7 @@ class ProcessChangeIntegrityServiceTest {
 
         service.checkNightly();
 
-        verify(exceptionMailService).send(any(Exception.class));
+        assertTrue(reportedMessage().contains("failed"), reportedMessage());
     }
 
     @Test
@@ -93,12 +107,11 @@ class ProcessChangeIntegrityServiceTest {
 
         service.checkNightly();
 
-        var exception = ArgumentCaptor.forClass(Exception.class);
-        verify(exceptionMailService).send(exception.capture());
-        assertTrue(exception.getValue().getMessage().contains("1 recorded removal(s)"), exception.getValue().getMessage());
-        assertTrue(exception.getValue().getMessage().contains(
+        var message = reportedMessage();
+        assertTrue(message.contains("1 recorded removal(s)"), message);
+        assertTrue(message.contains(
                 "Entry 345 of process 12 by prosuna at 2026-12-02T02:15:00Z: API-Schlüssel versehentlich eingefügt, E. Muster"),
-                exception.getValue().getMessage());
+                message);
     }
 
     @Test
@@ -107,24 +120,15 @@ class ProcessChangeIntegrityServiceTest {
 
         service.checkNightly();
 
-        var exception = ArgumentCaptor.forClass(Exception.class);
-        verify(exceptionMailService).send(exception.capture());
-        assertTrue(exception.getValue().getMessage().contains("removals"), exception.getValue().getMessage());
+        var message = reportedMessage();
+        assertTrue(message.contains("removals"), message);
     }
 
     @Test
     void logsTheLatestSealOfEachChain() {
         when(headQuery.getResultList()).thenReturn(List.<Object[]>of(new Object[]{12, 34L, "ab12", 2L}));
-        var logger = (Logger) LoggerFactory.getLogger(ProcessChangeIntegrityService.class);
-        var appender = new ListAppender<ILoggingEvent>();
-        appender.start();
-        logger.addAppender(appender);
 
-        try {
-            service.checkNightly();
-        } finally {
-            logger.detachAppender(appender);
-        }
+        service.checkNightly();
 
         var heads = appender.list.stream().filter(event -> event.getFormattedMessage().contains("chain head")).toList();
         assertEquals(1, heads.size());
@@ -132,5 +136,18 @@ class ProcessChangeIntegrityServiceTest {
                 heads.getFirst().getFormattedMessage());
         assertTrue(heads.getFirst().getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("hash") && pair.value.equals("ab12")));
         assertTrue(heads.getFirst().getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("redactions") && pair.value.equals(2L)));
+    }
+
+    // The Sentry appender and the error mail report every error log with an exception.
+    private List<Throwable> reported() {
+        return appender.list.stream()
+                .filter(event -> event.getLevel() == Level.ERROR && event.getThrowableProxy() != null)
+                .map(event -> ((ThrowableProxy) event.getThrowableProxy()).getThrowable())
+                .toList();
+    }
+
+    private String reportedMessage() {
+        assertEquals(1, reported().size());
+        return reported().getFirst().getMessage();
     }
 }

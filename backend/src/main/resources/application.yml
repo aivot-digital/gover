@@ -198,6 +198,7 @@ logging:
 
 # Set the properties for the Sentry error reporting. An empty DSN disables the SDK.
 # With a DSN, every error log with an exception is reported, which covers scheduled jobs and the servlet filter chain.
+# PROSUNA_ERROR_MAIL_POLICY decides whether these errors are mailed to the report addresses (PROSUNA_REPORT_MAIL).
 sentry:
   dsn: "${PROSUNA_SENTRY_SERVER:}"
   environment: "${PROSUNA_ENVIRONMENT:}"
@@ -212,7 +213,10 @@ sentry:
 clam:
   host: "${PROSUNA_CLAM_HOST}"
   port: "${PROSUNA_CLAM_PORT}"
-  timeout: 20000
+  # Milliseconds to wait for the scan result. Connecting and the PING of the health check keep their own timeout of
+  # 20 seconds. ClamAV unpacks archives, so a ZIP file or Office document near the 100 MB upload limit can take about
+  # a minute to scan.
+  timeout: "${PROSUNA_CLAM_TIMEOUT:120000}"
 
 # Set the properties for the Gotenberg server
 gotenberg:
@@ -258,6 +262,8 @@ prosuna:
   timezone: "${PROSUNA_TIMEZONE:Europe/Berlin}"
   fromMail: "${PROSUNA_FROM_MAIL}"
   reportMail: "${PROSUNA_REPORT_MAIL}"
+  # fallback mails errors only without a Sentry DSN, always also with one, off never.
+  errorMailPolicy: "${PROSUNA_ERROR_MAIL_POLICY:fallback}"
   sentryServer: "${PROSUNA_SENTRY_SERVER:}"
   sentryWebApp: "${PROSUNA_SENTRY_WEB_APP:}"
   environment: "${PROSUNA_ENVIRONMENT:}"

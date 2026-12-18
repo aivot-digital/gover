@@ -3,18 +3,14 @@ package de.aivot.prosuna.backend;
 import de.aivot.prosuna.backend.exceptions.UserFriendlyResponseStatusException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
-import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.models.dtos.ApiErrorDto;
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
-import io.sentry.Sentry;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.OptimisticLockException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.http.*;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
@@ -23,7 +19,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.springframework.web.util.HtmlUtils;
 
@@ -34,32 +29,21 @@ import java.util.Objects;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
-    private final ExceptionMailService mailService;
-    private final ProsunaConfig prosunaConfig;
     private final DataSize maxUploadFileSize;
     private final DataSize maxUploadTotalSize;
 
     @Autowired
-    public GlobalExceptionHandler(ExceptionMailService mailService,
-                                  ProsunaConfig prosunaConfig,
-                                  @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize,
+    public GlobalExceptionHandler(@Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize,
                                   @Value("${spring.servlet.multipart.max-request-size}") DataSize maxUploadTotalSize) {
-        this.mailService = mailService;
-        this.prosunaConfig = prosunaConfig;
         this.maxUploadFileSize = maxUploadFileSize;
         this.maxUploadTotalSize = maxUploadTotalSize;
     }
 
+    // Rethrown, so the servlet container logs the exception, which reaches Sentry or the error mail, and Spring
+    // Security still answers its own exceptions. Matching every type here keeps a wrapped exception from being answered
+    // as its cause.
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> exception(Exception ex, WebRequest request) throws Exception {
-        if (!(ex instanceof ResponseStatusException || ex instanceof AccessDeniedException)) {
-            if (prosunaConfig.getSentryServer() != null && !prosunaConfig.getSentryServer().isEmpty()) {
-                Sentry.captureException(ex);
-            } else {
-                mailService.send(ex);
-            }
-        }
-
         return super.handleException(ex, request);
     }
 
@@ -75,14 +59,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(ResponseException.class)
     public ResponseEntity<Object> handleBaseResponseException(ResponseException e) {
+        // The log reaches Sentry or the error mail.
         if (e.getStatus().is5xxServerError()) {
-            if (e.getCause() != null) {
-                // The Sentry Logback appender reports this error.
-                logger.error("API request failed with a server error", e);
-            } else {
-                // Server errors without a cause stay out of the log, but they still need to reach error reporting.
-                Sentry.captureException(e);
-            }
+            logger.error("API request failed with a server error", e);
         }
         var apiError = new ApiErrorDto(
                 e.getStatus(),
@@ -134,7 +113,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     // Spring's own exceptions, such as a ResponseStatusException with a 5xx status, are answered here without a log
-    // entry, so neither the exception handler above nor the Logback appender reports them.
+    // entry of their own, so they are logged here to reach Sentry or the error mail.
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(
             Exception ex,
@@ -144,7 +123,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             WebRequest request
     ) {
         if (statusCode.is5xxServerError()) {
-            Sentry.captureException(ex);
+            logger.error("API request failed with a server error", ex);
         }
         return super.handleExceptionInternal(ex, body, headers, statusCode, request);
     }

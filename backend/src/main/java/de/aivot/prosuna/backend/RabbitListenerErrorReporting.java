@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend;
 
-import io.sentry.Sentry;
 import jakarta.annotation.Nonnull;
 import org.springframework.amqp.listener.ConditionalRejectingErrorHandler;
 import org.springframework.amqp.rabbit.config.ContainerCustomizer;
@@ -9,8 +8,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Spring AMQP logs failed listener invocations only at WARN, so the Sentry Logback appender does not report them.
- * The customizer applies to Spring Boot's default listener container factory; custom factories must set it themselves.
+ * Spring AMQP logs failed listener invocations only at WARN, which neither the Sentry Logback appender nor the error mail
+ * reports, so they are logged at ERROR instead. The customizer applies to Spring Boot's default listener container
+ * factory; custom factories must set it themselves.
  */
 @Configuration
 public class RabbitListenerErrorReporting {
@@ -23,8 +23,7 @@ public class RabbitListenerErrorReporting {
     static class SentryReportingErrorHandler extends ConditionalRejectingErrorHandler {
         @Override
         protected void log(@Nonnull Throwable t) {
-            super.log(t);
-            Sentry.captureException(t);
+            logger.error("Execution of Rabbit message listener failed.", t);
         }
     }
 }

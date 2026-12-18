@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNode
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1;
@@ -26,6 +27,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignment
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceUnassignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
@@ -216,7 +218,7 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void manualActionRetainsRichCompletionDetailsAndIncludesOptionalDescription() throws Exception {
         var definition = new ManualActionNodeV1(null, null, null, null);
-        var config = new ManualActionNodeV1.ManualActionNodeConfig();
+        var config = new ManualActionNodeV1Config();
         config.taskDescription = "<p>Führen Sie einen <strong>Ortstermin</strong> durch.</p>\n<p>Ergebnis festhalten.</p>";
         task.getNodeData().put("remark", "<p>Ortstermin durchgeführt.</p>\n<p><em>Keine Mängel.</em></p>");
         var expected = "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."
@@ -254,7 +256,7 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void counterDescribesDecreaseAndNoChange() throws Exception {
         var definition = new CounterActionNodeV1(null);
-        var config = new CounterActionNodeV1.CounterActionNodeV1Configuration();
+        var config = new CounterActionNodeV1Config();
         task.getNodeData().put("increment", -2);
         assertTrue(summary(definition, config).contains("um 2 verringert"));
         task.getNodeData().put("increment", 0);
@@ -268,7 +270,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("**Wiederholungen** [zählen]");
         task.getNodeData().put("storageTarget", storageTarget);
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertEquals(
                 "Der Zähler „\\*\\*Wiederholungen\\*\\* \\[zählen\\]“ wurde um 3 erhöht."
@@ -285,7 +287,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName(nodeName);
         task.getNodeData().put("storageTarget", "");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „Zähler“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains("„counter“"), markdown);
@@ -296,10 +298,19 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("Wiederholungen zählen");
         task.getNodeData().put("storageTarget", "schleife.anzahl");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „schleife\\.anzahl“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains(node.getName()), markdown);
+    }
+
+    @Test
+    void counterIncludesTheConfiguredShortDescription() throws Exception {
+        node.setDescription("Durchläufe im [Teilprozess] zählen");
+
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
+
+        assertTrue(markdown.endsWith("\n\nKurzbeschreibung\n:   Durchläufe im \\[Teilprozess\\] zählen"), markdown);
     }
 
     @Test

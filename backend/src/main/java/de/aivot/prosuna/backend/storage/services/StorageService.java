@@ -804,7 +804,7 @@ public class StorageService {
 
     @Nonnull
     private ResponseException createFileTooLargeException(@Nonnull StorageProviderEntity provider) {
-        // Provider limits are entered in decimal megabytes, so getMaxFileSizeInMegabytes() shows the configured number.
+        // Provider limits are entered in megabytes of 1024² bytes, so getMaxFileSizeInMegabytes() shows the configured number.
         return ResponseException.badRequest("Eine Datei ist zu groß. " + describeUploadLimits(
                 provider.getMaxFileSizeInMegabytes(),
                 toMegabytes(maxUploadTotalSize)

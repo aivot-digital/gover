@@ -62,7 +62,7 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             key={ElementType.Image}
             usage="Ergänzen Sie die Oberfläche um eine Grafik, zum Beispiel eine Erläuterung oder ein Logo."
             settings={[
-                '- **„URL (Link zur Grafikdatei)“:** Wählen Sie ein Bild aus **„Dateien und Medien“** oder geben Sie eine erreichbare Bild-URL an.',
+                '- Wählen Sie im Feld **„Bilddatei“** ein öffentliches Bild aus **„Dateien und Medien“** aus.',
                 '- **„Bildbeschreibung (Caption)“:** Ergänzen Sie bei Bedarf eine sichtbare Bildunterschrift.',
                 '- **„Alternativtext (Alt-Text)“:** Beschreiben Sie den relevanten Bildinhalt für die Nutzung mit Screenreadern.',
             ].join('\n')}
