@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.enums.CaseNumberType;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.AfterEach;
@@ -60,12 +61,12 @@ class ProcessInstanceServiceTest {
             assertEquals(TransactionDefinition.PROPAGATION_REQUIRES_NEW, definition.getPropagationBehavior());
             return new SimpleTransactionStatus();
         });
-        var versions = mock(ProcessVersionService.class);
+        var versions = mock(ProcessVersionRepository.class);
         version = new ProcessVersionEntity()
                 .setProcessId(7)
                 .setProcessVersion(1)
                 .setCaseNumberType(CaseNumberType.CROCKFORD_BASE32);
-        when(versions.retrieve(any(ProcessVersionEntityId.class))).thenReturn(Optional.of(version));
+        when(versions.findById(any(ProcessVersionEntityId.class))).thenReturn(Optional.of(version));
         service = new ProcessInstanceService(repository,
                 mock(ProcessInstanceAttachmentRepository.class), mock(ProcessInstanceAttachmentSetRepository.class),
                 mock(ProcessInstanceAttachmentService.class), versions, generator, transactionManager);
@@ -231,7 +232,7 @@ class ProcessInstanceServiceTest {
         when(attachmentRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(attachment));
         when(setRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(set));
         var deletingService = new ProcessInstanceService(repository, attachmentRepository, setRepository,
-                attachmentService, mock(ProcessVersionService.class), generator, transactionManager);
+                attachmentService, mock(ProcessVersionRepository.class), generator, transactionManager);
 
         deletingService.deleteEntity(deletedInstance);
 
@@ -256,7 +257,7 @@ class ProcessInstanceServiceTest {
         var deletionTransactionManager = mock(PlatformTransactionManager.class);
         when(deletionTransactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         var deletingService = new ProcessInstanceService(repository, attachmentRepository, setRepository,
-                attachmentService, mock(ProcessVersionService.class), generator, deletionTransactionManager);
+                attachmentService, mock(ProcessVersionRepository.class), generator, deletionTransactionManager);
         var proxyFactory = new ProxyFactory(deletingService);
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new TransactionInterceptor(deletionTransactionManager,
