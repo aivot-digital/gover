@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.elements.InputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
@@ -354,7 +355,8 @@ public class ElementDerivationService {
                                 "Der dynamische Eingabewert kann nicht in den Typ des Feldes konvertiert werden."
                         );
                     }
-                    if (effectiveValue instanceof String s) {
+                    if (effectiveValue instanceof String s
+                            && !(inputElement instanceof CodeInputElement code && Boolean.TRUE.equals(code.getPreserveWhitespace()))) {
                         effectiveValue = s.trim();
                     }
                 }

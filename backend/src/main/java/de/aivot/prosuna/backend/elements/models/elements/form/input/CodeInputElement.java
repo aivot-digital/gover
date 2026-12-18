@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.enums.ElementType;
@@ -21,6 +22,10 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
     private Boolean wordWrap;
     @Nullable
     private Boolean templateVariables;
+    @Nullable
+    private Boolean scriptVariables;
+    @Nullable
+    private Boolean preserveWhitespace;
 
     public CodeInputElement() {
         super(ElementType.CodeInput);
@@ -59,12 +64,14 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
                 && Objects.equals(language, that.language)
                 && Objects.equals(editorHeight, that.editorHeight)
                 && Objects.equals(wordWrap, that.wordWrap)
-                && Objects.equals(templateVariables, that.templateVariables);
+                && Objects.equals(templateVariables, that.templateVariables)
+                && Objects.equals(scriptVariables, that.scriptVariables)
+                && Objects.equals(preserveWhitespace, that.preserveWhitespace);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), code, language, editorHeight, wordWrap, templateVariables);
+        return Objects.hash(super.hashCode(), code, language, editorHeight, wordWrap, templateVariables, scriptVariables, preserveWhitespace);
     }
 
     // endregion
@@ -118,6 +125,28 @@ public class CodeInputElement extends BaseInputElement<String> implements Printa
 
     public CodeInputElement setTemplateVariables(@Nullable Boolean templateVariables) {
         this.templateVariables = templateVariables;
+        return this;
+    }
+
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getScriptVariables() {
+        return scriptVariables;
+    }
+
+    public CodeInputElement setScriptVariables(@Nullable Boolean scriptVariables) {
+        this.scriptVariables = scriptVariables;
+        return this;
+    }
+
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getPreserveWhitespace() {
+        return preserveWhitespace;
+    }
+
+    public CodeInputElement setPreserveWhitespace(@Nullable Boolean preserveWhitespace) {
+        this.preserveWhitespace = preserveWhitespace;
         return this;
     }
 

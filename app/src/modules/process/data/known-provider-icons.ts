@@ -25,6 +25,7 @@ import RequestQuote from '@aivot/mui-material-symbols-400-n25-outlined/RequestQu
 import CloudUpload from '@aivot/mui-material-symbols-400-n25-outlined/CloudUpload';
 import MoveToInbox from '@aivot/mui-material-symbols-400-n25-outlined/MoveToInbox';
 import FormsAddOn from '@aivot/mui-material-symbols-400-n25-outlined/FormsAddOn';
+import NoteAdd from '@aivot/mui-material-symbols-400-n25-outlined/NoteAdd';
 
 export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'ai_completion': SmartToy,
@@ -52,5 +53,6 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'fit_connect_send_json': Send,
     'form_request': DynamicForm,
     'payment_request': RequestQuote,
+    'create_text_file': NoteAdd,
     'write_external_storage': CloudUpload,
 };
