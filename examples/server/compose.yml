@@ -99,6 +99,8 @@ services:
       PROSUNA_TIMEZONE: Europe/Berlin
       PROSUNA_FROM_MAIL: ${PROSUNA_FROM_MAIL}
       PROSUNA_REPORT_MAIL: ${PROSUNA_REPORT_MAIL}
+      # Optional. Mails backend errors to the report addresses: fallback (only without Sentry), always or off.
+      PROSUNA_ERROR_MAIL_POLICY: ${PROSUNA_ERROR_MAIL_POLICY:-fallback}
       # Optional native CSP reporting. An empty Sentry URL keeps the reports local.
       PROSUNA_CSP_REPORTING_ENABLED: ${PROSUNA_CSP_REPORTING_ENABLED:-false}
       PROSUNA_CSP_REPORTING_SENTRY_URL: ${PROSUNA_CSP_REPORTING_SENTRY_URL:-}
@@ -195,7 +197,7 @@ services:
   # Waits for Keycloak, then creates the required realms, clients, and managed admin.
   # It exits after successful configuration and restarts only when setup fails.
   keycloak_setup:
-    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.30
+    image: ghcr.io/aivot-digital/keycloak-egov-plugins-setup:0.0.31
     restart: on-failure
     depends_on:
       - keycloak

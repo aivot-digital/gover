@@ -2,9 +2,11 @@ package de.aivot.prosuna.backend;
 
 import io.sentry.Sentry;
 import io.sentry.SentryEvent;
+import io.sentry.logback.SentryAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 
 import java.util.List;
@@ -16,6 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class RabbitListenerErrorReportingTest {
     private final List<SentryEvent> events = new CopyOnWriteArrayList<>();
+    private final ch.qos.logback.classic.Logger rootLogger =
+            (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    // The appender the Sentry starter registers; without Sentry, the error mail reads the same error logs.
+    private final SentryAppender appender = new SentryAppender();
 
     @BeforeEach
     void initSentry() {
@@ -27,10 +33,15 @@ class RabbitListenerErrorReportingTest {
                 return null;
             });
         });
+        appender.setContext(rootLogger.getLoggerContext());
+        appender.start();
+        rootLogger.addAppender(appender);
     }
 
     @AfterEach
     void closeSentry() {
+        rootLogger.detachAppender(appender);
+        appender.stop();
         Sentry.close();
     }
 

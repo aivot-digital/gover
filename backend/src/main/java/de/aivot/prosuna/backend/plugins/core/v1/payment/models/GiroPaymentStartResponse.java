@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.payment.models;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
@@ -13,6 +14,8 @@ public class GiroPaymentStartResponse {
     private int rc;
     private String msg;
     private String reference;
+    // paypage/init returns the address of the payment page as url.
+    @JsonAlias("url")
     private String redirect;
 
     public XBezahldienstePaymentTransaction toXBezahldienstePaymentTransaction(XBezahldienstePaymentRequest xRequest, String paymentProviderUrl) {
@@ -24,7 +27,8 @@ public class GiroPaymentStartResponse {
         xInfo.setTransactionId(reference);
         xInfo.setTransactionReference(reference);
         xInfo.setTransactionRedirectUrl(URI.create(redirect));
-        xInfo.setPaymentMethod(XBezahldienstPaymentMethod.GIROPAY);
+        // GiroCheckout 2.0 no longer offers giropay, and the start of a payment does not report the payment method used.
+        xInfo.setPaymentMethod(XBezahldienstPaymentMethod.OTHER);
         xInfo.setPaymentMethodDetail(null);
         xInfo.setTransactionTimestamp(Instant.now().toString());
         xInfo.setTransactionUrl(URI.create(paymentProviderUrl));
