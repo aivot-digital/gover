@@ -160,11 +160,30 @@ language, as do the names of attachments. Prosuna replaces unsuitable characters
 and shortens very long file names if needed. You can find the original name under
 `originalFileName` in the attachment index.
 
-Prosuna omits runtime data, certain technical fields and their direct mappings.
-These include access keys, internal storage paths and payment links. Where
-Prosuna recognizes these values in text or file names, it replaces them with
-`[entfernt]` (removed). Purely technical events may have no message text.
-The contents of the attached files remain unchanged.
+### Which details from other systems are included?
+
+If the process looks up an address in a register and saves it as case data,
+you can find the address in `process-data.json`. You can see changes to it in
+`changes.json`. This also applies if the process saves the entire response as
+text.
+
+For HTTP requests, `node-data.json` includes the status code (`statusCode`).
+This file omits the response headers (`headers`), the original response text
+(`rawBody`) and the processed response (`processedResponse`).
+
+### What should I check before sharing the package?
+
+Prosuna omits runtime data, access keys, internal storage paths and links to
+the payment page and payment status service. The payment status and reference
+remain available. Where Prosuna recognizes such links or keys in text or file
+names, it replaces them with `[entfernt]` (removed). Purely technical events
+may have no message text.
+
+Prosuna filters known credential fields such as `password` and `access_token`,
+including those in JSON responses saved as case data. Free text and fields
+with other names may contain confidential information. Pay particular attention
+to responses from other systems and to attachments. The contents of the
+attached files remain unchanged.
 
 ### Checking files for changes
 

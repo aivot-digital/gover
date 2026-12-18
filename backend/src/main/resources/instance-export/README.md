@@ -162,11 +162,30 @@ auch für die Dateinamen der Anlagen. Im Paket ersetzt Prosuna ungeeignete Zeich
 und kürzt bei Bedarf sehr lange Dateinamen. Den ursprünglichen Namen finden Sie
 im Anlagenverzeichnis unter `originalFileName`.
 
-Prosuna lässt Laufzeitdaten, bestimmte technische Felder und deren direkte
-Datenzuweisungen aus. Dazu gehören Zugriffsschlüssel, interne Speicherpfade und
-Zahlungslinks. Wo Prosuna solche Angaben in Texten oder Dateinamen erkennt,
-steht an ihrer Stelle `[entfernt]`. Bei rein technischen Ereignissen kann der
-Nachrichtentext fehlen. Die Inhalte der beigefügten Dateien bleiben unverändert.
+### Welche Angaben aus anderen Systemen sind enthalten?
+
+Fragt der Prozess zum Beispiel eine Adresse bei einem Register ab und übernimmt
+sie in die Vorgangsdaten, finden Sie die Adresse in `process-data.json`.
+Änderungen daran sehen Sie in `changes.json`. Das gilt auch, wenn der Prozess
+die gesamte Antwort als Text übernimmt.
+
+Bei einer HTTP-Abfrage enthält `node-data.json` den Statuscode (`statusCode`).
+Die Kopfzeilen (`headers`), der ursprüngliche Antworttext (`rawBody`) und die
+verarbeitete Antwort (`processedResponse`) fehlen in dieser Datei.
+
+### Was sollte ich vor der Weitergabe prüfen?
+
+Prosuna lässt Laufzeitdaten, Zugriffsschlüssel, interne Speicherpfade und die
+Links zur Bezahlseite und zur Statusabfrage aus. Zahlungsstatus und Referenz
+bleiben erhalten. Wo Prosuna solche Links oder Schlüssel in Texten oder
+Dateinamen erkennt, steht stattdessen `[entfernt]`. Bei rein technischen
+Ereignissen kann der Nachrichtentext fehlen.
+
+Prosuna filtert bekannte Felder für Zugangsdaten, etwa `password` und
+`access_token`, auch in übernommenen JSON-Antworten. In freien Texten oder
+anders benannten Feldern können vertrauliche Angaben stehen. Prüfen Sie
+deshalb besonders die Antworten anderer Systeme und die Anlagen. Die Inhalte
+der beigefügten Dateien bleiben unverändert.
 
 ### Dateien auf Veränderungen prüfen
 

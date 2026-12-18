@@ -69,7 +69,7 @@ class ExportSource {
                 .toList();
         var byId = nodes.findAllById(all.stream().map(ProcessInstanceTaskEntity::getProcessNodeId).distinct().toList())
                 .stream().collect(Collectors.toMap(ProcessNodeEntity::getId, Function.identity()));
-        var filter = new ExportData(json, instance.getAccessKey(), all, byId.values());
+        var filter = new ExportData(json, instance.getAccessKey(), all, byId);
         if (!includeAttachments) return new Source(all, visible, byId, List.of(), Set.of(), filter);
 
         var exportKey = PluginUtils.combineComponentKey(CorePlugin.PLUGIN_KEY, ExportProcessInstanceActionNodeV1.NODE_KEY);
@@ -135,7 +135,7 @@ class ExportSource {
                     task.getStarted(), task.getFinished(), task.getDeadline(), task.getAssignedUserId(),
                     task.getAssignedCustomerIdentityId(), filter.summary(task.getExecutionSummaryMarkdown()), relevant));
             if (request.scope() != ExportScope.Pdf) {
-                data.put(task.getId(), new Data(filter.projectProcessData(task.getProcessData()), filter.project(task.getNodeData())));
+                data.put(task.getId(), new Data(filter.projectProcessData(task.getProcessData()), filter.projectNodeData(task.getNodeData())));
             }
         }
         var process = processes.findById(instance.getProcessId()).orElseThrow(ResponseException::notFound);

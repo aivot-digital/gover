@@ -362,11 +362,86 @@ class ProcessInstanceExportServiceTest {
     }
 
     @Test
+    void retainsMappedHttpResultsAndTheirHistoryWithoutExportingHeadersOrCredentials() throws Exception {
+        var lookup = new ProcessNodeEntity().setId(2).setName("Registerauskunft").setDataKey("lookup")
+                .setOutputMappings(Map.of("processedResponse", "person", "rawBody", "registerText", "headers", "trace"));
+        when(nodes.findAllById(any())).thenReturn(List.of(lookup));
+        var response = Map.of("name", "B", "addresses", List.of(Map.of("city", "Bonn", "access_token", "private-token")));
+        var headers = Map.of("X-Session", List.of("session-key"), "Set-Cookie", List.of("session-cookie"));
+        first.setProcessNodeId(5).setProcessData(Map.of("person", Map.of("name", "A"), "trace", "vorher"));
+        last.setNodeData(Map.of("statusCode", 200, "headers", headers, "rawBody", "Auskunft erteilt", "processedResponse", response))
+                .setProcessData(Map.of("person", response, "registerText", "Auskunft erteilt", "trace", headers));
+        current.setPreviousProcessInstanceTaskId(3L).setProcessData(Map.of("person", Map.of("name", "C"),
+                "registerText", "Korrigiert", "trace", headers));
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var before = json.readTree(entries.get("tasks/001-1/process-data.json"));
+        assertEquals("vorher", before.get("trace").asText());
+        assertEquals("A", before.get("person").get("name").asText());
+        var output = json.readTree(entries.get("tasks/002-3/node-data.json"));
+        assertEquals(json.readTree("{\"statusCode\":200}"), output);
+        var data = json.readTree(entries.get("tasks/002-3/process-data.json"));
+        assertEquals("B", data.get("person").get("name").asText());
+        assertEquals("Bonn", data.get("person").get("addresses").get(0).get("city").asText());
+        assertFalse(data.get("person").get("addresses").get(0).has("access_token"));
+        assertEquals("Auskunft erteilt", data.get("registerText").asText());
+        assertFalse(data.has("trace"));
+        var later = json.readTree(entries.get("tasks/003-4/process-data.json"));
+        assertEquals("C", later.get("person").get("name").asText());
+        assertFalse(later.has("trace"));
+        var changes = json.readTree(entries.get("tasks/002-3/changes.json")).get("changes");
+        var subsequent = json.readTree(entries.get("tasks/003-4/changes.json")).get("changes");
+        assertChange(changes, List.of("person", "name"), "A", "B");
+        assertChange(subsequent, List.of("person", "name"), "B", "C");
+        assertChange(subsequent, List.of("registerText"), "Auskunft erteilt", "Korrigiert");
+        entries.forEach((name, bytes) -> {
+            var text = new String(bytes, StandardCharsets.UTF_8);
+            assertFalse(text.contains("private-token") || text.contains("session-key") || text.contains("session-cookie"), name);
+        });
+    }
+
+    private void assertChange(JsonNode changes, List<String> path, String before, String after) {
+        var expected = json.valueToTree(Map.of("path", path, "kind", "changed", "before", before, "after", after));
+        assertTrue(changes.valueStream().anyMatch(expected::equals), () -> "Expected " + expected + " in " + changes);
+    }
+
+    @Test
+    void filtersCredentialsInMappedJsonTextWhileKeepingTextValuesAndUnchangedFormatting() {
+        var body = " [{\"name\":\"Mia\",\"auth\":{\"access_token\":\"hidden\",\"id\":73}}]";
+        var publicBody = " { \"name\" : \"Mia\" } ";
+        var note = "[Hinweis] Auskunft erteilt";
+        var node = new ProcessNodeEntity().setOutputMappings(Map.of("rawBody", "reply", "processedResponse", "note"));
+        var firstResponse = task(1, 2).setNodeData(Map.of("rawBody", body, "processedResponse", note));
+        var secondResponse = task(2, 2).setNodeData(Map.of("rawBody", publicBody));
+        var projection = new ExportData(json, null, List.of(firstResponse, secondResponse), Map.of(2, node));
+        var data = projection.projectProcessData(Map.of("reply", body, "note", note));
+        var reply = assertInstanceOf(String.class, data.get("reply"));
+        assertEquals(json.readTree("[{\"name\":\"Mia\",\"auth\":{\"id\":73}}]"), json.readTree(reply));
+        assertEquals(note, data.get("note"));
+        assertEquals(publicBody, projection.projectProcessData(Map.of("reply", publicBody)).get("reply"));
+        assertEquals(body, firstResponse.getNodeData().get("rawBody"));
+    }
+
+    @Test
+    void preservesTextResultsAndUnrelatedValuesAtReusedDestinations() {
+        var node = new ProcessNodeEntity().setOutputMappings(Map.of(
+                "processedResponse", "processedResponse", "rawBody", "rows[*].text", "headers", "trace"));
+        var request = task(1, 2).setNodeData(Map.of("processedResponse", "OK", "rawBody", "OK", "headers", Map.of("X-Id", "abc")));
+        var projection = new ExportData(json, null, List.of(request), Map.of(2, node));
+        var data = Map.<String, Object>of("processedResponse", "OK", "rows", List.of(Map.of("text", "OK")), "trace", "später");
+        assertEquals(data, projection.projectProcessData(data));
+        assertEquals(Map.of(), projection.projectNodeData(request.getNodeData()));
+        var extended = new LinkedHashMap<>(Map.of("X-Id", "abc", "name", "Mia"));
+        assertEquals(Map.of("trace", Map.of("name", "Mia")), projection.projectProcessData(Map.of("trace", extended)));
+        assertEquals("abc", extended.get("X-Id"));
+    }
+
+    @Test
     void redactsIndexedMappingsWithoutShiftingLaterItemsOrCreatingMissingOnes() {
         var node = new ProcessNodeEntity().setOutputMappings(Map.of(
-                "headers", "items[0]", "rawBody", "items[1]", "processedResponse", "rows[*].values[1]",
+                "headers", "items[0]", "cookie", "items[1]", "authorization", "rows[*].values[1]",
                 "storageProviderId", "items[8]"));
-        var projection = new ExportData(json, null, List.of(), List.of(node));
+        var request = task(1, 2).setNodeData(Map.of("headers", "first", "cookie", "second", "authorization", "second", "storageProviderId", 1));
+        var projection = new ExportData(json, null, List.of(request), Map.of(2, node));
         var original = List.of("first", "second", "keep");
         var projected = projection.projectProcessData(Map.of("items", original, "rows",
                 List.of(Map.of("values", original), Map.of("name", "no values"))));
@@ -376,11 +451,13 @@ class ProcessInstanceExportServiceTest {
 
     @Test
     void removesSensitiveMappingsFromCopiesIncludingWildcardDestinations() {
-        var node = new ProcessNodeEntity().setOutputMappings(Map.of("headers", "items[*].response", "rawBody", "reply"));
-        var projection = new ExportData(json, null, List.of(), List.of(node));
-        var data = Map.<String, Object>of("items", List.of(Map.of("response", "hidden", "name", "a"), Map.of("response", "hidden")), "reply", "hidden");
+        var node = new ProcessNodeEntity().setOutputMappings(Map.of("headers", "items[*].response", "cookie", "reply"));
+        var request = task(1, 2).setNodeData(Map.of("headers", "hidden", "cookie", "hidden"));
+        var projection = new ExportData(json, null, List.of(request), Map.of(2, node));
+        var data = Map.<String, Object>of("items", List.of(Map.of("response", "hidden", "name", "a"),
+                Map.of("response", "hidden"), Map.of("response", "unrelated")), "reply", "hidden");
         var result = projection.projectProcessData(data);
-        assertEquals(Map.of("items", List.of(Map.of("name", "a"), Map.of())), result);
+        assertEquals(Map.of("items", List.of(Map.of("name", "a"), Map.of(), Map.of("response", "unrelated"))), result);
         assertTrue(data.containsKey("reply"));
     }
 
