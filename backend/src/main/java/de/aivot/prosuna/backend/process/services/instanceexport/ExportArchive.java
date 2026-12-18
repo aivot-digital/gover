@@ -1,7 +1,6 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.io.output.UnsynchronizedByteArrayOutputStream;
@@ -19,8 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -38,8 +35,8 @@ class ExportArchive {
     }
 
     @Nonnull
-    byte[] create(@Nonnull ExportSnapshot snapshot, @Nonnull byte[] pdf,
-                  @Nonnull List<ProcessInstanceAttachmentEntity> attachments) throws ResponseException {
+    byte[] create(@Nonnull ExportSource.Prepared prepared, @Nonnull byte[] pdf) throws ResponseException {
+        var snapshot = prepared.snapshot();
         // Grow in segments so larger ZIPs only need one contiguous copy, at handoff to the caller.
         var bytes = UnsynchronizedByteArrayOutputStream.builder().get();
         try (var zip = new ZipOutputStream(bytes)) {
@@ -62,12 +59,9 @@ class ExportArchive {
                 archive.json(prefix + "changes.json", Map.of("available", previous != null, "changes",
                         previous == null ? List.of() : ExportData.changes(previous.process(), data.process())));
             }
-            var byKey = attachments.stream().collect(Collectors.toMap(ProcessInstanceAttachmentEntity::getKey, Function.identity()));
-            for (var file : snapshot.attachments()) {
-                if (file.path() == null) continue;
-                var attachment = byKey.get(file.key());
-                try (var input = storage.getDocumentContent(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot())) {
-                    archive.add(file.path(), input);
+            for (var file : prepared.files()) {
+                try (var input = storage.getDocumentContent(file.providerId(), file.storagePath())) {
+                    archive.add(file.archivePath(), input);
                 } catch (IOException | ResponseException e) {
                     throw ResponseException.internalServerErrorWithDetails(e,
                             "Die Anlage „" + file.fileName() + "“ konnte nicht gelesen werden. Prüfen Sie die Verfügbarkeit der Datei.", null);

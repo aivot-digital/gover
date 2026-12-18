@@ -51,6 +51,11 @@ class ExportSource {
                   @Nonnull Map<Integer, ProcessNodeEntity> nodes, @Nonnull List<ProcessInstanceAttachmentEntity> attachments,
                   @Nonnull Set<UUID> previousPackages, @Nonnull ExportData filter) {}
 
+    // Keep storage references separate from the public snapshot and drop all JPA entities before rendering.
+    record Prepared(@Nonnull ExportSnapshot snapshot, @Nonnull List<StoredFile> files) {}
+
+    record StoredFile(int providerId, @Nonnull String storagePath, @Nonnull String archivePath, @Nonnull String fileName) {}
+
     @Nonnull
     Source load(@Nonnull ProcessInstanceEntity instance, @Nullable Long currentTask, boolean includeAttachments) {
         var instanceId = instance.getId();
@@ -88,8 +93,8 @@ class ExportSource {
     }
 
     @Nonnull
-    ExportSnapshot snapshot(@Nonnull ProcessInstanceEntity instance, @Nonnull Source source, @Nonnull ExportRequest request,
-                            @Nullable Long currentTask, @Nonnull Instant now) throws ResponseException {
+    Prepared prepare(@Nonnull ProcessInstanceEntity instance, @Nonnull Source source, @Nonnull ExportRequest request,
+                     @Nullable Long currentTask, @Nonnull Instant now) throws ResponseException {
         var visible = source.visible();
         var first = request.firstTaskId() == null ? 0 : index(visible, request.firstTaskId());
         var end = request.lastTaskId() == null ? visible.size() : index(visible, request.lastTaskId()) + 1;
@@ -136,8 +141,10 @@ class ExportSource {
                 instance.getAssignedUserId(),
                 instance.getStarted(), instance.getFinished(), instance.getDeadline(), instance.getCreatedForTestClaimId() != null,
                 now, request.scope(), excerpt, request.attachmentKeys() != null);
-        return new ExportSnapshot(info, history, excerpt ? List.of() : events, data,
-                request.scope() == ExportScope.Pdf ? List.of() : directory(instance.getId(), source, request));
+        var files = new ArrayList<StoredFile>();
+        var snapshot = new ExportSnapshot(info, history, excerpt ? List.of() : events, data,
+                request.scope() == ExportScope.Pdf ? List.of() : directory(instance.getId(), source, request, files));
+        return new Prepared(snapshot, List.copyOf(files));
     }
 
     private int index(List<ProcessInstanceTaskEntity> visible, long id) throws ResponseException {
@@ -167,7 +174,8 @@ class ExportSource {
     }
 
     @Nonnull
-    private List<Attachment> directory(long instanceId, Source source, ExportRequest request) throws ResponseException {
+    private List<Attachment> directory(long instanceId, @Nonnull Source source, @Nonnull ExportRequest request,
+                                       @Nonnull List<StoredFile> files) throws ResponseException {
         var byId = sets.findAllByProcessInstanceId(instanceId).stream()
                 .collect(Collectors.toMap(ProcessInstanceAttachmentSetEntity::getId, Function.identity()));
         var selected = request.attachmentKeys();
@@ -180,11 +188,15 @@ class ExportSource {
                     : selected != null && !selected.contains(file.getKey()) ? AttachmentExclusion.NOT_SELECTED : null;
             var original = filter.text(file.getOriginalFileName());
             var path = exclusion == null ? "attachments/files/" + file.getKey() + "/" + ExportScope.safeName(original) : null;
-            directory.add(new Attachment(file.getKey(), filter.text(file.getFileName()), original, file.getProcessInstanceTaskId(),
+            var fileName = filter.text(file.getFileName());
+            if (path != null) {
+                files.add(new StoredFile(file.getStorageProviderId(), file.getStoragePathFromRoot(), path, fileName));
+            }
+            directory.add(new Attachment(file.getKey(), fileName, original, file.getProcessInstanceTaskId(),
                     file.getAttachmentSetId(), set == null ? null : filter.text(set.getName()), set == null ? null : set.getDataKey(),
                     filter.text(file.getGroup()), file.getPosition(), path, exclusion));
         }
-        if (selected != null && directory.stream().filter(a -> a.path() != null).count() != selected.size()) {
+        if (selected != null && files.size() != selected.size()) {
             throw ResponseException.badRequest("Eine ausgewählte Anlage ist nicht verfügbar. Prüfen Sie die Auswahl.");
         }
         return directory;

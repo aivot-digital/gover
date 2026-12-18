@@ -32,6 +32,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -97,8 +98,9 @@ class ProcessInstanceExportServiceTest {
         var source = new ExportSource(processes, tasks, nodes, definitions, log, files, mock());
         var config = new ProsunaConfig();
         config.setProsunaHostname("https://prosuna.example.org");
-        return new ProcessInstanceExportService(instances, new PermissionService(null, null, system, null, null, null, instances),
-                source, new HistoryPdf(pdf, config), new ExportArchive(json, storage, limit), audit);
+        var permissions = new PermissionService(null, null, system, null, null, null, instances);
+        var downloads = new ExportDownloadTransactions(instances, permissions, source, audit);
+        return new ProcessInstanceExportService(downloads, source, new HistoryPdf(pdf, config), new ExportArchive(json, storage, limit));
     }
 
     @BeforeEach
@@ -234,6 +236,12 @@ class ProcessInstanceExportServiceTest {
         assertExcluded(directory.get(2), "PREVIOUS_EXPORT", "Früheres Exportpaket");
         assertEquals("content", new String(entries.get(attachmentPath), StandardCharsets.UTF_8));
         verify(storage).getDocumentContent(1, "/internal");
+        var auditEntry = ArgumentCaptor.forClass(AuditLogPayload.class);
+        verify(scoped).addRequiredAuditEntry(auditEntry.capture());
+        var metadata = auditEntry.getValue().getMetadata();
+        assertEquals(ExportScope.Instance, metadata.get("scope"));
+        assertEquals(3, metadata.get("taskCount"));
+        assertEquals(1L, metadata.get("attachmentCount"));
     }
 
     @Test
@@ -328,6 +336,13 @@ class ProcessInstanceExportServiceTest {
         var result = projection.projectProcessData(data);
         assertEquals(Map.of("items", List.of(Map.of("name", "a"), Map.of())), result);
         assertTrue(data.containsKey("reply"));
+    }
+
+    @Test
+    void failedPdfRenderingSkipsStorageAndAudit() throws Exception {
+        when(pdf.generatePdfFromHtml(any(), anyString(), any())).thenThrow(new IOException());
+        assertThrows(ResponseException.class, () -> service.download(actor, 17, full));
+        verifyNoInteractions(storage, scoped);
     }
 
     @Test
