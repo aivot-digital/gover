@@ -12,12 +12,14 @@ import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentTransaction;
 import de.aivot.prosuna.backend.payment.models.XBezahldiensteRequestor;
+import de.aivot.prosuna.backend.payment.models.XBezahldiensteVersion;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetAddress;
+import java.math.BigDecimal;
 import java.net.ServerSocket;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
@@ -44,7 +46,7 @@ class EPay21PaymentProviderDefinitionV1Test {
         var paymentRequest = paymentRequestWith(null);
 
         var json = sharedMapper.readTree(
-                epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper)
+                epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper, XBezahldiensteVersion.V1_0_0)
         );
 
         assertFalse(json.has("requestor"));
@@ -58,10 +60,24 @@ class EPay21PaymentProviderDefinitionV1Test {
         var paymentRequest = paymentRequestWith(requestor);
 
         var json = sharedMapper.readTree(
-                epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper)
+                epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper, XBezahldiensteVersion.V1_0_0)
         );
 
         assertEquals("Mustermann", json.get("requestor").get("name").asText());
+    }
+
+    @Test
+    void shouldOmitNullValuesAlsoInLaterVersions() throws Exception {
+        var paymentRequest = paymentRequestWith(null);
+        paymentRequest.setGrosAmount(new BigDecimal("10.00"));
+
+        var body = epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper, XBezahldiensteVersion.V1_2_0);
+        var json = sharedMapper.readTree(body);
+
+        assertFalse(json.has("requestor"));
+        assertFalse(json.get("items").get(0).has("bookingData"));
+        assertFalse(json.has("grosAmount"));
+        assertTrue(body.contains("\"grossAmount\":10.00"), body);
     }
 
     @Test
@@ -70,7 +86,7 @@ class EPay21PaymentProviderDefinitionV1Test {
 
         assertTrue(sharedMapper.valueToTree(paymentRequest).has("requestor"));
 
-        epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper);
+        epay21PaymentProviderDefinitionV1.serializePaymentRequest(paymentRequest, sharedMapper, XBezahldiensteVersion.V1_0_0);
 
         assertTrue(sharedMapper.valueToTree(paymentRequest).has("requestor"));
     }

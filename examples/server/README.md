@@ -103,6 +103,50 @@ Check the startup logs with:
 docker compose logs -f caddy keycloak keycloak_setup prosuna_api
 ```
 
+### Error mails
+
+Backend errors are mailed to the addresses in `PROSUNA_REPORT_MAIL`. Set the optional
+`PROSUNA_ERROR_MAIL_POLICY` to choose when:
+
+- `fallback` (default): only when `PROSUNA_SENTRY_SERVER` is not set on the API container
+- `always`: also when Sentry is active
+- `off`: never
+
+Any other value stops the start. The mails contain exception types, stack frames and the
+route template, but no log or exception messages. Look those up in the API log.
+
+### Optional CSP reporting
+
+Use API and web images that include CSP reporting. Set `PROSUNA_CSP_REPORTING_ENABLED=true`
+for a staging deployment to add `report-to` and the `report-uri` fallback to the
+existing report-only policy on both application entry documents. The browser sends
+both formats to the same-origin `POST /api/public/csp-reports/` endpoint.
+
+Start with `PROSUNA_CSP_REPORTING_SENTRY_URL` unset. Check
+`prosuna_csp_reports_total` on the internal Prometheus endpoint after exercising an
+ordinary staging page with a test resource outside the candidate policy. The receiver
+counts valid reports by surface, directive and disposition. It limits request rate
+and concurrency per API replica. Legacy requests are capped at 32 KiB and Reporting
+API batches at 128 KiB. Requests above the applicable size limit receive HTTP 413.
+Monitor `prosuna_csp_requests_rejected_total{reason="body_limit"}` by format for these
+requests. In an accepted Reporting API batch, the receiver processes the first
+20 CSP entries. Monitor `prosuna_csp_reports_dropped_total{reason="batch_limit"}` for
+additional CSP entries skipped by that limit.
+
+After checking the staging reports with synthetic data, set
+`PROSUNA_CSP_REPORTING_SENTRY_URL` on the API container to the HTTPS Security Headers
+endpoint from the intended Sentry project. The receiver sends a new report with a
+static route template in both document URL fields. It omits arbitrary resource hosts,
+URL parameters, samples, referrers, source file paths and the original policy. It keeps
+the origins of supported Prosuna integrations for diagnosis. Reports originating from
+recognized browser extension schemes are filtered locally.
+
+Use `prosuna_csp_forwarding_total` to monitor the outcome of delivery attempts. In
+staging, confirm that both document URL fields in Sentry contain route templates and
+that routine application flows still work. Configure noise filters and spike alerts
+in the intended Sentry project. Set `PROSUNA_CSP_REPORTING_ENABLED=false` to disable
+both the receiving route and the browser reporting headers.
+
 ## 4. Access Prosuna
 
 After startup, use these URLs:
@@ -194,10 +238,26 @@ Keycloak creates this scope during the update, but stacks set up with an older v
 Log into the Keycloak Admin Console of the `master` realm, open Clients → `deployment` → Client scopes → Add client scope, and add `kc-admin-api` as `Default`.
 `keycloak_setup` restarts after failures and completes once the scope is assigned.
 
-Back up the volumes first, then update the stack with:
+### Update the stack
+
+Finish the Keycloak setup before updating the backend.
+The backend only accepts staff access tokens that name the frontend client as audience, and `keycloak_setup` creates the audience mapper for it.
+Without this mapper, every staff request is rejected with `401 Unauthorized`.
+
+Back up the volumes first, then update Keycloak and run its setup:
 
 ```bash
 docker compose pull
-docker compose up -d
-docker compose logs -f prosuna_api keycloak_setup
+docker compose up -d keycloak_setup
+docker compose logs -f keycloak_setup
 ```
+
+Continue only after `keycloak_setup` has completed successfully, then update the remaining services:
+
+```bash
+docker compose up -d
+docker compose logs -f prosuna_api
+```
+
+Afterwards, log in as a staff user to confirm that the update works.
+Staff sessions that were active during the update can be rejected until their previous access token expires, which takes up to 5 minutes with the default realm settings.

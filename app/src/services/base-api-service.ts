@@ -5,6 +5,7 @@ import {
     ApiError,
     createApiError,
 } from '../models/api-error';
+import {formatMegabytes} from '../utils/bytes-megabytes-conversion';
 import {createApiPath} from '../utils/url-path-utils';
 import {isStringNotNullOrEmpty} from '../utils/string-utils';
 
@@ -108,6 +109,10 @@ export class BaseApiService {
 
     public async fetch(method: string, path: string, body?: any, options?: RequestOptions): Promise<Response> {
         options?.abortBeforeSend?.throwIfAborted();
+        if (body instanceof FormData) {
+            requireWithinTotalUploadLimit(body);
+        }
+
         if (!options?.skipAuthCheck && (!this.auth.isAccessTokenValid() || (this.requiresCsrfProtection(method) && this.auth.getCsrfToken() == null))) {
             try {
                 await this.auth.refresh();
@@ -210,6 +215,28 @@ export class BaseApiService {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
         };
+    }
+}
+
+/** Rejects an upload that the backend would only reject after receiving all files. */
+function requireWithinTotalUploadLimit(formData: FormData): void {
+    const maxTotalSize = AppConfig.maxUploadTotalSizeInBytes;
+    // The backend also counts the other form data, so it can still reject an upload just below the limit.
+    let totalSize = 0;
+    for (const value of formData.values()) {
+        if (value instanceof Blob) {
+            totalSize += value.size;
+        }
+    }
+
+    if (maxTotalSize > 0 && totalSize > maxTotalSize) {
+        const error: ApiError = {
+            status: 413,
+            message: `Die Dateien sind zu groß. Alle Dateien zusammen dürfen höchstens ${formatMegabytes(maxTotalSize)} groß sein.`,
+            details: null,
+            displayableToUser: true,
+        };
+        throw error;
     }
 }
 

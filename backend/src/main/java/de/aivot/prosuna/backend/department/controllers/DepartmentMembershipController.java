@@ -11,7 +11,6 @@ import de.aivot.prosuna.backend.department.services.DepartmentMembershipService;
 import de.aivot.prosuna.backend.exceptions.InvalidUserEMailException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.services.DepartmentMembershipMailService;
-import de.aivot.prosuna.backend.mail.services.ExceptionMailService;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
@@ -24,6 +23,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.mail.MessagingException;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -44,11 +45,12 @@ import java.util.Map;
 )
 @SecurityRequirement(name = OpenApiConfiguration.Security)
 public class DepartmentMembershipController {
+    private static final Logger logger = LoggerFactory.getLogger(DepartmentMembershipController.class);
+
     private final ScopedAuditService auditService;
 
     private final DepartmentMembershipService departmentMembershipService;
     private final DepartmentMembershipMailService departmentMembershipMailService;
-    private final ExceptionMailService exceptionMailService;
     private final PermissionService permissionService;
     private final UserService userService;
 
@@ -56,14 +58,12 @@ public class DepartmentMembershipController {
     public DepartmentMembershipController(AuditService auditService,
                                           DepartmentMembershipService departmentMembershipService,
                                           DepartmentMembershipMailService departmentMembershipMailService,
-                                          ExceptionMailService exceptionMailService,
                                           PermissionService permissionService,
                                           UserService userService) {
         this.auditService = auditService.createScopedAuditService(DepartmentMembershipController.class, "Organisationseinheiten");
 
         this.departmentMembershipService = departmentMembershipService;
         this.departmentMembershipMailService = departmentMembershipMailService;
-        this.exceptionMailService = exceptionMailService;
         this.permissionService = permissionService;
         this.userService = userService;
     }
@@ -165,8 +165,7 @@ public class DepartmentMembershipController {
                 departmentMembershipMailService
                         .sendAdded(execUser, createdMembership);
             } catch (MessagingException | IOException | InvalidUserEMailException e) {
-                exceptionMailService
-                        .send(e);
+                logger.error("Could not notify the member of the added department membership {}", createdMembership.getId(), e);
             }
         }
 
@@ -305,8 +304,7 @@ public class DepartmentMembershipController {
                 departmentMembershipMailService
                         .sendRemoved(user, deletedMembership);
             } catch (MessagingException | IOException | InvalidUserEMailException e) {
-                exceptionMailService
-                        .send(e);
+                logger.error("Could not notify the member of the removed department membership {}", deletedMembership.getId(), e);
             }
         }
     }

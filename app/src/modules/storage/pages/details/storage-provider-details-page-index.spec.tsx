@@ -1,6 +1,6 @@
 import {fireEvent, render, screen} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {StorageProviderDetailsPageIndex} from './storage-provider-details-page-index';
 
 const testState = vi.hoisted(() => {
@@ -100,6 +100,24 @@ describe('StorageProviderDetailsPageIndex', () => {
         testState.defaultStorageProviderId = null;
         testState.provider.readOnlyStorage = false;
         testState.handleInputPatch.mockReset();
+    });
+
+    afterEach(() => {
+        AppConfig.maxUploadFileSizeInBytes = -1;
+    });
+
+    it('names the system-wide upload limit in the hint for the maximum file size', () => {
+        AppConfig.maxUploadFileSizeInBytes = 100 * 1024 * 1024;
+
+        render(
+            <MemoryRouter>
+                <StorageProviderDetailsPageIndex/>
+            </MemoryRouter>,
+        );
+
+        expect(screen.getByRole('textbox', {name: /^Maximale Dateigröße \(in MB\)/})).toHaveAccessibleDescription(
+            'Maximale Dateigröße pro Datei. 0 bedeutet: keine zusätzliche Größenbegrenzung durch diesen Speicheranbieter. Die systemweite Uploadgrenze von 100 MB je Datei gilt weiterhin.',
+        );
     });
 
     it('shows the selected definition documentation', () => {

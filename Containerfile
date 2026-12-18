@@ -103,6 +103,7 @@ WORKDIR /app
 # Copy entrypoint and healthcheck scripts
 COPY container/entrypoint.sh /app/entrypoint.sh
 COPY container/healthcheck.sh /app/healthcheck.sh
+COPY container/csp-reporting.conf /app/csp-reporting.conf
 
 # Install locale, nginx, configure nginx and entrypoint script
 RUN apk upgrade --no-cache && \

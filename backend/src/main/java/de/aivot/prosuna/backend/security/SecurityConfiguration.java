@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.security;
 
+import de.aivot.prosuna.backend.security.reporting.CspReportController;
 import de.aivot.prosuna.backend.system.controllers.AuthController;
 import de.aivot.prosuna.backend.user.repositories.UserApiKeyRepository;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -7,6 +8,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -74,6 +76,10 @@ public class SecurityConfiguration {
                     .toList()
     );
 
+    // Same-origin browser reports can carry a stale access cookie. Collect them without involving the session.
+    static final RequestMatcher CSP_REPORT_REQUEST = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, CspReportController.PATH);
+
     private final RedisCsrfTokenRepository csrfTokenRepository;
     private final CsrfResponseHeaderFilter csrfResponseHeaderFilter;
     private final JwtDecoder jwtDecoder;
@@ -122,13 +128,17 @@ public class SecurityConfiguration {
 
                 .authorizeHttpRequests(
                         requests -> requests
+                                // The servlet container forwards unhandled exceptions to Spring Boot's error
+                                // controller. Without this, anonymous requests such as public webhook calls would
+                                // answer with 401 instead of the error status. Direct requests to /error stay
+                                // authenticated, and application.yml keeps internal details out of the error body.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .requestMatchers("/api/public/**").permitAll()
                                 .requestMatchers(MONITORING_REQUESTS).permitAll()
                                 .requestMatchers("/api/auth/login").permitAll()
                                 .requestMatchers("/api/auth/refresh").permitAll()
                                 .requestMatchers("/api/auth/logout").permitAll()
                                 .requestMatchers("/api/auth/oidc-callback").permitAll()
-                                .requestMatchers("/api/error").permitAll()
                                 .anyRequest().access(AuthorizationManagers.allOf(
                                         AuthenticatedAuthorizationManager.authenticated(),
                                         this::authorizeActiveAccount
@@ -172,6 +182,10 @@ public class SecurityConfiguration {
                                   @Nonnull JwtDecoder decoder) implements BearerTokenResolver {
         @Override
         public String resolve(@Nonnull HttpServletRequest request) {
+            if (CSP_REPORT_REQUEST.matches(request)) {
+                return null;
+            }
+
             // An API key in the header wins over the access cookie, so the CSRF exemption of API key requests can
             // never apply to a request that is authenticated by the cookie
             var apiKey = ApiKeyJwtDecoder.resolveApiKey(request);
