@@ -173,23 +173,17 @@ public class ProcessNodeExecutionResultHandler {
         }
 
         if (executionResult == null) {
-            var err = String.format(
-                    """
-                            Der Prozesselement-Funktionsanbieter %s des Prozesselementes %s hat ein leeres Ergebnis zurückgegeben.
-                            Bitte wenden Sie sich an den technischen Support.
-                            """,
-                    StringUtils.quote(provider.getName()),
-                    StringUtils.quote(currentNode.resolveName(provider))
-            );
             logger.logf(
                     ProcessNodeExecutionLogLevel.Error,
                     true,
                     true,
                     "Leeres Ergebnis",
-                    err,
-                    StringUtils.quote(currentNode.resolveName(provider))
+                    Map.of("providerName", provider.getName()),
+                    "%s",
+                    unusableResultMessage(currentNode, provider)
             );
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(err)
+            throw new ProcessNodeExecutionExceptionBrokenImplementation(
+                    "Der Prozesselementanbieter %s hat kein Ergebnis zurückgegeben.", StringUtils.quote(provider.getKey()))
                     .setAlreadyLogged(true);
         }
 
@@ -241,14 +235,12 @@ public class ProcessNodeExecutionResultHandler {
                 // Do nothing here.
             }
             default -> throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                    """
-                            Der Prozesselement-Funktionsanbieter %s des Prozesselementes %s hat eine unbekannte Ergebnisklasse erzeugt: %s.
-                            Bitte wenden Sie sich an den technischen Support.
-                            """,
-                    StringUtils.quote(provider.getName()),
-                    StringUtils.quote(currentNode.resolveName(provider)),
-                    StringUtils.quote(executionResult.getClass().getName())
-            );
+                    "Der Prozesselementanbieter %s hat ein Ergebnis mit dem unbekannten Typ %s geliefert.",
+                    StringUtils.quote(provider.getKey()), StringUtils.quote(executionResult.getClass().getName())
+            ).setHistoryMessage(unusableResultMessage(currentNode, provider)).setHistoryDetails(Map.of(
+                    "providerName", provider.getName(),
+                    "resultClass", executionResult.getClass().getName()
+            ));
         }
 
         clearCurrentlyAssignedUser(context);
@@ -277,7 +269,7 @@ public class ProcessNodeExecutionResultHandler {
         }
         var resolution = processNodeService.resolvePorts(node, provider, configuration);
         if (!resolution.problems().isEmpty()) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(String.join(" ", resolution.problems()));
+            throw portResolutionError(node, provider, resolution.problems());
         }
         return resolution.deadlineDefinitions().stream()
                 .filter(definition -> definition.key().equals(result.getNewDeadlineKey()))
@@ -340,11 +332,20 @@ public class ProcessNodeExecutionResultHandler {
             return;
         }
 
-        var previousAssignedUser = requireOptionalUser(context, previousAssignedUserId)
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Die bisherige Aufgabenzuweisung an die Person mit der ID %s konnte nicht aufgelöst werden."
-                                .formatted(StringUtils.quote(previousAssignedUserId))
-                ));
+        var assignmentFailureMessage = ("Die Aufgabenzuweisung für das Prozesselement %s konnte nicht aufgehoben werden. "
+                + "Bitte wenden Sie sich an den technischen Support.")
+                .formatted(StringUtils.quote(context.currentNode.resolveName(context.provider)));
+        var previousAssignedUser = requireOptionalUser(context, previousAssignedUserId, assignmentFailureMessage)
+                .orElseThrow(() -> {
+                    var exception = new ProcessNodeExecutionExceptionInvalidAssignment(
+                            "Die bisherige Aufgabenzuweisung verweist auf ein unbekanntes Konto."
+                    );
+                    exception.setHistoryMessage(assignmentFailureMessage).setHistoryDetails(Map.of(
+                            "providerName", context.provider.getName(),
+                            "userId", previousAssignedUserId
+                    ));
+                    return exception;
+                });
 
         context.processInstanceTask.setAssignedUserId(null);
         processInstanceTaskRepository.save(context.processInstanceTask);
@@ -704,37 +705,46 @@ public class ProcessNodeExecutionResultHandler {
         );
     }
 
+    @Nonnull
+    static String unusableResultMessage(@Nonnull ProcessNodeEntity node, @Nonnull ProcessNodeDefinition<?> provider) {
+        return ("Das Prozesselement %s hat kein verwertbares Ergebnis geliefert. "
+                + "Bitte wenden Sie sich an den technischen Support.")
+                .formatted(StringUtils.quote(node.resolveName(provider)));
+    }
+
+    @Nonnull
+    private static String taskAssignmentFailureMessage(@Nonnull HandlerContext<?, ?> context) {
+        return ("Die Aufgabe für das Prozesselement %s konnte nicht zugewiesen werden. "
+                + "Bitte wenden Sie sich an den technischen Support.")
+                .formatted(StringUtils.quote(context.currentNode.resolveName(context.provider)));
+    }
+
     private void handleAssigned(@Nonnull HandlerContext<?, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        var assignedUserId = context.result.getAssignedUserId();
 
         UserEntity assignedUser;
         try {
             assignedUser = userService
-                    .retrieve(context.result.getAssignedUserId())
+                    .retrieve(assignedUserId)
                     .orElse(null);
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
                     e,
-                    """
-                            Der Prozesselement-Funktionsanbieter „%s“ des Prozesselementes „%s“ hat eine ungültige Mitarbeiter:in-ID „%s“ zurückgegeben.
-                            Bitte wenden Sie sich an den technischen Support.
-                            """,
-                    context.provider.getName(),
-                    context.currentNode.resolveName(context.provider),
-                    context.result.getAssignedUserId()
-            );
+                    "Für die Aufgabenzuweisung wurde eine ungültige Konto-ID zurückgegeben."
+            ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
+                    "providerName", context.provider.getName(),
+                    "assignedUserId", assignedUserId
+            ));
         }
 
         if (assignedUser == null) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                    """
-                            Der Prozesselement-Funktionsanbieter „%s“ des Prozesselementes „%s“ hat eine unbekannte Mitarbeiter:in-ID „%s“ zurückgegeben.
-                            Bitte wenden Sie sich an den technischen Support.
-                            """,
-                    context.provider.getName(),
-                    context.currentNode.resolveName(context.provider),
-                    context.result.getAssignedUserId()
-            );
+                    "Für die Aufgabenzuweisung wurde eine unbekannte Konto-ID zurückgegeben."
+            ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
+                    "providerName", context.provider.getName(),
+                    "assignedUserId", assignedUserId
+            ));
         }
 
         applyDataLayersAndStatusOverride(context, false);
@@ -896,8 +906,11 @@ public class ProcessNodeExecutionResultHandler {
             }
         }
 
-        var previousAssignedUser = requireOptionalUser(context, context.processInstance.getAssignedUserId());
-        var newlyAssignedUser = requireOptionalUser(context, selectedUserId);
+        var assignmentFailureMessage = ("Die Zuweisung des Vorgangs konnte im Prozesselement %s nicht verarbeitet werden. "
+                + "Bitte wenden Sie sich an den technischen Support.")
+                .formatted(StringUtils.quote(context.currentNode.resolveName(context.provider)));
+        var previousAssignedUser = requireOptionalUser(context, context.processInstance.getAssignedUserId(), assignmentFailureMessage);
+        var newlyAssignedUser = requireOptionalUser(context, selectedUserId, assignmentFailureMessage);
         var triggeringUser = Optional.ofNullable(context.triggeringUser);
         var assignmentSnapshot = new LinkedHashMap<String, Object>();
         previousAssignedUser.ifPresent(user -> {
@@ -1045,33 +1058,19 @@ public class ProcessNodeExecutionResultHandler {
         }
     }
 
-    /**
-     * Require an optional user.
-     * If the user ID is null, no user is present but if the user id is given, the system MUST be able to retrieve the user.
-     * If the user cannot be retrieved, an exception is thrown.
-     *
-     * @param context
-     * @param userId
-     * @return
-     * @throws ProcessNodeExecutionExceptionInvalidAssignment
-     */
+    @Nonnull
     private Optional<UserEntity> requireOptionalUser(@Nonnull HandlerContext<?, ?> context,
-                                                     @Nullable String userId) throws ProcessNodeExecutionExceptionInvalidAssignment {
+                                                     @Nullable String userId,
+                                                     @Nonnull String assignmentFailureMessage) throws ProcessNodeExecutionExceptionInvalidAssignment {
         Optional<UserEntity> user = Optional.empty();
         if (userId != null) {
             try {
                 user = userService.retrieve(userId);
             } catch (ResponseException e) {
-                throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                        e,
-                        """
-                                Der Prozesselement-Funktionsanbieter „%s“ des Prozesselementes „%s“ hat eine ungültige Mitarbeiter:in-ID „%s“ zurückgegeben.
-                                Bitte wenden Sie sich an den technischen Support.
-                                """,
-                        context.provider.getName(),
-                        context.currentNode.resolveName(context.provider),
-                        userId
-                );
+                var exception = new ProcessNodeExecutionExceptionInvalidAssignment(e, "Ein Konto für die Zuweisung konnte nicht geladen werden.");
+                exception.setHistoryMessage(assignmentFailureMessage)
+                        .setHistoryDetails(Map.of("providerName", context.provider.getName(), "userId", userId));
+                throw exception;
             }
         }
         return user;
@@ -1111,14 +1110,11 @@ public class ProcessNodeExecutionResultHandler {
         var assignedCustomer = processIdentities == null ? null : processIdentities.get(identityId);
         if (assignedCustomer == null) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                    """
-                            Der Prozesselement-Funktionsanbieter %s des Prozesselementes %s hat eine ungültige Identitäts-ID %s zurückgegeben.
-                            Bitte wenden Sie sich an den technischen Support.
-                            """,
-                    StringUtils.quote(context.provider.getName()),
-                    StringUtils.quote(context.currentNode.resolveName(context.provider)),
-                    StringUtils.quote(identityId)
-            );
+                    "Für die Aufgabenzuweisung wurde eine ungültige Identitäts-ID zurückgegeben."
+            ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
+                    "providerName", context.provider.getName(),
+                    "assignedIdentityId", identityId
+            ));
         }
 
         context.processInstanceTask.setAssignedCustomerIdentityId(assignedCustomer.identityId());
@@ -1291,30 +1287,58 @@ public class ProcessNodeExecutionResultHandler {
         var task = context.processInstanceTask;
         var resolution = processNodeService.resolvePorts(currentNode, provider, context.configurationOfExecutingNode);
         if (!resolution.problems().isEmpty()) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(String.join(" ", resolution.problems()));
+            throw portResolutionError(currentNode, provider, resolution.problems());
         }
         var port = resolution.ports().stream()
                 .filter(candidate -> candidate.key().equals(viaPort))
                 .findFirst()
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Für das Prozesselement %s wird durch den Prozesselement-Funktionsanbieter %s kein Ausgangsport mit dem Schlüssel %s bereitgestellt.",
-                        StringUtils.quote(currentNode.resolveName(provider)),
-                        StringUtils.quote(provider.getName()),
-                        StringUtils.quote(viaPort)
-                ));
+                .orElseThrow(() -> completionPathError(
+                        provider, viaPort,
+                        "Der Prozesselementanbieter %s stellt den gewählten Ausgangsport nicht bereit.",
+                        ("Für das Prozesselement %s stellt der Anbieter %s keinen Ausgangsport mit dem Schlüssel %s bereit. "
+                                + "Bitte wenden Sie sich an den technischen Support.")
+                                .formatted(StringUtils.quote(currentNode.resolveName(provider)),
+                                        StringUtils.quote(provider.getName()), StringUtils.quote(viaPort))));
 
         if (port.deadlineKey() != null
                 && (task.getDeadline() == null || !port.deadlineKey().equals(task.getDeadlineKey()))) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                    "Der Ausgangsport „%s“ gehört nicht zur aktiven Frist dieser Aufgabe.", port.label());
+            throw completionPathError(provider, viaPort,
+                    "Der gewählte Ausgangsport des Prozesselementanbieters %s gehört nicht zur aktiven Frist.",
+                    "Der Ausgangsport %s des Prozesselements %s gehört nicht zur aktiven Frist dieser Aufgabe."
+                            .formatted(StringUtils.quote(port.label()), StringUtils.quote(currentNode.resolveName(provider))));
         }
         var edge = processDefinitionEdgeRepository.findByFromNodeIdAndViaPort(currentNode.getId(), viaPort)
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Für das Prozesselement %s wurde keine Verbindung für den Ausgangsport %s definiert. Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.",
-                        StringUtils.quote(currentNode.resolveName(provider)),
-                        StringUtils.quote(port.label())
-                ));
+                .orElseThrow(() -> completionPathError(
+                        provider, viaPort,
+                        "Für den gewählten Ausgangsport des Prozesselementanbieters %s fehlt eine Verbindung.",
+                        ("Für den Ausgangsport %s des Prozesselements %s fehlt eine Verbindung. "
+                                + "Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.")
+                                .formatted(StringUtils.quote(port.label()), StringUtils.quote(currentNode.resolveName(provider)))));
         return new CompletionPath(port, edge);
+    }
+
+    private static ProcessNodeExecutionExceptionBrokenImplementation completionPathError(
+            @Nonnull ProcessNodeDefinition<?> provider,
+            @Nullable String portKey,
+            @Nonnull String message,
+            @Nonnull String historyMessage) {
+        var error = new ProcessNodeExecutionExceptionBrokenImplementation(message, StringUtils.quote(provider.getKey()));
+        error.setHistoryMessage(historyMessage);
+        if (portKey != null) {
+            error.setHistoryDetails(Map.of("portKey", portKey));
+        }
+        return error;
+    }
+
+    private static ProcessNodeExecutionExceptionBrokenImplementation portResolutionError(
+            @Nonnull ProcessNodeEntity node, @Nonnull ProcessNodeDefinition<?> provider, @Nonnull List<String> problems) {
+        var error = new ProcessNodeExecutionExceptionBrokenImplementation(
+                "Die Ausgangsports und Fristen des Prozesselementanbieters %s konnten nicht ermittelt werden.",
+                StringUtils.quote(provider.getKey()));
+        error.setHistoryMessage("Die Ausgangsports und Fristen des Prozesselements %s konnten nicht ermittelt werden. %s"
+                .formatted(StringUtils.quote(node.resolveName(provider)), String.join(" ", problems)))
+                .setHistoryDetails(Map.of("problems", problems));
+        return error;
     }
 
     private record CompletionPath(ProcessNodePort port, ProcessEdgeEntity edge) {
