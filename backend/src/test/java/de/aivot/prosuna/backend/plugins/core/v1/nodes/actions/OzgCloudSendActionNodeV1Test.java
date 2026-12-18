@@ -54,6 +54,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpMethod;
@@ -64,6 +65,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -163,7 +165,8 @@ class OzgCloudSendActionNodeV1Test {
                         "zustaendigeStelle", "unit-7",
                         "leikaIds", List.of(),
                         "formId", "42",
-                        "name", "Hund anmelden"
+                        "name", "Hund anmelden",
+                        "representations", Map.of("formDataPdf", "Hund_anmelden.pdf")
                 ),
                 "formData", List.of(
                         Map.of("name", "field-name", "label", "Name", "stringValue", "Bello"),
@@ -174,18 +177,16 @@ class OzgCloudSendActionNodeV1Test {
 
         assertEquals("Hund_anmelden.pdf", ((ByteArrayResource) parts.getFirst("representation")).getFilename());
         assertEquals(
-                List.of("Antrag.json", "Nachweis_f_r_M_ller.pdf", "Bescheid"),
+                List.of("Nachweis_f_r_M_ller.pdf", "Bescheid"),
                 parts.get("attachment").stream().map(part -> ((ByteArrayResource) part).getFilename()).toList()
         );
-        var submission = jsonMapper.readValue(((ByteArrayResource) parts.getFirst("attachment")).getByteArray(), Map.class);
-        assertEquals("Bello", ((Map<?, ?>) submission.get("hund")).get("name"));
-        assertFalse(submission.containsKey("intern"));
+        assertFalse(new String(formDataPart.getByteArray(), StandardCharsets.UTF_8).contains("Nicht Teil der Definition"));
 
         assertEquals("output", result.getViaPort());
         assertEquals(processData(), result.getProcessData());
         assertEquals(payload, result.getNodeData().get("transmittedData"));
         assertEquals(
-                List.of("Hund_anmelden.pdf", "Antrag.json", "Nachweis_f_r_M_ller.pdf", "Bescheid"),
+                List.of("Hund_anmelden.pdf", "Nachweis_f_r_M_ller.pdf", "Bescheid"),
                 result.getNodeData().get("fileNames")
         );
     }
@@ -205,24 +206,55 @@ class OzgCloudSendActionNodeV1Test {
 
     @ParameterizedTest
     @CsvSource({
-            "ShId, dataport_inbox_id, OSI",
-            "BayernId, legacy_postkorb_handle, BAYERN_ID",
+            // provider, attribute, stored mailbox, expected type, expected postfachId, expected inboxReference
+            "BayernId, legacy_postkorb_handle, handle-1, BAYERN_ID, handle-1,",
+            "BundId, legacy_postkorb_handle, handle-1, BUND_ID, handle-1, de-b1//handle-1",
+            "ShId, dataport_inbox_id, sh/sh/inbox-1, OSI, , sh/sh/inbox-1",
+            "ShId, dataport_inbox_id, inbox-1, OSI, inbox-1,",
+            "ShId, dataport_inbox_id, de-b1//handle-1, BUND_ID, handle-1, de-b1//handle-1",
+            "ShId, dataport_inbox_id, de-b2//account-1, MUK, , de-b2//account-1",
+            "ShId, dataport_inbox_id, de-o2//account-1, MUK, , de-o2//account-1",
     })
-    void sendsTheMailboxOfTheSelectedIdentity(IdentityProviderType providerType, String attribute, String expectedType) throws Exception {
-        selectIdentity(providerType, Map.of(attribute, "mailbox-1", "trust_level_authentication", "STORK-QAA-Level-3"));
+    void sendsTheMailboxOfTheSelectedIdentity(IdentityProviderType providerType, String attribute, String mailbox,
+                                              String expectedType, String expectedMailboxId, String expectedInboxReference) throws Exception {
+        selectIdentity(providerType, Map.of(attribute, mailbox, "trust_level_authentication", "STORK-QAA-Level-3"));
+        var expectedIdentifier = new HashMap<String, String>();
+        // OZG-Cloud rejects null values, so an unknown identifier must be missing.
+        if (expectedMailboxId != null) expectedIdentifier.put("postfachId", expectedMailboxId);
+        if (expectedInboxReference != null) expectedIdentifier.put("inboxReference", expectedInboxReference);
 
         node.init(context());
 
         assertEquals(Map.of(
                 "type", expectedType,
                 "trustLevel", "STORK-QAA-Level-3",
-                "postfachAddress", Map.of("identifier", "mailbox-1", "type", "Citizen")
+                "postfachAddress", Map.of("identifier", expectedIdentifier, "type", "Citizen")
         ), sentControl().get("serviceKonto"));
         verifyMissingMailboxIsLogged(false);
     }
 
     @ParameterizedTest
-    @EnumSource(value = IdentityProviderType.class, names = {"BundId", "MUK", "Custom"})
+    @CsvSource({
+            "Low, STORK-QAA-Level-1",
+            "Substantial, STORK-QAA-Level-3",
+            "high, STORK-QAA-Level-4",
+            "STORK-QAA-Level-2, STORK-QAA-Level-2",
+            ",",
+    })
+    void sendsTheTrustLevelAsStorkLevel(String trustLevel, String expected) throws Exception {
+        var attributes = new HashMap<>(Map.of("dataport_inbox_id", "sh/sh/inbox-1"));
+        if (trustLevel != null) attributes.put("trust_level_authentication", trustLevel);
+        selectIdentity(IdentityProviderType.ShId, attributes);
+
+        node.init(context());
+
+        var serviceAccount = (Map<?, ?>) sentControl().get("serviceKonto");
+        assertEquals(expected, serviceAccount.get("trustLevel"));
+        assertEquals(expected != null, serviceAccount.containsKey("trustLevel"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IdentityProviderType.class, names = {"MUK", "Custom"})
     void sendsTheDataWithoutAnUnsupportedMailbox(IdentityProviderType providerType) throws Exception {
         selectIdentity(providerType, Map.of("legacy_postkorb_handle", "mailbox-1"));
 
@@ -243,13 +275,44 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @Test
-    void sendsNoPlaceholderForAnIdentityWithoutMailbox() throws Exception {
-        selectIdentity(IdentityProviderType.ShId, Map.of());
+    void sendsNoServiceAccountForAnIdentityWithoutMailbox() throws Exception {
+        selectIdentity(IdentityProviderType.ShId, Map.of("dataport_inbox_id", " "));
 
         node.init(context());
 
-        assertEquals(Map.of("type", "OSI", "trustLevel", "Keine Angaben"), sentControl().get("serviceKonto"));
+        assertFalse(sentControl().containsKey("serviceKonto"));
         verifyMissingMailboxIsLogged(true);
+    }
+
+    @Test
+    void sendsTheMappedApplicantUnderTheNamesOfOzgCloud() throws Exception {
+        configuration.applicant.firstName = "Maxine";
+        configuration.applicant.lastName = " ";
+        configuration.applicant.birthDate = "1990-01-23";
+
+        node.init(context());
+
+        var formData = (List<?>) sentPayload().get("formData");
+        assertEquals(Map.of(
+                "name", "antragsteller",
+                "label", "Antragstellende Person",
+                "formItems", List.of(
+                        Map.of("name", "vorname", "label", "Vorname", "stringValue", "Maxine"),
+                        Map.of("name", "geburtsdatum", "label", "Geburtsdatum", "dateValue", "1990-01-23")
+                )
+        ), formData.getFirst());
+        assertEquals("field-name", ((Map<?, ?>) formData.get(1)).get("name"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"23.01.1990", "1990-01", "1990-00-00"})
+    void sendsOtherBirthDatesAsText(String birthDate) throws Exception {
+        configuration.applicant.birthDate = birthDate;
+
+        node.init(context());
+
+        var applicant = (Map<?, ?>) ((List<?>) sentPayload().get("formData")).getFirst();
+        assertEquals(List.of(Map.of("name", "geburtsdatum", "label", "Geburtsdatum", "stringValue", birthDate)), applicant.get("formItems"));
     }
 
     @Test
@@ -335,9 +398,12 @@ class OzgCloudSendActionNodeV1Test {
         return (MultiValueMap<String, Object>) body.getValue().build();
     }
 
+    private Map<?, ?> sentPayload() throws Exception {
+        return jsonMapper.readValue(((ByteArrayResource) sentParts().getFirst("formData")).getByteArray(), Map.class);
+    }
+
     private Map<?, ?> sentControl() throws Exception {
-        var payload = jsonMapper.readValue(((ByteArrayResource) sentParts().getFirst("formData")).getByteArray(), Map.class);
-        return (Map<?, ?>) payload.get("control");
+        return (Map<?, ?>) sentPayload().get("control");
     }
 
     private static GroupLayoutElement definition() {

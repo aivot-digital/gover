@@ -19,6 +19,11 @@ public record OZGCloudControlData(
         @Nonnull
         String name,
         @Nullable
-        OZGCloudServiceKontoData serviceKonto
+        OZGCloudServiceKontoData serviceKonto,
+        @Nonnull
+        Representations representations
 ) {
+    /** Names of transmitted files with a special meaning. They must match the file names of the request. */
+    public record Representations(@Nonnull String formDataPdf) {
+    }
 }

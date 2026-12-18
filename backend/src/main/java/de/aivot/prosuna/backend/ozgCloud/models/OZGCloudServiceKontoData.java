@@ -9,9 +9,9 @@ import jakarta.annotation.Nullable;
 public record OZGCloudServiceKontoData(
         @Nonnull
         OZGCloudServiceKontoType type,
-        @Nonnull
-        String trustLevel, // STORK-QAA-LEVEL-X
         @Nullable
+        String trustLevel, // STORK-QAA-Level-X
+        @Nonnull
         OZGCloudPostfachAdresse postfachAddress
 ) {
 }

@@ -67,7 +67,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description");
         assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
-        assertDynamicFields(OzgCloudSendActionNodeV1Config.class, "responsibleUnitId");
+        assertDynamicFields(OzgCloudSendActionNodeV1Config.class, "responsibleUnitId", "applicantFirstName", "applicantBirthDate");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"

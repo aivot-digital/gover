@@ -10,6 +10,9 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
@@ -27,6 +30,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudPostfachAdresseType;
 import de.aivot.prosuna.backend.ozgCloud.enums.OZGCloudServiceKontoType;
 import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudControlData;
+import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudFormDataItem;
 import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudPayload;
 import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudPostfachAdresse;
 import de.aivot.prosuna.backend.ozgCloud.models.OZGCloudServiceKontoData;
@@ -76,10 +80,12 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -90,7 +96,8 @@ import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.sa
 
 /**
  * Sends process data in the structure of a UI definition to OZG-Cloud, together with a PDF and attachments. The wire
- * format is the one of the OZG-Cloud destination in version 4.6.
+ * format is version 1.7 of the „Universeller Eingangsadapter“, see docs/antrag-eingang/uni in
+ * https://gitlab.opencode.de/sh/zit/ozg-cloud/doc/dokumentation.
  */
 @Component
 public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudSendActionNodeV1Config> {
@@ -104,11 +111,13 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
     private static final String PART_FORM_DATA = "formData";
     private static final String PART_REPRESENTATION = "representation";
     private static final String PART_ATTACHMENT = "attachment";
-    private static final String DATA_FILE_NAME = "Antrag.json";
 
     private static final String TRUST_LEVEL_ATTRIBUTE = "trust_level_authentication";
     private static final String SH_ID_MAILBOX_ATTRIBUTE = "dataport_inbox_id";
-    private static final String BAYERN_ID_MAILBOX_ATTRIBUTE = "legacy_postkorb_handle";
+    private static final String POSTKORB_HANDLE_ATTRIBUTE = "legacy_postkorb_handle";
+    private static final String BUND_ID_INBOX_PREFIX = "de-b1//";
+    private static final String MUK_INBOX_PREFIX = "de-b2//";
+    private static final String ELSTER_INBOX_PREFIX = "de-o2//";
 
     private final HttpService httpService;
     private final PdfService pdfService;
@@ -206,10 +215,11 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 - **„Zu übertragende Daten“** legt mit einer UI-Definition fest, welche Angaben in welcher Gliederung gesendet werden. Der Datenschlüssel eines Feldes bestimmt den Wert aus den Vorgangsdaten. Sie können auch die UI-Struktur eines anderen Prozesselements übernehmen.
                 - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
                 - **„Weitere Anlagensätze“** sind optional. Ihre Anlagen werden zusätzlich zu den Dateien aus Anlagen-Feldern der UI-Definition gesendet.
+                - **„Antragstellende Person“** ist optional. Ordnen Sie den Feldern Werte aus dem Vorgang zu, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person an.
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna liest die Werte der Felder aus den Vorgangsdaten und erstellt daraus ein PDF. Die strukturierten Daten, das PDF, die Datei `Antrag.json` und die Anlagen werden gemeinsam an die OZG-Cloud gesendet. Felder, die nach ihren Sichtbarkeitsregeln ausgeblendet sind, werden nicht übertragen. Nimmt die OZG-Cloud die Daten an, wird der Vorgang über den Ausgang „Daten übertragen“ fortgesetzt.
+                Prosuna liest die Werte der Felder aus den Vorgangsdaten und erstellt daraus ein PDF. Die strukturierten Daten, das PDF und die Anlagen werden gemeinsam an die OZG-Cloud gesendet. Felder, die nach ihren Sichtbarkeitsregeln ausgeblendet sind, werden nicht übertragen. Nimmt die OZG-Cloud die Daten an, wird der Vorgang über den Ausgang „Daten übertragen“ fortgesetzt.
 
                 # Welches Ergebnis steht danach bereit?
 
@@ -219,11 +229,15 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 # Wie sieht ein Beispiel aus?
 
-                Die Stadt Musterstadt nimmt Anzeigen zur Hundehaltung über ein Formular entgegen. Übernehmen Sie unter „Zu übertragende Daten“ die UI-Struktur des Formulars und wählen Sie die Identität der anzeigenden Person aus. Die Fachabteilung erhält die Angaben, das PDF und die hochgeladenen Nachweise in der OZG-Cloud.
+                Die Stadt Musterstadt nimmt Anzeigen zur Hundehaltung über ein Formular entgegen. Übernehmen Sie unter „Zu übertragende Daten“ die UI-Struktur des Formulars, wählen Sie die Identität der anzeigenden Person aus und ordnen Sie ihren Namen und ihre Anschrift zu. Die Fachabteilung erhält die Angaben, das PDF und die hochgeladenen Nachweise in der OZG-Cloud.
 
                 # Was ist zu beachten?
 
-                Es kann nur das Postfach einer Identität übertragen werden. Unterstützt werden Postfächer der BayernID und des Servicekontos Schleswig-Holstein. Bei anderen Identitäten, auch bei der BundID, werden die Daten ohne Postfach übertragen. Der Vorgangsverlauf enthält dann einen Hinweis.
+                Es kann nur das Postfach einer Identität übertragen werden. Unterstützt werden Postfächer der BundID, der BayernID und des Servicekontos Schleswig-Holstein. Bei anderen Identitäten werden die Daten ohne Postfach übertragen. Der Vorgangsverlauf enthält dann einen Hinweis.
+
+                Das PDF enthält nur die Felder aus „Zu übertragende Daten“. Angaben unter „Antragstellende Person“ erscheinen dort nur, wenn die UI-Definition sie ebenfalls enthält.
+
+                Felder, die nur einen Monat oder ein Jahr erfassen, werden als erster Tag dieses Zeitraums übertragen, weil die OZG-Cloud nur vollständige Datumsangaben annimmt. Das PDF zeigt den ursprünglichen Wert.
 
                 Die Übertragung erfolgt ohne Anmeldung an der OZG-Cloud. Der Zugriff muss dort für Ihre Prosuna-Instanz freigegeben sein, zum Beispiel über ihre IP-Adresse.
 
@@ -257,6 +271,16 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 .ifPresent(element -> {
                     element.setElementType(ElementType.GroupLayout);
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
+                });
+
+        layout
+                .findChild(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID, GroupLayoutElement.class)
+                .ifPresent(group -> {
+                    var headline = new HeadlineContentElement().setContent("Antragstellende Person");
+                    headline.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_headline");
+                    var description = new RichTextContentElement().setContent("Optional. Ordnen Sie die Angaben zu, die die OZG-Cloud als Daten der antragstellenden Person anzeigen soll. Leere Angaben werden nicht übertragen.");
+                    description.setId(OzgCloudSendActionNodeV1Config.APPLICANT_GROUP_ID + "_description");
+                    group.getChildren().addAll(0, List.of(headline, description));
                 });
 
         return layout;
@@ -352,26 +376,25 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         var document = createDocument(title, definition);
         var derivedData = derive(context, document);
 
+        var pdfName = normalizeFileName(title + ".pdf");
         var control = new OZGCloudControlData(
                 instance.getCaseNumber(),
                 responsibleUnitId,
                 List.of(),
                 node.getProcessId().toString(),
                 title,
-                resolveServiceAccount(context, configuration.identityId)
+                resolveServiceAccount(context, configuration.identityId),
+                new OZGCloudControlData.Representations(pdfName)
         );
-        var formData = new OZGCloudDataFormatService()
-                .buildFormData(definition, new AuthoredElementValues(), derivedData);
+        var formData = new ArrayList<>(buildApplicant(configuration.applicant));
+        formData.addAll(new OZGCloudDataFormatService().buildFormData(definition, new AuthoredElementValues(), derivedData));
         var payload = new OZGCloudPayload(control, formData);
 
         var fileNames = new ArrayList<String>();
         var body = new MultipartUtils.MultipartBodyPublisher()
                 // OZG-Cloud expects this part without a file name.
                 .addPart(PART_FORM_DATA, null, jsonMapper.writeValueAsBytes(payload));
-        addFile(body, fileNames, PART_REPRESENTATION, normalizeFileName(title + ".pdf"), createPdf(context, document, title, derivedData));
-        addFile(body, fileNames, PART_ATTACHMENT, DATA_FILE_NAME, jsonMapper.writeValueAsBytes(
-                elementDataTransformService.buildPayload(definition, derivedData.getEffectiveValues(), derivedData.getElementStates())
-        ));
+        addFile(body, fileNames, PART_REPRESENTATION, pdfName, createPdf(context, document, title, derivedData));
         for (var attachment : resolveAttachments(context, definition, derivedData)) {
             addFile(body, fileNames, PART_ATTACHMENT, normalizeFileName(attachment.getFileName()), loadAttachment(attachment));
         }
@@ -438,32 +461,101 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 .map(IdentityProviderEntity::getType)
                 .orElse(null);
 
-        // BundID is missing on purpose: the service account type that OZG-Cloud expects for it is not known yet.
-        OZGCloudServiceKontoType type;
-        String mailboxAttribute;
-        if (providerType == IdentityProviderType.ShId) {
-            type = OZGCloudServiceKontoType.OSI;
-            mailboxAttribute = SH_ID_MAILBOX_ATTRIBUTE;
-        } else if (providerType == IdentityProviderType.BayernId) {
-            type = OZGCloudServiceKontoType.BAYERN_ID;
-            mailboxAttribute = BAYERN_ID_MAILBOX_ATTRIBUTE;
-        } else {
+        var mailboxAttribute = switch (providerType) {
+            case ShId -> SH_ID_MAILBOX_ATTRIBUTE;
+            case BayernId, BundId -> POSTKORB_HANDLE_ATTRIBUTE;
+            case null, default -> null;
+        };
+        if (mailboxAttribute == null) {
             logMissingMailbox(context, "Das Postfach der ausgewählten Identität wird für die OZG-Cloud nicht unterstützt.");
             return null;
         }
 
-        var mailbox = identity.attributes().get(mailboxAttribute);
-        if (StringUtils.isNullOrEmpty(mailbox)) {
+        var mailbox = StringUtils.toNullableTrimmedString(identity.attributes().get(mailboxAttribute));
+        if (mailbox == null) {
             logMissingMailbox(context, "Die ausgewählte Identität enthält kein Postfach.");
+            return null;
         }
 
-        return new OZGCloudServiceKontoData(
-                type,
-                identity.attributes().getOrDefault(TRUST_LEVEL_ATTRIBUTE, "Keine Angaben"),
-                StringUtils.isNullOrEmpty(mailbox)
-                        ? null
-                        : new OZGCloudPostfachAdresse(mailbox, OZGCloudPostfachAdresseType.Citizen)
-        );
+        var trustLevel = toStorkLevel(identity.attributes().get(TRUST_LEVEL_ATTRIBUTE));
+        return switch (providerType) {
+            case BayernId -> serviceAccount(OZGCloudServiceKontoType.BAYERN_ID, trustLevel, mailbox, null);
+            case BundId -> serviceAccount(OZGCloudServiceKontoType.BUND_ID, trustLevel, mailbox, BUND_ID_INBOX_PREFIX + mailbox);
+            default -> shServiceAccount(trustLevel, mailbox);
+        };
+    }
+
+    /** The service account of Schleswig-Holstein also gives access to mailboxes of other accounts. The prefix names them. */
+    @Nonnull
+    private static OZGCloudServiceKontoData shServiceAccount(@Nullable String trustLevel, @Nonnull String mailbox) {
+        if (mailbox.startsWith(BUND_ID_INBOX_PREFIX)) {
+            return serviceAccount(OZGCloudServiceKontoType.BUND_ID, trustLevel, mailbox.substring(BUND_ID_INBOX_PREFIX.length()), mailbox);
+        }
+        if (mailbox.startsWith(MUK_INBOX_PREFIX) || mailbox.startsWith(ELSTER_INBOX_PREFIX)) {
+            return serviceAccount(OZGCloudServiceKontoType.MUK, trustLevel, null, mailbox);
+        }
+        return mailbox.contains("/")
+                ? serviceAccount(OZGCloudServiceKontoType.OSI, trustLevel, null, mailbox)
+                : serviceAccount(OZGCloudServiceKontoType.OSI, trustLevel, mailbox, null);
+    }
+
+    /** For BundID both identifiers are needed, because OZG-Cloud has two delivery services that each read another one. */
+    @Nonnull
+    private static OZGCloudServiceKontoData serviceAccount(@Nonnull OZGCloudServiceKontoType type,
+                                                           @Nullable String trustLevel,
+                                                           @Nullable String mailboxId,
+                                                           @Nullable String inboxReference) {
+        return new OZGCloudServiceKontoData(type, trustLevel, new OZGCloudPostfachAdresse(
+                new OZGCloudPostfachAdresse.Identifier(mailboxId, inboxReference),
+                OZGCloudPostfachAdresseType.Citizen
+        ));
+    }
+
+    /** Translates the levels of the service account of Schleswig-Holstein. OZG-Cloud ignores all but the STORK levels. */
+    @Nullable
+    private static String toStorkLevel(@Nullable String trustLevel) {
+        return switch (trustLevel == null ? "" : trustLevel.trim().toLowerCase(Locale.ROOT)) {
+            case "" -> null;
+            case "low" -> "STORK-QAA-Level-1";
+            case "substantial" -> "STORK-QAA-Level-3";
+            case "high" -> "STORK-QAA-Level-4";
+            default -> trustLevel.trim();
+        };
+    }
+
+    /** OZG-Cloud recognizes the applicant by the fixed names of this section and its fields. */
+    @Nonnull
+    private static List<OZGCloudFormDataItem> buildApplicant(@Nonnull OzgCloudSendActionNodeV1Config.Applicant applicant) {
+        var items = new ArrayList<OZGCloudFormDataItem>();
+        addApplicantField(items, "firmaName", "Name der Organisation", applicant.organizationName);
+        addApplicantField(items, "anrede", "Anrede", applicant.salutation);
+        addApplicantField(items, "vorname", "Vorname", applicant.firstName);
+        addApplicantField(items, "nachname", "Nachname", applicant.lastName);
+        addApplicantField(items, "geburtsname", "Geburtsname", applicant.birthName);
+        addApplicantField(items, "geburtsdatum", "Geburtsdatum", applicant.birthDate);
+        addApplicantField(items, "geburtsort", "Geburtsort", applicant.birthPlace);
+        addApplicantField(items, "email", "E-Mail-Adresse", applicant.email);
+        addApplicantField(items, "telefon", "Telefonnummer", applicant.phone);
+        addApplicantField(items, "strasse", "Straße", applicant.street);
+        addApplicantField(items, "hausnummer", "Hausnummer", applicant.houseNumber);
+        addApplicantField(items, "plz", "Postleitzahl", applicant.postalCode);
+        addApplicantField(items, "ort", "Ort", applicant.city);
+        return items.isEmpty() ? List.of() : List.of(OZGCloudFormDataItem.section("antragsteller", "Antragstellende Person", items));
+    }
+
+    private static void addApplicantField(@Nonnull List<OZGCloudFormDataItem> items,
+                                          @Nonnull String name,
+                                          @Nonnull String label,
+                                          @Nullable String rawValue) {
+        var value = StringUtils.toNullableTrimmedString(rawValue);
+        if (value == null) {
+            return;
+        }
+        // Only complete ISO dates become a date. OZG-Cloud shows other birth dates, for example 23.01.1990, as entered.
+        var birthDate = "geburtsdatum".equals(name) && DateInputElement._formatValue(value) instanceof LocalDate date ? date : null;
+        items.add(birthDate == null
+                ? OZGCloudFormDataItem.text(name, label, value)
+                : new OZGCloudFormDataItem(name, label, null, null, birthDate.toString(), null, null));
     }
 
     private static void logMissingMailbox(@Nonnull ProcessNodeExecutionInitContext<OzgCloudSendActionNodeV1Config> context,
