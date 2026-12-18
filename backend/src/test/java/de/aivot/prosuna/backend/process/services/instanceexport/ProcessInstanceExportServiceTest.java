@@ -480,16 +480,19 @@ class ProcessInstanceExportServiceTest {
         first.setProcessData(Map.of("value", "x".repeat(1024 * 1024)));
         var failure = assertThrows(ResponseException.class, () -> service.download(actor, 17, full));
         assertEquals(400, failure.getStatus().value());
-        assertTrue(failure.getTitle().contains("1 MiB"));
+        assertTrue(failure.getTitle().contains("1 MB"));
         verifyNoInteractions(storage, scoped);
     }
 
     @Test
     void countsMetadataAndUncompressedAttachmentBytesEvenWhenTheZipWouldFit() throws Exception {
-        var attachment = new byte[1024 * 1024];
+        var limit = DataSize.ofKilobytes(1536);
+        service = service(limit);
+        var attachment = new byte[Math.toIntExact(limit.toBytes())];
         when(storage.getDocumentContent(1, "/internal")).thenAnswer(call -> new ByteArrayInputStream(attachment));
         var failure = assertThrows(ResponseException.class, () -> service.download(actor, 17, full));
         assertEquals(400, failure.getStatus().value());
+        assertTrue(failure.getTitle().contains("1,5 MB"));
         verify(storage).getDocumentContent(1, "/internal");
         verifyNoInteractions(scoped);
 

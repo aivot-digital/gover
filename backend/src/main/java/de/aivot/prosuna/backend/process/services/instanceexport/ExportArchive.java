@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.services.instanceexport;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.utils.NumberUtils;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.io.output.UnsynchronizedByteArrayOutputStream;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,13 +26,13 @@ import java.util.zip.ZipOutputStream;
 class ExportArchive {
     private final JsonMapper json;
     private final StorageService storage;
-    private final long limit;
+    private final DataSize limit;
 
     ExportArchive(@Nonnull JsonMapper json, @Nonnull StorageService storage,
                   @Value("${prosuna.export.max-uncompressed-size}") @Nonnull DataSize limit) {
         this.json = json;
         this.storage = storage;
-        this.limit = limit.toBytes();
+        this.limit = limit;
     }
 
     @Nonnull
@@ -71,7 +72,8 @@ class ExportArchive {
                     "exportedAt", snapshot.instance().exportedAt(), "caseNumber", snapshot.instance().caseNumber(),
                     "attachmentSelection", snapshot.instance().attachmentSelection(), "sha256", archive.checksums));
         } catch (SizeLimit e) {
-            throw ResponseException.badRequest("Die unkomprimierten Dateien überschreiten die Exportgrenze von %d MiB. Verringern Sie den Exportumfang.", limit / 1048576);
+            var megabytes = NumberUtils.formatGermanNumber(StorageService.toMegabytes(limit), 0, 2);
+            throw ResponseException.badRequest("Die unkomprimierten Dateien überschreiten die Exportgrenze von %s MB. Verringern Sie den Exportumfang.", megabytes);
         } catch (IOException | tools.jackson.core.JacksonException e) {
             throw ResponseException.internalServerErrorWithDetails(e, "Das Exportpaket konnte nicht erstellt werden.", null);
         }
@@ -112,7 +114,7 @@ class ExportArchive {
         private final Map<String, String> checksums = new LinkedHashMap<>();
         private final MessageDigest digest;
         private final byte[] buffer = new byte[16384];
-        private long remaining = limit;
+        private long remaining = limit.toBytes();
 
         Writer(@Nonnull ZipOutputStream zip) {
             this.zip = zip;
