@@ -320,6 +320,19 @@ public class ElementDerivationService {
                         .containsKey(currentElement.getId());
                 var authoredValue = valueSource == null ? null : valueSource
                         .getOrDefault(currentElement.getId(), null);
+                if (!valuesAlreadyResolved && !protectedInput
+                        && inputElement instanceof ReplicatingContainerLayoutElement
+                        && options.containsFixedRows(currentElement.getId())) {
+                    elementState.setRowsFixed(true);
+                    var trustedValues = options.getTrustedAuthoredValues();
+                    // Without trusted rows, the container takes its computed rows or none, like a locked input.
+                    hasAuthoredValue = trustedValues != null && trustedValues.containsKey(currentElement.getId());
+                    authoredValue = !hasAuthoredValue ? null : new LiteralAuthoredInputValue(
+                            ReplicatingContainerLayoutElement.keepKnownRows(
+                                    trustedValues.getLiteral(currentElement.getId()),
+                                    authoredElementValues.getLiteral(currentElement.getId())
+                            ));
+                }
 
                 var resolvedValue = deriveEffectiveValue(
                         javascriptEngine,

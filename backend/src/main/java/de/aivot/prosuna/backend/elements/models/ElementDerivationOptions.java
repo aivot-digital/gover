@@ -47,6 +47,14 @@ public class ElementDerivationOptions {
     @Nonnull
     private Set<String> lockedElementIds = Set.of();
     /**
+     * Replicating containers whose rows cannot be added, removed or moved at the moment, although their contents can be
+     * edited. They take their rows from {@link #trustedAuthoredValues} and the contents of each row from the input. Set
+     * only on the server.
+     */
+    @JsonIgnore
+    @Nonnull
+    private Set<String> fixedRowContainerIds = Set.of();
+    /**
      * Elements that take the place of the elements with the same ID and type, for example to show the state of a single
      * row. Their own override still applies. Set only on the server.
      */
@@ -103,6 +111,7 @@ public class ElementDerivationOptions {
         copy.ignoreAuthoredValuesOfNonEditableInputs = ignoreAuthoredValuesOfNonEditableInputs;
         copy.trustedAuthoredValues = trustedAuthoredValues;
         copy.lockedElementIds = containsLocked(parentId) ? Set.of(ALL_ELEMENTS) : lockedElementIds;
+        copy.fixedRowContainerIds = fixedRowContainerIds;
         copy.replacedElements = replacedElements;
         copy.rowOptions = rowOptions;
 
@@ -174,6 +183,10 @@ public class ElementDerivationOptions {
     public boolean containsLocked(@Nonnull String id) {
         return lockedElementIds.contains(id) ||
                lockedElementIds.contains(ALL_ELEMENTS);
+    }
+
+    public boolean containsFixedRows(@Nonnull String containerId) {
+        return fixedRowContainerIds.contains(containerId);
     }
 
     @Nullable
@@ -255,6 +268,18 @@ public class ElementDerivationOptions {
     @JsonIgnore
     public ElementDerivationOptions setLockedElementIds(@Nonnull Set<String> lockedElementIds) {
         this.lockedElementIds = lockedElementIds;
+        return this;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public Set<String> getFixedRowContainerIds() {
+        return fixedRowContainerIds;
+    }
+
+    @JsonIgnore
+    public ElementDerivationOptions setFixedRowContainerIds(@Nonnull Set<String> fixedRowContainerIds) {
+        this.fixedRowContainerIds = fixedRowContainerIds;
         return this;
     }
 

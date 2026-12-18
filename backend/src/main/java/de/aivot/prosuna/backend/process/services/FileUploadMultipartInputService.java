@@ -985,12 +985,19 @@ public class FileUploadMultipartInputService {
     private static ComputedElementStates resolveRowElementStates(@Nullable List<ComputedElementSubState> rowStates,
                                                                  int rowIndex,
                                                                  @Nullable String rowId) {
-        if (rowStates == null || rowIndex >= rowStates.size()) {
+        if (rowStates == null) {
             return new ComputedElementStates();
         }
-
-        var rowState = rowStates.get(rowIndex);
-        return Objects.equals(rowState.getId(), rowId) ? rowState.getStates() : new ComputedElementStates();
+        // The position keeps rows with the same ID apart. It differs from the input if the derivation kept the rows of
+        // the container fixed, because it then leaves out added rows and restores removed ones.
+        if (rowIndex < rowStates.size() && Objects.equals(rowStates.get(rowIndex).getId(), rowId)) {
+            return rowStates.get(rowIndex).getStates();
+        }
+        return rowStates.stream()
+                .filter(rowState -> rowId != null && rowId.equals(rowState.getId()))
+                .findFirst()
+                .map(ComputedElementSubState::getStates)
+                .orElseGet(ComputedElementStates::new);
     }
 
     public record NormalizationResult(

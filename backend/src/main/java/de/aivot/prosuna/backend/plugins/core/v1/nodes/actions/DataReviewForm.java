@@ -37,7 +37,6 @@ import jakarta.annotation.Nullable;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -372,7 +371,7 @@ final class DataReviewForm {
                                    @Nonnull DerivedRuntimeElementData after) {
         var oldValue = before.get(container.getId());
         var newValue = after.getEffectiveValues().get(container.getId());
-        if (sortedRowIds(oldValue).equals(sortedRowIds(newValue))) {
+        if (rowIds(oldValue).equals(rowIds(newValue))) {
             return List.of();
         }
         return List.of(new Change(container.getId(), label(container),
@@ -381,10 +380,9 @@ final class DataReviewForm {
     }
 
     @Nonnull
-    static List<String> sortedRowIds(@Nullable Object value) {
+    static List<String> rowIds(@Nullable Object value) {
         return rows(value).stream()
                 .map(EffectiveReplicatingContainerLayoutElementValue::getId)
-                .sorted(Comparator.nullsFirst(Comparator.naturalOrder()))
                 .toList();
     }
 

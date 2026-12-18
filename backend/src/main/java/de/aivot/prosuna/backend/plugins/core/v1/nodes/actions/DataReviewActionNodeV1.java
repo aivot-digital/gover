@@ -288,7 +288,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Beteiligte sehen weder das Prüfziel noch die internen Zusatzinformationen, den Prüfvermerk oder die Namen von Mitarbeiter:innen. Die Kommentare zu den Feldern sehen sie. An bestätigten Feldern sehen sie, ob die Prüfung oder sie selbst die Angabe bestätigt haben.
 
-                Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. In einer **„Feldgruppe für mehrere Einträge“** wird jedes Feld jedes Eintrags einzeln bewertet. Die Bewertung der Feldgruppe selbst legt fest, ob Einträge hinzugefügt oder entfernt werden dürfen. Feldgruppen innerhalb eines Eintrags werden als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
+                Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. In einer **„Feldgruppe für mehrere Einträge“** wird jedes Feld jedes Eintrags einzeln bewertet. Einträge lassen sich nur hinzufügen, entfernen oder verschieben, wenn an der Feldgruppe selbst **„Selbst korrigieren“** gewählt ist, bei Beteiligten **„Angabe ändern“**. Feldgruppen innerhalb eines Eintrags werden als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
 
                 Entfernt die Prüfung die letzte Datei eines Anlagensatzes ohne Ersatz, schlagen spätere Prozesselemente fehl, die Dateien aus diesem Anlagensatz erwarten.
 
@@ -584,7 +584,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 // The derivation replaces these frames in the rows that the review knows.
                 DataReviewForm.mapRowFields(container, rowField -> staffFrame(context, state, rowField, null));
                 return staffFrame(context, state, container, container.getId())
-                        .setInstruction("Bewerten Sie hier, ob Datensätze fehlen oder zu viel sind. Die Angaben in den Datensätzen bewerten Sie einzeln.");
+                        .setInstruction("Bewerten Sie hier, ob Datensätze fehlen oder zu viel sind. Mit „Selbst korrigieren“ können Sie Datensätze hinzufügen oder entfernen. Die Angaben in den Datensätzen bewerten Sie einzeln.");
             }
             return staffFrame(context, state, field, field.getId());
         }));
@@ -728,7 +728,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
         var trusted = staffData(context, state);
-        // The choices for the fields of a list are in its rows, so the rows are locked one by one.
+        // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
         var locked = DataReviewForm.lockedElementIds(configuration.dataDefinition,
                 field -> DataReviewForm.rowContainer(field) != null
                         || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
@@ -738,6 +738,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         options.setLockedElementIds(locked.collect(Collectors.toSet()))
                 .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                 .setTrustedAuthoredValues(trusted)
+                .setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
+                        (key, choice) -> Action.Corrected.key().equals(choice)))
                 .setRowOptions(rowOptions(configuration.dataDefinition, trusted, inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice),
                         (field, key) -> staffFrame(context, state, field, key)));
@@ -800,8 +802,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, DataReviewForm.noteId(field.element()), "Geben Sie einen Kommentar ein.");
             }
         }
-        checkRows(review, errors, Action.Corrected,
-                list -> "Wählen Sie „Selbst korrigieren“, um Datensätze hinzuzufügen oder zu entfernen.");
+        checkRowIds(review, errors);
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
         }
@@ -866,6 +867,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             case EVENT_CONFIRM_REMAINING -> {
                 var review = reviewByStaff(context, update);
                 var draft = update.clone();
+                // The form shows every known row of a list with fixed rows, also one that staff removed before.
+                var known = staffData(context, review.state());
+                fixedRowContainerIds(context.getConfigurationOfExecutingNode().dataDefinition, update,
+                        (key, choice) -> Action.Corrected.key().equals(choice))
+                        .forEach(id -> draft.putLiteral(id, ReplicatingContainerLayoutElement.keepKnownRows(
+                                known.getLiteral(id), draft.getLiteral(id))));
                 review.fields().stream()
                         .filter(field -> field.choice() == null && field.errors().isEmpty())
                         .forEach(field -> putChoice(draft, field, Action.Correct));
@@ -881,11 +888,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                  @Nonnull AuthoredElementValues update) {
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        // Without a choice, every field takes the trusted value. The rows of lists are not locked as a whole, so they
-        // need the trusted rows as input.
+        // Without a choice, every field takes the trusted value and every list its trusted rows.
         var before = state.values() != null
                 ? state.values()
-                : deriveForStaff(context, staffData(context, state)).getEffectiveValues();
+                : deriveForStaff(context, new AuthoredElementValues()).getEffectiveValues();
         return review(configuration, state, before, deriveForStaff(context, update), Action.ratings(), update::getLiteral,
                 (containerId, rowId) -> rowInputs(update, containerId, rowId)::getLiteral);
     }
@@ -1161,11 +1167,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                   @Nonnull ElementDerivationOptions options) {
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        // The choices for the fields of a list are in its rows, so the rows are locked one by one.
+        // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
         options.setLockedElementIds(DataReviewForm.lockedElementIds(configuration.dataDefinition,
                         field -> DataReviewForm.rowContainer(field) != null
                                 || isUnlocked(configuration, state, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
                 .collect(Collectors.toSet()))
+                .setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
+                        (key, choice) -> isUnlocked(configuration, state, key, choice)))
                 .setRowOptions(rowOptions(configuration.dataDefinition,
                         initialData(configuration, context.getThisTask().getProcessData(), state), inputs,
                         (key, choice) -> isUnlocked(configuration, state, key, choice),
@@ -1251,9 +1259,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, DataReviewForm.noteId(field.element()), "Begründen Sie Ihren Widerspruch.");
             }
         }
-        checkRows(review, errors, Action.Changed, list -> canAnswer(configuration, state, list.id())
-                ? "Wählen Sie „Angabe ändern“, um Datensätze hinzuzufügen oder zu entfernen."
-                : "Hier können Sie keine Datensätze hinzufügen oder entfernen.");
+        checkRowIds(review, errors);
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", errors);
         }
@@ -1542,6 +1548,18 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     @Nonnull AuthoredElementValues values);
     }
 
+    /** The lists whose rows can be neither added, removed nor moved, because the choice for the list does not allow it. */
+    @Nonnull
+    private static Set<String> fixedRowContainerIds(@Nonnull GroupLayoutElement definition,
+                                                    @Nonnull AuthoredElementValues inputs,
+                                                    @Nonnull BiPredicate<String, Object> isUnlocked) {
+        return DataReviewForm.fields(definition).stream()
+                .filter(field -> DataReviewForm.rowContainer(field) != null)
+                .filter(field -> !isUnlocked.test(field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
+                .map(BaseElement::getId)
+                .collect(Collectors.toSet());
+    }
+
     /**
      * Locks the fields of each known row that may not be changed and frames them with their own status, because all rows
      * share one definition. Rows that the review does not know get neither, so the review checks the rows of each list.
@@ -1605,19 +1623,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * Rows may only be added or removed with the choice that unlocks their list, because the derivation locks the fields
-     * of the rows that the review knows only. A browser never sends a row ID twice.
+     * Ratings and history belong to a row by its ID, which a browser never sends twice. The derivation already keeps the
+     * rows of a list as they were unless its choice unlocks them.
      */
-    private static void checkRows(@Nonnull Review review, @Nonnull DerivedRuntimeElementData errors, @Nonnull Action unlocking,
-                                  @Nonnull Function<ReviewedField, String> message) {
+    private static void checkRowIds(@Nonnull Review review, @Nonnull DerivedRuntimeElementData errors) {
         review.fields().stream().filter(ReviewedField::isList).forEach(list -> {
-            var ids = DataReviewForm.sortedRowIds(review.derived().getEffectiveValues().get(list.id())).stream()
+            var ids = DataReviewForm.rowIds(review.derived().getEffectiveValues().get(list.id())).stream()
                     .filter(Objects::nonNull)
                     .toList();
             if (ids.size() != new HashSet<>(ids).size()) {
                 errors.putError(list.id(), "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und versuchen Sie es erneut.");
-            } else if (!list.changes().isEmpty() && list.choice() != unlocking) {
-                errors.putError(list.id(), message.apply(list));
             }
         });
     }

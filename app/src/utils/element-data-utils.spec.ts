@@ -69,6 +69,30 @@ describe('resolveValueForResolvedOverride', () => {
         expect(resolveValueForResolvedOverride(field, {field: literalAuthoredValue('authored')}, derivedData)).toBe('server');
     });
 
+    it('should show the fixed rows of the server with what was entered in them', () => {
+        const pets = {
+            id: 'pets',
+            type: ElementType.ReplicatingContainer,
+            children: [{id: 'name', type: ElementType.Text}],
+        } as AnyElement;
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                pets: [{id: 'row-1', values: {name: 'Rex'}}, {id: 'row-2', values: {name: 'Bello'}}],
+            },
+            elementStates: {
+                pets: {rowsFixed: true},
+            },
+        });
+        const edited = {id: 'row-2', values: {name: literalAuthoredValue('Bella')}};
+        const added = {id: 'row-new', values: {name: literalAuthoredValue('Struppi')}};
+
+        expect(resolveValueForResolvedOverride(pets, {pets: literalAuthoredValue([added, edited])}, derivedData)).toEqual([
+            {id: 'row-1', values: {name: literalAuthoredValue('Rex')}},
+            edited,
+        ]);
+        expect(resolveValueForResolvedOverride(pets, {pets: literalAuthoredValue(null)}, derivedData)).toHaveLength(2);
+    });
+
     it('should keep identity values authoritative', () => {
         const derivedData = createDerivedRuntimeElementData({
             effectiveValues: {

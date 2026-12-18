@@ -17,13 +17,14 @@ import {
     resolveComputedElementSubState,
     resolveComputedElementSubStateStates,
     type ReplicatingContainerElementValue,
+    toLiteralAuthoredElementValues,
     updateReplicatingContainerElementValues,
 } from '../models/element-data';
 import {AnyElement} from '../models/elements/any-element';
 import {isAnyElementWithChildren} from '../models/elements/any-element-with-children';
 import {isAnyInputElement} from '../models/elements/form/input/any-input-element';
 import {type FileUploadElementItem, isFileUploadElementItem} from '../models/elements/form/input/file-upload-element';
-import {isReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
+import {isReplicatingContainerLayout, type ReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
 import {IdentityCustomerInputKey} from '../modules/identity/constants/identity-customer-input-key';
 import {ElementType} from '../data/element-type/element-type';
 import {deepEquals} from './equality-utils';
@@ -65,6 +66,10 @@ export function resolveValueForResolvedOverride(
         return effectiveValue;
     }
 
+    if (elementState?.rowsFixed && isReplicatingContainerLayout(element)) {
+        return resolveFixedRows(element, effectiveValue, getLiteralAuthoredValue(authoredValue));
+    }
+
     if (hasAuthoredValue) {
         return authoredValue?.type === InputMode.Literal
             ? getLiteralAuthoredValue(authoredValue)
@@ -76,6 +81,22 @@ export function resolveValueForResolvedOverride(
     }
 
     return effectiveValue;
+}
+
+/**
+ * The rows that the server keeps fixed, with what was entered in them. Rows that were added before are left out, and
+ * rows that were removed before are shown again with their values from the server.
+ */
+export function resolveFixedRows(
+    element: ReplicatingContainerLayout,
+    fixedRows: unknown,
+    authoredRows: unknown,
+): ReplicatingContainerElementValue[] {
+    const entered: ReplicatingContainerElementValue[] = Array.isArray(authoredRows) ? authoredRows : [];
+    return (Array.isArray(fixedRows) ? fixedRows : []).map((fixedRow) => (
+        entered.find((row) => row.id != null && row.id === fixedRow.id) ??
+        {id: fixedRow.id, values: toLiteralAuthoredElementValues(fixedRow.values ?? {}, element.children ?? [])}
+    ));
 }
 
 export function resolveDisabled(element: AnyElement, derivedData: DerivedRuntimeElementData): boolean {

@@ -43,6 +43,7 @@ import {
     mergeElementErrorSuppressionTargets,
     normalizeReplicatingContainerValues,
     preserveDerivedErrors,
+    resolveFixedRows,
 } from '../../../utils/element-data-utils';
 import {ViewDispatcherComponent} from '../../../components/view-dispatcher/view-dispatcher.component';
 import {
@@ -602,8 +603,10 @@ function patchComputedElementStatesWithAuthoredValues(
             const previousAuthoredRows: ReplicatingContainerElementValue[] =
                 previousAuthoredValue?.type === InputMode.Literal && Array.isArray(previousAuthoredValue.value)
                     ? previousAuthoredValue.value : [];
-            const rows: ReplicatingContainerElementValue[] | null = Array.isArray(optimisticEffectiveValue)
+            const authoredRows: ReplicatingContainerElementValue[] | null = Array.isArray(optimisticEffectiveValue)
                 ? optimisticEffectiveValue : null;
+            const rows = currentElementState?.rowsFixed
+                ? resolveFixedRows(currentElement, previousEffectiveValue, authoredRows) : authoredRows;
             const projectedRows = rows?.map((row, index) => {
                 const rowId = row.id;
                 const previousRow = rowId != null

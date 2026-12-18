@@ -81,6 +81,8 @@ export enum ComputedElementValueSource {
 export interface ComputedElementState {
     visible?: boolean | null;
     disabled?: boolean | null;
+    /** The rows of a replicating container cannot be added, removed or moved, although their contents can be edited. */
+    rowsFixed?: boolean | null;
     error?: string | null;
     errorDetails?: Record<string, any> | null;
     /** The error comes from deriving the element, not from validation, and every derivation reports it again. */

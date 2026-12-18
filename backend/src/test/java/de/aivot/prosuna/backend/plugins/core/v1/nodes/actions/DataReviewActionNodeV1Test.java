@@ -97,6 +97,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -835,10 +836,23 @@ class DataReviewActionNodeV1Test {
     @Test
     void rowsAreOnlyAddedOrRemovedWithTheChoiceForTheList() throws Exception {
         useChildren();
-        var removed = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        var staff = staffView();
+        var removed = staff.data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "corrected");
         rows(removed).removeFirst();
         putInRow(removed, 0, choice("firstName"), "correct");
-        assertErrors(staffErrors(EVENT_ACCEPT, removed), "children");
+        var open = deriveStaffInputs(staff, removed).getElementStates().get("children");
+        assertFalse(open.isRowsFixed());
+        assertEquals(1, open.getSubStates().size());
+
+        // Any other choice restores the removed row, which then needs a rating like every other one.
+        removed.putLiteral(choice("children"), "correct");
+        var fixed = deriveStaffInputs(staff, removed);
+        assertTrue(fixed.getElementStates().get("children").isRowsFixed());
+        assertEquals(List.of("Kim", "Robin"), firstNames(fixed));
+        assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, removed).getDetails());
+        staffEvent(EVENT_CONFIRM_REMAINING, removed);
+        assertEquals("correct", rows(staffView().data()).getFirst().getValues().getLiteral(choice("firstName")), "The restored row is confirmed as well");
+        task.setRuntimeData(Map.of());
 
         var update = staffView().data().putLiteral(choice("name"), "correct")
                 .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt");
@@ -850,7 +864,10 @@ class DataReviewActionNodeV1Test {
         var added = view.data();
         rows(added).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
                 .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
-        assertErrors(participantErrors(view, added), "children", choice("children"));
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class, participantErrors(view, added).getDetails()).getElementStates();
+        assertNotNull(errors.get(choice("children")).getError(), "Only the missing choice is an error");
+        assertNull(errors.get("children").getError());
+        assertEquals(List.of("Kim", "Robin"), firstNames(deriveLikeTheController(view, added)));
         var copied = participantView().data().putLiteral(choice("children"), "changed");
         var copiedRows = rows(copied);
         copiedRows.add(copiedRows.getFirst());
@@ -864,6 +881,24 @@ class DataReviewActionNodeV1Test {
         assertEquals(DataReviewState.Action.Correct, fields.stream()
                 .filter(field -> field.label().equals("Kinder › Datensatz 1 › Vorname"))
                 .findFirst().orElseThrow().rating());
+    }
+
+    @Test
+    void theOrderOfRowsOnlyChangesWithATrace() throws Exception {
+        useChildren();
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correct");
+        Collections.reverse(rows(update));
+        assertEquals(List.of("Kim", "Robin"), firstNames(deriveStaffInputs(staffView(), update)));
+
+        var result = staffEvent(EVENT_ACCEPT, update.putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Nach Alter sortiert"));
+
+        assertEquals(List.of(Map.of("firstName", "Robin"), Map.of("firstName", "Kim")), result.getProcessData().get("children"));
+        var entry = DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(candidate -> candidate.elementId().equals("children"))
+                .findFirst().orElseThrow();
+        assertEquals(1, entry.changes().size());
     }
 
     @Test
@@ -1142,6 +1177,12 @@ class DataReviewActionNodeV1Test {
         var rows = ReplicatingContainerLayoutElement._formatValue(data.getLiteral("children"));
         data.putLiteral("children", rows);
         return rows;
+    }
+
+    private static List<Object> firstNames(DerivedRuntimeElementData data) {
+        return DataReviewForm.rows(data.getEffectiveValues().get("children")).stream()
+                .map(row -> row.getValues().get("firstName"))
+                .toList();
     }
 
     private static void putInRow(AuthoredElementValues data, int index, String elementId, Object value) {

@@ -100,6 +100,18 @@ describe('ReplicatingContainerView', () => {
         expect(screen.queryByRole('button', {name: /verschieben$/})).not.toBeInTheDocument();
     });
 
+    it('offers no change of the data sets while the server keeps them fixed, but keeps their fields editable', () => {
+        renderView({
+            element: {...element, sortable: true},
+            value: threeAddresses,
+            derivedData: createDerivedRuntimeElementData({elementStates: {addresses: {rowsFixed: true}}}),
+        }, DragAndDropProvider);
+
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        expect(screen.getAllByRole('textbox', {name: 'Straße'})).toHaveLength(3);
+        screen.getAllByRole('textbox', {name: 'Straße'}).forEach((field) => expect(field).toBeEnabled());
+    });
+
     it('places each handle directly after its row label when a second data set is added', () => {
         const {props, rerender} = renderView({element: {...element, sortable: true}}, DragAndDropProvider);
         expect(screen.queryByRole('button', {name: 'Adresse 1 verschieben'})).not.toBeInTheDocument();

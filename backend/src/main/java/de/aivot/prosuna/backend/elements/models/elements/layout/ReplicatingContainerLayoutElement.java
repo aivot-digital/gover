@@ -78,6 +78,22 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
         return res.isEmpty() ? null : res;
     }
 
+    /**
+     * The known rows with the contents that the input has for them. Rows that only the input has are left out, and rows
+     * that it lacks keep their known contents.
+     */
+    @Nonnull
+    public static List<ReplicatingContainerLayoutElementValue> keepKnownRows(@Nullable Object knownRows, @Nullable Object inputRows) {
+        var known = _formatValue(knownRows);
+        var input = Objects.requireNonNullElse(_formatValue(inputRows), List.<ReplicatingContainerLayoutElementValue>of());
+        return known == null ? List.of() : known.stream()
+                .map(row -> input.stream()
+                        .filter(candidate -> row.getId() != null && row.getId().equals(candidate.getId()))
+                        .findFirst()
+                        .orElse(row))
+                .toList();
+    }
+
     private static ReplicatingContainerLayoutElementValue formatItemValue(@Nonnull JsonMapper om, @Nullable Object itemObj) {
         if (itemObj == null) {
             return new ReplicatingContainerLayoutElementValue();

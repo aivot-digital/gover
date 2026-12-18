@@ -932,6 +932,52 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void normalizeInputs_StoresUploadsOfKnownRowsWhenTheDerivationKeepsTheRowsFixed() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(
+                attachmentService,
+                new TestProcessInstanceAttachmentSetService(),
+                new TestAVService()
+        );
+        var repeating = new ReplicatingContainerLayoutElement();
+        repeating.setId("rows");
+        repeating.setChildren(List.of(createUpload("documents", "document")));
+        var layout = createLayout(repeating);
+
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of()), createReplicatingRow("row-2", Map.of()), createReplicatingRow("row-3", Map.of())));
+
+        // The first row was removed and another one added, so no known row is at its position in the derived rows.
+        var inputs = new AuthoredElementValues();
+        inputs.putLiteral("rows", List.of(
+                createReplicatingRow("row-3", Map.of("documents", List.of(createFileItem("third.pdf", "blob:third", 1)))),
+                createReplicatingRow("row-new", Map.of("documents", List.of(createFileItem("new.pdf", "blob:new", 1)))),
+                createReplicatingRow("row-2", Map.of())
+        ));
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs, new ElementDerivationOptions()
+                        .setFixedRowContainerIds(Set.of("rows"))
+                        .setTrustedAuthoredValues(trustedValues)),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "third.pdf", "application/pdf", "3".getBytes(StandardCharsets.UTF_8)),
+                        new MockMultipartFile("files", "new.pdf", "application/pdf", "4".getBytes(StandardCharsets.UTF_8))
+                },
+                List.of("blob:third", "blob:new"),
+                42L,
+                9L,
+                null
+        );
+
+        assertEquals(List.of("row-3"), attachmentService.createdAttachments().stream()
+                .map(ProcessInstanceAttachmentEntity::getGroup)
+                .toList());
+    }
+
+    @Test
     void normalizeInputs_StoresFileOfVisibleFieldWhenSkippedFieldPrecedesWithSameFile() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var service = new FileUploadMultipartInputService(
