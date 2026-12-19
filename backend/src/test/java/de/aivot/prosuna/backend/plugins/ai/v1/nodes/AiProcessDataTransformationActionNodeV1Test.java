@@ -1,619 +1,308 @@
 package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 
-import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
-import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
-import de.aivot.prosuna.backend.core.services.HttpService;
-import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
-import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
-import de.aivot.prosuna.backend.plugins.ai.properties.AiPluginProperties;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
-import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
-import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config.ResultField;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
-import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
-import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
-import de.aivot.prosuna.backend.process.models.InputVariableSuggestion;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
-import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
-import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
-import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
-import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
-import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
-import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.ResponseEntity;
-import tools.jackson.core.JacksonException;
 
-import java.io.IOException;
-import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
+import java.util.stream.Collectors;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
+import static de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase.*;
+import static de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class AiProcessDataTransformationActionNodeV1Test {
-    private static final Integer PROCESS_ID = 42;
-    private static final Integer PROCESS_VERSION = 3;
-    private static final Integer NODE_ID = 123;
-    private static final Long PROCESS_INSTANCE_ID = 99L;
-    private static final Long TASK_ID = 456L;
-    private static final int CONFIGURED_TRANSFORMATION_MAX_TOKENS = 4444;
-
-    private HttpService httpService;
-    private SecretService secretService;
-    private AiProcessDataTransformationActionNodeV1 node;
+    private final AiNodeTestFixture f = new AiNodeTestFixture();
+    private final AiProcessDataTransformationActionNodeV1 node = new AiProcessDataTransformationActionNodeV1(f.chat);
+    private final AiProcessDataTransformationActionNodeV1Config config = new AiProcessDataTransformationActionNodeV1Config();
 
     @BeforeEach
-    void setUp() {
-        httpService = mock(HttpService.class);
-        secretService = mock(SecretService.class);
-        node = new AiProcessDataTransformationActionNodeV1(
-                httpService,
-                secretService,
-                createAiPluginProperties(1000, 1337, CONFIGURED_TRANSFORMATION_MAX_TOKENS)
-        );
+    void configure() throws Exception {
+        f.configure(config.request);
+        config.request.endpointUrl = "https://openai.inference.de-txl.ionos.com/v1";
+        config.fields = List.of(field("betrag", "number"));
+    }
+
+    private static ResultField field(String key, String type) {
+        var field = new ResultField();
+        field.key = key;
+        field.type = type;
+        return field;
     }
 
     @Test
-    void init_ShouldUseDerivedPromptSendFullExecutionDataAndReplaceProcessData() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI Hub Token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.ok("""
-                        {
-                          "id": "resp-1",
-                          "choices": [
-                            {
-                              "finish_reason": "stop",
-                              "index": 0,
-                              "message": {
-                                "role": "assistant",
-                                "content": "{\\"decision\\":\\"approve\\",\\"person\\":{\\"name\\":\\"Ada Lovelace\\"}}"
-                              }
-                            }
-                          ],
-                          "created": 1716972000,
-                          "object": "chat.completion",
-                          "model": "meta-llama/Llama-3.3-70B-Instruct",
-                          "usage": {
-                            "prompt_tokens": 42,
-                            "completion_tokens": 17,
-                            "total_tokens": 59
-                          }
-                        }
-                        """.getBytes(StandardCharsets.UTF_8)));
+    void newStructuredElementSendsAndRecordsTheAutomaticEffortAlongsideTheSchema() throws Exception {
+        config.request.model = "Qwen/Qwen3.5-9B";
+        config.request.reasoningEffort = (String) node.getInitialConfiguration().getLiteral("reasoningEffort");
+        f.reply("{\"betrag\":15}");
+        var result = node.init(f.context(config));
+        assertEquals(List.of(AwaitingResponse, ProcessingResponse), f.steps);
+        var body = f.request();
+        assertEquals("json_schema", body.at("/response_format/type").asString());
+        assertEquals("none", body.path("reasoning_effort").asString());
+        assertEquals("none", f.verifySnapshot(result.getNodeData(), body).at("/parameters/reasoningEffort").asString());
+    }
 
-        var executionContext = context(configuration(
-                "https://aihub.example/api/completions",
-                secretId,
-                "meta-llama/Llama-3.3-70B-Instruct",
-                "Use formalized applicant data."
-        ));
-        var originalProcessData = Map.of(
-                "person", Map.of("name", "Ada"),
-                "obsolete", "Remove this field"
-        );
-        executionContext.getCurrentProcessExecutionData().addProcessData(originalProcessData);
-        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(executionContext));
+    @Test
+    void explainsMissingStructuredContentBeforeParsingTheSchema() throws Exception {
+        config.request.model = "Qwen/Qwen3.5-9B";
+        config.request.reasoningEffort = "default";
+        f.respond("""
+                {"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"private"}}],
+                 "usage":{"completion_tokens":4444,"completion_tokens_details":{"reasoning_tokens":4444}}}
+                """);
+        var message = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config))).getMessage();
+        assertTrue(message.contains("4444 von 4444 Tokens für interne Denkschritte"));
+        assertTrue(message.contains("Automatisch (empfohlen)"));
+        assertFalse(message.contains("erhöhen"));
+        assertFalse(message.contains("private"));
+    }
 
+    @Test
+    void appliesTheStructuredDefaultAndExplicitReasoningWithTheSchema() throws Exception {
+        f.properties.getProcessDataTransformation().setMaxTokens(null);
+        config.request.reasoningEffort = "low";
+        f.reply("{\"betrag\":15}");
+        var result = node.init(f.context(config));
+        var body = f.request();
+        var snapshot = f.verifySnapshot(result.getNodeData(), body);
+        assertEquals(16384, snapshot.at("/parameters/maxTokens").asInt());
+        assertEquals("low", snapshot.at("/parameters/reasoningEffort").asString());
+        assertEquals(16384, body.path("max_tokens").asInt());
+        assertEquals("low", body.path("reasoning_effort").asString());
+        assertEquals("json_schema", body.at("/response_format/type").asString());
+    }
+
+    @Test
+    void schemaAndLocalValidationCoverAllTypesAndNeverReplaceProcessData() throws Exception {
+        var category = field("kategorie", "selection");
+        category.options = List.of("A", "B");
+        category.description = "Rechnungsart";
+        config.fields = List.of(field("betrag", "number"), field("name", "text"), field("datum", "date"),
+                field("bezahlt", "boolean"), category);
+        f.reply("""
+                {"betrag":12.5,"name":null,"datum":"2024-02-29","bezahlt":false,"kategorie":"B"}
+                """);
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(f.context(config)));
         assertEquals("success", result.getViaPort());
-        assertEquals(
-                Map.of(
-                        "decision", "approve",
-                        "person", Map.of("name", "Ada Lovelace")
-                ),
-                result.getProcessData()
-        );
-        assertEquals(originalProcessData, executionContext.getCurrentProcessExecutionData().getProcessData());
-        assertEquals(Map.of("workflow", "intake"), executionContext.getCurrentProcessExecutionData().getProcessMetadata());
-        assertEquals(Map.of("previous", Map.of("result", "kept")), executionContext.getCurrentProcessExecutionData().getNodeData());
-        assertEquals("Vorgangsdaten mit KI umwandeln", node.getName());
-        assertEquals("Vorgangsdaten ersetzt", node.getPorts(executionContext.getConfigurationOfExecutingNode()).getFirst().label());
-        assertEquals("Use formalized applicant data.", result.getNodeData().get("prompt"));
-        assertEquals("stop", result.getNodeData().get("finishReason"));
-        assertEquals("meta-llama/Llama-3.3-70B-Instruct", result.getNodeData().get("responseModel"));
-        assertEquals(
-                Map.of(
-                        "prompt_tokens", 42,
-                        "completion_tokens", 17,
-                        "total_tokens", 59
-                ),
-                result.getNodeData().get("usage")
-        );
-        assertEquals(List.of("decision", "person"), result.getNodeData().get("topLevelKeys"));
-
-        var uriCaptor = ArgumentCaptor.forClass(URI.class);
-        var bodyCaptor = ArgumentCaptor.forClass(String.class);
-        var headersCaptor = ArgumentCaptor.forClass(HttpServiceHeaders.class);
-        verify(httpService).request(eq(HttpMethod.POST), uriCaptor.capture(), bodyCaptor.capture(), headersCaptor.capture());
-
-        assertEquals(URI.create("https://aihub.example/api/completions/chat/completions"), uriCaptor.getValue());
-        var requestBody = JsonMapperFactory.getInstance().readValue(bodyCaptor.getValue(), Map.class);
-        assertEquals("meta-llama/Llama-3.3-70B-Instruct", requestBody.get("model"));
-        assertEquals(CONFIGURED_TRANSFORMATION_MAX_TOKENS, ((Number) requestBody.get("max_tokens")).intValue());
-
-        @SuppressWarnings("unchecked")
-        var messages = (List<Map<String, Object>>) requestBody.get("messages");
-        assertEquals(2, messages.size());
-        assertEquals("system", messages.get(0).get("role"));
-        assertTrue(messages.get(0).get("content").toString().contains("Return exactly one valid JSON object"));
-        assertEquals("user", messages.get(1).get("role"));
-        assertTrue(messages.get(1).get("content").toString().contains("Use formalized applicant data."));
-        assertTrue(messages.get(1).get("content").toString().contains("\"$\""));
-        assertTrue(messages.get(1).get("content").toString().contains("\"$$\""));
-        assertTrue(messages.get(1).get("content").toString().contains("\"_\""));
-        assertTrue(messages.get(1).get("content").toString().contains("\"workflow\":\"intake\""));
-
-        var headers = new LinkedHashMap<String, String>();
-        headersCaptor.getValue().forEach(headers::put);
-        assertEquals("application/json", headers.get("Content-Type"));
-        assertEquals("application/json", headers.get("Accept"));
-        assertEquals("Bearer secret-token", headers.get("Authorization"));
+        assertEquals(Map.of("person", Map.of("name", "Ada")), result.getProcessData());
+        var values = assertInstanceOf(Map.class, result.getNodeData().get("result"));
+        assertTrue(values.containsKey("name"));
+        assertNull(values.get("name"));
+        assertEquals(new BigDecimal("12.5"), values.get("betrag"));
+        assertEquals(false, values.get("bezahlt"));
+        assertEquals("2024-02-29", values.get("datum"));
+        assertEquals("B", values.get("kategorie"));
+        assertEquals(List.of("betrag", "name", "datum", "bezahlt", "kategorie"), result.getNodeData().get("topLevelKeys"));
+        assertEquals(node.getOutputs().stream().map(ProcessNodeOutput::key).collect(Collectors.toSet()), result.getNodeData().keySet());
+        var body = f.request();
+        assertEquals(URI.create(config.request.endpointUrl + "/chat/completions"), f.outgoing.getValue().uri());
+        assertEquals(4444, body.path("max_tokens").asInt());
+        assertEquals("json_schema", body.at("/response_format/type").asString());
+        var schema = body.at("/response_format/json_schema/schema");
+        f.verifySnapshot(result.getNodeData(), body);
+        assertTrue(body.at("/response_format/json_schema/strict").asBoolean());
+        assertEquals("number", schema.at("/properties/betrag/type/0").asString());
+        assertEquals("date", schema.at("/properties/datum/format").asString());
+        assertEquals("Rechnungsart", schema.at("/properties/kategorie/description").asString());
+        assertEquals("B", schema.at("/properties/kategorie/enum/1").asString());
+        assertTrue(schema.at("/properties/kategorie/enum/2").isNull());
+        assertEquals(5, schema.path("required").size());
+        assertFalse(schema.path("additionalProperties").asBoolean());
+        for (var marker : List.of("Ada", "instance-key", "private/path", "secret-token", "hidden-identity", "hidden-result")) {
+            assertFalse(f.bodyText().contains(marker));
+        }
     }
 
     @Test
-    void init_ShouldAcceptJsonCodeFenceResponses() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI Hub Token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.ok("""
-                        {
-                          "id": "resp-2",
-                          "choices": [
-                            {
-                              "finish_reason": "stop",
-                              "index": 0,
-                              "message": {
-                                "role": "assistant",
-                                "content": "```json\\n{\\"status\\":\\"updated\\"}\\n```"
-                              }
-                            }
-                          ],
-                          "created": 1716972001,
-                          "object": "chat.completion",
-                          "model": "meta-llama/Llama-3.3-70B-Instruct",
-                          "usage": {
-                            "prompt_tokens": 12,
-                            "completion_tokens": 6,
-                            "total_tokens": 18
-                          }
-                        }
-                        """.getBytes(StandardCharsets.UTF_8)));
-
-        var result = assertInstanceOf(
-                ProcessNodeExecutionResultTaskCompleted.class,
-                node.init(context(configuration(
-                        "https://aihub.example/api/completions",
-                        secretId,
-                        "meta-llama/Llama-3.3-70B-Instruct",
-                        "Prompt"
-                )))
-        );
-
-        assertEquals(Map.of("status", "updated"), result.getProcessData());
-    }
-
-    @Test
-    void init_ShouldUsePluginDefaultMaxTokensWhenTransformationOverrideIsMissing() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI Hub Token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.ok("""
-                        {
-                          "id": "resp-3",
-                          "choices": [
-                            {
-                              "finish_reason": "stop",
-                              "index": 0,
-                              "message": {
-                                "role": "assistant",
-                                "content": "{\\"status\\":\\"ok\\"}"
-                              }
-                            }
-                          ],
-                          "created": 1716972002,
-                          "object": "chat.completion",
-                          "model": "meta-llama/Llama-3.3-70B-Instruct",
-                          "usage": {
-                            "prompt_tokens": 10,
-                            "completion_tokens": 4,
-                            "total_tokens": 14
-                          }
-                        }
-                        """.getBytes(StandardCharsets.UTF_8)));
-
-        var defaultOnlyNode = new AiProcessDataTransformationActionNodeV1(
-                httpService,
-                secretService,
-                createAiPluginProperties(2222, 1337, null)
-        );
-
-        defaultOnlyNode.init(context(configuration(
-                "https://aihub.example/api/completions",
-                secretId,
-                "meta-llama/Llama-3.3-70B-Instruct",
-                "Prompt"
-        )));
-
-        var bodyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any());
-
-        var requestBody = JsonMapperFactory.getInstance().readValue(bodyCaptor.getValue(), Map.class);
-        assertEquals(2222, ((Number) requestBody.get("max_tokens")).intValue());
+    void nestedFieldsUseTheSamePathsInTheRequestSnapshotResultAndVariablePicker() throws Exception {
+        var amount = field("rechnung.summe.brutto", "number");
+        amount.description = "Gesamtbetrag in Euro";
+        config.fields = List.of(amount, field("ort", "text"), field("rechnung.nummer", "text"),
+                field("rechnung.summe.netto", "number"));
+        assertNull(node.validateConfiguration(f.validation(config, Authoring)));
+        assertNull(node.validateConfiguration(f.validation(config, Runtime)));
+        f.reply("""
+                {"ort":"Kiel","rechnung":{"nummer":"123","summe":{"netto":null,"brutto":17.35}}}
+                """);
+        var result = node.init(f.context(config));
+        var body = f.request();
+        f.verifySnapshot(result.getNodeData(), body);
+        var schema = body.at("/response_format/json_schema/schema");
+        assertEquals("[\"rechnung\",\"ort\"]", schema.path("required").toString());
+        var bill = schema.at("/properties/rechnung");
+        assertEquals("object", bill.path("type").asString());
+        assertEquals("[\"summe\",\"nummer\"]", bill.path("required").toString());
+        assertFalse(bill.path("additionalProperties").asBoolean(true));
+        var total = bill.at("/properties/summe");
+        assertEquals("[\"brutto\",\"netto\"]", total.path("required").toString());
+        assertFalse(total.path("additionalProperties").asBoolean(true));
+        assertEquals("Gesamtbetrag in Euro", total.at("/properties/brutto/description").asString());
+        assertEquals("number", total.at("/properties/brutto/type/0").asString());
+        assertTrue(body.at("/messages/1/content").asString().contains(schema.path("properties").toString()));
+        assertEquals(List.of("rechnung", "ort"), result.getNodeData().get("topLevelKeys"));
+        var variables = node.getMetadata(f.node, config, ProcessNodeDefinitionMetadata.empty()).inputVariables();
+        var suggestion = variables.getFirst();
+        assertEquals("result.rechnung.summe.brutto", suggestion.path());
+        assertEquals("number | null", suggestion.typeDefinition());
+        var executionData = f.data.addNodeResults(f.node, result.getNodeData());
+        var resolver = new InputVariableResolver();
+        var reference = new InputVariableReference(InputVariableSource.ElementData, suggestion.path(), suggestion.nodeDataKey());
+        assertEquals(new BigDecimal("17.35"), resolver.resolve(reference, executionData).value());
+        var empty = resolver.resolve(new InputVariableReference(InputVariableSource.ElementData,
+                "result.rechnung.summe.netto", "auswertung"), executionData);
+        assertTrue(empty.found());
+        assertNull(empty.value());
+        assertEquals(Map.of("person", Map.of("name", "Ada")), executionData.getProcessData());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"[1, 2, 3]", "{\"private\":\"Private answer content\""})
-    void init_ShouldRejectInvalidTransformedJsonWithoutExposingContent(String completionText) throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI Hub Token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.ok("""
-                        {
-                          "id": "resp-4",
-                          "choices": [
-                            {
-                              "finish_reason": "stop",
-                              "index": 0,
-                              "message": {
-                                "role": "assistant",
-                                "content": "[1, 2, 3]"
-                              }
-                            }
-                          ],
-                          "created": 1716972003,
-                          "object": "chat.completion",
-                          "model": "meta-llama/Llama-3.3-70B-Instruct",
-                          "usage": {
-                            "prompt_tokens": 10,
-                            "completion_tokens": 4,
-                            "total_tokens": 14
-                          }
-                        }
-                        """.replace("\"[1, 2, 3]\"", JsonMapperFactory.getInstance().writeValueAsString(completionText))
-                        .getBytes(StandardCharsets.UTF_8)));
-
-        var executionContext = context(configuration(
-                "https://aihub.example/api/completions",
-                secretId,
-                "meta-llama/Llama-3.3-70B-Instruct",
-                "Prompt"
-        ));
-
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionUnknown.class,
-                () -> node.init(executionContext)
-        );
-
-        assertEquals("Die KI-Antwort enthält kein gültiges JSON-Objekt für die Vorgangsdaten.", exception.getMessage());
-        assertNotNull(exception.getCause());
-        assertEquals(Map.of("person", Map.of("name", "Ada")), executionContext.getCurrentProcessExecutionData().getProcessData());
+    @ValueSource(strings = {
+            "{\"rechnung.betrag\":1}", "{\"rechnung\":null}", "{\"rechnung\":[]}", "{\"rechnung\":{}}",
+            "{\"rechnung\":{\"betrag\":\"1\"}}", "{\"rechnung\":{\"betrag\":1,\"extra\":2}}",
+            "{\"rechnung\":{\"betrag\":1,\"betrag\":2}}"
+    })
+    void rejectsWrongStructuresAndInvalidValuesAtEveryLevel(String reply) throws Exception {
+        config.fields = List.of(field("rechnung.betrag", "number"));
+        f.reply(reply);
+        assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
     }
 
     @Test
-    void init_ShouldReportCommunicationFailureWithoutDetailsAndKeepCause() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        var cause = new HttpConnectionException(new IOException("Private endpoint and connection details"));
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any())).thenThrow(cause);
-
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionUnknown.class,
-                () -> node.init(context(configuration("https://aihub.example/v1", secretId, "model", "Prompt")))
-        );
-
-        assertEquals("Bei der Kommunikation mit dem KI-Dienst ist ein Fehler aufgetreten.", exception.getMessage());
-        assertSame(cause, exception.getCause());
+    void preservesDecimalDigitsWhenReadingAnAmount() throws Exception {
+        f.reply("{\"betrag\":1234567890123456.78}");
+        var result = node.init(f.context(config)).getNodeData().get("result");
+        assertEquals(Map.of("betrag", new BigDecimal("1234567890123456.78")), result);
     }
 
     @Test
-    void init_ShouldKeepHttpErrorDetailsAsTechnicalCause() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.status(502).body("Private upstream response with customer details".getBytes(StandardCharsets.UTF_8)));
+    void rejectsNullCharactersInsideDecodedResultFields() throws Exception {
+        config.fields = List.of(field("name", "text"));
+        f.reply("{\"name\":\"private\\u0000text\"}");
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
+        assertFalse(error.getMessage().contains("private"));
+    }
 
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionUnknown.class,
-                () -> node.init(context(configuration("https://aihub.example/v1", secretId, "model", "Prompt")))
-        );
-
-        assertEquals(
-                "Der KI-Dienst hat mit dem HTTP-Statuscode 502 geantwortet. Die Anfrage konnte nicht abgeschlossen werden.",
-                exception.getMessage()
-        );
-        assertNotNull(exception.getCause());
-        assertTrue(exception.getCause().getMessage().contains("Private upstream response with customer details"));
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[]", "{}", "{\"betrag\":true}", "{\"betrag\":\"12\"}", "{\"x\":12}",
+            "{\"betrag\":1e309}", "{\"betrag\":1e-500}",
+            "{\"betrag\":1,\"x\":2}", "{\"betrag\":1,\"betrag\":2}", "{\"betrag\":2} {}",
+            "{\"private\":\"Private answer content\"", "not json"})
+    void rejectsInvalidOutputWithoutExposingIt(String input) throws Exception {
+        f.reply(input);
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
+        assertFalse(error.getMessage().contains("Private"));
+        assertNull(error.getCause());
+        assertEquals(Map.of("person", Map.of("name", "Ada")), f.data.getProcessData());
     }
 
     @Test
-    void init_ShouldReportInvalidApiResponseWithoutBodyAndKeepParserCause() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI token")));
-        when(secretService.decrypt(any(SecretEntity.class))).thenReturn("secret-token");
-        when(httpService.request(eq(HttpMethod.POST), any(), anyString(), any()))
-                .thenReturn(ResponseEntity.ok("Private non-JSON response with customer details".getBytes(StandardCharsets.UTF_8)));
-
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionUnknown.class,
-                () -> node.init(context(configuration("https://aihub.example/v1", secretId, "model", "Prompt")))
-        );
-
-        assertEquals("Die Antwort des KI-Dienstes konnte nicht verarbeitet werden.", exception.getMessage());
-        assertInstanceOf(JacksonException.class, exception.getCause());
+    void rejectsUnexpectedChoiceInvalidDateAndTruncatedButParseableObject() throws Exception {
+        var type = field("kategorie", "selection");
+        type.options = List.of("A", "B");
+        config.fields = List.of(type);
+        f.reply("{\"kategorie\":\"C\"}");
+        assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
+        config.fields = List.of(field("datum", "date"));
+        f.reply("{\"datum\":\"2025-02-29\"}");
+        assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
+        f.respond("""
+                {"choices":[{"finish_reason":"length","message":{"content":"{\\"datum\\":null}"}}]}
+                """);
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
+        assertTrue(error.getMessage().contains("4444 Tokens"));
+        assertFalse(error.getMessage().contains("datum"));
     }
 
     @Test
-    void init_ShouldKeepInvalidSecretReferenceCauseWithoutExposingReference() {
-        var configuration = configuration("https://aihub.example/v1", UUID.randomUUID(), "model", "Prompt");
-        configuration.apiKeySecret = "private-reference-%s-%";
+    void incompleteOrDuplicateFieldsPreventExecutionAndNeverProduceAnUnscopedWrite() {
+        for (var fields : List.of(List.<ResultField>of(), List.of(field("a", "text"), field("a", "number")),
+                List.of(field("a.b", "boolean"), field("a", "text")),
+                List.of(field("a", "text"), field("a.b", "boolean")),
+                List.of(field("a.b", "text"), field("a.b", "boolean")),
+                List.of(field("x", "selection")), List.of(field("x", "unsupported")))) {
+            config.fields = fields;
+            assertTrue(node.validateConfiguration(f.validation(config, Authoring)).containsKey("resultFields"));
+            assertTrue(node.validateConfiguration(f.validation(config, Runtime)).containsKey("resultFields"));
+            assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(f.context(config)));
+        }
+        config.fields = null;
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(f.context(config)));
+        assertEquals("success", node.getPorts(config).getFirst().key());
+        verifyNoInteractions(f.http);
+    }
 
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionInvalidConfiguration.class,
-                () -> node.init(context(configuration))
-        );
-
-        assertEquals("Das ausgewählte Geheimnis für den API-Schlüssel ist ungültig.", exception.getMessage());
-        assertInstanceOf(IllegalArgumentException.class, exception.getCause());
-        verifyNoInteractions(secretService, httpService);
+    @ParameterizedTest
+    @ValueSource(strings = {"", ".a", "a.", "a..b", "a.1", "a. b", "a[0].b", "a[*]", "a.constructor", "__proto__.b"})
+    void rejectsUnsafeOrAmbiguousFieldPathsBeforeAnyRequest(String key) {
+        config.fields = List.of(field(key, "text"));
+        assertTrue(node.validateConfiguration(f.validation(config, Authoring)).containsKey("resultFields"));
+        assertTrue(node.getMetadata(f.node, config, ProcessNodeDefinitionMetadata.empty()).inputVariables().isEmpty());
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(f.context(config)));
+        verifyNoInteractions(f.http);
     }
 
     @Test
-    void init_ShouldReportInvalidEndpointWithoutExposingPrivateUrlAndKeepCause() {
-        var exception = assertThrows(
-                ProcessNodeExecutionExceptionInvalidConfiguration.class,
-                () -> node.init(context(configuration(
-                        "https://private-user:private-secret@aihub.example/%invalid",
-                        UUID.randomUUID(),
-                        "model",
-                        "Prompt"
-                )))
-        );
-
-        assertEquals("Die API-Basis-URL des KI-Dienstes ist ungültig.", exception.getMessage());
-        assertInstanceOf(IllegalArgumentException.class, exception.getCause());
-        verifyNoInteractions(secretService, httpService);
+    void rejectsPathsTooDeepToSerializeInTheRequest() {
+        config.fields = List.of(field("a.".repeat(1000) + "b", "text"));
+        var error = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(f.context(config)));
+        assertTrue(error.getMessage().contains("zu tief verschachtelt"));
+        verifyNoInteractions(f.http);
     }
 
     @Test
-    void validateConfiguration_ShouldAllowValidConfig() throws Exception {
-        var secretId = UUID.randomUUID();
-        when(secretService.retrieve(secretId)).thenReturn(Optional.of(secret(secretId, "AI Hub Token")));
-
-        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
-                processNode(Map.of()),
-                configuration(
-                        "https://aihub.example/api/completions",
-                        secretId,
-                        "meta-llama/Llama-3.3-70B-Instruct",
-                        "Prompt"
-                ),
-                DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
-        ));
-
-        assertNull(errors);
+    void layoutMappingMetadataAndExport() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(null, null, null, f.node));
+        assertNotNull(layout.findChild("resultOptions").orElseThrow().getVisibility());
+        var values = new EffectiveElementValues();
+        values.put("model", "model");
+        values.put("contextFields", List.of(Map.of("contextName", "Name", "contextValue", "Ada")));
+        values.put("resultFields", List.of(Map.of("resultKey", "betrag", "resultType", "number")));
+        var mapped = ElementPOJOMapper.mapToPOJO(values, AiProcessDataTransformationActionNodeV1Config.class);
+        assertEquals("model", mapped.request.model);
+        assertEquals("Ada", mapped.request.contextFields.getFirst().value);
+        assertEquals("betrag", mapped.fields.getFirst().key);
+        var previous = ProcessNodeDefinitionMetadata.empty();
+        var metadata = node.getMetadata(f.node, mapped, previous);
+        assertTrue(previous.inputVariables().isEmpty());
+        assertTrue(metadata.forwardedProcessDataKeys().isEmpty());
+        var suggestion = metadata.inputVariables().getFirst();
+        assertEquals("auswertung", suggestion.nodeDataKey());
+        assertEquals("result.betrag", suggestion.path());
+        assertEquals("number | null", suggestion.typeDefinition());
+        assertNull(node.validateConfiguration(f.validation(config, Authoring)));
+        assertNull(node.validateConfiguration(f.validation(config, Runtime)));
+        assertEquals(1, node.getPorts(config).size());
+        var clean = node.cleanConfigurationForExport(new AuthoredElementValues().putLiteral("apiKeySecret", config.request.apiKeySecret)
+                .putLiteral("endpointUrl", config.request.endpointUrl));
+        assertFalse(clean.containsKey("apiKeySecret"));
+        assertEquals(config.request.endpointUrl, clean.getLiteral("endpointUrl"));
     }
 
     @Test
-    void cleanConfigurationForExport_ShouldRemoveSecretReference() {
-        var configuration = new AuthoredElementValues();
-        configuration.putLiteral(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.ENDPOINT_URL_FIELD_ID, "https://aihub.example/api/completions");
-        configuration.putLiteral(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.API_KEY_SECRET_FIELD_ID, UUID.randomUUID().toString());
-
-        var cleaned = node.cleanConfigurationForExport(configuration);
-
-        assertEquals(
-                "https://aihub.example/api/completions",
-                cleaned.getLiteral(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.ENDPOINT_URL_FIELD_ID)
-        );
-        assertTrue(!cleaned.containsKey(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.API_KEY_SECRET_FIELD_ID));
-    }
-
-    @Test
-    void getMetadata_ShouldForwardAllPreviousMetadata() {
-        var origin = processNode(Map.of());
-        var previousMetadata = ProcessNodeDefinitionMetadata.empty()
-                .addInputVariable(new InputVariableSuggestion(
-                        InputVariableSource.ProcessData,
-                        "person.name",
-                        null,
-                        "Name",
-                        null,
-                        origin
-                ))
-                .addInputVariable(new InputVariableSuggestion(
-                        InputVariableSource.ElementData,
-                        "result",
-                        "previousNode",
-                        "Ergebnis",
-                        null,
-                        origin
-                ));
-
-        var metadata = node.getMetadata(origin, new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig(), previousMetadata);
-
-        assertEquals(previousMetadata, metadata);
-    }
-
-    private static AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig configuration(String endpointUrl,
-                                                                                                                     UUID apiKeySecret,
-                                                                                                                     String model,
-                                                                                                                     String prompt) {
-        var configuration = new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig();
-        configuration.endpointUrl = endpointUrl;
-        configuration.apiKeySecret = apiKeySecret.toString();
-        configuration.model = model;
-        configuration.prompt = prompt;
-        return configuration;
-    }
-
-    private static ProcessNodeExecutionInitContext<AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig> context(
-            AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig configuration
-    ) {
-        var processData = new ProcessExecutionData();
-        processData.put("$", Map.of(
-                "person", Map.of("name", "Ada")
-        ));
-        processData.put("_", Map.of(
-                "previous", Map.of("result", "kept")
-        ));
-        processData.put("$$", Map.of(
-                "workflow", "intake"
-        ));
-
-        return new ProcessNodeExecutionInitContext<>(
-                logger(),
-                processNode(Map.of()),
-                processInstance(),
-                task(),
-                null,
-                processData,
-                configuration
-        );
-    }
-
-    private static ProcessNodeEntity processNode(Map<String, String> outputMappings) {
-        return new ProcessNodeEntity()
-                .setId(NODE_ID)
-                .setProcessId(PROCESS_ID)
-                .setProcessVersion(PROCESS_VERSION)
-                .setName("KI-Vorgangsdaten")
-                .setDataKey("aiProcessDataNode")
-                .setProcessNodeDefinitionKey("de.aivot.ai.ai_process_data_transformation")
-                .setProcessNodeDefinitionVersion(1)
-                .setConfiguration(new AuthoredElementValues())
-                .setOutputMappings(outputMappings);
-    }
-
-    private static ProcessInstanceEntity processInstance() {
-        var now = Instant.now();
-
-        return new ProcessInstanceEntity()
-                .setId(PROCESS_INSTANCE_ID)
-                .setAccessKey(UUID.randomUUID().toString())
-                .setProcessId(PROCESS_ID)
-                .setInitialProcessVersion(PROCESS_VERSION)
-                .setStatus(ProcessInstanceStatus.Running)
-                .setAssignedFileNumbers(List.of())
-                .setIdentities(new IdentityDataMap())
-                .setStarted(now)
-                .setUpdated(now)
-                .setInitialPayload(Map.of())
-                .setInitialNodeId(1);
-    }
-
-    private static ProcessInstanceTaskEntity task() {
-        var now = Instant.now();
-
-        return new ProcessInstanceTaskEntity()
-                .setId(TASK_ID)
-                .setAccessKey(UUID.randomUUID().toString())
-                .setProcessInstanceId(PROCESS_INSTANCE_ID)
-                .setProcessId(PROCESS_ID)
-                .setProcessVersion(PROCESS_VERSION)
-                .setProcessNodeId(NODE_ID)
-                .setPreviousProcessInstanceTaskId(null)
-                .setPreviousProcessNodePortKey(null)
-                .setStatus(ProcessTaskStatus.Running)
-                .setStarted(now)
-                .setUpdated(now)
-                .setRuntimeData(Map.of())
-                .setNodeData(Map.of())
-                .setProcessData(Map.of());
-    }
-
-    private static ProcessNodeExecutionLogger logger() {
-        return new ProcessNodeExecutionLogger(
-                PROCESS_INSTANCE_ID,
-                TASK_ID,
-                null,
-                null,
-                proxy(ProcessInstanceHistoryEventRepository.class, (methodName, args) -> switch (methodName) {
-                    case "save" -> args[0];
-                    default -> unsupported(methodName);
-                })
-        );
-    }
-
-    private static SecretEntity secret(UUID key, String name) {
-        var secret = new SecretEntity();
-        secret.setKey(key);
-        secret.setName(name);
-        secret.setDescription(name);
-        secret.setValue("encrypted");
-        secret.setSalt("salt");
-        return secret;
-    }
-
-    private static AiPluginProperties createAiPluginProperties(int defaultMaxTokens,
-                                                               Integer completionMaxTokens,
-                                                               Integer processDataTransformationMaxTokens) {
-        var properties = new AiPluginProperties();
-        properties.setDefaultMaxTokens(defaultMaxTokens);
-
-        var completion = new AiPluginProperties.CompletionProperties();
-        completion.setMaxTokens(completionMaxTokens);
-        properties.setCompletion(completion);
-
-        var processDataTransformation = new AiPluginProperties.ProcessDataTransformationProperties();
-        processDataTransformation.setMaxTokens(processDataTransformationMaxTokens);
-        properties.setProcessDataTransformation(processDataTransformation);
-
-        return properties;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T> T proxy(Class<T> type, Invocation invocation) {
-        return (T) Proxy.newProxyInstance(
-                type.getClassLoader(),
-                new Class<?>[]{type},
-                (proxy, method, args) -> invocation.invoke(method.getName(), args)
-        );
-    }
-
-    private static UnsupportedOperationException unsupported(String methodName) {
-        return new UnsupportedOperationException("Unexpected invocation: " + methodName);
-    }
-
-    @FunctionalInterface
-    private interface Invocation {
-        Object invoke(String methodName, Object[] args) throws Throwable;
+    void usesInstallationDefaultForMissingOverride() throws Exception {
+        f.properties.setDefaultMaxTokens(2222);
+        f.properties.getProcessDataTransformation().setMaxTokens(null);
+        f.reply("{\"betrag\":null}");
+        node.init(f.context(config));
+        assertEquals(2222, f.request().path("max_tokens").asInt());
     }
 }

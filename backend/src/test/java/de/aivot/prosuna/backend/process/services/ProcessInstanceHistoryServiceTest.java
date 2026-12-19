@@ -30,14 +30,17 @@ class ProcessInstanceHistoryServiceTest {
             when(instances.hasPermission("actor", grant.equals("instance") ? 12L : 99L, permission)).thenReturn(true);
         }
         var permissions = new PermissionService(null, null, system, null, null, null, instances);
-        var history = new ProcessInstanceHistoryService(tasks, permissions);
+        var tracker = mock(ProcessTaskExecutionTracker.class);
+        var history = new ProcessInstanceHistoryService(tasks, permissions, tracker);
         when(tasks.findAll(any(Specification.class), any(Pageable.class))).thenReturn(Page.empty(PageRequest.of(0, 20)));
         if (grant.equals("instance") || grant.equals("system")) {
             assertTrue(history.getTasks("actor", 12, PageRequest.of(0, 20), "42").tasks().isEmpty());
+            assertTrue(history.getRunningExecutions("actor", 12).isEmpty());
             verify(tasks).findById(42L);
         } else {
             assertThrows(ResponseException.class, () -> history.getTasks("actor", 12, PageRequest.of(0, 20), "42"));
-            verifyNoInteractions(tasks);
+            assertThrows(ResponseException.class, () -> history.getRunningExecutions("actor", 12));
+            verifyNoInteractions(tasks, tracker);
         }
     }
 }

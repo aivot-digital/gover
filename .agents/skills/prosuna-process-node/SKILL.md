@@ -67,7 +67,16 @@ init ─┬─ TaskCompleted(viaPort) ──────────────
 | `onAutoSaveFrom…TaskView` | task view controllers | the view auto-saves. The defaults store the inputs in `runtimeData`; override only with a concrete reason |
 | `generateExecutionSummary` | result handler | after `TaskCompleted`, to store the history text |
 
-Result rules:
+### Automatic execution in the history
+
+When `getExecutionTypes()` declares only `Automatic`, `ProcessWorker` tracks `init` centrally. After about two seconds, the history can show the running attempt with its start time. This temporary entry is tied to the task ID. It creates no business transition. The stored task takes precedence as soon as the transaction commits. Mixed execution types, `resume` and task view events are outside this mechanism.
+
+- Use the default display unless a predefined `ProcessTaskExecutionStep` describes a meaningful phase. See the [immediate action recipe](recipes/immediate-action.md) for `context.reportStep(...)`.
+- Keep genuine waits for a later event in their own lifecycle. Never introduce an assignment, `Noop`, extra port or task status just to display progress.
+- Throw a typed execution exception on technical failure. A saved intermediate snapshot belongs to that attempt. Returning a completed result with empty process data can clear all fields and advance the process.
+
+### Execution results
+
 - Every result can carry `setProcessData`, `setNodeData`, `setRuntimeData`, `setNewDeadlineKey` and `setCommunicationRequest`.
 - **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task.
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
@@ -290,6 +299,7 @@ Run `mvn --batch-mode -Dtest=<Class> test` from `backend/`.
    - `ProcessNodeInputModePolicyTest`: list the dynamic fields and the literal-only fields.
 3. If the change also touches shared platform classes, run their tests too:
    - `ProcessNodeExecutionResultHandler` → `ProcessNodeExecutionResultHandlerTest`
+   - Automatic execution tracking → `ProcessWorkerTest`, `ProcessTaskExecutionTrackerTest`, `ProcessInstanceHistoryServiceTest`, `ProcessInstanceRestartHistoryTest` and the frontend test `process-instance-details-page-history.spec.tsx`
    - `ProcessNodeService` → `ProcessNodeServiceTest`
    - `ProcessNodePortResolver` → `ProcessNodePortResolverTest`
    - `ProcessTaskDeadlineResultHandler` → `ProcessTaskDeadlineResultHandlerTest`
@@ -305,7 +315,7 @@ Unit tests do not cover the editor, the task views or the history. Do not start 
 3. Start a test session (Testsitzung) with „Prozessmodellierung testen“ in the process menu. A test session can run the saved draft, so save before starting it.
 4. Start a test instance (Testvorgang) through the process's trigger. While the test session is active, every node editor has a „Testen“ tab with the node's testing layout, if it has one, and the button „Testvorgänge anzeigen“.
 5. Take the node through each of its paths: act in the staff or customer task view, or send the outside request. Emails arrive in Mailpit at `http://localhost:9025`.
-6. Compare the result with the request. In the test instance's „Verlauf“ tab, check the path taken, the summary, and the data behind „Elementdaten anzeigen“ and „Datenänderungen anzeigen“. The „Vorgangsdaten“ tab shows the current process data.
+6. Compare the result with the request. In the test instance's „Verlauf“ tab, check the path taken, the summary, and the data behind „Elementdaten anzeigen“ and „Datenänderungen anzeigen“. For long automatic actions, reopen the history during execution. Check that the stored outcome replaces the live row on success and failure, and that retries remain distinguishable. Verify that a short run skips the live row and that a failed attempt shows no apparent data deletion.
 7. End the test session with „Testsitzung beenden“. This deletes its test instances.
 
 ## 8. Checklist

@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.InputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -360,7 +361,14 @@ public class ElementDerivationService {
                 }
                 effectiveElementValues.put(currentElement.getId(), effectiveValue);
 
-                if (!resolvedValue.skipValueValidation()) {
+                // A required expression may resolve to empty text. Missing inputs and blank literals
+                // still need the ordinary required check, even when deriving an existing configuration.
+                boolean emptyResolvedText = inputModeContext == InputModeEvaluationContext.Runtime
+                        && currentElement instanceof TextInputElement text && text.allowsEmptyResolvedValue()
+                        && (effectiveValue == null || "".equals(effectiveValue))
+                        && (resolvedValue.dynamic() || text.getDynamicTextPolicy() != null
+                                && authoredValue instanceof LiteralAuthoredInputValue(_, String template) && !template.isBlank());
+                if (!resolvedValue.skipValueValidation() && !emptyResolvedText) {
                     var validatedValue = effectiveValue;
                     Runnable validation = () -> {
                         var err = deriveError(

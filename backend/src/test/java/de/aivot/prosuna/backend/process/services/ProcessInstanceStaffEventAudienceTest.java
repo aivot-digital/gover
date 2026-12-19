@@ -24,6 +24,10 @@ class ProcessInstanceStaffEventAudienceTest {
 
         assertEquals("process-instance", audience.type());
         assertEquals(Set.of("reader"), audience.filter(new StaffEvent("process-instance", "7", null), connected));
+        var live = new ProcessTaskExecutionStaffEventAudience(audience);
+        assertEquals("process-task-execution", live.type());
+        assertEquals(Set.of("reader"), live.filter(new StaffEvent(live.type(), "7", null), connected));
+        assertEquals(List.of(), live.filter(new StaffEvent(live.type(), null, null), connected));
     }
 
     @Test

@@ -10,7 +10,9 @@ import java.util.List;
 public record ProcessInstanceHistoryTasksDTO(
         @Nonnull Page<ProcessInstanceTaskEntity> tasks,
         @Nonnull List<ProcessInstanceTaskEntity> predecessors,
-        @Nonnull List<ActiveTask> activeTasks
+        @Nonnull List<ActiveTask> activeTasks,
+        @Nonnull List<RunningExecutionDTO> runningExecutions,
+        boolean runningExecutionsUnavailable
 ) {
     public record ActiveTask(@Nonnull Integer processNodeId, @Nonnull Integer processVersion,
                              @Nonnull ProcessTaskStatus status) {

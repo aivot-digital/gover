@@ -413,6 +413,29 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void onlyOptedInTextFieldsAcceptEmptyExpressionResultsAtRuntime() {
+        var data = new ProcessExecutionData().addProcessData("region", null);
+        for (var input : List.of(
+                new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "region", null)),
+                new NoCodeAuthoredInputValue(new NoCodeProcessDataReference("region")),
+                new LowCodeAuthoredInputValue("$.region"),
+                new LiteralAuthoredInputValue("{{ $.region ?? '' }}"))) {
+            var field = dynamicTextField();
+            field.setRequired(true);
+            var values = new AuthoredElementValues();
+            values.put("field", input);
+            var root = createRoot(List.of(field));
+            assertTrue(derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime)
+                    .hasAnyError(), input.type());
+            field.setAllowEmptyResolvedValue(true);
+            var result = derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime);
+            assertFalse(result.hasAnyError(), input.type());
+            assertFalse(result.getElementStates().get("field").isInputValueDeferred());
+            assertTrue(field.getRequired());
+        }
+    }
+
+    @Test
     void shouldInterpolateDynamicLiteralTextOnlyAtRuntime() {
         var field = dynamicTextField();
         var authoredValues = new AuthoredElementValues();
