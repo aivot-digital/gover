@@ -93,6 +93,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(LowCodeActionNodeV1.class),
                 manual(ManualActionNodeV1.class),
                 automatic(NoCodeActionNodeV1.class),
+                automatic(OzgCloudSendActionNodeV1.class),
                 mixedAutomatic(PaymentRequestActionNodeV1.class),
                 automatic(PdfActionNodeV1.class),
                 automatic(WriteExternalStorageActionNodeV1.class),

@@ -132,136 +132,31 @@ public class OZGCloudDataFormatService {
         );
     }
 
+    /** Headlines start a section. A small headline belongs to the large headline above it, if there is one. */
     private List<OZGCloudFormDataItem> buildChildList(
             @Nonnull Collection<? extends BaseElement> childList,
             @Nonnull FormattingContext context
     ) {
         var children = new LinkedList<OZGCloudFormDataItem>();
+        var largeSection = children;
+        var currentSection = children;
 
-        HeadlineContentElement currentLargeHeadline = null;
-        List<OZGCloudFormDataItem> largeHeadlineBuffer = null;
-
-        HeadlineContentElement currentSmallHeadline = null;
-        List<OZGCloudFormDataItem> smallHeadlineBuffer = null;
-
-        // Iterate over all children in the list
         for (var child : childList) {
-
-            // If the child is a headline, we need to start a new section for it. If there is already an active
-            //  headline with the same size, we need to flush the buffer into the children list before starting the
-            //  new section.
-            if (child instanceof HeadlineContentElement hdl) {
-                // If it's a small headline, we need to check if there is already an active small headline.
-                //  If yes, we need to check if there is an active large headline. If there is, we need to flush the
-                //  small headline as an OZGCloudFormDataItem with its buffered children into the large headline
-                //  buffer, because the small headline is a subsection of the large headline. If there is no active
-                //  large headline, we can flush the small headline directly into the children list. After flushing
-                //  the existing small headline, we can start the new small headline section.
-                if (Boolean.TRUE.equals(hdl.getSmall())) {
-                    if (currentSmallHeadline != null) {
-                        var smallHeadlineItem = new OZGCloudFormDataItem(
-                                currentSmallHeadline.getId(),
-                                currentSmallHeadline.getResolvedContent(),
-                                null,
-                                null,
-                                null,
-                                null,
-                                smallHeadlineBuffer
-                        );
-
-                        if (currentLargeHeadline != null) {
-                            largeHeadlineBuffer.add(smallHeadlineItem);
-                        } else {
-                            children.add(smallHeadlineItem);
-                        }
-                    }
-
-                    currentSmallHeadline = hdl;
-                    smallHeadlineBuffer = new LinkedList<>();
-                }
-
-                // If it's a large headline, we need to check if there is already an active large headline. If yes,
-                //  we need to flush the buffer into the children list before starting the new section. Also, if there
-                //  is an active small headline, we need to flush its buffer into large buffer list before flushing the
-                //  large headline into the children list, because the small headline is a subsection of the large
-                //  headline. After flushing the existing large headline, we can start the new large headline section.
-                else {
-                    if (currentLargeHeadline != null) {
-                        // If there is an active small headline, we need to flush it into the large headline buffer before flushing the large headline
-                        if (currentSmallHeadline != null) {
-                            var smallHeadlineItem = new OZGCloudFormDataItem(
-                                    currentSmallHeadline.getId(),
-                                    currentSmallHeadline.getResolvedContent(),
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    smallHeadlineBuffer
-                            );
-                            largeHeadlineBuffer.add(smallHeadlineItem);
-                            currentSmallHeadline = null;
-                            smallHeadlineBuffer = null;
-                        }
-
-                        var headlineItem = new OZGCloudFormDataItem(
-                                currentLargeHeadline.getId(),
-                                currentLargeHeadline.getResolvedContent(),
-                                null,
-                                null,
-                                null,
-                                null,
-                                largeHeadlineBuffer
-                        );
-                        children.add(headlineItem);
-                    }
-
-                    currentLargeHeadline = hdl;
-                    largeHeadlineBuffer = new LinkedList<>();
-                }
+            if (!(child instanceof HeadlineContentElement headline)) {
+                currentSection.addAll(buildFormData(child, context));
+                continue;
             }
-            // If it's not a headline we might append the form data of the child to the current headline section
-            //  or add it directly to the children list.
-            else {
-                var childFormData = buildFormData(child, context);
-
-                if (currentSmallHeadline != null) {
-                    smallHeadlineBuffer.addAll(childFormData);
-                } else if (currentLargeHeadline != null) {
-                    largeHeadlineBuffer.addAll(childFormData);
-                } else {
-                    children.addAll(childFormData);
-                }
-            }
-        }
-
-        // If there is an active large headline at the end of the list, we need to flush its buffer into the children list.
-        if (currentLargeHeadline != null) {
-            // Flush the small headline buffer if there is an active small headline
-            if (currentSmallHeadline != null) {
-                var smallHeadlineItem = new OZGCloudFormDataItem(
-                        currentSmallHeadline.getId(),
-                        currentSmallHeadline.getResolvedContent(),
-                        null,
-                        null,
-                        null,
-                        null,
-                        smallHeadlineBuffer
-                );
-                largeHeadlineBuffer.add(smallHeadlineItem);
-                currentSmallHeadline = null;
-                smallHeadlineBuffer = null;
+            if (!context.resolve(headline).getIsVisible()) {
+                continue;
             }
 
-            var headlineItem = new OZGCloudFormDataItem(
-                    currentLargeHeadline.getId(),
-                    currentLargeHeadline.getResolvedContent(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    largeHeadlineBuffer
-            );
-            children.add(headlineItem);
+            var items = new LinkedList<OZGCloudFormDataItem>();
+            var small = Boolean.TRUE.equals(headline.getSmall());
+            (small ? largeSection : children).add(OZGCloudFormDataItem.section(headline.getId(), headline.getResolvedContent(), items));
+            if (!small) {
+                largeSection = items;
+            }
+            currentSection = items;
         }
 
         return children;
@@ -352,8 +247,8 @@ public class OZGCloudDataFormatService {
             @Nonnull FormattingContext context
     ) {
         var edo = context.resolve(dateField);
-        var date = dateField
-                .formatValue(edo.getValue());
+        // OZG-Cloud accepts complete dates only, so months and years are sent as their first day.
+        var date = DateInputElement.toLocalDate(dateField.formatValue(edo.getValue()));
 
         if (date == null) {
             return new OZGCloudFormDataItem(
@@ -367,16 +262,12 @@ public class OZGCloudDataFormatService {
             );
         }
 
-
-        var displayValue = date.toString();
-
-
         return new OZGCloudFormDataItem(
                 dateField.getId(),
                 dateField.getLabel(),
                 null,
                 null,
-                displayValue,
+                date.toString(),
                 null,
                 null
         );
@@ -567,10 +458,11 @@ public class OZGCloudDataFormatService {
                 String stringValue = null;
                 Number numberValue = null;
 
+                // Rows are stored by column key. Labels can differ from it and can repeat.
                 if (column.getDatatype() == TableColumnDataType.String) {
-                    stringValue = (String) row.getOrDefault(column.getLabel(), null);
+                    stringValue = (String) row.get(column.getKey());
                 } else {
-                    var numObj = row.getOrDefault(column.getLabel(), null);
+                    var numObj = row.get(column.getKey());
                     if (numObj instanceof Number num) {
                         numberValue = num;
                     } else if (numObj instanceof String numStr) {
@@ -581,9 +473,12 @@ public class OZGCloudDataFormatService {
                         }
                     }
                 }
+                if (stringValue == null && numberValue == null) {
+                    stringValue = "Keine Angabe";
+                }
 
                 cellItems.add(new OZGCloudFormDataItem(
-                        tableField.getId() + "_" + i + "_" + column.getLabel().replaceAll("\\W+", "_"),
+                        tableField.getId() + "_" + i + "_" + column.getKey(),
                         column.getLabel(),
                         stringValue,
                         numberValue,

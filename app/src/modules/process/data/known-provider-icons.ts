@@ -23,6 +23,7 @@ import Chat from '@aivot/mui-material-symbols-400-n25-outlined/Chat';
 import Send from '@aivot/mui-material-symbols-400-n25-outlined/Send';
 import DynamicForm from '@aivot/mui-material-symbols-400-n25-outlined/DynamicForm';
 import RequestQuote from '@aivot/mui-material-symbols-400-n25-outlined/RequestQuote';
+import Cloud from '@aivot/mui-material-symbols-400-n25-outlined/Cloud';
 import CloudUpload from '@aivot/mui-material-symbols-400-n25-outlined/CloudUpload';
 import MoveToInbox from '@aivot/mui-material-symbols-400-n25-outlined/MoveToInbox';
 import FormsAddOn from '@aivot/mui-material-symbols-400-n25-outlined/FormsAddOn';
@@ -54,6 +55,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'communication_message': Chat,
     'fit_connect_send_json': Send,
     'form_request': DynamicForm,
+    'ozg_cloud_send': Cloud,
     'payment_request': RequestQuote,
     'write_external_storage': CloudUpload,
 };
