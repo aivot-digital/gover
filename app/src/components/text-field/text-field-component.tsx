@@ -145,7 +145,8 @@ export function TextFieldComponent(props: TextFieldComponentProps) {
             return; // Block onChange until onBlur, if buffer mode is active
         }
 
-        if (props.debounce) {
+        // Browser autofill also changes inputs without focus. No blur would commit their pending value before submitting.
+        if (props.debounce && input === document.activeElement) {
             // Prevent multiple executions of onChange
             if (debounceTimeoutRef.current) {
                 clearTimeout(debounceTimeoutRef.current);
