@@ -22,6 +22,7 @@ export function AutocompleteTextField({suggestions, disablePortal = true, ...pro
     const [draft, setDraft] = useState(props.value ?? '');
     const draftRef = useRef(draft);
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const rootRef = useRef<HTMLDivElement>(null);
     const lastEmitted = useRef(props.value ?? null);
     const locked = Boolean(props.disabled || props.readonly || props.busy);
     const options = useMemo(() => {
@@ -65,11 +66,13 @@ export function AutocompleteTextField({suggestions, disablePortal = true, ...pro
         updateDraft(value ?? '');
         cancelPending();
         if (props.bufferInputUntilBlur) return;
-        if (props.debounce) timer.current = setTimeout(() => emit(value), props.debounce);
+        // Browser autofill also changes inputs without focus. No blur would commit their pending value before submitting.
+        if (props.debounce && rootRef.current?.contains(document.activeElement)) timer.current = setTimeout(() => emit(value), props.debounce);
         else emit(value);
     };
 
     return <Autocomplete<TextSuggestion, false, false, true>
+        ref={rootRef}
         id={props.id}
         freeSolo
         fullWidth

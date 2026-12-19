@@ -1410,7 +1410,7 @@ class ProcessNodeServiceTest {
         node.getConfiguration().putLiteral(DepartmentSelectionTestNodeDefinition.FIELD_ID, 42);
         var user = new UserEntity().setId("user-1");
 
-        service.requireReadableDepartmentSelections(user, node);
+        service.requireWritableConfiguration(user, node);
 
         verify(permissionService).requireDepartmentPermission(
                 "user-1",
@@ -1435,7 +1435,7 @@ class ProcessNodeServiceTest {
 
         var exception = assertThrows(
                 ResponseException.class,
-                () -> service.requireReadableDepartmentSelections(user, node)
+                () -> service.requireWritableConfiguration(user, node)
         );
 
         assertEquals("forbidden", exception.getMessage());

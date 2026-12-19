@@ -33,10 +33,13 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
@@ -84,6 +87,8 @@ class ProcessNodeDefinitionSummariesTest {
         var data = new HashMap<String, Object>();
         data.put("processedAt", "2026-10-01T08:00:00Z");
         data.put("started", "2026-10-01T09:00:00Z");
+        data.put("startedByUserId", "ada");
+        data.put("startedByName", "Ada Beispiel");
         data.put("increment", 3);
         data.put("previousValue", 2);
         data.put("value", 5);
@@ -134,6 +139,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(FileNumberAssignmentActionNodeV1.class, "Dem Vorgang wurde das Aktenzeichen „AZ\\-2026\\-0001“ durch „Ada Beispiel“ zugewiesen."),
                 Arguments.of(InstanceUnassignmentActionNodeV1.class, "Die Zuweisung des Vorgangs an „Ida Beispiel“ wurde automatisch aufgehoben."),
                 Arguments.of(PdfActionNodeV1.class, "Das PDF-Dokument „Bescheid\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
+                Arguments.of(AttachMediaFilesActionNodeV1.class, "2 Dateien wurden am 01.10.2026 um 12:00:00 Uhr als Anlagen hinzugefügt."),
                 Arguments.of(WriteExternalStorageActionNodeV1.class, "Die Ablage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
                 Arguments.of(HttpActionNodeV1.class, "Die HTTP-Schnittstelle wurde am 01.10.2026 um 12:00:00 Uhr aufgerufen."),
                 Arguments.of(FitConnectSendJsonActionNodeV1.class, "Der JSON-Datensatz wurde am 01.10.2026 um 12:00:00 Uhr über FIT-Connect eingereicht."),
@@ -145,6 +151,7 @@ class ProcessNodeDefinitionSummariesTest {
                         + "\n\nBedingung erfüllt\n:   Ja"),
                 Arguments.of(DefaultTerminationNodeV1.class, "Die Aufbewahrungsfrist endet am 01.10.2027 um 12:00:00 Uhr."),
                 Arguments.of(WebhookTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch einen Aufruf über einen Webhook ausgelöst (angegebene Herkunft: https://example\\.org/form)."),
+                Arguments.of(ManualTriggerNodeV1.class, "„Ada Beispiel“ hat den Vorgang am 01.10.2026 um 11:00:00 Uhr manuell gestartet."),
                 Arguments.of(FitConnectTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch eine über FIT-Connect empfangene Einreichung ausgelöst."),
                 Arguments.of(FormTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch die Übermittlung des Formulars „Testformular“ ausgelöst. Die Zahlung wurde bestätigt."),
                 Arguments.of(AiCompletionActionNodeV1.class, "Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
@@ -160,6 +167,10 @@ class ProcessNodeDefinitionSummariesTest {
         if (config instanceof HttpActionNodeV1Config http) {
             http.url = "https://user:secret@example.org/call?token=secret#secret";
         }
+        if (config instanceof AttachMediaFilesActionNodeV1Config media) {
+            media.attachmentSetName = "Informationen";
+            task.getNodeData().put("files", List.of(Map.of("name", "Merkblatt.pdf"), Map.of("name", "Checkliste.pdf")));
+        }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";
         }
@@ -171,6 +182,20 @@ class ProcessNodeDefinitionSummariesTest {
         assertTrue(markdown.contains(expected), markdown);
         assertFalse(markdown.contains("secret"), markdown);
         assertFalse(markdown.contains("[TIMESTAMP]"), markdown);
+    }
+
+    @Test
+    void attachmentSummaryUsesSavedFileNamesAndEscapesMarkdown() throws Exception {
+        var config = new AttachMediaFilesActionNodeV1Config();
+        config.attachmentSetName = " Unterlagen ";
+        task.setNodeData(Map.of("files", List.of(Map.of("name", "Hinweise [neu].pdf"))));
+        node.setDescription("Unterlagen bereitstellen");
+
+        assertEquals("Eine Datei wurde am 01.10.2026 um 12:00:00 Uhr als Anlage hinzugefügt."
+                        + "\n\nAnlagensatz\n:   Unterlagen"
+                        + "\n\nDateien\n:   Hinweise \\[neu\\]\\.pdf"
+                        + "\n\nKurzbeschreibung\n:   Unterlagen bereitstellen",
+                summary(instantiate(AttachMediaFilesActionNodeV1.class), config));
     }
 
     @Test

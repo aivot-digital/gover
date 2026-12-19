@@ -120,6 +120,7 @@ class ProcessNodeControllerTest {
         assertEquals("source_3", result.dataKey());
         assertEquals(20, result.processId());
         assertEquals(1, result.processVersion());
+        verify(nodes).requireWritableConfiguration(any(UserEntity.class), any(ProcessNodeEntity.class));
     }
 
     @Test
@@ -127,7 +128,7 @@ class ProcessNodeControllerTest {
         mockAuthenticatedUser();
         when(user.getFullName()).thenReturn("Test User");
 
-        var existingNode = createNode();
+        var existingNode = createNode().setLockVersion(3L);
         when(processNodeService.resolvePorts(any())).thenReturn(new ProcessNodePortResolution(List.of(), List.of()));
         when(processNodeService.retrieve(7)).thenReturn(Optional.of(existingNode));
         when(processNodeService.update(eq(7), any(ProcessNodeEntity.class)))
@@ -146,6 +147,7 @@ class ProcessNodeControllerTest {
         assertEquals(7, result.id());
         assertEquals(12, result.processId());
         assertEquals(5, result.processVersion());
+        assertEquals(3L, submittedNode.getLockVersion());
         verify(permissionService).requireProcessPermission(
                 "user-1",
                 12,
@@ -157,7 +159,45 @@ class ProcessNodeControllerTest {
                 12,
                 5
         );
+        verify(processNodeService).requireWritableConfiguration(user, submittedNode, existingNode.getConfiguration());
         verify(processNodeService).update(7, submittedNode);
+    }
+
+    @Test
+    void partialConfigSaveChecksPermissionsAgainstTheStoredConfiguration() throws ResponseException {
+        mockAuthenticatedUser();
+        var stored = new AuthoredElementValues().putLiteral("selection", "saved").putLiteral("title", "Unchanged");
+        var existingNode = createNode().setConfiguration(stored).setLockVersion(3L);
+        when(processNodeService.retrieve(7)).thenReturn(Optional.of(existingNode));
+        when(processNodeService.resolvePorts(any())).thenReturn(new ProcessNodePortResolution(List.of(), List.of()));
+        when(processNodeService.update(eq(7), any(ProcessNodeEntity.class))).thenReturn(existingNode);
+        when(objectMapper.convertValue(any(), eq(Map.class))).thenReturn(Map.of());
+        var submittedNode = createNode()
+                .setConfiguration(new AuthoredElementValues().putLiteral("selection", "submitted"))
+                .setLockVersion(3L);
+
+        createController().update(jwt, 7, submittedNode, List.of("selection"), null);
+
+        verify(processNodeService).requireWritableConfiguration(user, existingNode, stored);
+        assertEquals("saved", stored.getLiteral("selection"));
+        assertEquals("submitted", existingNode.getConfiguration().getLiteral("selection"));
+        assertEquals("Unchanged", existingNode.getConfiguration().getLiteral("title"));
+    }
+
+    @Test
+    void replacingAProviderDoesNotUseTheExistingConfigurationForPermissions() throws ResponseException {
+        mockAuthenticatedUser();
+        var existingNode = createNode().setProcessNodeDefinitionKey("test.old");
+        when(processNodeService.retrieve(7)).thenReturn(Optional.of(existingNode));
+        when(processNodeService.resolvePorts(any())).thenReturn(new ProcessNodePortResolution(List.of(), List.of()));
+        when(processNodeService.update(eq(7), any(ProcessNodeEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        when(objectMapper.convertValue(any(), eq(Map.class))).thenReturn(Map.of());
+        var submittedNode = createNode().setProcessNodeDefinitionKey("test.new");
+
+        createController().update(jwt, 7, submittedNode, null, null);
+
+        verify(processNodeService).requireWritableConfiguration(user, submittedNode, null);
     }
 
     @Test

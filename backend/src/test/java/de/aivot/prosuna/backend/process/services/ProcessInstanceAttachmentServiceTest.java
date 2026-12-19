@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessAttachmentSizeProjection;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
@@ -26,6 +27,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.util.unit.DataSize;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -74,7 +76,8 @@ class ProcessInstanceAttachmentServiceTest {
     private final UUID processAccessKey = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private final ProcessInstanceAttachmentService service = new ProcessInstanceAttachmentService(
             attachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
-            new ProcessNodeExecutionLoggerFactory(eventRepository, null), attachmentSetRepository, transactionManager
+            new ProcessNodeExecutionLoggerFactory(eventRepository, null), attachmentSetRepository, transactionManager,
+            DataSize.ofMegabytes(100)
     );
 
     @Test
@@ -110,6 +113,24 @@ class ProcessInstanceAttachmentServiceTest {
                 .thenReturn(new StorageDocument("/proc-7/42/attachments/file.pdf", "file.pdf", 4L, StorageItemMetadata.empty()));
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "50000000, 104857600, 50000000",
+            "0, 104857600, 104857600",
+            "200000000, 104857600, 104857600",
+            "50000000, -1, 50000000",
+            "0, -1, 0",
+    })
+    void getEffectiveMaxFileSizeInBytesUsesTheLowerActiveLimit(long providerLimit, long systemLimit, long expected) {
+        when(storageService.getMaxFileSizeInBytes(5)).thenReturn(providerLimit);
+        var service = new ProcessInstanceAttachmentService(
+                attachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
+                null, null, null, DataSize.ofBytes(systemLimit)
+        );
+
+        assertEquals(expected, service.getEffectiveMaxFileSizeInBytes());
     }
 
     @ParameterizedTest
@@ -530,6 +551,36 @@ class ProcessInstanceAttachmentServiceTest {
         );
         assertEquals("staff-user", event.getTriggeringUserId());
         assertFalse(event.getTechnical());
+        assertTrue(event.getAudit());
+        assertTrue(event.getHistoryRelevant());
+    }
+
+    @Test
+    void deleteRemovedAttachmentsOfFailedTask_LogsWhyTheAttachmentIsDueForDeletion() {
+        var removed = uploadedAttachment(1, 1)
+                .setFileName("Merkblatt.pdf")
+                .setRemovedAt(Instant.parse("2026-10-28T08:00:00Z"));
+        mockRemovedUploads(removed);
+        var task = new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L).setStatus(ProcessTaskStatus.Failed);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteRemovedAttachmentsOfFailedTask(task);
+
+            assertNotNull(removed.getDeletionDueAt());
+            verifyNoInteractions(storageService);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        var eventCaptor = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(eventRepository).save(eventCaptor.capture());
+        var event = eventCaptor.getValue();
+        assertEquals(9L, event.getProcessInstanceTaskId());
+        assertEquals("Anlage zur Löschung vorgemerkt", event.getTitle());
+        assertEquals("Die Anlage „Merkblatt.pdf“ wurde zur Löschung vorgemerkt, weil die Aufgabe fehlgeschlagen ist.",
+                event.getMessage());
+        assertNull(event.getTriggeringUserId());
         assertTrue(event.getAudit());
         assertTrue(event.getHistoryRelevant());
     }

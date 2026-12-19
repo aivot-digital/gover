@@ -60,6 +60,7 @@ export function generateComponentTitle(component: AnyElement | null | undefined,
         case ElementType.ProcessDataKeyInput:
         case ElementType.SecretSelectInput:
         case ElementType.AssetSelectInput:
+        case ElementType.IconSelectInput:
         case ElementType.DepartmentSelectInput:
         case ElementType.NoCodeInput:
         case ElementType.UiDefinitionInput:

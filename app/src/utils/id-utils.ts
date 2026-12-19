@@ -89,6 +89,7 @@ const prefixMap: Record<ElementType, string> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: 'as',
     [ElementType.ProcessIdentityIdInput]: 'pi',
     [ElementType.SecretSelectInput]: 'ss',
+    [ElementType.IconSelectInput]: 'ic',
     [ElementType.AssetSelectInput]: 'as',
     [ElementType.DepartmentSelectInput]: 'ds',
     [ElementType.HtmlTemplateInput]: 'ht',

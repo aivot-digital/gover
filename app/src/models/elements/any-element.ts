@@ -51,6 +51,7 @@ import {HtmlTemplateInputElement} from './form/input/html-template-input-element
 import {ConfigLayoutElement} from './form/layout/config-layout-element';
 import {StoragePathSelectorInputElement} from './form/input/storage-path-selector-input-element';
 import {AssetSelectInputElement} from './form/input/asset-select-input-element';
+import type {IconSelectInputElement} from './form/input/icon-select-input-element';
 import {DepartmentSelectInputElement} from './form/input/department-select-input-element';
 import {PaymentConfigElement} from './form/input/payment-config-element';
 import {LinkButtonElement} from './form/content/link-button-element';
@@ -117,6 +118,7 @@ export type AnyElementType<T extends ElementType> =
                                                                                                                                                                 T extends ElementType.SecretSelectInput ? SecretSelectInputElement :
                                                                                                                                                                     T extends ElementType.HtmlTemplateInput ? HtmlTemplateInputElement :
                                                                                                                                                                         T extends ElementType.StoragePathSelector ? StoragePathSelectorInputElement :
+                                                                                                                                                                            T extends ElementType.IconSelectInput ? IconSelectInputElement :
                                                                                                                                                                             T extends ElementType.AssetSelectInput ? AssetSelectInputElement :
                                                                                                                                                                                 T extends ElementType.DepartmentSelectInput ? DepartmentSelectInputElement :
                                                                                                                                                                                     T extends ElementType.ProcessAttachmentDisplay ? ProcessAttachmentDisplayElement :

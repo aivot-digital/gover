@@ -77,6 +77,7 @@ public enum ElementType implements Identifiable<Integer> {
     PhoneNumber(56),
     Email(57),
     ProcessExecutionSummary(58),
+    IconSelectInput(59),
     UiStructureReference(60),
     ReviewFrame(61),
     ;
@@ -139,6 +140,7 @@ public enum ElementType implements Identifiable<Integer> {
     public static final String ID_PhoneNumber = "56";
     public static final String ID_Email = "57";
     public static final String ID_ProcessExecutionSummary = "58";
+    public static final String ID_IconSelectInput = "59";
     public static final String ID_UiStructureReference = "60";
     public static final String ID_ReviewFrame = "61";
 
@@ -196,6 +198,7 @@ public enum ElementType implements Identifiable<Integer> {
             case Duration -> new DurationInputElement();
             case PhoneNumber -> new PhoneNumberInputElement();
             case Email -> new EmailInputElement();
+            case IconSelectInput -> new IconSelectInputElement();
             case IntroductionStep -> new IntroductionStepElement();
             case SubmitStep -> new SubmitStepElement();
             case SummaryStep -> new SummaryStepElement();

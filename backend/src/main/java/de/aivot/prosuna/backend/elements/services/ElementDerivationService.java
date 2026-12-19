@@ -428,6 +428,18 @@ public class ElementDerivationService {
 
                 // Test if the child data is a list of child data sets.
                 if (rawEffectiveChildDataSetList instanceof List<?> effectiveChildDataSetList) {
+                    // Expressions in rows only see the row's values, so "$" carries the values outside the rows, as it does outside
+                    // the container. The container's own value still holds the authored rows until they are derived, so it stays out.
+                    var valuesOutsideRows = new EffectiveElementValues();
+                    valuesOutsideRows.putAll(effectiveElementValues);
+                    valuesOutsideRows.remove(replicatingContainer.getId());
+                    var rowProcessExecutionData = processExecutionData.patchWithElementData(
+                            elementDataTransformService,
+                            rootElement,
+                            valuesOutsideRows,
+                            computedElementStates
+                    );
+
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
                     // Iterate through the list of all child data sets.
@@ -464,7 +476,7 @@ public class ElementDerivationService {
                                         new ValueScope(scope, replicatingContainer.getId(), childEffectiveElementValues,
                                                 childItemElementStates),
                                         selectDependencies,
-                                        processExecutionData,
+                                        rowProcessExecutionData,
                                         childAuthoredElementValues,
                                         childEffectiveElementValues,
                                         childItemElementStates,

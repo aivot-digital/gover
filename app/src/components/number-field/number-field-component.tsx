@@ -93,7 +93,8 @@ export function NumberFieldComponent({
             return;
         }
 
-        if (debounce) {
+        // Browser autofill also changes inputs without focus. No blur would commit their pending value before submitting.
+        if (debounce && event.target === document.activeElement) {
             if (debounceTimeoutRef.current) {
                 clearTimeout(debounceTimeoutRef.current);
             }

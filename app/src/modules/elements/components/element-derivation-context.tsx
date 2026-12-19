@@ -24,6 +24,7 @@ import React, {
     useContext,
     useEffect,
     useImperativeHandle,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -241,6 +242,14 @@ export const ElementDerivationContext = forwardRef<
         scrollContainerRef,
     ]);
 
+    // Debounced fields report a change with the values of the render in which they were edited. Browser autofill edits
+    // many fields at once, so each change is applied to the latest data, which may be newer than the rendered data.
+    const latestDataRef = useRef({authoredElementValues, baseDerivedData});
+    useLayoutEffect(() => {
+        // Runs after every render, so that changes rejected by the parent are dropped here too.
+        latestDataRef.current = {authoredElementValues, baseDerivedData};
+    });
+
     useEffect(() => {
         if (controlledDerivedData != null) {
             setInternalDerivedData(controlledDerivedData);
@@ -276,22 +285,28 @@ export const ElementDerivationContext = forwardRef<
     }, [element, disableValidation, disableVisibilities, renderMode, deriveOnMount]);
 
     const handleAuthoredElementValuesChange = async (newData: AuthoredElementValues, triggeringElementIds: string[]) => {
-        const normalizedNewData = normalizeReplicatingContainerValues(element, newData);
+        const latestData = latestDataRef.current;
+        const [changedElementId] = triggeringElementIds;
+        const normalizedNewData = normalizeReplicatingContainerValues(element, {
+            ...latestData.authoredElementValues,
+            [changedElementId]: newData[changedElementId],
+        });
         const changedDynamicElementIds = new Set<string>();
         const patchedDerivedData = patchDerivedDataWithAuthoredValues(
             element,
             normalizedNewData,
-            authoredElementValues,
-            baseDerivedData,
+            latestData.authoredElementValues,
+            latestData.baseDerivedData,
             changedDynamicElementIds,
         );
+        latestDataRef.current = {authoredElementValues: normalizedNewData, baseDerivedData: patchedDerivedData};
         setInternalDerivedData(patchedDerivedData);
         onDerivedDataChange?.(patchedDerivedData);
         onAuthoredElementValuesChange(normalizedNewData);
 
         const changedErrorSuppressionTargets = collectChangedElementErrorSuppressionTargets(
             element,
-            authoredElementValues,
+            latestData.authoredElementValues,
             normalizedNewData,
         );
 

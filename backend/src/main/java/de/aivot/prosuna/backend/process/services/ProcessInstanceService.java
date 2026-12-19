@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import de.aivot.prosuna.backend.utils.DatabaseConstraintUtils;
 import de.aivot.prosuna.backend.utils.RandomUtils;
@@ -37,7 +38,7 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
     private final ProcessInstanceAttachmentRepository processInstanceAttachmentRepository;
     private final ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private final ProcessVersionService processVersionService;
+    private final ProcessVersionRepository processVersionRepository;
     private final CaseNumberGeneratorService caseNumberGeneratorService;
     private final TransactionTemplate creationTransaction;
 
@@ -46,14 +47,14 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
                                   ProcessInstanceAttachmentRepository processInstanceAttachmentRepository,
                                   ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository,
                                   ProcessInstanceAttachmentService processInstanceAttachmentService,
-                                  ProcessVersionService processVersionService,
+                                  ProcessVersionRepository processVersionRepository,
                                   CaseNumberGeneratorService caseNumberGeneratorService,
                                   @Nonnull PlatformTransactionManager transactionManager) {
         this.processInstanceRepository = processInstanceRepository;
         this.processInstanceAttachmentRepository = processInstanceAttachmentRepository;
         this.processInstanceAttachmentSetRepository = processInstanceAttachmentSetRepository;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
-        this.processVersionService = processVersionService;
+        this.processVersionRepository = processVersionRepository;
         this.caseNumberGeneratorService = caseNumberGeneratorService;
         this.creationTransaction = new TransactionTemplate(transactionManager);
         // A failed flush invalidates its transaction. Complete that rollback before generating new identifiers.
@@ -63,8 +64,8 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
     @Nonnull
     @Override
     public ProcessInstanceEntity create(@Nonnull ProcessInstanceEntity entity) throws ResponseException {
-        var processVersion = processVersionService
-                .retrieve(ProcessVersionEntityId.of(entity.getProcessId(), entity.getInitialProcessVersion()))
+        var processVersion = processVersionRepository
+                .findById(ProcessVersionEntityId.of(entity.getProcessId(), entity.getInitialProcessVersion()))
                 .orElseThrow(ResponseException::badRequest);
 
         entity.setDeadline(calculateDeadline(entity.getStarted(), processVersion.getInstanceDeadlineDays()));

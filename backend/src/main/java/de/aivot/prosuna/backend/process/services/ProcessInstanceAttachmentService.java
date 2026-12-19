@@ -22,6 +22,7 @@ import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -32,6 +33,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
@@ -65,6 +67,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private final ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository;
     @Nullable
     private final TransactionTemplate fileDeletionTransaction;
+    private final DataSize maxUploadFileSize;
 
     @Autowired
     public ProcessInstanceAttachmentService(ProcessInstanceAttachmentRepository processInstanceAttachmentRepository,
@@ -73,13 +76,15 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                                             ProcessInstanceRepository processInstanceRepository,
                                             @Nullable ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
                                             @Nullable ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository,
-                                            @Nullable PlatformTransactionManager transactionManager) {
+                                            @Nullable PlatformTransactionManager transactionManager,
+                                            @Nonnull @Value("${spring.servlet.multipart.max-file-size}") DataSize maxUploadFileSize) {
         this.processInstanceAttachmentRepository = processInstanceAttachmentRepository;
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.storageService = storageService;
         this.systemConfigRepository = systemConfigRepository;
         this.processInstanceRepository = processInstanceRepository;
         this.processInstanceAttachmentSetRepository = processInstanceAttachmentSetRepository;
+        this.maxUploadFileSize = maxUploadFileSize;
         if (transactionManager != null) {
             // Files are deleted after the commit, when data access would otherwise join the committed transaction.
             this.fileDeletionTransaction = new TransactionTemplate(transactionManager);
@@ -93,7 +98,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                                                StorageService storageService,
                                                SystemConfigRepository systemConfigRepository,
                                                ProcessInstanceRepository processInstanceRepository) {
-        this(processInstanceAttachmentRepository, storageService, systemConfigRepository, processInstanceRepository, null, null, null);
+        this(processInstanceAttachmentRepository, storageService, systemConfigRepository, processInstanceRepository,
+                null, null, null, DataSize.ofBytes(0));
     }
 
     /**
@@ -119,6 +125,21 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     public long getMaxFileSizeInBytes() {
         var defaultStorageProviderId = resolveDefaultStorageProviderId();
         return defaultStorageProviderId != null ? storageService.getMaxFileSizeInBytes(defaultStorageProviderId) : 0L;
+    }
+
+    /**
+     * The effective per-file limit for internal attachment copies. The multipart request limit applies to uploads.
+     */
+    public long getEffectiveMaxFileSizeInBytes() {
+        var providerLimit = getMaxFileSizeInBytes();
+        var systemLimit = maxUploadFileSize.toBytes();
+        if (systemLimit <= 0) {
+            return providerLimit;
+        }
+        if (providerLimit <= 0) {
+            return systemLimit;
+        }
+        return Math.min(providerLimit, systemLimit);
     }
 
     @Nullable
@@ -398,6 +419,24 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
      */
     public void deleteRemovedUploadsOfTask(@Nonnull ProcessInstanceTaskEntity task,
                                            @Nullable String userId) {
+        scheduleRemovedAttachmentDeletion(task, userId,
+                "Anhang gelöscht",
+                "Der Anhang %s wurde gelöscht, weil er vor dem Ende der Aufgabe aus dem Anlagen-Feld entfernt wurde.");
+    }
+
+    /**
+     * Schedules deletion of attachments marked as removed during cleanup of a failed task.
+     */
+    public void deleteRemovedAttachmentsOfFailedTask(@Nonnull ProcessInstanceTaskEntity task) {
+        scheduleRemovedAttachmentDeletion(task, null,
+                "Anlage zur Löschung vorgemerkt",
+                "Die Anlage %s wurde zur Löschung vorgemerkt, weil die Aufgabe fehlgeschlagen ist.");
+    }
+
+    private void scheduleRemovedAttachmentDeletion(@Nonnull ProcessInstanceTaskEntity task,
+                                                   @Nullable String userId,
+                                                   @Nonnull String eventTitle,
+                                                   @Nonnull String eventMessageTemplate) {
         var removedAttachments = processInstanceAttachmentRepository
                 .findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(task.getId());
         if (removedAttachments.isEmpty()) {
@@ -407,7 +446,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         var now = Instant.now();
         for (var attachment : removedAttachments) {
             processInstanceAttachmentRepository.save(attachment.setDeletionDueAt(now));
-            logAttachmentDeletionEvent(attachment, userId);
+            logAttachmentDeletionEvent(attachment, userId, eventTitle, eventMessageTemplate);
         }
 
         var keys = removedAttachments
@@ -473,7 +512,9 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     private void logAttachmentDeletionEvent(@Nonnull ProcessInstanceAttachmentEntity attachment,
-                                            @Nullable String userId) {
+                                            @Nullable String userId,
+                                            @Nonnull String eventTitle,
+                                            @Nonnull String eventMessageTemplate) {
         if (processNodeExecutionLoggerFactory == null) {
             return;
         }
@@ -494,11 +535,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                         userId == null,
                         true,
                         true,
-                        "Anhang gelöscht",
-                        String.format(
-                                "Der Anhang %s wurde gelöscht, weil er vor dem Ende der Aufgabe aus dem Anlagen-Feld entfernt wurde.",
-                                StringUtils.quote(attachment.getFileName())
-                        ),
+                        eventTitle,
+                        eventMessageTemplate.formatted(StringUtils.quote(attachment.getFileName())),
                         details,
                         Instant.now(),
                         null,

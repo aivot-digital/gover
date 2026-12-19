@@ -673,6 +673,46 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldGiveExpressionsInRowsTheValuesOutsideTheRowsAsProcessData() {
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setDestinationKey("uploaderName");
+        var date = new TextInputElement();
+        date.setId("date");
+        var upload = new FileUploadInputElement();
+        upload.setId("invoice");
+        upload.setSubmittedFileName("Rechnung");
+        // A data key of the container exposes its authored rows unless they stay out of "$" while the rows are derived.
+        upload.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of(
+                "({...element, submittedFileName: $.uploaderName + '-' + ctx.effectiveValues.date + ($.invoices === undefined ? '' : '-rows')})"
+        )));
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setDestinationKey("invoices");
+        rows.setChildren(List.of(date, upload));
+        var rowValues = new AuthoredElementValues();
+        rowValues.putLiteral("date", "2026-12-17");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("name", "Mustermann");
+        authoredValues.putLiteral("rows", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("row-1").setValues(rowValues)
+        ));
+
+        var result = derive(
+                createRoot(List.of(name, rows)),
+                authoredValues,
+                new ElementDerivationOptions(),
+                new ProcessExecutionData(),
+                InputModeEvaluationContext.Runtime
+        );
+
+        var uploadState = result.getElementStates().get("rows").getSubStates().getFirst().getStates().get("invoice");
+        assertNull(uploadState.getError());
+        var override = assertInstanceOf(FileUploadInputElement.class, uploadState.getOverride());
+        assertEquals("Mustermann-2026-12-17", override.getSubmittedFileName());
+    }
+
+    @Test
     void shouldValidateReplicatingContainerAgainstTheEffectiveValuesOfItsRows() {
         var child = new TextInputElement();
         child.setId("name");

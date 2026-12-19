@@ -11,7 +11,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationA
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -23,10 +23,12 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
 import org.junit.jupiter.api.Test;
@@ -86,6 +88,12 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
         assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext", "dataDefinition", "internalInformation",
                 "participantIdentityId", "editableFields", "staffCorrections", "execution_type", "manual_assignment");
+        assertLiteralOnlyFields(
+                AttachMediaFilesActionNodeV1Config.class,
+                AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.FILES_FIELD_ID,
+                AttachMediaFilesActionNodeV1Config.MediaFile.ASSET_KEY_FIELD_ID
+        );
         assertLiteralOnlyFields(
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
@@ -176,6 +184,7 @@ class ProcessNodeInputModePolicyTest {
                 "request_body_type",
                 "copy_to_process_data"
         );
+        assertLiteralOnlyFields(ManualTriggerConfigV1.class, "icon", "ui_definition");
         assertLiteralOnlyFields(FormTriggerConfigV1.class, "formSlug", "formLayout", "identities", "payment");
         assertLiteralOnlyFields(
                 DefaultTerminationNodeV1.DefaultTerminationNodeV1Config.class,
@@ -183,7 +192,7 @@ class ProcessNodeInputModePolicyTest {
                 "retention_unit"
         );
         assertLiteralOnlyFields(
-                DataChangeActionNodeV1.DataChangeActionNodeConfig.class,
+                DataChangeActionNodeV1Config.class,
                 "data_definition",
                 "assignment_context"
         );

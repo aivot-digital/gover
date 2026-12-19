@@ -191,6 +191,7 @@ export const editors: ElementTypesMap<EditorSet | null> = {
     [ElementType.SecretSelectInput]: {
         default: SecretSelectInputFieldEditor,
     },
+    [ElementType.IconSelectInput]: null,
     [ElementType.AssetSelectInput]: {
         default: AssetSelectInputFieldEditor,
     },

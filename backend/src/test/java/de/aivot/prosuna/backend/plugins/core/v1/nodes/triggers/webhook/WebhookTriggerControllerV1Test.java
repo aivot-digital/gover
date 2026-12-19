@@ -31,6 +31,8 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -205,6 +207,39 @@ class WebhookTriggerControllerV1Test {
         verify(fixture.processInstanceService()).save(any(ProcessInstanceEntity.class));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"payload", "query", "header", "transformed"})
+    void handleJsonShouldRejectNulCharactersBeforeCreatingTheInstance(String location) throws ResponseException {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON
+        );
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST);
+        when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
+        when(request.getHeaderNames()).thenReturn(Collections.enumeration(List.of("X-Example")));
+        when(request.getHeaders("X-Example")).thenReturn(Collections.enumeration(List.of(location.equals("header") ? "a\u0000" : "a")));
+        when(request.getParameterMap()).thenReturn(Map.of("filter", new String[]{location.equals("query") ? "a\u0000" : "a"}));
+        var payload = Map.<String, Object>of("nested", List.of(Map.of("key", location.equals("payload") ? "a\u0000" : "a")));
+        if (location.equals("transformed")) {
+            fixture.config().requestBodyConfig.dataTransfer = WebhookTriggerConfigV1.DATA_TRANSFER_OPTION_LOW_CODE;
+            fixture.config().requestBodyConfig.transformCode = "({ key: 'a' + String.fromCharCode(0) })";
+        }
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleJson(
+                request,
+                PROCESS_SLUG,
+                "example-slug",
+                payload,
+                null,
+                null,
+                null
+        ));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+    }
+
     @Test
     void handleJsonShouldRemoveTheInstanceWhenTheDatabaseRejectsThePayload() throws ResponseException {
         var fixture = createControllerFixture(
@@ -216,15 +251,15 @@ class WebhookTriggerControllerV1Test {
         when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
         when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
         when(request.getParameterMap()).thenReturn(Map.of());
-        // PostgreSQL rejects e.g. a NUL character in a jsonb value.
-        var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
+        // A payload the database rejects when the instance is saved.
+        var rejection = new DataIntegrityViolationException("value rejected by the database");
         when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
 
         var exception = assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
                 request,
                 PROCESS_SLUG,
                 "example-slug",
-                Map.<String, Object>of("key", "value\u0000"),
+                Map.<String, Object>of("key", "value"),
                 null,
                 null,
                 null
@@ -276,7 +311,8 @@ class WebhookTriggerControllerV1Test {
         when(request.getContentType()).thenReturn(MediaType.APPLICATION_JSON_VALUE);
         when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
         when(request.getParameterMap()).thenReturn(Map.of());
-        var rejection = new DataIntegrityViolationException("unsupported Unicode escape sequence");
+        // A payload the database rejects when the instance is saved.
+        var rejection = new DataIntegrityViolationException("value rejected by the database");
         when(fixture.processInstanceService().save(any(ProcessInstanceEntity.class))).thenThrow(rejection);
         doThrow(new IllegalStateException("Storage is unavailable"))
                 .when(fixture.processInstanceService())
@@ -286,7 +322,7 @@ class WebhookTriggerControllerV1Test {
                 request,
                 PROCESS_SLUG,
                 "example-slug",
-                Map.<String, Object>of("key", "value\u0000"),
+                Map.<String, Object>of("key", "value"),
                 null,
                 null,
                 null
@@ -794,7 +830,7 @@ class WebhookTriggerControllerV1Test {
                 .deleteEntity(any(ProcessInstanceEntity.class));
 
         assertThrows(DataIntegrityViolationException.class, () -> fixture.controller().handleJson(
-                jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("key", "value\u0000"), null, null, null
+                jsonRequest(), PROCESS_SLUG, "example-slug", Map.<String, Object>of("key", "value"), null, null, null
         ));
 
         var details = verifyStorageFailureEvent(fixture);

@@ -9,6 +9,10 @@ import {ProcessNodeApiService} from '../../../../../services/process-node-api-se
 import {useProcessDetailsPageContext} from '../../../process-details-page-context';
 import {getProcessNodeEditURL} from '../../../process-details-page';
 import {useProcessNodeEditorContext} from '../process-node-editor-context';
+import {Permission} from '../../../../../../../data/permissions/permission';
+import {useHasProcessPermission} from '../../../../../../permissions/hooks/use-permissions';
+import {ManualTriggerDialog} from '../../../../../dialogs/manual-trigger-dialog';
+import {MANUAL_TRIGGER_PROVIDER} from '../../../../../services/manual-trigger-api-service';
 
 type TestingLayoutState =
     | {status: 'loading'}
@@ -17,6 +21,9 @@ type TestingLayoutState =
 
 export function ProcessNodeEditorTestingTab(): ReactNode {
     const {node, originalNode, testClaim} = useProcessNodeEditorContext();
+    const [showStart, setShowStart] = useState(false);
+    const canTest = useHasProcessPermission(node.processId, Permission.PROCESS_DEFINITION_PUBLISH_TEST);
+    const manual = node.processNodeDefinitionKey === MANUAL_TRIGGER_PROVIDER && node.processNodeDefinitionVersion === 1;
     const {onShowTestInstances} = useProcessDetailsPageContext();
     const [searchParams] = useSearchParams();
 
@@ -41,12 +48,24 @@ export function ProcessNodeEditorTestingTab(): ReactNode {
                 key={`${node.id}:${testClaim.id}:${originalNode?.updated ?? ''}`}
                 nodeId={node.id}
                 onShowTestInstances={onShowTestInstances}
+                onStartTest={manual && canTest ? () => setShowStart(true) : undefined}
             />
+            {manual && canTest && showStart && (
+                <ManualTriggerDialog
+                    key={`${node.id}:${testClaim.id}`}
+                    test={{nodeId: node.id, testClaimId: testClaim.id}}
+                    onClose={() => setShowStart(false)}
+                />
+            )}
         </Box>
     );
 }
 
-function TestingLayout({nodeId, onShowTestInstances}: {nodeId: number; onShowTestInstances: () => void}): ReactNode {
+function TestingLayout({nodeId, onShowTestInstances, onStartTest}: {
+    nodeId: number;
+    onShowTestInstances: () => void;
+    onStartTest?: () => void;
+}): ReactNode {
     const [state, setState] = useState<TestingLayoutState>({status: 'loading'});
 
     useEffect(() => {
@@ -122,12 +141,20 @@ function TestingLayout({nodeId, onShowTestInstances}: {nodeId: number; onShowTes
     }
 
     return (
-        <ElementDerivationContext
-            element={state.layout}
-            authoredElementValues={{}}
-            onAuthoredElementValuesChange={() => {
-                // Testing layouts have no persistent form values.
-            }}
-        />
+        <>
+            <ElementDerivationContext
+                element={state.layout}
+                authoredElementValues={{}}
+                onAuthoredElementValuesChange={() => {
+                    // Testing layouts have no persistent form values.
+                }}
+            />
+            {onStartTest && (
+                <Stack direction="row" spacing={1} sx={{mt: 3}}>
+                    <Button variant="contained" onClick={onStartTest}>Testvorgang starten</Button>
+                    <Button variant="outlined" onClick={onShowTestInstances}>Testvorgänge anzeigen</Button>
+                </Stack>
+            )}
+        </>
     );
 }

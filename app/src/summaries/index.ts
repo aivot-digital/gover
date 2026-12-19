@@ -38,6 +38,7 @@ import {SummaryLayoutSummary} from './summary-layout-summary';
 import {HtmlTemplateInputSummary} from './html-template-input-summary';
 import {GeneralInformationComponentSummary} from '../components/general-information/general-information.component.summary';
 import {StoragePathSelectorInputSummary} from './storage-path-selector-input-summary';
+import {IconSelectInputSummary} from './icon-select-input-summary';
 
 export const summaries: ElementTypesMap<BaseSummary<any, any> | null> = {
     [ElementType.FormLayout]: RootSummary,
@@ -91,6 +92,7 @@ export const summaries: ElementTypesMap<BaseSummary<any, any> | null> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: ChipInputFieldSummary,
     [ElementType.ProcessIdentityIdInput]: TextFieldSummary,
     [ElementType.SecretSelectInput]: TextFieldSummary,
+    [ElementType.IconSelectInput]: IconSelectInputSummary,
     [ElementType.AssetSelectInput]: TextFieldSummary,
     [ElementType.DepartmentSelectInput]: NumberSummary,
     [ElementType.HtmlTemplateInput]: HtmlTemplateInputSummary,

@@ -53,6 +53,7 @@ export const NoCodeDataTypeMap: Record<ElementType, NoCodeDataType> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: NoCodeDataType.List,
     [ElementType.ProcessIdentityIdInput]: NoCodeDataType.String,
     [ElementType.SecretSelectInput]: NoCodeDataType.String,
+    [ElementType.IconSelectInput]: NoCodeDataType.String,
     [ElementType.AssetSelectInput]: NoCodeDataType.String,
     [ElementType.DepartmentSelectInput]: NoCodeDataType.Number,
     [ElementType.HtmlTemplateInput]: NoCodeDataType.Object,
