@@ -70,6 +70,7 @@ export function generateComponentTitle(component: AnyElement | null | undefined,
         case ElementType.PaymentConfigElement:
         case ElementType.RichTextInput:
         case ElementType.ReplicatingContainer:
+        case ElementType.ReviewFrame:
             return stringOrDefault(component.label, defaultElementDescriptor);
         case ElementType.MapPoint: {
             const title = stringOrDefault(component.label, defaultElementDescriptor);

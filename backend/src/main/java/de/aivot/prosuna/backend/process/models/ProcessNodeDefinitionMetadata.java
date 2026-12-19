@@ -96,7 +96,22 @@ public record ProcessNodeDefinitionMetadata(
                                                                  ProcessNodeEntity origin,
                                                                  @Nonnull
                                                                  ReusableUiDefinitionKind kind) {
-        return addReusableUiDefinition(new ReusableUiDefinition(label, subLabel, uiDefinition, origin, kind));
+        return addReusableUiDefinition(label, subLabel, uiDefinition, origin, kind, null);
+    }
+
+    public ProcessNodeDefinitionMetadata addReusableUiDefinition(@Nonnull
+                                                                 String label,
+                                                                 @Nullable
+                                                                 String subLabel,
+                                                                 @Nonnull
+                                                                 BaseElement uiDefinition,
+                                                                 @Nonnull
+                                                                 ProcessNodeEntity origin,
+                                                                 @Nonnull
+                                                                 ReusableUiDefinitionKind kind,
+                                                                 @Nullable
+                                                                 String fieldId) {
+        return addReusableUiDefinition(new ReusableUiDefinition(label, subLabel, uiDefinition, origin, kind, fieldId));
     }
 
     public ProcessNodeDefinitionMetadata addReusableUiDefinition(ReusableUiDefinition reusableUiDefinition) {
@@ -182,16 +197,26 @@ public record ProcessNodeDefinitionMetadata(
     }
 
     public ProcessNodeDefinitionMetadata withLayout(@Nullable LayoutElement<?> layout, @Nonnull ProcessNodeEntity origin) {
+        return withLayout(layout, origin, null);
+    }
+
+    /**
+     * @param fieldId the configuration field of the origin that holds the layout. Without it, the layout can be copied
+     *                but not referenced.
+     */
+    public ProcessNodeDefinitionMetadata withLayout(@Nullable LayoutElement<?> layout,
+                                                    @Nonnull ProcessNodeEntity origin,
+                                                    @Nullable String fieldId) {
         if (layout == null) {
             return this;
         }
 
         if (layout instanceof FormLayoutElement formLayout) {
-            addCompleteFormReusableUiDefinition(formLayout, origin);
+            addCompleteFormReusableUiDefinition(formLayout, origin, fieldId);
         } else if (layout instanceof GroupLayoutElement ||
                 layout instanceof StepperLayoutElement ||
                 layout instanceof TabLayoutElement) {
-            addCompleteUiDefinitionReusableUiDefinition((BaseElement) layout, origin);
+            addCompleteUiDefinitionReusableUiDefinition((BaseElement) layout, origin, fieldId);
         }
 
         ElementStreamUtils.applyActionWithParents((BaseElement) layout, (parents, e) -> {
@@ -248,7 +273,8 @@ public record ProcessNodeDefinitionMetadata(
                             null,
                             createReusableGroupForStep(s),
                             origin,
-                            kind
+                            kind,
+                            fieldId
                     );
                 }
             }
@@ -357,36 +383,26 @@ public record ProcessNodeDefinitionMetadata(
     }
 
     private void addCompleteFormReusableUiDefinition(@Nonnull FormLayoutElement formLayout,
-                                                     @Nonnull ProcessNodeEntity origin) {
-        var stepGroups = formLayout
-                .getChildren()
-                .stream()
-                .filter(GenericStepElement.class::isInstance)
-                .map(GenericStepElement.class::cast)
-                .map(ProcessNodeDefinitionMetadata::createReusableGroupForStep)
-                .map(BaseFormElement.class::cast)
-                .toList();
-
-        if (stepGroups.isEmpty()) {
+                                                     @Nonnull ProcessNodeEntity origin,
+                                                     @Nullable String fieldId) {
+        var group = createReusableGroupForForm(formLayout);
+        if (group.getChildren().isEmpty()) {
             return;
         }
-
-        var group = new GroupLayoutElement();
-        group.setId(resolveElementId(formLayout.getId(), "gp"));
-        group.setName(COMPLETE_FORM_LABEL);
-        group.setChildren(new LinkedList<>(stepGroups));
 
         this.addReusableUiDefinition(
                 COMPLETE_FORM_LABEL,
                 null,
                 group,
                 origin,
-                ReusableUiDefinitionKind.CompleteForm
+                ReusableUiDefinitionKind.CompleteForm,
+                fieldId
         );
     }
 
     private void addCompleteUiDefinitionReusableUiDefinition(@Nonnull BaseElement uiDefinition,
-                                                             @Nonnull ProcessNodeEntity origin) {
+                                                             @Nonnull ProcessNodeEntity origin,
+                                                             @Nullable String fieldId) {
         if (!(uiDefinition instanceof LayoutElement<?> layout) || layout.getChildren().isEmpty()) {
             return;
         }
@@ -396,7 +412,8 @@ public record ProcessNodeDefinitionMetadata(
                 null,
                 uiDefinition,
                 origin,
-                ReusableUiDefinitionKind.UiDefinition
+                ReusableUiDefinitionKind.UiDefinition,
+                fieldId
         );
     }
 
@@ -414,6 +431,29 @@ public record ProcessNodeDefinitionMetadata(
         };
     }
 
+    /**
+     * Creates a group with the sections of the form. The IDs only depend on the form, because references to the form
+     * store the ID of the selected element.
+     */
+    @Nonnull
+    public static GroupLayoutElement createReusableGroupForForm(@Nonnull FormLayoutElement formLayout) {
+        var stepGroups = new LinkedList<BaseFormElement>();
+        for (var child : formLayout.getChildren()) {
+            if (child instanceof GenericStepElement step) {
+                var stepGroup = createReusableGroupForStep(step);
+                // The fields used by the rule are usually part of the form, unlike for a single section.
+                stepGroup.setVisibility(step.getVisibility());
+                stepGroups.add(stepGroup);
+            }
+        }
+
+        var group = new GroupLayoutElement();
+        group.setId(resolveElementId(formLayout.getId(), "gp"));
+        group.setName(COMPLETE_FORM_LABEL);
+        group.setChildren(stepGroups);
+        return group;
+    }
+
     @Nonnull
     private static GroupLayoutElement createReusableGroupForStep(@Nonnull GenericStepElement step) {
         var title = resolveStepTitle(step);
@@ -423,7 +463,7 @@ public record ProcessNodeDefinitionMetadata(
         group.setName(title);
 
         var headline = new HeadlineContentElement();
-        headline.setId(createElementId("hd"));
+        headline.setId(createElementId(group.getId(), "hd"));
         headline.setContent(title);
 
         var children = new LinkedList<BaseFormElement>();
@@ -445,12 +485,12 @@ public record ProcessNodeDefinitionMetadata(
             return candidate;
         }
 
-        return createElementId(prefix);
+        return createElementId(candidate, prefix);
     }
 
     @Nonnull
-    private static String createElementId(@Nonnull String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString().replace("-", "_");
+    private static String createElementId(@Nullable String candidate, @Nonnull String prefix) {
+        return prefix + "_" + (candidate == null ? "" : candidate.replaceAll("[^a-zA-Z0-9_]", "_"));
     }
 
     @Nullable
@@ -478,13 +518,15 @@ public record ProcessNodeDefinitionMetadata(
             @Nonnull
             ProcessNodeEntity origin,
             @Nonnull
-            ReusableUiDefinitionKind kind
+            ReusableUiDefinitionKind kind,
+            @Nullable
+            String fieldId
     ) {
         public ReusableUiDefinition(@Nonnull String label,
                                     @Nullable String subLabel,
                                     @Nonnull BaseElement uiDefinition,
                                     @Nonnull ProcessNodeEntity origin) {
-            this(label, subLabel, uiDefinition, origin, ReusableUiDefinitionKind.UiDefinition);
+            this(label, subLabel, uiDefinition, origin, ReusableUiDefinitionKind.UiDefinition, null);
         }
     }
 

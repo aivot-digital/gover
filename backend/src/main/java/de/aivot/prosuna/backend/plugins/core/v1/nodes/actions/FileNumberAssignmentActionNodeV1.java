@@ -407,7 +407,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
         var uiDefinition = customTaskView(configuration);
         return uiDefinition == null
                 ? previousMetadata
-                : ProcessNodeDefinitionMetadata.reuse(previousMetadata).withLayout(uiDefinition, processNodeEntity);
+                : ProcessNodeDefinitionMetadata.reuse(previousMetadata).withLayout(uiDefinition, processNodeEntity, FileNumberAssignmentActionNodeV1Config.UI_DEFINITION_FIELD_ID);
     }
 
     @Override

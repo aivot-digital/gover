@@ -493,6 +493,26 @@ public class FileUploadMultipartInputService {
     }
 
     /**
+     * Settles the attachments when a task replaces values of its instance. Attachments that only the earlier values
+     * reference are hidden from later steps but retained, also those of other tasks. The task's own uploads follow the
+     * new values, even if the last inputs still contain files of fields that the task did not take.
+     *
+     * @param earlierKeys the keys that the replaced values reference
+     * @param currentKeys the keys that the new values reference
+     */
+    public void replaceAttachments(@Nonnull BaseElement layout,
+                                   @Nonnull Long processInstanceId,
+                                   @Nonnull Long processInstanceTaskId,
+                                   @Nonnull Set<UUID> earlierKeys,
+                                   @Nonnull Set<UUID> currentKeys) throws ResponseException {
+        updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, currentKeys, Map.of());
+        processInstanceAttachmentService.replace(processInstanceId, earlierKeys
+                .stream()
+                .filter(key -> !currentKeys.contains(key))
+                .toList());
+    }
+
+    /**
      * Returns the keys of the stored attachments that the upload fields of the task view may remove. These are the
      * task's own uploads, which are flagged once its inputs no longer reference them. Documents of other tasks stay
      * protected.
@@ -608,6 +628,23 @@ public class FileUploadMultipartInputService {
                 collectAttachmentSetDataKeys(child, dataKeys);
             }
         }
+    }
+
+    /** Returns the keys of the stored attachments that JSON data reference anywhere, no matter which element they belong to. */
+    @Nonnull
+    public static Set<UUID> findAttachmentKeys(@Nullable Object data) {
+        var attachmentKeys = new HashSet<UUID>();
+        if (data instanceof Map<?, ?> map) {
+            map.values().forEach(value -> attachmentKeys.addAll(findAttachmentKeys(value)));
+        } else if (data instanceof List<?> list) {
+            list.forEach(item -> attachmentKeys.addAll(findAttachmentKeys(item)));
+        } else if (data instanceof String uri) {
+            var attachmentKey = parseAttachmentKey(uri);
+            if (attachmentKey != null) {
+                attachmentKeys.add(attachmentKey);
+            }
+        }
+        return attachmentKeys;
     }
 
     @Nullable
@@ -965,12 +1002,19 @@ public class FileUploadMultipartInputService {
     private static ComputedElementStates resolveRowElementStates(@Nullable List<ComputedElementSubState> rowStates,
                                                                  int rowIndex,
                                                                  @Nullable String rowId) {
-        if (rowStates == null || rowIndex >= rowStates.size()) {
+        if (rowStates == null) {
             return new ComputedElementStates();
         }
-
-        var rowState = rowStates.get(rowIndex);
-        return Objects.equals(rowState.getId(), rowId) ? rowState.getStates() : new ComputedElementStates();
+        // The position keeps rows with the same ID apart. It differs from the input if the derivation kept the rows of
+        // the container fixed, because it then leaves out added rows and restores removed ones.
+        if (rowIndex < rowStates.size() && Objects.equals(rowStates.get(rowIndex).getId(), rowId)) {
+            return rowStates.get(rowIndex).getStates();
+        }
+        return rowStates.stream()
+                .filter(rowState -> rowId != null && rowId.equals(rowState.getId()))
+                .findFirst()
+                .map(ComputedElementSubState::getStates)
+                .orElseGet(ComputedElementStates::new);
     }
 
     public record NormalizationResult(

@@ -61,6 +61,8 @@ export const NoCodeDataTypeMap: Record<ElementType, NoCodeDataType> = {
     [ElementType.ProcessAttachmentDisplay]: NoCodeDataType.Runtime,
     [ElementType.LinkButton]: NoCodeDataType.Runtime,
     [ElementType.ProcessExecutionSummary]: NoCodeDataType.Runtime,
+    [ElementType.UiStructureReference]: NoCodeDataType.Runtime,
+    [ElementType.ReviewFrame]: NoCodeDataType.String,
 }
 
 export function matchesDesiredNoCodeDataType(

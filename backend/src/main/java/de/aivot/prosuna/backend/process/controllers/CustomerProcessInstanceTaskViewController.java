@@ -629,10 +629,8 @@ public class CustomerProcessInstanceTaskViewController {
         }
 
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
-        var submittedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (submittedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", submittedElementData);
-        }
+        var submittedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, null);
+        taskViewData.provider.validateCustomerTaskViewInputs(context, submittedElementData, cleanEvent);
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -647,10 +645,8 @@ public class CustomerProcessInstanceTaskViewController {
         ).inputs();
 
         // The provider receives the stored attachments instead of the transient files.
-        var derivedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (derivedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", derivedElementData);
-        }
+        var derivedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, null);
+        taskViewData.provider.validateCustomerTaskViewInputs(context, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -772,18 +768,18 @@ public class CustomerProcessInstanceTaskViewController {
      * and technical inputs keep the values the server prefilled, whatever the customer sends for them.
      */
     @Nonnull
-    private DerivedRuntimeElementData deriveCustomerInputs(@Nonnull ProcessNodeCustomerView customerView,
-                                                           @Nonnull AuthoredElementValues inputs,
-                                                           @Nonnull ProcessExecutionData processExecutionData) {
+    private <NodeConfig> DerivedRuntimeElementData deriveCustomerInputs(@Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                        @Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                                        @Nonnull ProcessNodeCustomerView customerView,
+                                                                        @Nonnull AuthoredElementValues inputs,
+                                                                        @Nullable List<String> skipErrorsFor) throws ResponseException {
+        var options = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(skipErrorsFor)
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(customerView.trustedData());
+        taskViewData.provider().prepareCustomerTaskViewDerivation(context, inputs, options);
         return elementDerivationService.derive(
-                new ElementDerivationRequest(
-                        customerView.layout(),
-                        inputs,
-                        new ElementDerivationOptions()
-                                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
-                                .setTrustedAuthoredValues(customerView.trustedData()),
-                        processExecutionData
-                )
+                new ElementDerivationRequest(customerView.layout(), inputs, options, taskViewData.processExecutionData())
         );
     }
 
@@ -851,18 +847,7 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId
         );
 
-        var elementDerivationRequest = new ElementDerivationRequest(
-                customerTaskView.layout(),
-                authoredElementValues,
-                new ElementDerivationOptions()
-                        .setSkipErrorsForElementIds(skipErrorsFor)
-                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
-                        .setTrustedAuthoredValues(customerTaskView.trustedData()),
-                taskViewData.processExecutionData()
-        );
-
-        return elementDerivationService
-                .derive(elementDerivationRequest);
+        return deriveCustomerInputs(taskViewData, context, customerTaskView, authoredElementValues, skipErrorsFor);
     }
 
     @Nonnull

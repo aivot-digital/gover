@@ -17,6 +17,8 @@ export interface ProcessNodeDefinitionMetadataReusableUiDefinition {
     uiDefinition: UiDefinitionInputFieldElementItem;
     origin: ProcessNodeWrite;
     kind: ProcessNodeDefinitionMetadataReusableUiDefinitionKind;
+    /** Configuration field of the origin with the UI definition. Without it, the definition cannot be referenced. */
+    fieldId?: string | null;
 }
 
 export enum ProcessNodeDefinitionMetadataReusableUiDefinitionKind {

@@ -18,6 +18,7 @@ import {
 interface SelectElementDialogProps {
     allElements: ElementWithParents[];
     desiredType?: NoCodeDataType;
+    includeNonInputElements?: boolean;
     open: boolean;
     onSelect: (element: AnyElement) => void;
     onClose: () => void;
@@ -29,6 +30,7 @@ export function SelectElementDialog(props: SelectElementDialogProps) {
     const {
         allElements,
         desiredType,
+        includeNonInputElements = false,
         open,
         onSelect,
         onClose,
@@ -42,7 +44,7 @@ export function SelectElementDialog(props: SelectElementDialogProps) {
         pathIds: string[];
     }[] = useMemo(() => {
         return allElements
-            .filter(({element}) => (
+            .filter(({element}) => includeNonInputElements || (
                 isAnyInputElement(element) &&
                 elementMatchesDesiredNoCodeDataType(element.type, desiredType)
             ))
@@ -56,7 +58,7 @@ export function SelectElementDialog(props: SelectElementDialogProps) {
                 pathTitles: generateComponentPath(parents),
                 pathIds: parents.map(e => e.id),
             }));
-    }, [allElements, desiredType]);
+    }, [allElements, desiredType, includeNonInputElements]);
 
     const options = useMemo(() => allElementsWithParent.map(option => {
         const Icon = getElementIcon(option.$);

@@ -361,6 +361,43 @@ class ProcessInstanceAttachmentServiceTest {
     }
 
     @Test
+    void replace_HidesAttachmentsOfAnyTaskOfTheInstanceButRetainsThem() {
+        var removedAt = Instant.parse("2026-10-28T08:00:00Z");
+        var submitted = uploadedAttachment(1, 1).setProcessInstanceTaskId(null);
+        var alreadyRemoved = uploadedAttachment(2, 2).setRemovedAt(removedAt);
+        var due = uploadedAttachment(3, 3).setRemovedAt(removedAt).setDeletionDueAt(removedAt);
+        var otherInstance = uploadedAttachment(4, 4).setProcessInstanceId(43L);
+        var keys = List.of(submitted.getKey(), alreadyRemoved.getKey(), due.getKey(), otherInstance.getKey());
+        when(attachmentRepository.findAllById(keys)).thenReturn(List.of(submitted, alreadyRemoved, due, otherInstance));
+
+        service.replace(42L, keys);
+
+        assertNotNull(submitted.getRemovedAt());
+        assertTrue(submitted.getRetained());
+        assertEquals(removedAt, alreadyRemoved.getRemovedAt());
+        assertTrue(alreadyRemoved.getRetained());
+        assertFalse(due.getRetained());
+        assertNull(otherInstance.getRemovedAt());
+        verify(attachmentRepository, times(2)).save(any());
+    }
+
+    @Test
+    void retain_KeepsAttachmentsInUse() {
+        var upload = uploadedAttachment(1, 1);
+        var otherInstance = uploadedAttachment(2, 2).setProcessInstanceId(43L);
+        var keys = List.of(upload.getKey(), otherInstance.getKey());
+        when(attachmentRepository.findAllById(keys)).thenReturn(List.of(upload, otherInstance));
+
+        service.retain(42L, keys);
+        service.retain(42L, keys);
+
+        assertTrue(upload.getRetained());
+        assertNull(upload.getRemovedAt());
+        assertFalse(otherInstance.getRetained());
+        verify(attachmentRepository, times(1)).save(any());
+    }
+
+    @Test
     void findAllUploadsOfTask_LeavesOutFlaggedUploads() {
         var kept = uploadedAttachment(1, 1);
         var flagged = uploadedAttachment(2, 2).setRemovedAt(Instant.parse("2026-10-28T08:00:00Z"));
@@ -550,7 +587,7 @@ class ProcessInstanceAttachmentServiceTest {
 
     @Test
     void deleteRemovedUploadsOfTask_DoesNothingWithoutRemovedUploads() {
-        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L)).thenReturn(List.of());
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L)).thenReturn(List.of());
 
         service.deleteRemovedUploadsOfTask(new ProcessInstanceTaskEntity().setId(9L), "staff-user");
 
@@ -559,7 +596,7 @@ class ProcessInstanceAttachmentServiceTest {
     }
 
     private void mockRemovedUploads(ProcessInstanceAttachmentEntity removed) {
-        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L))
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L))
                 .thenReturn(List.of(removed));
         when(attachmentRepository.findByKeyAndDeletionDueAtIsNotNull(removed.getKey())).thenReturn(Optional.of(removed));
     }

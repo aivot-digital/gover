@@ -80,7 +80,7 @@ public class TableInputElement extends BaseInputElement<List<Map<String, Object>
         for (var row : value) {
             for (var col : fields) {
                 var cellValue = row.get(col.getKey());
-                sb.append(cellValue.toString());
+                sb.append(cellValue == null ? "" : cellValue);
                 sb.append(',');
             }
             sb.append('\n');

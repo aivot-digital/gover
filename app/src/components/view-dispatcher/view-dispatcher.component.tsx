@@ -403,7 +403,8 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
     const canShowContextMenu = inlineEditorContext != null &&
         mode === ViewDispatcherMode.Editor &&
         !isRootDispatcherElement &&
-        !isContextMenuDeniedElement;
+        !isContextMenuDeniedElement &&
+        inlineEditorContext.ownElementIds?.has(element.id) !== false;
 
     if (!canShowContextMenu) {
         return null;

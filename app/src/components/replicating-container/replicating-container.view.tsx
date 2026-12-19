@@ -26,7 +26,7 @@ import {
     updateReplicatingContainerElementValues,
 } from '../../models/element-data';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
-import {resolveReplicatingContainerItemDerivedData} from '../../utils/element-data-utils';
+import {resolveElementState, resolveReplicatingContainerItemDerivedData} from '../../utils/element-data-utils';
 import {ViewDispatcherComponent} from '../view-dispatcher/view-dispatcher.component';
 import {
     ViewDispatcherContext,
@@ -77,15 +77,16 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
     const minRequiredSets = element.required === true ? Math.max(1, minimumSets) : 0;
     const displayedMinimumSets = Math.max(minimumSets, minRequiredSets);
     const hasEntries = (value?.length ?? 0) > 0;
+    const hasFixedRows = resolveElementState(element, derivedData)?.rowsFixed === true;
     // Any entry may be removed, including the first, as long as the required minimum remains.
-    const canRemoveEntries = (value?.length ?? 0) > minRequiredSets;
+    const canRemoveEntries = !hasFixedRows && (value?.length ?? 0) > minRequiredSets;
     const isAddDisabled = isDisabled || (element.maximumSets != null && element.maximumSets > 0 && (value ?? []).length >= element.maximumSets);
     const shouldShowEmptyState = !hasEntries;
     const isContainerBusy = isDeriving && hasDerivableAspects(element);
     const fieldError = errors != null && errors.length > 0 ? errors.join(' ') : undefined;
     const inputModeFieldProps = props.inputModeLiteralContext?.fieldProps;
     // Only unset or false counts as unsortable, so containers saved before the option existed keep their order.
-    const isSortable = element.sortable === true && !isDisabled && (value?.length ?? 0) > 1;
+    const isSortable = element.sortable === true && !isDisabled && !hasFixedRows && (value?.length ?? 0) > 1;
     // Scoping the drag type to this container instance keeps rows from moving between containers.
     const rowDragType = `replicating-container-row:${useId()}`;
     const listRef = useRef<HTMLDivElement | null>(null);
@@ -355,25 +356,27 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
                             </Box>
                         )}
 
-                        <Box
-                            sx={{
-                                px: 1.5,
-                                py: 0.75,
-                                borderTop: '1px solid',
-                                borderColor: 'divider',
-                                backgroundColor: 'action.hover',
-                                cursor: isAddDisabled ? 'not-allowed' : undefined,
-                            }}
-                        >
-                            <Button
-                                startIcon={<AddCircleOutlineOutlinedIcon/>}
-                                onClick={handleAdd}
-                                size="small"
-                                disabled={isAddDisabled}
+                        {!hasFixedRows && (
+                            <Box
+                                sx={{
+                                    px: 1.5,
+                                    py: 0.75,
+                                    borderTop: '1px solid',
+                                    borderColor: 'divider',
+                                    backgroundColor: 'action.hover',
+                                    cursor: isAddDisabled ? 'not-allowed' : undefined,
+                                }}
                             >
-                                {stringOrDefault(element.addLabel, 'Datensatz hinzufügen')}
-                            </Button>
-                        </Box>
+                                <Button
+                                    startIcon={<AddCircleOutlineOutlinedIcon/>}
+                                    onClick={handleAdd}
+                                    size="small"
+                                    disabled={isAddDisabled}
+                                >
+                                    {stringOrDefault(element.addLabel, 'Datensatz hinzufügen')}
+                                </Button>
+                            </Box>
+                        )}
                     </Box>
                 )}
             </FormFieldGroup>

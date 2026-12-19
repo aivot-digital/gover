@@ -188,6 +188,18 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             ]}/>
         </ElementDescriptionContent>
     ),
+    [ElementType.UiStructureReference]: (
+        <ElementDescriptionContent
+            key={ElementType.UiStructureReference}
+            usage="Verwenden Sie die UI-Struktur eines vorherigen Prozesselements erneut, zum Beispiel um Angaben aus einem Formular in einer Aufgabe zu prüfen. Spätere Änderungen an der Quelle werden automatisch übernommen."
+            settings={[
+                '- **„Quelle“:** Wählen Sie das vorherige Prozesselement aus, dessen UI-Struktur Sie übernehmen möchten.',
+                '- **„Element“:** Wählen Sie bei Bedarf einen einzelnen Teil der Struktur aus. Ohne Auswahl wird die gesamte UI-Struktur übernommen.',
+            ].join('\n')}
+            notes="Die übernommenen Elemente können Sie nur in der Quelle bearbeiten. Jedes Element darf in einer UI-Definition nur einmal enthalten sein. In einer **„Zusammenfassung“** erscheinen nur die Angaben, nicht aber Inhalte wie Überschriften, Hinweise oder Bilder. Möchten Sie eine Struktur unabhängig von der Quelle anpassen, kopieren Sie sie stattdessen über **„UI-Definitionen“**."
+            technicalDetails="Das Element verweist auf den Datenschlüssel des Prozesselements. Wenn Sie diesen Datenschlüssel ändern, müssen Sie die Quelle neu auswählen. Abschnitte eines Formulars werden als Gruppierungen übernommen. Das Element erzeugt keinen eigenen Eingabewert."
+        />
+    ),
     [ElementType.Step]: (
         <ElementDescriptionContent
             key={ElementType.Step}

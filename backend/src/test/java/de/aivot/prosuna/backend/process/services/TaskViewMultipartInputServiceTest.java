@@ -932,6 +932,52 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void normalizeInputs_StoresUploadsOfKnownRowsWhenTheDerivationKeepsTheRowsFixed() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(
+                attachmentService,
+                new TestProcessInstanceAttachmentSetService(),
+                new TestAVService()
+        );
+        var repeating = new ReplicatingContainerLayoutElement();
+        repeating.setId("rows");
+        repeating.setChildren(List.of(createUpload("documents", "document")));
+        var layout = createLayout(repeating);
+
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of()), createReplicatingRow("row-2", Map.of()), createReplicatingRow("row-3", Map.of())));
+
+        // The first row was removed and another one added, so no known row is at its position in the derived rows.
+        var inputs = new AuthoredElementValues();
+        inputs.putLiteral("rows", List.of(
+                createReplicatingRow("row-3", Map.of("documents", List.of(createFileItem("third.pdf", "blob:third", 1)))),
+                createReplicatingRow("row-new", Map.of("documents", List.of(createFileItem("new.pdf", "blob:new", 1)))),
+                createReplicatingRow("row-2", Map.of())
+        ));
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs, new ElementDerivationOptions()
+                        .setFixedRowContainerIds(Set.of("rows"))
+                        .setTrustedAuthoredValues(trustedValues)),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "third.pdf", "application/pdf", "3".getBytes(StandardCharsets.UTF_8)),
+                        new MockMultipartFile("files", "new.pdf", "application/pdf", "4".getBytes(StandardCharsets.UTF_8))
+                },
+                List.of("blob:third", "blob:new"),
+                42L,
+                9L,
+                null
+        );
+
+        assertEquals(List.of("row-3"), attachmentService.createdAttachments().stream()
+                .map(ProcessInstanceAttachmentEntity::getGroup)
+                .toList());
+    }
+
+    @Test
     void normalizeInputs_StoresFileOfVisibleFieldWhenSkippedFieldPrecedesWithSameFile() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var service = new FileUploadMultipartInputService(
@@ -1111,6 +1157,26 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void replaceAttachments_RetainsEarlierFilesAndLetsOwnUploadsFollowTheNewValues() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var layout = createLayout(createUpload("documents", "document"));
+        normalizeSingleUpload(service, layout, List.of(), "own.pdf", 9L);
+        var ownKey = attachmentService.createdAttachments().getFirst().getKey();
+        var replacedKey = UUID.fromString("00000000-0000-0000-0000-00000000000a");
+        var keptKey = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+
+        service.replaceAttachments(layout, 42L, 9L, Set.of(replacedKey, keptKey), Set.of(keptKey, ownKey));
+
+        assertEquals(List.of(replacedKey), attachmentService.replacedKeys);
+        assertEquals(
+                new RemovedUploadUpdate(9L, List.of(attachmentSetService.createdSets().getFirst().getId()), Set.of(keptKey, ownKey), Map.of()),
+                attachmentService.removedUploadUpdates().getLast()
+        );
+    }
+
+    @Test
     void findRemovableAttachmentKeys_NamesTheUploadsOfTheTaskInTheSetsOfItsUploadFields() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var attachmentSetService = new TestProcessInstanceAttachmentSetService();
@@ -1280,6 +1346,7 @@ class FileUploadMultipartInputServiceTest {
     private static final class TestProcessInstanceAttachmentService extends ProcessInstanceAttachmentService {
         private final List<ProcessInstanceAttachmentEntity> createdAttachments = new ArrayList<>();
         private final List<RemovedUploadUpdate> removedUploadUpdates = new ArrayList<>();
+        private final List<UUID> replacedKeys = new ArrayList<>();
 
         private TestProcessInstanceAttachmentService() {
             super(null, null, null, null);
@@ -1310,6 +1377,12 @@ class FileUploadMultipartInputServiceTest {
                     Set.copyOf(referencedAttachmentKeys),
                     Map.copyOf(attachmentPositions)
             ));
+        }
+
+        @Override
+        public void replace(Long processInstanceId, Collection<UUID> attachmentKeys) {
+            assertEquals(42L, processInstanceId);
+            replacedKeys.addAll(attachmentKeys);
         }
 
         private List<RemovedUploadUpdate> removedUploadUpdates() {

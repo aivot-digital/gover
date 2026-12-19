@@ -71,6 +71,7 @@ export const ElementChildOptions: Record<ElementDisplayContext, Partial<Record<E
             ElementType.DateTimeRange,
             ElementType.MapPoint,
             ElementType.SummaryLayout,
+            ElementType.UiStructureReference,
         ],
         [ElementType.ReplicatingContainer]: [
             ElementType.Alert,
@@ -152,6 +153,7 @@ export const ElementChildOptions: Record<ElementDisplayContext, Partial<Record<E
             ElementType.TimeRange,
             ElementType.DateTimeRange,
             ElementType.MapPoint,
+            ElementType.UiStructureReference,
         ],
     },
     [ElementDisplayContext.StaffFacing]: {
@@ -247,6 +249,7 @@ export const ElementChildOptions: Record<ElementDisplayContext, Partial<Record<E
             ElementType.ProcessAttachmentDisplay,
             ElementType.StoragePathSelector,
             ElementType.AssetSelectInput,
+            ElementType.UiStructureReference,
         ],
         [ElementType.ReplicatingContainer]: [
             ElementType.Alert,
@@ -304,6 +307,7 @@ export const ElementChildOptions: Record<ElementDisplayContext, Partial<Record<E
             ElementType.DateTimeRange,
             ElementType.MapPoint,
             ElementType.DataObjectSelect,
+            ElementType.UiStructureReference,
         ],
     },
     [ElementDisplayContext.DataObjectSchema]: {

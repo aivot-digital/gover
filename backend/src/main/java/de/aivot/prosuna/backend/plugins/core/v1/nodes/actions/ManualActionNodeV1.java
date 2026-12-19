@@ -302,7 +302,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         return ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.uiDefinition, processNodeEntity);
+                .withLayout(configuration.uiDefinition, processNodeEntity, ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID);
     }
 
     @Override

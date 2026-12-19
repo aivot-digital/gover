@@ -397,6 +397,27 @@ describe('ElementDerivationContext', () => {
         expect(harness.latest().effectiveValues.rows[1].values.field).toBe(3);
     });
 
+    it('keeps fixed rows when another field changes after rows were added and removed', async () => {
+        const rows = {id: 'rows', type: ElementType.ReplicatingContainer,
+            children: [{id: 'field', type: ElementType.Text}]} as AnyElement;
+        const comment = {id: 'comment', type: ElementType.Text} as AnyElement;
+        const element = {id: 'root', type: ElementType.GroupLayout, children: [rows, comment]} as AnyElement;
+        const previous = createDerivedRuntimeElementData({
+            effectiveValues: {rows: [{id: 'row-1', values: {field: 'Rex'}}, {id: 'row-2', values: {field: 'Bello'}}]},
+            elementStates: {rows: {rowsFixed: true, subStates: [{id: 'row-1', states: {}}, {id: 'row-2', states: {}}]}},
+        });
+        const initial = {rows: literalAuthoredValue([
+            {id: 'row-new', values: {field: literalAuthoredValue('Struppi')}},
+            {id: 'row-2', values: {field: literalAuthoredValue('Bello')}},
+        ])};
+        const harness = await setupOptimisticEdit(initial, previous, element);
+
+        harness.edit({...initial, comment: literalAuthoredValue('Neu')}, ['comment']);
+
+        expect(harness.latest().effectiveValues.rows).toEqual(previous.effectiveValues.rows);
+        expect(harness.latest().elementStates.rows?.rowsFixed).toBe(true);
+    });
+
     it('derives a switch back to literal without clearing the new literal value', async () => {
         const harness = await setupOptimisticEdit(
             {field: {type: InputMode.LowCode, code: 'return 120;'}},

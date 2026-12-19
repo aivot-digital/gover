@@ -86,6 +86,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(CounterActionNodeV1.class),
                 manual(DataChangeActionNodeV1.class),
                 automatic(DataMappingActionNodeV1.class),
+                manual(DataReviewActionNodeV1.class),
                 mixedAutomatic(EMailActionNodeV1.class),
                 automaticOrManual(FileNumberAssignmentActionNodeV1.class),
                 automatic(HttpActionNodeV1.class),

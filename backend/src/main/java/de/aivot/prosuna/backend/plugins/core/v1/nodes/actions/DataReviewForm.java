@@ -1,0 +1,560 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Action;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Change;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Entry;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
+import de.aivot.prosuna.backend.utils.StringUtils;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.document;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.timestamp;
+
+/**
+ * Adds the review of a data review to the fields of a UI definition and compares their values.
+ * <p>
+ * A field is an input or, if its elements are only known at runtime, a whole group with a dynamic structure. In a
+ * replicating container, the review rates whether rows were added or removed, and every field of every row on its own,
+ * see {@link #rowContainer(BaseElement)}.
+ */
+final class DataReviewForm {
+    private static final String PREFIX = "data-review-";
+
+    private DataReviewForm() {
+    }
+
+    @Nonnull
+    static String id(@Nonnull String name) {
+        return PREFIX + name;
+    }
+
+    static boolean isReviewElement(@Nonnull String elementId) {
+        return elementId.startsWith(PREFIX);
+    }
+
+    /** Staff and the participant use the same IDs, because they never answer in the same view. */
+    @Nonnull
+    static String choiceId(@Nonnull BaseElement field) {
+        return id("choice-" + field.getId());
+    }
+
+    @Nonnull
+    static String noteId(@Nonnull BaseElement field) {
+        return id("note-" + field.getId());
+    }
+
+    /** The participant's comment on a change has its own field, because unlike the comment on keeping it is never required. */
+    @Nonnull
+    static String changeNoteId(@Nonnull BaseElement field) {
+        return id("change-note-" + field.getId());
+    }
+
+    // region Fields
+
+    @Nonnull
+    @SuppressWarnings("unchecked")
+    static <T extends BaseElement> T copy(@Nonnull T element) {
+        return (T) JsonMapperFactory.getInstance().convertValue(element, BaseElement.class);
+    }
+
+    @Nonnull
+    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
+        var fields = new ArrayList<BaseFormElement>();
+        mapFields(copy(definition), field -> {
+            fields.add(field);
+            return field;
+        });
+        return fields;
+    }
+
+    /**
+     * The field as a container whose rows are rated field by field, or {@code null}. Ask only for fields outside rows:
+     * a container inside a row is a field of that row. A container that the UI definition disables stays a whole,
+     * because the form disables everything inside it, including the choices.
+     */
+    @Nullable
+    static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
+        return field instanceof ReplicatingContainerLayoutElement container && !Boolean.TRUE.equals(container.getDisabled())
+                ? container
+                : null;
+    }
+
+    /** The fields in each row of a container, as fresh copies. */
+    @Nonnull
+    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container) {
+        var fields = new ArrayList<BaseFormElement>();
+        copy(container).getChildren().forEach(child -> mapFields(child, field -> {
+            fields.add(field);
+            return field;
+        }));
+        return fields;
+    }
+
+    /** Frames the fields in the rows of a container, which share one definition. */
+    static void mapRowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull UnaryOperator<BaseFormElement> mapper) {
+        container.setChildren(container.getChildren().stream()
+                .map(child -> mapFields(child, mapper))
+                .collect(Collectors.toCollection(ArrayList::new)));
+    }
+
+    /** Elements in a summary only provide context, so they are no fields. */
+    @Nonnull
+    static BaseFormElement mapFields(@Nonnull BaseFormElement element, @Nonnull UnaryOperator<BaseFormElement> mapper) {
+        if (isField(element)) {
+            return mapper.apply(element);
+        }
+        if (element instanceof GroupLayoutElement group) {
+            group.setChildren(group.getChildren().stream()
+                    .map(child -> mapFields(child, mapper))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        }
+        return element;
+    }
+
+    private static boolean isField(@Nonnull BaseElement element) {
+        return element instanceof BaseInputElement<?> input
+                ? !Boolean.TRUE.equals(input.getTechnical())
+                : element instanceof GroupLayoutElement && hasDynamicStructure(element);
+    }
+
+    private static boolean hasDynamicStructure(@Nonnull BaseElement element) {
+        return element.getOverride() != null && element.getOverride().getType() != null;
+    }
+
+    @Nonnull
+    static String label(@Nonnull BaseElement field) {
+        return ElementConfigurationErrors.describeElement(field);
+    }
+
+    static boolean isVisible(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
+        var state = data.getElementStates().get(field.getId());
+        return state != null && Boolean.TRUE.equals(state.getVisible());
+    }
+
+    /** Whether the UI definition itself prevents changes, which no choice in the review can lift. */
+    static boolean isReadOnly(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
+        return current(field, data.getElementStates()) instanceof BaseInputElement<?> input
+                && Boolean.TRUE.equals(input.getDisabled());
+    }
+
+    /**
+     * Everything except the fields that may be edited. This includes the inputs in summaries, because a client could
+     * otherwise change them without a trace.
+     */
+    @Nonnull
+    static Stream<String> lockedElementIds(@Nonnull BaseFormElement element, @Nonnull Predicate<BaseFormElement> isEditable) {
+        if (!isField(element) && element instanceof GroupLayoutElement group) {
+            return group.getChildren().stream().flatMap(child -> lockedElementIds(child, isEditable));
+        }
+        return isField(element) && isEditable.test(element) ? Stream.empty() : Stream.of(element.getId());
+    }
+
+    /** The element as it is displayed, including changes by a dynamic structure. */
+    @Nonnull
+    private static BaseElement current(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var state = states.get(element.getId());
+        return state != null && state.getOverride() != null ? state.getOverride() : element;
+    }
+
+    // endregion
+
+    // region Review elements
+
+    /**
+     * Frames a field with its review status. The frame keeps the ID of the former choice, so drafts keep their answers,
+     * and the history moves into its dialog.
+     *
+     * @param key       the key of the field in the review, or {@code null} for a row that the review does not know yet
+     * @param unlocking the option that unlocks the field, which is useless if the UI definition itself locks it
+     */
+    @Nonnull
+    static ReviewFrameLayoutElement frame(@Nonnull BaseFormElement field, @Nullable String key, @Nonnull String label,
+                                          @Nonnull Action unlocking, @Nonnull List<ReviewFrameStatus> options,
+                                          @Nonnull ReviewFrameStatus pending, boolean required,
+                                          @Nonnull DataReviewState state, boolean forStaff) {
+        var isLocked = field instanceof BaseInputElement<?> input && Boolean.TRUE.equals(input.getDisabled());
+        var frame = new ReviewFrameLayoutElement()
+                .setOptions(options.stream()
+                        .filter(option -> !isLocked || !unlocking.key().equals(option.value()))
+                        .toList())
+                .setPending(pending)
+                // The choice has its own row below the field, so the status reads as text without a tooltip.
+                .setShowStatusLabel(true)
+                .setDetails(key == null ? null : details(key, state, forStaff))
+                .setDetailsTitle("Bisheriger Austausch");
+        frame.setId(choiceId(field));
+        frame.setLabel(label + ": " + label(field));
+        frame.setRequired(required);
+        frame.setVisibility(field.getVisibility());
+        // The frame takes the field's place in the layout, so it takes its width and the field fills the frame.
+        frame.setWeight(field.getWeight());
+        field.setWeight(null);
+        return frame;
+    }
+
+    /** The comment only appears after a choice that it can explain. */
+    @Nonnull
+    static TextInputElement note(@Nonnull String id, @Nonnull BaseFormElement field, @Nonnull String hint, boolean required,
+                                 @Nonnull Action... choices) {
+        var note = new TextInputElement().setIsMultiline(true);
+        note.setId(id);
+        note.setLabel("Kommentar: " + label(field));
+        note.setHint(hint);
+        note.setRequired(required);
+        note.setVisibility(ElementVisibilityFunctions
+                .of(choices.length == 1
+                        ? choiceEquals(field, choices[0])
+                        : NoCodeExpression.of(NoCodeOrOperator.OPERATOR_ID, Arrays.stream(choices)
+                        .map(choice -> choiceEquals(field, choice))
+                        .toArray(NoCodeExpression[]::new)))
+                .recalculateReferencedIds());
+        return note;
+    }
+
+    @Nonnull
+    private static NoCodeExpression choiceEquals(@Nonnull BaseFormElement field, @Nonnull Action action) {
+        return NoCodeExpression.of(
+                NoCodeEqualsOperator.OPERATOR_ID,
+                new NoCodeReference(choiceId(field)),
+                new NoCodeStaticValue(action.key())
+        );
+    }
+
+    /** Null if nobody has changed or commented on the field yet. */
+    @Nullable
+    private static String details(@Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
+        var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
+        if (entries.stream().noneMatch(DataReviewForm::isNoteworthy)) {
+            return null;
+        }
+        return entries.stream().map(entry -> "- " + describe(entry, forStaff)).collect(Collectors.joining("\n"));
+    }
+
+    static boolean isNoteworthy(@Nonnull Entry entry) {
+        return entry.action() != Action.Correct || !entry.changes().isEmpty();
+    }
+
+    /** Describes an entry in Markdown. Participants must not learn which staff member acted. */
+    @Nonnull
+    static String describe(@Nonnull Entry entry, boolean forStaff) {
+        var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
+        var actor = forStaff
+                ? (entry.staff() ? "" : "Beteiligte ") + plainText(StringUtils.quote(name))
+                : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
+        var description = "Runde " + entry.round() + ", " + actor + ", " + timestamp(entry.at()) + ": **" + entry.action().label() + "**";
+        if (!entry.changes().isEmpty()) {
+            description += " (" + entry.changes().stream()
+                    .map(change -> (change.elementId().equals(entry.elementId()) ? "" : plainText(change.label()) + ": ")
+                            + plainText(StringUtils.quote(change.oldText())) + " → " + plainText(StringUtils.quote(change.newText())))
+                    .collect(Collectors.joining("; ")) + ")";
+        }
+        return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
+    }
+
+    /** Links the files that an entry removed or added. For staff only, because participants cannot open these links. */
+    @Nonnull
+    static String describeFiles(@Nonnull Entry entry) {
+        var oldFiles = new LinkedHashMap<String, String>();
+        var newFiles = new LinkedHashMap<String, String>();
+        entry.changes().forEach(change -> {
+            collectFiles(change.oldValue(), oldFiles);
+            collectFiles(change.newValue(), newFiles);
+        });
+        return fileLinks("Frühere Dateien", oldFiles, newFiles) + fileLinks("Neue Dateien", newFiles, oldFiles);
+    }
+
+    @Nonnull
+    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files, @Nonnull Map<String, String> others) {
+        var links = files.entrySet().stream()
+                .filter(file -> !others.containsKey(file.getKey()))
+                .map(file -> document(file.getKey(), file.getValue()))
+                .collect(Collectors.joining(", "));
+        return links.isEmpty() ? "" : ". " + label + ": " + links;
+    }
+
+    /** Collects the original names of the stored files in a value by their attachment keys, also from rows. */
+    private static void collectFiles(@Nullable Object value, @Nonnull Map<String, String> files) {
+        if (value instanceof List<?> list) {
+            list.forEach(item -> collectFiles(item, files));
+        } else if (value instanceof Map<?, ?> map) {
+            var prefix = FileUploadMultipartInputService.PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX;
+            if (map.get("uri") instanceof String uri && uri.startsWith(prefix)) {
+                files.put(uri.substring(prefix.length()), String.valueOf(map.get("originalFileName") != null ? map.get("originalFileName") : map.get("name")));
+            } else {
+                map.values().forEach(item -> collectFiles(item, files));
+            }
+        }
+    }
+
+    /**
+     * Escapes plain text for Markdown. The frontend links URLs before it resolves escapes, so the colon is escaped as
+     * well, which keeps URLs as plain text.
+     */
+    @Nonnull
+    static String plainText(@Nullable Object value) {
+        return text(value).replace(":", "\\:");
+    }
+
+    // endregion
+
+    // region Values
+
+    /**
+     * @param keyPrefix precedes the element IDs of the changes, so that they name the row in which they happened
+     */
+    @Nonnull
+    static List<Change> changes(@Nonnull BaseElement field, @Nonnull String keyPrefix,
+                                @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
+        return inputs(field, after.getElementStates())
+                .filter(input -> !Objects.equals(
+                        normalize(DataReviewState.toJsonValue(before.get(input.getId()))),
+                        normalize(DataReviewState.toJsonValue(after.getEffectiveValues().get(input.getId())))
+                ))
+                .map(input -> {
+                    var oldValue = before.get(input.getId());
+                    var newValue = after.getEffectiveValues().get(input.getId());
+                    return new Change(keyPrefix + input.getId(), label(input),
+                            DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
+                            display(input, oldValue),
+                            input instanceof FileUploadInputElement upload ? displayFiles(upload, newValue, oldValue) : display(input, newValue));
+                })
+                .toList();
+    }
+
+    /**
+     * Whether rows were added or removed. The rows are matched by ID, so a new order is no change, and neither are
+     * changes inside the rows, whose fields are rated on their own.
+     */
+    @Nonnull
+    static List<Change> rowChanges(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull Map<String, Object> before,
+                                   @Nonnull DerivedRuntimeElementData after) {
+        var oldValue = before.get(container.getId());
+        var newValue = after.getEffectiveValues().get(container.getId());
+        if (rowIds(oldValue).equals(rowIds(newValue))) {
+            return List.of();
+        }
+        return List.of(new Change(container.getId(), label(container),
+                DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
+                display(container, oldValue), display(container, newValue)));
+    }
+
+    @Nonnull
+    static List<String> rowIds(@Nullable Object value) {
+        return rows(value).stream()
+                .map(EffectiveReplicatingContainerLayoutElementValue::getId)
+                .toList();
+    }
+
+    /** Rows from a derivation keep their values as they are, stored rows are converted. */
+    @Nonnull
+    static List<EffectiveReplicatingContainerLayoutElementValue> rows(@Nullable Object value) {
+        if (value instanceof List<?> list && list.stream().allMatch(EffectiveReplicatingContainerLayoutElementValue.class::isInstance)) {
+            return list.stream().map(EffectiveReplicatingContainerLayoutElementValue.class::cast).toList();
+        }
+        return JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
+    }
+
+    /** The values without those of the review elements, also in rows. */
+    @Nonnull
+    static EffectiveElementValues withoutReviewElements(@Nonnull Map<String, Object> values) {
+        var result = new EffectiveElementValues();
+        values.forEach((id, value) -> {
+            if (isReviewElement(id)) {
+                return;
+            }
+            result.put(id, value instanceof List<?> list && !list.isEmpty()
+                    && list.stream().allMatch(EffectiveReplicatingContainerLayoutElementValue.class::isInstance)
+                    ? list.stream()
+                    .map(EffectiveReplicatingContainerLayoutElementValue.class::cast)
+                    .map(row -> new EffectiveReplicatingContainerLayoutElementValue()
+                            .setId(row.getId())
+                            .setValues(row.getValues() == null ? null : withoutReviewElements(row.getValues())))
+                    .toList()
+                    : value);
+        });
+        return result;
+    }
+
+    /** The error of the container itself, without the errors in its rows, whose fields are rated on their own. */
+    @Nonnull
+    static ComputedElementStates ownErrors(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull DerivedRuntimeElementData data) {
+        var errors = new ComputedElementStates();
+        var state = data.getElementStates().get(container.getId());
+        if (state != null && state.getError() != null) {
+            errors.put(container.getId(), new ComputedElementState().setError(state.getError()).setErrorDetails(state.getErrorDetails()));
+        }
+        return errors;
+    }
+
+    /** The error states of a row, so that the form shows the errors in that row. */
+    @Nonnull
+    static ComputedElementStates rowErrors(@Nonnull DerivedRuntimeElementData errors, @Nonnull String containerId, @Nullable String rowId) {
+        var state = errors.getElementStates().computeIfAbsent(containerId, id -> new ComputedElementState());
+        if (state.getSubStates() == null) {
+            state.setSubStates(new LinkedList<>());
+        }
+        return state.getSubStates().stream()
+                .filter(row -> Objects.equals(row.getId(), rowId))
+                .findFirst()
+                .orElseGet(() -> {
+                    var row = ComputedElementSubState.of(rowId, new ComputedElementStates());
+                    state.getSubStates().add(row);
+                    return row;
+                })
+                .getStates();
+    }
+
+    static void putError(@Nonnull ComputedElementStates states, @Nonnull String elementId, @Nonnull String error) {
+        states.computeIfAbsent(elementId, id -> new ComputedElementState()).setError(error);
+    }
+
+    /** The errors of a field, including the errors in its rows. */
+    @Nonnull
+    static ComputedElementStates errors(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
+        var errors = new ComputedElementStates();
+        Stream.concat(Stream.of(field), inputs(field, data.getElementStates()))
+                .map(BaseElement::getId)
+                .forEach(id -> {
+                    var state = data.getElementStates().get(id);
+                    if (state != null) {
+                        var candidate = new ComputedElementStates();
+                        candidate.put(id, state);
+                        if (new DerivedRuntimeElementData(new EffectiveElementValues(), candidate).hasAnyError()) {
+                            errors.put(id, state);
+                        }
+                    }
+                });
+        return errors;
+    }
+
+    @Nonnull
+    private static Stream<BaseInputElement<?>> inputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var current = current(element, states);
+        if (current instanceof BaseInputElement<?> input) {
+            return Boolean.TRUE.equals(input.getTechnical()) ? Stream.empty() : Stream.of(input);
+        }
+        return current instanceof GroupLayoutElement group
+                ? group.getChildren().stream().flatMap(child -> inputs(child, states))
+                : Stream.empty();
+    }
+
+    /**
+     * Treats values alike that people cannot tell apart, such as a missing and an empty text. Forms send one or the
+     * other depending on whether a field was touched.
+     */
+    @Nullable
+    private static Object normalize(@Nullable Object value) {
+        return switch (value) {
+            case null -> null;
+            case Boolean bool -> bool ? true : null;
+            case Number number -> new BigDecimal(number.toString()).stripTrailingZeros();
+            case String string -> string.isBlank() ? null : string.trim();
+            case List<?> list -> list.isEmpty() ? null : list.stream().map(DataReviewForm::normalize).collect(Collectors.toCollection(ArrayList::new));
+            case Map<?, ?> map -> {
+                // The ID of a row is technical and can change with every form.
+                if (map.size() == 2 && map.containsKey("id") && map.containsKey("values")) {
+                    yield normalize(map.get("values"));
+                }
+                var normalized = new LinkedHashMap<Object, Object>();
+                map.forEach((key, entry) -> {
+                    var normalizedEntry = normalize(entry);
+                    if (normalizedEntry != null) {
+                        normalized.put(key, normalizedEntry);
+                    }
+                });
+                yield normalized.isEmpty() ? null : normalized;
+            }
+            default -> value;
+        };
+    }
+
+    @Nonnull
+    private static String display(@Nonnull BaseInputElement<?> input, @Nullable Object value) {
+        if (input instanceof ReplicatingContainerLayoutElement container) {
+            var rows = JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
+            return rows.isEmpty() ? "Keine Einträge" : rows.stream()
+                    .map(row -> displayRow(container, row.getValues()))
+                    .collect(Collectors.joining(" | "));
+        }
+        if (input instanceof FileUploadInputElement upload) {
+            return displayFiles(upload, value, null);
+        }
+        return input instanceof PrintableElement<?> printable ? printable.display(value) : String.valueOf(value);
+    }
+
+    /**
+     * People know files by the name under which they were uploaded, while the stored names repeat after a replacement.
+     * A new file with the name of an earlier one is marked, because the change would otherwise be invisible.
+     */
+    @Nonnull
+    private static String displayFiles(@Nonnull FileUploadInputElement upload, @Nullable Object value, @Nullable Object earlierValue) {
+        var files = upload.formatValue(value);
+        if (files == null) {
+            return upload.toDisplayValue(null);
+        }
+        var earlierFiles = Objects.requireNonNullElse(upload.formatValue(earlierValue), List.<FileUploadInputElementItem>of());
+        return files.stream()
+                .map(file -> earlierFiles.stream().noneMatch(earlier -> Objects.equals(earlier.getUri(), file.getUri()))
+                        && earlierFiles.stream().anyMatch(earlier -> originalName(earlier).equals(originalName(file)))
+                        ? originalName(file) + " (neu)"
+                        : originalName(file))
+                .collect(Collectors.joining(", "));
+    }
+
+    @Nonnull
+    private static String originalName(@Nonnull FileUploadInputElementItem file) {
+        return Objects.requireNonNullElse(file.getOriginalFileName(), Objects.requireNonNullElse(file.getName(), "Unbenannte Datei"));
+    }
+
+    @Nonnull
+    private static String displayRow(@Nonnull ReplicatingContainerLayoutElement container, @Nullable Map<String, Object> values) {
+        return container.getChildren().stream()
+                .flatMap(child -> inputs(child, new ComputedElementStates()))
+                .filter(input -> values != null && values.containsKey(input.getId()))
+                .map(input -> label(input) + ": " + display(input, values.get(input.getId())))
+                .collect(Collectors.joining(", "));
+    }
+
+    // endregion
+}

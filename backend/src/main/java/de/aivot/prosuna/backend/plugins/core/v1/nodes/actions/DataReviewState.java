@@ -1,0 +1,160 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonValue;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The progress of a data review. It is stored in the element data, which clients cannot write, so the history of a
+ * review cannot be changed through the task views.
+ *
+ * @param round   the current round, starting with 1. Each correction by the participant starts a new round.
+ * @param remark  the internal remark of staff, which participants never see
+ * @param notice  the notice to participants that came with the open correction request, or {@code null}
+ * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
+ * @param fields  the visible fields at the last hand-over with their current rating
+ * @param history all ratings, changes and comments in chronological order
+ */
+record DataReviewState(
+        int round,
+        @Nullable String remark,
+        @Nullable String notice,
+        @Nullable Map<String, Object> values,
+        @Nonnull List<Field> fields,
+        @Nonnull List<Entry> history
+) {
+    static final String REMARK = "remark";
+    static final String NOTICE = "notice";
+    static final String ROUNDS = "rounds";
+    static final String OPEN_CORRECTIONS = "openCorrections";
+    static final String FIELDS = "fields";
+    static final String HISTORY = "history";
+    static final String VALUES = "unmapped";
+
+    @Nonnull
+    static DataReviewState from(@Nullable Map<String, Object> nodeData) {
+        var data = nodeData == null ? Map.<String, Object>of() : nodeData;
+        return new DataReviewState(
+                data.get(ROUNDS) instanceof Number round ? round.intValue() : 1,
+                data.get(REMARK) instanceof String remark ? remark : null,
+                data.get(NOTICE) instanceof String notice ? notice : null,
+                data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
+                JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
+                JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
+        );
+    }
+
+    /** The result contains only JSON values, so it reads the same before and after it was stored. */
+    @Nonnull
+    Map<String, Object> toNodeData() {
+        var data = new LinkedHashMap<String, Object>();
+        data.put(REMARK, remark);
+        data.put(NOTICE, notice);
+        data.put(ROUNDS, round);
+        data.put(OPEN_CORRECTIONS, fields.stream().filter(field -> field.rating() == Action.CorrectionNeeded).count());
+        data.put(FIELDS, toJsonValue(fields));
+        data.put(HISTORY, toJsonValue(history));
+        data.put(VALUES, toJsonValue(values));
+        return data;
+    }
+
+    @Nonnull
+    DataReviewState next(int nextRound, @Nullable String nextRemark, @Nullable String nextNotice,
+                         @Nonnull Map<String, Object> nextValues, @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
+        var nextHistory = new ArrayList<>(history);
+        nextHistory.addAll(newEntries);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextFields, nextHistory);
+    }
+
+    /** {@code null} if the field was not visible at the last hand-over. */
+    @Nullable
+    Action rating(@Nonnull String elementId) {
+        return fields.stream()
+                .filter(field -> field.elementId().equals(elementId))
+                .map(Field::rating)
+                .findFirst()
+                .orElse(null);
+    }
+
+    @Nullable
+    static Object toJsonValue(@Nullable Object value) {
+        return value == null ? null : JsonMapperFactory.getInstance().convertValue(value, Object.class);
+    }
+
+    record Field(@Nonnull String elementId, @Nonnull String label, @Nonnull Action rating, @Nullable String note) {
+    }
+
+    /**
+     * @param staff    whether a staff member or the participant acted
+     * @param personId the user ID or the identity ID, see {@code staff}
+     * @param note     the comment, which both sides see
+     */
+    record Entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
+                 @Nonnull String elementId, @Nonnull String label, @Nonnull Action action, @Nullable String note,
+                 @Nonnull List<Change> changes) {
+    }
+
+    /** The texts keep a change readable when a file is deleted or the options of a field change later. */
+    record Change(@Nonnull String elementId, @Nonnull String label, @Nullable Object oldValue, @Nullable Object newValue,
+                  @Nonnull String oldText, @Nonnull String newText) {
+    }
+
+    enum Action {
+        Correct("correct", "Korrekt"),
+        Corrected("corrected", "Korrigiert"),
+        CorrectionNeeded("correction_needed", "Korrektur nötig"),
+        NotRated("not_rated", "Nicht bewertet"),
+        Changed("changed", "Geändert"),
+        /** Only a choice. The history records it as objection or comment. */
+        Kept("kept", "Beibehalten"),
+        /** The participant agreed to a correction by staff. */
+        Agreed("agreed", "Geeint"),
+        Objected("objected", "Widersprochen"),
+        Commented("commented", "Kommentiert");
+
+        private final String key;
+        private final String label;
+
+        Action(@Nonnull String key, @Nonnull String label) {
+            this.key = key;
+            this.label = label;
+        }
+
+        @Nonnull
+        @JsonValue
+        String key() {
+            return key;
+        }
+
+        @Nonnull
+        String label() {
+            return label;
+        }
+
+        @Nonnull
+        @JsonCreator
+        static Action of(@Nonnull String key) {
+            return Arrays.stream(values()).filter(action -> action.key.equals(key)).findFirst().orElseThrow();
+        }
+
+        /** Staff choose one of these for each field. */
+        @Nonnull
+        static List<Action> ratings() {
+            return List.of(Correct, Corrected, CorrectionNeeded);
+        }
+
+        /** The participant chooses one of these for each field that they may change. */
+        @Nonnull
+        static List<Action> answers() {
+            return List.of(Changed, Kept, Agreed);
+        }
+    }
+}

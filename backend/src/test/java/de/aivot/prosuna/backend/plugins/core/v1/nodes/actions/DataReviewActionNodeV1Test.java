@@ -1,0 +1,1496 @@
+package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
+
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
+import de.aivot.prosuna.backend.enums.TableColumnDataType;
+import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DateRangeInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElementColumn;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TimeInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
+import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
+import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
+import de.aivot.prosuna.backend.process.models.ProcessNodePort;
+import de.aivot.prosuna.backend.process.models.ProcessNodeStaffView;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
+import de.aivot.prosuna.backend.process.models.TaskViewEvent;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
+import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Runs the review with the real derivation, so that visibility, validation and locked inputs behave as in the task views. */
+class DataReviewActionNodeV1Test {
+    private static final String IDENTITY_ID = "applicant";
+
+    private final AssignmentContextAssigneeResolverService assigneeResolver = mock(AssignmentContextAssigneeResolverService.class);
+    private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
+    private final ProsunaConfig prosunaConfig = mock(ProsunaConfig.class);
+    private final ProcessInstanceAttachmentService attachmentService = mock(ProcessInstanceAttachmentService.class);
+
+    private final ProcessNodeEntity nodeEntity = new ProcessNodeEntity().setId(1).setProcessId(2).setProcessVersion(3)
+            .setName("Antrag prüfen").setDescription("Antragsdaten prüfen.");
+    private final ProcessInstanceEntity instance = new ProcessInstanceEntity().setId(17L).setAccessKey("instance-access");
+    private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L).setAccessKey("task-access")
+            .setStatus(ProcessTaskStatus.AwaitingStaff).setRuntimeData(Map.of()).setNodeData(Map.of());
+    private final UserEntity reviewer = new UserEntity().setId("staff-1").setFullName("Ada Beispiel");
+    private final DataReviewActionNodeV1Config configuration = new DataReviewActionNodeV1Config();
+
+    private JsonMapper previousMapper;
+    private ElementDerivationService derivationService;
+    private DataReviewActionNodeV1 node;
+
+    @BeforeEach
+    void setUp() {
+        previousMapper = JsonMapperTestUtils.installMapper();
+        var authoredInputValueService = new AuthoredInputValueService(JsonMapperTestUtils.createMapper());
+        derivationService = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                authoredInputValueService,
+                new InputVariableResolver(),
+                new AssetSelectionValidationService(mock(AssetRepository.class))
+        );
+        node = new DataReviewActionNodeV1(assigneeResolver, assignmentService, new ElementDataTransformService(),
+                derivationService, authoredInputValueService, mock(VDepartmentShadowedService.class), prosunaConfig,
+                new FileUploadMultipartInputService(attachmentService, mock(ProcessInstanceAttachmentSetService.class), null), attachmentService);
+
+        var identities = new IdentityDataMap();
+        identities.put(IDENTITY_ID, new IdentityData("session", IDENTITY_ID, IdentityType.Email, null, null, null,
+                "applicant@example.test", Map.of(), null, Map.of(), "Ida Muster"));
+        instance.setIdentities(identities);
+        task.setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt", "untouched", "bleibt")));
+
+        configuration.reviewGoal = "<p>Geheimes Prüfziel</p>";
+        configuration.participantIdentityId = IDENTITY_ID;
+        configuration.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
+        configuration.messageConfig.automaticContent = new SemiAutomaticMessageConfig.AutomaticContent();
+        configuration.messageConfig.automaticContent.subject = "Bitte korrigieren";
+        configuration.messageConfig.automaticContent.content = "<p>Bitte prüfen Sie Ihre Angaben.</p>";
+        configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"));
+
+        when(prosunaConfig.createUrl(anyString(), any(Object[].class))).thenReturn("https://prosuna.example/task");
+        resolveAssignee("staff-2");
+        when(assignmentService.canReceiveTaskAssignment(eq("staff-1"), anyLong(), any())).thenReturn(true);
+    }
+
+    @AfterEach
+    void restoreMapper() {
+        JsonMapperTestUtils.restoreMapper(previousMapper);
+    }
+
+    // region Definition
+
+    @Test
+    void offersOnePortPerDecisionAndOneDeadlinePerSide() {
+        assertEquals(List.of("accepted", "rejected"), node.getPorts(configuration).stream().map(ProcessNodePort::key).toList());
+        assertEquals(List.of("dataReview", "dataCorrection"), node.getDeadlines(configuration).stream().map(ProcessNodeDeadlineDefinition::key).toList());
+    }
+
+    @Test
+    void configuresBothUiDefinitionsForTheirAudienceAndPrefillsTheEditableFields() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                reviewer, new ProcessEntity().setId(2), new ProcessVersionEntity().setProcessId(2).setProcessVersion(3), nodeEntity));
+
+        assertEquals(ElementDisplayContext.CustomerFacing, layout.findChild("dataDefinition", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
+        assertEquals(ElementDisplayContext.StaffFacing, layout.findChild("internalInformation", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
+        assertEquals(2, layout.findChild("editableFields", SelectInputElement.class).orElseThrow().getOptions().size());
+        assertEquals("marked", node.getInitialConfiguration().getLiteral("editableFields"));
+        assertEquals(2, layout.findChild("staffCorrections", SelectInputElement.class).orElseThrow().getOptions().size());
+        assertEquals("accept", node.getInitialConfiguration().getLiteral("staffCorrections"));
+        assertTrue(layout.findChild("automatic_subject", TextInputElement.class).isPresent());
+    }
+
+    @Test
+    void exportRemovesReferencesToTheInstallation() {
+        var exported = node.cleanConfigurationForExport(new AuthoredElementValues()
+                .putLiteral("reviewGoal", "Ziel")
+                .putLiteral("assignmentContext", "context")
+                .putLiteral("participantIdentityId", IDENTITY_ID)
+                .putLiteral("signature_department_id_1", 7));
+
+        assertEquals(List.of("reviewGoal"), List.copyOf(exported.keySet()));
+    }
+
+    @Test
+    void validatesThatThereIsSomethingToReviewAndThatIdsAreUnique() {
+        assertNull(validateConfiguration());
+
+        configuration.internalInformation = group("internal", text("name", "Name"));
+        assertTrue(validateConfiguration().containsKey("internalInformation"));
+
+        configuration.internalInformation = null;
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(text("shown", "Angezeigt"));
+        configuration.dataDefinition = group("data", summary);
+        assertTrue(validateConfiguration().containsKey("dataDefinition"));
+    }
+
+    // endregion
+
+    // region Rounds
+
+    @Test
+    void initAssignsTheReviewAndKeepsTheProcessData() throws Exception {
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, node.init(initContext()));
+
+        assertEquals("staff-2", result.getAssignedUserId());
+        assertEquals("dataReview", result.getNewDeadlineKey());
+        assertEquals(task.getProcessData(), result.getProcessData());
+        assertEquals(Map.of(), result.getNodeData());
+    }
+
+    @Test
+    void initFailsWithoutAnAssignee() {
+        resolveAssignee(null);
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext()));
+    }
+
+    @Test
+    void reviewsTheSameDataInSeveralRounds() throws Exception {
+        // Round 1: staff correct the name and ask for another city.
+        var view = staffView();
+        assertEquals("Ida Mustr", view.data().getLiteral("name"));
+        var request = staffEvent(EVENT_REQUEST_CORRECTION, view.data()
+                .putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte Wohnort angeben")
+                .putLiteral(REMARK_FIELD_ID, "<p>Interner Vermerk</p>"));
+
+        var handOver = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, request);
+        assertEquals(IDENTITY_ID, handOver.getIdentityId());
+        assertEquals("dataCorrection", handOver.getNewDeadlineKey());
+        assertTrue(handOver.getClearCurrentlyAssignedUser());
+        assertEquals("Bitte korrigieren", handOver.getCommunicationRequest().message().subject());
+        assertEquals("Ida Mustr", handOver.getProcessData().get("name"), "Process data only change with the decision");
+        assertEquals(1, ((Number) handOver.getNodeData().get("openCorrections")).intValue());
+
+        // Round 1: the participant accepts the corrected name and changes the city.
+        var participantView = participantView();
+        assertEquals(IDENTITY_ID, participantView.requiredExistingIdentityId());
+        assertEquals("Ida Muster", participantView.data().getLiteral("name"));
+        // The name that staff corrected needs an answer as well.
+        assertErrors(participantErrors(participantView, participantView.data()
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(changeNote("city"), "Umgezogen")), choice("name"));
+        var answer = participantEvent(participantView, participantView.data().putLiteral(choice("name"), "kept")
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt").putLiteral(changeNote("city"), "Umgezogen"));
+
+        var returned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, answer);
+        assertEquals("staff-1", returned.getAssignedUserId(), "The reviewer who asked is preferred");
+        assertEquals("dataReview", returned.getNewDeadlineKey());
+        assertEquals(Map.of(), returned.getRuntimeData());
+
+        // Round 2: only the changed city has to be rated again.
+        view = staffView();
+        assertEquals("correct", view.data().getLiteral(choice("name")));
+        assertNull(view.data().getLiteral(choice("city")));
+        assertEquals("Neustadt", view.data().getLiteral("city"));
+        assertEquals("<p>Interner Vermerk</p>", view.data().getLiteral(REMARK_FIELD_ID));
+        var secondRequest = view.data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Ort existiert nicht");
+        assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, secondRequest));
+
+        // Round 2: the participant objects without a change. They kept the corrected name before.
+        participantView = participantView();
+        assertEquals("Von Ihnen bestätigt", frame(participantView.layout(), "name").getPending().label());
+        participantEvent(participantView, participantView.data()
+                .putLiteral(choice("city"), "kept").putLiteral(note("city"), "Doch, siehe Meldebescheinigung"));
+
+        // Round 3: staff accept.
+        view = staffView();
+        assertEquals("Runde 3", element(view.layout(), "data-review-round", AlertContentElement.class).getTitle());
+        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Bewerten Sie die geänderten und kommentierten Felder erneut.",
+                element(view.layout(), "data-review-round", AlertContentElement.class).getText());
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                staffEvent(EVENT_ACCEPT, view.data().putLiteral(choice("city"), "correct")));
+
+        assertEquals("accepted", completed.getViaPort());
+        assertEquals(Map.of("name", "Ida Muster", "city", "Neustadt", "untouched", "bleibt"), completed.getProcessData());
+        assertEquals(Map.of("name", "Ida Muster", "city", "Neustadt"), completed.getNodeData().get("data"));
+        assertEquals("<p>Interner Vermerk</p>", completed.getNodeData().get("remark"));
+        assertEquals(3, completed.getNodeData().get("rounds"));
+        assertTrue(completed.getNodeData().keySet().containsAll(node.getOutputs().stream().map(ProcessNodeOutput::key).toList()));
+
+        var history = DataReviewState.from(completed.getNodeData()).history();
+        assertEquals(List.of("1 staff-1 name corrected", "1 staff-1 city correction_needed", "1 applicant city changed",
+                        "2 staff-1 city correction_needed", "2 applicant city objected", "3 staff-1 city correct"),
+                history.stream().map(entry -> entry.round() + " " + entry.personId() + " " + entry.elementId() + " " + entry.action().key()).toList());
+        assertEquals("Ada Beispiel", history.getFirst().personName());
+        assertEquals("Ida Mustr", history.getFirst().changes().getFirst().oldValue());
+        assertEquals("Ida Muster", history.getFirst().changes().getFirst().newText());
+        assertEquals("Umgezogen", history.get(2).note());
+
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("akzeptiert."), summary);
+        assertTrue(summary.contains("Doch, siehe Meldebescheinigung"), summary);
+        assertTrue(summary.contains("Ida Mustr"), summary);
+    }
+
+    @Test
+    void assignsAnotherReviewerIfThePreviousOneIsNoLongerAvailable() throws Exception {
+        when(assignmentService.canReceiveTaskAssignment(eq("staff-1"), anyLong(), any())).thenReturn(false);
+        requestCityCorrection();
+
+        var view = participantView();
+        var result = participantEvent(view, changeCity(view));
+
+        assertEquals("staff-2", ((ProcessNodeExecutionResultTaskAssigned) result).getAssignedUserId());
+    }
+
+    @Test
+    void rejectionKeepsCorrections() throws Exception {
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, staffEvent(EVENT_REJECT, staffView().data()
+                .putLiteral("name", "Ida Muster").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correct")));
+
+        assertEquals("rejected", result.getViaPort());
+        assertEquals("rejected", result.getNodeData().get("decision"));
+        assertEquals("Ida Muster", result.getProcessData().get("name"));
+    }
+
+    @Test
+    void everyDecisionNeedsARatingForEachField() throws Exception {
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REQUEST_CORRECTION, EVENT_REJECT)) {
+            assertErrors(staffErrors(event, staffView().data().putLiteral(choice("name"), "correct")), choice("city"));
+        }
+    }
+
+    // endregion
+
+    // region Rules for staff
+
+    @Test
+    void acceptingRequiresARatingForEveryFieldAndNoOpenCorrection() throws Exception {
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data()), choice("name"), choice("city"));
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")), choice("city"));
+    }
+
+    @Test
+    void ratingsMustMatchTheChangesAndNeedAComment() throws Exception {
+        assertErrors(staffErrors(EVENT_REJECT, staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(choice("city"), "correction_needed")), note("name"), note("city"));
+
+        var unchanged = staffView().data().putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Geändert")
+                .putLiteral(choice("city"), "correct");
+        assertErrors(staffErrors(EVENT_REJECT, unchanged), choice("name"));
+    }
+
+    @Test
+    void staffOnlyChangeFieldsThatTheyChooseToCorrect() throws Exception {
+        var view = staffView();
+        var update = view.data().putLiteral("name", "Ida Muster").putLiteral("city", "Neustadt")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler").putLiteral(choice("city"), "correct");
+
+        var derived = deriveStaffInputs(view, update);
+        assertFalse(derived.getElementStates().get("name").getDisabled());
+        assertEquals("Ida Muster", derived.getEffectiveValues().get("name"));
+        assertTrue(derived.getElementStates().get("city").getDisabled());
+        assertEquals("Musterstadt", derived.getEffectiveValues().get("city"));
+
+        var result = staffEvent(EVENT_ACCEPT, update);
+        assertEquals("Ida Muster", result.getProcessData().get("name"));
+        assertEquals("Musterstadt", result.getProcessData().get("city"), "An entry from before the final choice is ignored");
+    }
+
+    @Test
+    void allFieldsAreLockedBeforeTheFirstChoice() throws Exception {
+        var view = staffView();
+        var states = deriveStaffInputs(view, view.data()).getElementStates();
+
+        assertTrue(states.get("name").getDisabled());
+        assertTrue(states.get("city").getDisabled());
+        assertFalse(states.get(choice("name")).getDisabled());
+        var order = frame(view.layout(), "name").getChildren().stream().map(BaseElement::getId).toList();
+        assertEquals(List.of("name", note("name")), order);
+    }
+
+    @Test
+    void ignoresACommentThatIsNoLongerDisplayed() throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correct").putLiteral(note("name"), "Verworfen")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch"));
+
+        assertFalse(task.getNodeData().toString().contains("Verworfen"));
+    }
+
+    @Test
+    void offersNoOwnCorrectionForFieldsThatTheDefinitionLocks() throws Exception {
+        configuration.dataDefinition.findChild("name", TextInputElement.class).orElseThrow().setDisabled(true);
+
+        assertEquals(List.of("correct", "correction_needed"), options(staffView().layout(), choice("name")));
+        assertEquals(List.of("correct", "corrected", "correction_needed"), options(staffView().layout(), choice("city")));
+    }
+
+    @Test
+    void namesTheParticipantByTheTitleOfTheirIdentity() throws Exception {
+        var options = frame(staffView().layout(), "name").getOptions();
+        assertEquals("Korrektur durch Ida Muster", options.getLast().label());
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()));
+        assertTrue(error.getMessage().contains("„Korrektur durch Ida Muster“"), error.getMessage());
+
+        instance.setIdentities(new IdentityDataMap());
+        options = frame(staffView().layout(), "name").getOptions();
+        assertEquals("Korrektur durch Beteiligte", options.getLast().label());
+    }
+
+    @Test
+    void computedFieldsFollowACorrection() throws Exception {
+        var copy = text("copy", "Kopie");
+        copy.setDisabled(true);
+        copy.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("name")));
+        configuration.dataDefinition.addChild(copy);
+        task.getProcessData().put("copy", "Ida Mustr");
+
+        var result = staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correct").putLiteral(choice("copy"), "correct"));
+
+        assertEquals("Ida Muster", result.getProcessData().get("copy"));
+    }
+
+    @Test
+    void onlyFieldsThatAreConfirmedMustBeValid() throws Exception {
+        task.getProcessData().remove("city");
+        configuration.dataDefinition.findChild("city", TextInputElement.class).orElseThrow().setRequired(true);
+
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("city"), "correct")), "city");
+        requestCityCorrection();
+        // The participant can explain why the value is missing, but a change must be valid.
+        var view = participantView();
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "changed")), choice("city"), "city");
+        assertNull(participantErrors(view, view.data().putLiteral(choice("city"), "kept").putLiteral(note("city"), "Kein fester Wohnsitz")));
+    }
+
+    @Test
+    void requestingACorrectionNeedsAMarkedFieldAndTheIdentity() throws Exception {
+        assertNull(staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data())).getDetails());
+
+        instance.setIdentities(new IdentityDataMap());
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")));
+        assertTrue(error.getMessage().contains("Identität"), error.getMessage());
+    }
+
+    @Test
+    void confirmsTheRemainingFieldsWithoutOverwritingRatings() throws Exception {
+        var result = staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Falsch"));
+
+        assertInstanceOf(ProcessNodeExecutionResultTaskUpdated.class, result);
+        var data = staffView().data();
+        assertEquals("correction_needed", data.getLiteral(choice("name")));
+        assertEquals("Falsch", data.getLiteral(note("name")));
+        assertEquals("correct", data.getLiteral(choice("city")));
+    }
+
+    @Test
+    void staffCannotChangeLockedFieldsSummariesOrInternalInformationUnnoticed() throws Exception {
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(text("summaryCity", "Ort", "city"));
+        configuration.dataDefinition.findChild("name", TextInputElement.class).orElseThrow().setDisabled(true);
+        configuration.dataDefinition = group("data", configuration.dataDefinition.getChildren().getFirst(), summary);
+        configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
+
+        var view = staffView();
+        assertEquals("bleibt", view.data().getLiteral("note"));
+        assertTrue(deriveStaffInputs(view, view.data()).getElementStates().get("note").getDisabled());
+        var result = staffEvent(EVENT_ACCEPT, view.data().putLiteral(choice("name"), "correct")
+                .putLiteral("name", "Manipuliert").putLiteral("summaryCity", "Manipuliert").putLiteral("note", "Manipuliert"));
+
+        assertEquals(Map.of("name", "Ida Mustr", "city", "Musterstadt", "untouched", "bleibt"), result.getProcessData());
+        assertFalse(result.getNodeData().get("unmapped").toString().contains("note"));
+    }
+
+    // endregion
+
+    // region Rules for participants
+
+    @Test
+    void sendsTheNoticeToParticipantsWithTheRequestedCorrectionOnly() throws Exception {
+        var request = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data()
+                        .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")
+                        .putLiteral(NOTICE_FIELD_ID, "  Bitte Meldebescheinigung bereithalten\n[Klick](https://boese.example)  "))));
+
+        var expected = "Bitte Meldebescheinigung bereithalten  \n\\[Klick\\]\\(https\\://boese\\.example\\)";
+        assertEquals("<p>Bitte prüfen Sie Ihre Angaben.</p>\n\n**Hinweis der Prüfung**\n\n" + expected,
+                request.getCommunicationRequest().message().markdownBody());
+        var participantView = participantView();
+        assertEquals(expected, element(participantView.layout(), "data-review-participant-notice", AlertContentElement.class).getText());
+
+        // The notice belongs to one request: the next round starts without it and sends none.
+        participantEvent(participantView, changeCity(participantView));
+        assertNull(staffView().data().getLiteral(NOTICE_FIELD_ID));
+        var next = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Noch falsch"))));
+        assertEquals("<p>Bitte prüfen Sie Ihre Angaben.</p>", next.getCommunicationRequest().message().markdownBody());
+        assertTrue(((GroupLayoutElement) participantView().layout()).findChild("data-review-participant-notice", AlertContentElement.class).isEmpty());
+    }
+
+    @Test
+    void letsStaffEditTheMessageBeforeItIsSent() throws Exception {
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        configuration.messageConfig.manualContent.subject = " Bitte anpassen ";
+        configuration.messageConfig.manualContent.content = "<p>Vorlage</p>";
+        var request = othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")
+                .putLiteral(NOTICE_FIELD_ID, "Bis Freitag"));
+
+        // Requesting the correction only opens the message step.
+        assertInstanceOf(ProcessNodeExecutionResultTaskUpdated.class, staffEvent(EVENT_REQUEST_CORRECTION, request));
+        var messageView = staffView();
+        assertEquals(List.of(EVENT_SEND_MESSAGE, EVENT_BACK_TO_REVIEW), messageView.events().stream().map(TaskViewEvent::event).toList());
+        assertEquals("Bitte anpassen", messageView.data().getLiteral(MESSAGE_SUBJECT_FIELD_ID));
+        assertEquals("<p>Vorlage</p>", messageView.data().getLiteral(MESSAGE_CONTENT_FIELD_ID));
+        assertErrors(staffErrors(EVENT_SEND_MESSAGE, messageView.data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, " ")), MESSAGE_SUBJECT_FIELD_ID);
+
+        // Going back restores the review with its ratings.
+        staffEvent(EVENT_BACK_TO_REVIEW, messageView.data());
+        assertEquals("correction_needed", staffView().data().getLiteral(choice("city")));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        // The message step sends only the message, the review inputs come from the server.
+        var sent = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_SEND_MESSAGE,
+                new AuthoredElementValues().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Geänderter Betreff")
+                        .putLiteral(MESSAGE_CONTENT_FIELD_ID, "<p>Geändert</p>")));
+        var message = sent.getCommunicationRequest().message();
+        assertEquals("Geänderter Betreff", message.subject());
+        assertEquals("<p>Geändert</p>\n\n**Hinweis der Prüfung**\n\nBis Freitag", message.markdownBody());
+        assertEquals(Map.of(), sent.getRuntimeData());
+        assertEquals(DataReviewState.Action.CorrectionNeeded, DataReviewState.from(task.getNodeData()).rating("city"));
+    }
+
+    @Test
+    void requestingACorrectionNeedsAValidDispatchMode() {
+        configuration.messageConfig.executionType = null;
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.onEventFromStaffTaskView(staffContext(),
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")),
+                EVENT_REQUEST_CORRECTION));
+    }
+
+    @Test
+    void staffCorrectionsNeedTheAgreementOfParticipantsIfConfigured() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        var correction = staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correct");
+
+        // Staff cannot accept their own correction, but they can present it without requesting another one.
+        assertErrors(staffErrors(EVENT_ACCEPT, correction), choice("name"));
+        var handOver = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, correction));
+        // Nothing has to be corrected, so the texts ask for a look at the corrections instead.
+        assertEquals("Korrekturen prüfen", handOver.getCommunicationRequest().message().callToActions().getFirst().title());
+
+        var view = participantView();
+        assertEquals("Korrekturen prüfen", element(view.layout(), "data-review-participant-headline", HeadlineContentElement.class).getContent());
+        assertEquals(List.of("agreed", "changed", "kept"), options(view.layout(), choice("name")));
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("city")));
+        assertEquals("Hinweis der Prüfung: Tippfehler", frame(view.layout(), "name").getInstruction());
+        // Only an objection needs a comment; keeping a value that staff did not correct does not.
+        assertTrue(element(view.layout(), note("name"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), note("city"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), changeNote("name"), TextInputElement.class).getRequired());
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept")), choice("name"));
+        // An objection needs a reason, and only corrections by staff can be agreed to.
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("name"), "kept").putLiteral(choice("city"), "agreed")),
+                note("name"), choice("city"));
+        assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, participantEvent(view, view.data()
+                .putLiteral(choice("name"), "agreed").putLiteral(note("name"), "Ignoriert")
+                .putLiteral(choice("city"), "kept")));
+
+        // The agreed name is settled and shows as geeint until anybody changes it.
+        var staffView = staffView();
+        assertEquals("Beteiligte haben ihre Rückmeldung übermittelt. Kein Feld muss neu bewertet werden. "
+                        + "Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt.",
+                element(staffView.layout(), "data-review-round", AlertContentElement.class).getText());
+        assertEquals("correct", staffView.data().getLiteral(choice("name")));
+        assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
+        assertEquals("Korrekt", frame(staffView.layout(), "city").getOptions().getFirst().label());
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, staffEvent(EVENT_ACCEPT, staffView.data()));
+
+        assertEquals("Ida Muster", completed.getProcessData().get("name"));
+        var history = DataReviewState.from(completed.getNodeData()).history();
+        assertEquals(List.of("1 staff-1 name corrected", "1 staff-1 city correct", "1 applicant name agreed"),
+                history.stream().map(entry -> entry.round() + " " + entry.personId() + " " + entry.elementId() + " " + entry.action().key()).toList());
+        assertNull(history.getLast().note());
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("**Geeint**"), summary);
+    }
+
+    @Test
+    void participantsSeeWhoConfirmedAValue() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        assertEquals("Von der Prüfung bestätigt", frame(view.layout(), "city").getPending().label());
+
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
+        requestCityCorrection();
+        assertEquals("Geeint", frame(participantView().layout(), "name").getPending().label());
+    }
+
+    @Test
+    void anObjectionToAStaffCorrectionReturnsTheFieldForAnotherRating() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+
+        var staffView = staffView();
+        assertNull(staffView.data().getLiteral(choice("name")));
+        assertEquals("Ida Muster", staffView.data().getLiteral("name"));
+        assertEquals(DataReviewState.Action.Objected, DataReviewState.from(task.getNodeData()).history().getLast().action());
+    }
+
+    @Test
+    void anObjectedCorrectionCannotBeSettledWithoutTheParticipant() throws Exception {
+        objectToCorrectedName();
+
+        // Neither accepting nor another round for a different field may pass the value as correct.
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")), choice("name"));
+        assertErrors(staffErrors(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")), choice("name"));
+        // The shortcut for the other fields leaves it open.
+        var confirmed = node.onEventFromStaffTaskView(staffContext(), staffView().data(), EVENT_CONFIRM_REMAINING).orElseThrow();
+        assertFalse(json(confirmed.getRuntimeData()).toString().contains(choice("name")));
+        // Rejecting needs no agreement.
+        assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                staffEvent(EVENT_REJECT, staffView().data().putLiteral(choice("name"), "correct")));
+    }
+
+    @Test
+    void anObjectedCorrectionOfAListCannotBeAccepted() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        useChildren();
+        task.getProcessData().put("children", List.of(Map.of(), Map.of()));
+        var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+        rows(update).removeFirst();
+        othersCorrect(update);
+        for (var field : DataReviewForm.rowFields(configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow())) {
+            putInRow(update, 0, choice(field.getId()), "correct");
+        }
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("children"), "kept").putLiteral(note("children"), "Beide gehören dazu"));
+
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class,
+                staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("children"), "correct")).getDetails());
+        assertNotNull(errors.getElementStates().get(choice("children")).getError());
+    }
+
+    @Test
+    void staffCanPresentAnObjectedCorrectionAgain() throws Exception {
+        objectToCorrectedName();
+        var request = staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster");
+        var handOver = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION, request));
+        assertEquals("Korrekturen prüfen", handOver.getCommunicationRequest().message().callToActions().getFirst().title());
+
+        // The value is the one staff want, so the participant is asked to agree and not to correct it.
+        var view = participantView();
+        assertEquals("Korrekturen prüfen", element(view.layout(), "data-review-participant-headline", HeadlineContentElement.class).getContent());
+        assertEquals("Wert wurde korrigiert", frame(view.layout(), "name").getPending().label());
+        assertEquals("Hinweis der Prüfung: Laut Ausweis Muster", frame(view.layout(), "name").getInstruction());
+        assertEquals(List.of("agreed", "changed", "kept"), options(view.layout(), choice("name")));
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("name"), "kept")), note("name"));
+
+        // Another objection leaves the correction open, no matter how many rounds follow.
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+        assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")), choice("name"));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
+        var staffView = staffView();
+        assertEquals("correct", staffView.data().getLiteral(choice("name")));
+        assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
+        assertEquals("Ida Muster", staffEvent(EVENT_ACCEPT, staffView.data()).getProcessData().get("name"));
+    }
+
+    @Test
+    void anotherStaffCorrectionAfterAnObjectionNeedsAgreementToo() throws Exception {
+        objectToCorrectedName();
+        var correction = staffView().data().putLiteral("name", "Ida Mustr-Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Beide Namen");
+        assertErrors(staffErrors(EVENT_ACCEPT, correction), choice("name"));
+        staffEvent(EVENT_REQUEST_CORRECTION, correction);
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
+
+        assertEquals("Ida Mustr-Muster", staffEvent(EVENT_ACCEPT, staffView().data()).getProcessData().get("name"));
+    }
+
+    @Test
+    void aValueThatTheParticipantChangedAfterAnObjectionCanBeAccepted() throws Exception {
+        objectToCorrectedName();
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster"));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral("name", "Ida Mustr-Muster").putLiteral(choice("name"), "changed"));
+
+        var completed = staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct"));
+        assertEquals("Ida Mustr-Muster", completed.getProcessData().get("name"));
+    }
+
+    @Test
+    void participantsSeeCommentsButNoInternalDetails() throws Exception {
+        configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte Wohnort angeben")
+                .putLiteral(REMARK_FIELD_ID, "Interner Vermerk")));
+
+        var json = JsonMapperFactory.getInstance().writeValueAsString(participantView());
+
+        assertTrue(json.contains("Bitte Wohnort angeben"));
+        for (var internal : List.of("Ada Beispiel", "staff-1", "Interner Vermerk", "Geheimes Prüfziel", "bleibt")) {
+            assertFalse(json.contains(internal), internal);
+        }
+    }
+
+    @Test
+    void participantsMustAnswerEveryRequestedCorrection() throws Exception {
+        requestCityCorrection();
+
+        var view = participantView();
+        assertErrors(participantErrors(view, view.data()), choice("city"));
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "changed")), choice("city"));
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept")), note("city"));
+    }
+
+    @Test
+    void participantsSeeOnlyTheCommentOfTheirChoiceMarkedAsRequiredOrOptional() throws Exception {
+        requestCityCorrection();
+
+        var view = participantView();
+        assertTrue(element(view.layout(), note("city"), TextInputElement.class).getRequired());
+        assertFalse(element(view.layout(), changeNote("city"), TextInputElement.class).getRequired());
+
+        var changing = deriveLikeTheController(view, changeCity(view)).getElementStates();
+        assertTrue(changing.get(changeNote("city")).getVisible());
+        assertFalse(changing.get(note("city")).getVisible());
+        var keeping = deriveLikeTheController(view, view.data().putLiteral(choice("city"), "kept")).getElementStates();
+        assertFalse(keeping.get(changeNote("city")).getVisible());
+        assertTrue(keeping.get(note("city")).getVisible());
+
+        // A comment that was written for a change and is hidden now does not explain keeping the value.
+        assertErrors(participantErrors(view, view.data().putLiteral(choice("city"), "kept").putLiteral(changeNote("city"), "Stimmt so")),
+                note("city"));
+    }
+
+    @Test
+    void participantsOnlyChangeFieldsThatTheyChooseToChange() throws Exception {
+        requestCityCorrection();
+
+        var view = participantView();
+        assertTrue(deriveLikeTheController(view, view.data()).getElementStates().get("city").getDisabled());
+        assertFalse(deriveLikeTheController(view, changeCity(view)).getElementStates().get("city").getDisabled());
+        participantEvent(view, view.data().putLiteral("city", "Neustadt").putLiteral(choice("city"), "kept").putLiteral(note("city"), "Stimmt so"));
+
+        assertEquals("Musterstadt", staffView().data().getLiteral("city"));
+        assertEquals(DataReviewState.Action.Objected, DataReviewState.from(task.getNodeData()).history().getLast().action());
+    }
+
+    @Test
+    void participantsOnlyChangeMarkedFieldsByDefault() throws Exception {
+        requestCityCorrection();
+
+        var view = participantView();
+        // The name only shows who confirmed it.
+        assertEquals(List.of(), options(view.layout(), choice("name")));
+        assertEquals("Von der Prüfung bestätigt", frame(view.layout(), "name").getPending().label());
+        assertFalse(frame(view.layout(), "name").getRequired());
+        participantEvent(view, changeCity(view).putLiteral("name", "Manipuliert").putLiteral(choice("name"), "changed"));
+
+        assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
+        assertEquals("Neustadt", staffView().data().getLiteral("city"));
+    }
+
+    @Test
+    void participantsChangeAllFieldsIfConfigured() throws Exception {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch"));
+
+        var view = participantView();
+        assertEquals("Von der Prüfung bestätigt.", frame(view.layout(), "name").getInstruction());
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("name")));
+        participantEvent(view, changeCity(view).putLiteral("name", "Ida Neu").putLiteral(choice("name"), "changed"));
+
+        var data = staffView().data();
+        assertEquals("Ida Neu", data.getLiteral("name"));
+        assertNull(data.getLiteral(choice("name")), "A changed field must be rated again");
+    }
+
+    @Test
+    void participantsFillInFieldsThatBecomeVisibleThroughTheirChange() throws Exception {
+        var district = text("district", "Ortsteil");
+        district.setRequired(true);
+        district.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("equals", new NoCodeReference("city"), new NoCodeStaticValue("Neustadt")))
+                .recalculateReferencedIds());
+        configuration.dataDefinition.addChild(district);
+        requestCityCorrection();
+
+        var view = participantView();
+        var update = changeCity(view);
+        assertErrors(participantErrors(view, update), "district");
+        participantEvent(view, update.putLiteral("district", "Nord"));
+
+        var staffData = staffView().data();
+        assertEquals("Nord", staffData.getLiteral("district"));
+        assertErrors(staffErrors(EVENT_ACCEPT, staffData.putLiteral(choice("name"), "correct")), choice("city"), choice("district"));
+    }
+
+    @Test
+    void lockedFieldsWithADefaultKeepTheValueStaffEntered() throws Exception {
+        var name = configuration.dataDefinition.findChild("name", TextInputElement.class).orElseThrow();
+        name.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeStaticValue("Standard")));
+        requestCityCorrection();
+
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+
+        assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
+    }
+
+    @Test
+    void theLinkShowsAReceiptWhileStaffReview() throws Exception {
+        var view = node.getCustomerTaskView(participantContext());
+
+        assertNull(view.requiredExistingIdentityId());
+        assertTrue(view.events().isEmpty());
+        assertTrue(view.data().isEmpty());
+        assertTrue(node.getCompletedCustomerTaskView(participantContext()).data().isEmpty());
+    }
+
+    // endregion
+
+    // region Special fields
+
+    @Test
+    void ratesEachFieldOfEachRow() throws Exception {
+        useChildren();
+        var view = staffView();
+        assertEquals(List.of("correct", "corrected", "correction_needed"), options(view.layout(), choice("children")));
+
+        var unrated = staffErrors(EVENT_ACCEPT, view.data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"));
+        var rowErrors = assertInstanceOf(DerivedRuntimeElementData.class, unrated.getDetails()).getElementStates().get("children").getSubStates();
+        assertEquals(2, rowErrors.size(), "The form shows the missing ratings in their rows");
+        assertNotNull(rowErrors.getLast().getStates().get(choice("firstName")).getError());
+
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correction_needed");
+        putInRow(update, 1, note("firstName"), "Bitte die Schreibweise prüfen");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var requested = DataReviewState.from(task.getNodeData()).fields().stream()
+                .filter(field -> field.rating() == DataReviewState.Action.CorrectionNeeded)
+                .toList();
+        assertEquals(List.of("Kinder › Datensatz 2 › Vorname"), requested.stream().map(DataReviewState.Field::label).toList());
+
+        var participant = participantView();
+        // The form derives again only for choices that an element of its definition references.
+        assertTrue(element(participant.layout(), note("firstName"), TextInputElement.class)
+                .getVisibility().getReferencedIds().contains(choice("firstName")));
+        var input = participant.data();
+        putInRow(input, 0, "firstName", "Kimberly");
+        putInRow(input, 1, "firstName", "Robyn");
+        putInRow(input, 1, choice("firstName"), "changed");
+        var rows = deriveLikeTheController(participant, input).getElementStates().get("children").getSubStates();
+        assertTrue(rows.getFirst().getStates().get("firstName").getDisabled(), "Only the requested row opens");
+        assertFalse(rows.getLast().getStates().get("firstName").getDisabled());
+        var request = assertInstanceOf(ReviewFrameLayoutElement.class, rows.getLast().getStates().get(choice("firstName")).getOverride());
+        assertEquals("Hinweis der Prüfung: Bitte die Schreibweise prüfen", request.getInstruction());
+        participantEvent(participant, input);
+
+        var answer = DataReviewState.from(task.getNodeData()).history().getLast();
+        assertEquals("Kinder › Datensatz 2 › Vorname", answer.label());
+        assertEquals("Robyn", answer.changes().getFirst().newValue());
+        var accept = staffView().data();
+        putInRow(accept, 1, choice("firstName"), "correct");
+        var result = staffEvent(EVENT_ACCEPT, accept);
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robyn")), result.getProcessData().get("children"));
+    }
+
+    @Test
+    void rowsAreOnlyAddedOrRemovedWithTheChoiceForTheList() throws Exception {
+        useChildren();
+        var staff = staffView();
+        var removed = staff.data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "corrected");
+        rows(removed).removeFirst();
+        putInRow(removed, 0, choice("firstName"), "correct");
+        var open = deriveStaffInputs(staff, removed).getElementStates().get("children");
+        assertFalse(open.isRowsFixed());
+        assertEquals(1, open.getSubStates().size());
+
+        // Any other choice restores the removed row, which then needs a rating like every other one.
+        removed.putLiteral(choice("children"), "correct");
+        var fixed = deriveStaffInputs(staff, removed);
+        assertTrue(fixed.getElementStates().get("children").isRowsFixed());
+        assertEquals(List.of("Kim", "Robin"), firstNames(fixed));
+        assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, removed).getDetails());
+        staffEvent(EVENT_CONFIRM_REMAINING, removed);
+        assertEquals("correct", rows(staffView().data()).getFirst().getValues().getLiteral(choice("firstName")), "The restored row is confirmed as well");
+        task.setRuntimeData(Map.of());
+
+        var update = staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correct");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        var view = participantView();
+        var added = view.data();
+        rows(added).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class, participantErrors(view, added).getDetails()).getElementStates();
+        assertNotNull(errors.get(choice("children")).getError(), "Only the missing choice is an error");
+        assertNull(errors.get("children").getError());
+        assertEquals(List.of("Kim", "Robin"), firstNames(deriveLikeTheController(view, added)));
+        var copied = participantView().data().putLiteral(choice("children"), "changed");
+        var copiedRows = rows(copied);
+        copiedRows.add(copiedRows.getFirst());
+        assertErrors(participantErrors(view, copied), "children");
+
+        participantEvent(view, added.putLiteral(choice("children"), "changed"));
+        var fields = DataReviewState.from(task.getNodeData()).fields();
+        assertEquals(DataReviewState.Action.NotRated, fields.stream()
+                .filter(field -> field.label().equals("Kinder › Datensatz 3 › Vorname"))
+                .findFirst().orElseThrow().rating(), "Staff rate the fields of a new row");
+        assertEquals(DataReviewState.Action.Correct, fields.stream()
+                .filter(field -> field.label().equals("Kinder › Datensatz 1 › Vorname"))
+                .findFirst().orElseThrow().rating());
+    }
+
+    @Test
+    void theOrderOfRowsOnlyChangesWithATrace() throws Exception {
+        useChildren();
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correct");
+        Collections.reverse(rows(update));
+        assertEquals(List.of("Kim", "Robin"), firstNames(deriveStaffInputs(staffView(), update)));
+
+        var result = staffEvent(EVENT_ACCEPT, update.putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Nach Alter sortiert"));
+
+        assertEquals(List.of(Map.of("firstName", "Robin"), Map.of("firstName", "Kim")), result.getProcessData().get("children"));
+        var entry = DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(candidate -> candidate.elementId().equals("children"))
+                .findFirst().orElseThrow();
+        assertEquals(1, entry.changes().size());
+    }
+
+    @Test
+    void ratingsAndHistoryStayWithTheirRow() throws Exception {
+        useChildren();
+        var update = staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind zu viel");
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "correction_needed");
+        putInRow(update, 1, note("firstName"), "Schreibweise?");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        var view = participantView();
+        var input = view.data().putLiteral(choice("children"), "changed");
+        rows(input).removeFirst();
+        putInRow(input, 0, choice("firstName"), "kept");
+        putInRow(input, 0, note("firstName"), "Stimmt so");
+        participantEvent(view, input);
+
+        var staff = staffView();
+        var row = deriveStaffInputs(staff, staff.data()).getElementStates().get("children").getSubStates().getFirst().getStates();
+        var frame = assertInstanceOf(ReviewFrameLayoutElement.class, row.get(choice("firstName")).getOverride());
+        assertTrue(frame.getDetails().contains("Schreibweise?") && frame.getDetails().contains("Stimmt so"), frame.getDetails());
+        assertTrue(row.get("firstName").getDisabled(), "The remaining row is locked until staff choose to correct it");
+    }
+
+    @Test
+    void ratesListsThatTheDefinitionLocksAsAWhole() throws Exception {
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setDisabled(true);
+
+        var list = element(staffView().layout(), "children", ReplicatingContainerLayoutElement.class);
+
+        assertInstanceOf(TextInputElement.class, list.getChildren().getFirst(), "The form would disable choices inside the list");
+        staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"));
+    }
+
+    @Test
+    void recognizesUnchangedValuesOfAllKindsAndDescribesChangedOnes() throws Exception {
+        var table = new TableInputElement().setFields(List.of(
+                new TableInputElementColumn().setKey("item").setLabel("Posten").setDatatype(TableColumnDataType.String),
+                new TableInputElementColumn().setKey("price").setLabel("Preis").setDatatype(TableColumnDataType.Number).setOptional(true)));
+        var fields = new LinkedHashMap<String, BaseInputElement<?>>();
+        fields.put("amount", new NumberInputElement().setDecimalPlaces(2));
+        fields.put("birthday", new DateInputElement());
+        fields.put("period", new DateRangeInputElement());
+        fields.put("meeting", new DateTimeInputElement());
+        fields.put("opening", new TimeInputElement());
+        fields.put("consent", new CheckboxInputElement());
+        fields.put("refused", new CheckboxInputElement());
+        fields.put("empty", new TextInputElement());
+        fields.put("files", new FileUploadInputElement());
+        fields.put("table", table);
+        configuration.dataDefinition = group("data");
+        fields.forEach((id, field) -> {
+            field.setId(id);
+            field.setLabel(id);
+            field.setDestinationKey(id);
+            configuration.dataDefinition.addChild(field);
+        });
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        var file = Map.of("name", "ausweis.pdf", "uri", "/api/process-instance-attachments/0b8f5c0e-6a3c-4a51-9d7e-0c5d5a3c9f10/", "size", 1024);
+        task.setProcessData(new HashMap<>(Map.of(
+                "amount", 12.5, "birthday", "1990-02-01", "period", Map.of("start", "2026-01-01", "end", "2026-01-31"),
+                "meeting", "2026-12-16T10:00:00Z", "opening", "08:30:00", "consent", true,
+                "files", List.of(file), "table", List.of(Map.of("item", "Stift")))));
+
+        var update = staffView().data();
+        fields.keySet().stream().filter(id -> !id.equals("amount")).forEach(id -> update.putLiteral(choice(id), "correct"));
+        staffEvent(EVENT_REQUEST_CORRECTION, update
+                .putLiteral(choice("amount"), "correction_needed").putLiteral(note("amount"), "Zu hoch"));
+        assertTrue(DataReviewState.from(task.getNodeData()).history().stream().allMatch(entry -> entry.changes().isEmpty()));
+
+        var view = participantView();
+        participantEvent(view, rateOpen(view.layout(), view.data().putLiteral("amount", "9.5").putLiteral(choice("amount"), "changed")
+                .putLiteral("files", List.of()).putLiteral(choice("files"), "changed"), "kept"));
+
+        var answers = DataReviewState.from(task.getNodeData()).history().stream().filter(entry -> !entry.staff()).toList();
+        assertEquals(List.of("amount", "files"), answers.stream().map(DataReviewState.Entry::elementId).toList());
+        assertTrue(answers.getLast().changes().getFirst().oldText().contains("ausweis.pdf"), "A removed file stays traceable");
+        assertEquals("correct", staffView().data().getLiteral(choice("table")));
+    }
+
+    @Test
+    void asksForACommentOnlyWhereItIsRequired() throws Exception {
+        var view = staffView();
+        var update = view.data().putLiteral(choice("name"), "correct").putLiteral(choice("city"), "corrected");
+
+        var states = derivationService.derive(new ElementDerivationRequest((BaseElement) view.layout(), update, executionData())).getElementStates();
+
+        assertFalse(states.get(note("name")).getVisible());
+        assertTrue(states.get(note("city")).getVisible());
+    }
+
+    @Test
+    void ratesADynamicStructureAsAWholeAndLocksItForParticipants() throws Exception {
+        var dynamic = group("person", text("placeholder", "Platzhalter"));
+        dynamic.setName("Person");
+        dynamic.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("""
+                ({...element, children: [{...element.children[0], id: 'name', label: 'Vollständiger Name', destinationKey: 'name', disabled: false}]})
+                """)));
+        configuration.dataDefinition = group("data", dynamic, text("city", "Ort"));
+
+        var staffView = staffView();
+        assertTrue(((GroupLayoutElement) staffView.layout()).findChild(choice("person"), ReviewFrameLayoutElement.class).isPresent());
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView.data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+
+        var view = participantView();
+        var update = changeCity(view).putLiteral("name", "Manipuliert");
+        assertTrue(deriveLikeTheController(view, update).getElementStates().get("name").getDisabled(), "The structure cannot unlock itself");
+        participantEvent(view, update);
+        assertFalse(task.getNodeData().get("unmapped").toString().contains("Manipuliert"));
+    }
+
+    @Test
+    void framesEachFieldWithWhatIsLeftToDoAndKeepsTheHistoryInItsDialog() throws Exception {
+        var staffFrame = frame(staffView().layout(), "city");
+        assertEquals("Nicht bewertet", staffFrame.getPending().label());
+        assertEquals(ReviewFrameTone.Neutral, staffFrame.getPending().tone());
+        assertTrue(staffFrame.getShowStatusLabel());
+        assertNull(staffFrame.getDetails());
+
+        requestCityCorrection();
+        var view = participantView();
+        var participantFrame = frame(view.layout(), "city");
+        assertTrue(participantFrame.getRequired());
+        assertTrue(participantFrame.getShowStatusLabel());
+        assertEquals("Korrektur nötig", participantFrame.getPending().label());
+        assertEquals(ReviewFrameTone.Warning, participantFrame.getPending().tone());
+        assertEquals("Hinweis der Prüfung: Bitte prüfen", participantFrame.getInstruction());
+        assertTrue(participantFrame.getDetails().contains("Korrektur nötig"), participantFrame.getDetails());
+        assertEquals(List.of("changed", "kept"), options(view.layout(), choice("city")));
+
+        participantEvent(view, changeCity(view));
+        var secondRound = frame(staffView().layout(), "city");
+        assertEquals("Neu zu prüfen", secondRound.getPending().label());
+        assertEquals(ReviewFrameTone.Neutral, secondRound.getPending().tone());
+        assertTrue(secondRound.getDetails().contains("Geändert"), secondRound.getDetails());
+    }
+
+    @Test
+    void framesTakeTheWidthOfTheirField() throws Exception {
+        configuration.dataDefinition = group("data", text("name", "Name"), (TextInputElement) text("city", "Ort").setWeight(6.0));
+
+        var staffLayout = staffView().layout();
+        assertEquals(6.0, frame(staffLayout, "city").getWeight());
+        assertNull(element(staffLayout, "city", TextInputElement.class).getWeight());
+        assertNull(frame(staffLayout, "name").getWeight());
+
+        requestCityCorrection();
+        var participantLayout = participantView().layout();
+        assertEquals(6.0, frame(participantLayout, "city").getWeight());
+        assertNull(element(participantLayout, "city", TextInputElement.class).getWeight());
+        assertEquals(6.0, ((BaseFormElement) configuration.dataDefinition.getChildren().get(1)).getWeight(), "The configuration stays unchanged");
+    }
+
+    @Test
+    void escapesCommentsInTheDisplayedExchange() throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "[Klick](https://boese.example)")));
+
+        var frame = frame(participantView().layout(), "city");
+        assertFalse(frame.getDetails().contains("[Klick]("));
+        // The frontend would link the URL with its escapes, which breaks the link.
+        assertTrue(frame.getDetails().contains("https\\://boese"), frame.getDetails());
+        // The view shows the instruction as plain text, not as Markdown.
+        assertEquals("Hinweis der Prüfung: [Klick](https://boese.example)", frame.getInstruction());
+    }
+
+    // endregion
+
+    @Test
+    void keepsEveryFileThatWasHandedOverButOnlyTheAcceptedOnesInUse() throws Exception {
+        var submitted = UUID.randomUUID();
+        var byStaff = UUID.randomUUID();
+        var byParticipant = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("children", List.of(Map.of("proof", List.of(file(submitted, "impfpass.pdf"))), Map.of()));
+
+        // Staff replace the submitted file of a row, and the participant replaces it once more under the same name.
+        var update = staffView().data().putLiteral(choice("children"), "correct").putLiteral(choice("document"), "correct");
+        putInRow(update, 0, choice("proof"), "corrected");
+        putInRow(update, 0, note("proof"), "Aktueller Impfpass");
+        putInRow(update, 0, "proof", List.of(file(byStaff, "impfpass-neu.pdf")));
+        putInRow(update, 1, choice("proof"), "correction_needed");
+        putInRow(update, 1, note("proof"), "Bitte hochladen");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        verify(attachmentService).retain(17L, Set.of(byStaff));
+        // The inputs may lack files of fields that were left as they are, so the handed over values decide.
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byStaff), Map.of());
+
+        var view = participantView();
+        var input = view.data();
+        putInRow(input, 0, choice("proof"), "changed");
+        putInRow(input, 0, "proof", List.of(file(byParticipant, "impfpass-neu.pdf")));
+        putInRow(input, 1, choice("proof"), "kept");
+        putInRow(input, 1, note("proof"), "Liegt nicht vor");
+        participantEvent(view, input);
+        verify(attachmentService).retain(17L, Set.of(byParticipant));
+        verify(attachmentService, never()).replace(17L, List.of(submitted));
+        clearInvocations(attachmentService);
+
+        var accept = staffView().data();
+        putInRow(accept, 0, choice("proof"), "correct");
+        putInRow(accept, 1, choice("proof"), "correct");
+        staffEvent(EVENT_ACCEPT, accept);
+        // The service flags the own uploads of the task, the node names the submitted file it replaces.
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byParticipant), Map.of());
+        verify(attachmentService).replace(17L, List.of(submitted));
+
+        var changes = DataReviewState.from(task.getNodeData()).history().stream().flatMap(entry -> entry.changes().stream()).toList();
+        assertEquals(List.of("impfpass.pdf", "impfpass-neu.pdf"), changes.stream().map(DataReviewState.Change::oldText).toList());
+        assertEquals(List.of("impfpass-neu.pdf", "impfpass-neu.pdf (neu)"), changes.stream().map(DataReviewState.Change::newText).toList());
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        List.of(submitted, byStaff, byParticipant).forEach(key -> assertTrue(summary.contains("/api/process-instance-attachments/" + key + "/file/"), summary));
+    }
+
+    @Test
+    void rejectedReviewsRetainFilesThatWereRemovedWithTheirRowOrWithoutReplacement() throws Exception {
+        var removed = UUID.randomUUID();
+        var removedWithRow = UUID.randomUUID();
+        var kept = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("document", List.of(file(removed, "antrag.pdf")));
+        task.getProcessData().put("children", List.of(
+                Map.of("proof", List.of(file(removedWithRow, "a.pdf"))), Map.of("proof", List.of(file(kept, "b.pdf")))));
+
+        var update = staffView().data().putLiteral("document", null)
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei")
+                .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+        rows(update).removeFirst();
+        putInRow(update, 0, choice("proof"), "correct");
+        staffEvent(EVENT_REJECT, update);
+
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(kept), Map.of());
+        verify(attachmentService).replace(eq(17L), argThat(keys -> Set.copyOf(keys).equals(Set.of(removed, removedWithRow))));
+    }
+
+    @Test
+    void keepsAReplacedFileInUseThatAnotherDataKeyReferences() throws Exception {
+        var shared = UUID.randomUUID();
+        var replaced = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("document", List.of(file(shared, "antrag.pdf"), file(replaced, "anhang.pdf")));
+        task.getProcessData().put("archive", Map.of("files", List.of(file(shared, "antrag.pdf")), "uri", "process-instance-attachment:ungültig"));
+        task.getProcessData().put("children", List.of(Map.of()));
+
+        var update = staffView().data().putLiteral("document", List.of(file(replacement, "antrag-neu.pdf")))
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Dateien")
+                .putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("proof"), "correct");
+        staffEvent(EVENT_ACCEPT, update);
+
+        // Only the file without another reference leaves later steps.
+        verify(attachmentService).replace(17L, List.of(replaced));
+    }
+
+    // region Helpers
+
+    /** Staff correct the name, which needs the participant's agreement, and the participant objects. */
+    private void objectToCorrectedName() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+    }
+
+    /** An upload field outside and inside the rows of the children. */
+    private void useUploads() {
+        useChildren();
+        var rows = configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow();
+        rows.setChildren(List.of(upload("proof")));
+        configuration.dataDefinition = group("data", upload("document"), rows);
+    }
+
+    private static FileUploadInputElement upload(String id) {
+        var upload = new FileUploadInputElement();
+        upload.setId(id);
+        upload.setLabel("Nachweis");
+        upload.setDestinationKey(id);
+        return upload;
+    }
+
+    private static Map<String, Object> file(UUID key, String originalName) {
+        return Map.of("name", "Nachweis.pdf", "originalFileName", originalName,
+                "uri", FileUploadMultipartInputService.buildAttachmentUri(key), "size", 10);
+    }
+
+    private void useChildren() {
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("children");
+        rows.setLabel("Kinder");
+        rows.setDestinationKey("children");
+        rows.setChildren(List.of(text("firstName", "Vorname")));
+        configuration.dataDefinition = group("data", text("name", "Name"), rows);
+        task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
+    }
+
+    /** The rows of the children, which stay in the data, so changes to them reach the data. */
+    private static List<ReplicatingContainerLayoutElementValue> rows(AuthoredElementValues data) {
+        var rows = ReplicatingContainerLayoutElement._formatValue(data.getLiteral("children"));
+        data.putLiteral("children", rows);
+        return rows;
+    }
+
+    private static List<Object> firstNames(DerivedRuntimeElementData data) {
+        return DataReviewForm.rows(data.getEffectiveValues().get("children")).stream()
+                .map(row -> row.getValues().get("firstName"))
+                .toList();
+    }
+
+    private static void putInRow(AuthoredElementValues data, int index, String elementId, Object value) {
+        rows(data).get(index).getValues().putLiteral(elementId, value);
+    }
+
+    private void requestCityCorrection() throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+    }
+
+    /** Rates every field that the update leaves open as correct, like "Übrige Felder als korrekt markieren". */
+    private AuthoredElementValues othersCorrect(AuthoredElementValues update) throws Exception {
+        return rateOpen(staffView().layout(), update, "correct");
+    }
+
+    private static AuthoredElementValues rateOpen(Object layout, AuthoredElementValues update, String choice) {
+        frames(layout)
+                .filter(frame -> update.getLiteral(frame.getId()) == null)
+                .forEach(frame -> update.putLiteral(frame.getId(), choice));
+        return update;
+    }
+
+    private static java.util.stream.Stream<ReviewFrameLayoutElement> frames(Object element) {
+        if (element instanceof ReviewFrameLayoutElement frame) {
+            return java.util.stream.Stream.of(frame);
+        }
+        return element instanceof GroupLayoutElement group
+                ? group.getChildren().stream().flatMap(DataReviewActionNodeV1Test::frames)
+                : java.util.stream.Stream.empty();
+    }
+
+    private static AuthoredElementValues changeCity(ProcessNodeCustomerView view) {
+        return view.data().putLiteral(choice("city"), "changed").putLiteral("city", "Neustadt");
+    }
+
+    private static List<String> options(Object layout, String choiceId) {
+        return element(layout, choiceId, ReviewFrameLayoutElement.class).getOptions().stream().map(ReviewFrameStatus::value).toList();
+    }
+
+    private DerivedRuntimeElementData deriveStaffInputs(ProcessNodeStaffView view, AuthoredElementValues update) {
+        var options = new ElementDerivationOptions();
+        node.prepareStaffTaskViewDerivation(staffContext(), update, options);
+        return derivationService.derive(new ElementDerivationRequest((BaseElement) view.layout(), update, options, executionData()));
+    }
+
+    private ProcessNodeStaffView staffView() throws Exception {
+        return node.getStaffTaskView(staffContext());
+    }
+
+    private ProcessNodeCustomerView participantView() throws Exception {
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        return node.getCustomerTaskView(participantContext());
+    }
+
+    private ProcessNodeExecutionResult staffEvent(String event, AuthoredElementValues update) throws Exception {
+        node.validateStaffTaskViewEvent(staffContext(), update, new DerivedRuntimeElementData(), event);
+        return apply(node.onEventFromStaffTaskView(staffContext(), update, event).orElseThrow());
+    }
+
+    private ResponseException staffErrors(String event, AuthoredElementValues update) {
+        return assertThrows(ResponseException.class,
+                () -> node.validateStaffTaskViewEvent(staffContext(), update, new DerivedRuntimeElementData(), event));
+    }
+
+    private ProcessNodeExecutionResult participantEvent(ProcessNodeCustomerView view, AuthoredElementValues update) throws Exception {
+        var derived = deriveLikeTheController(view, update);
+        node.validateCustomerTaskViewInputs(participantContext(), derived, EVENT_SUBMIT);
+        return apply(node.onEventFromCustomerTaskView(participantContext(), update, derived, EVENT_SUBMIT).orElseThrow());
+    }
+
+    /** {@code null} if the inputs are accepted. */
+    private ResponseException participantErrors(ProcessNodeCustomerView view, AuthoredElementValues update) {
+        try {
+            node.validateCustomerTaskViewInputs(participantContext(), deriveLikeTheController(view, update), EVENT_SUBMIT);
+            return null;
+        } catch (ResponseException e) {
+            return e;
+        }
+    }
+
+    private DerivedRuntimeElementData deriveLikeTheController(ProcessNodeCustomerView view, AuthoredElementValues update) {
+        var options = new ElementDerivationOptions()
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                // The view is created again for each request, so a client cannot influence the trusted values.
+                .setTrustedAuthoredValues(trustedData());
+        node.prepareCustomerTaskViewDerivation(participantContext(), update, options);
+        return derivationService.derive(new ElementDerivationRequest(view.layout(), update, options, executionData()));
+    }
+
+    private AuthoredElementValues trustedData() {
+        try {
+            return node.getCustomerTaskView(participantContext()).trustedData();
+        } catch (ResponseException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Stores the result as JSON like the database does. */
+    private ProcessNodeExecutionResult apply(ProcessNodeExecutionResult result) {
+        task.setNodeData(json(result.getNodeData())).setRuntimeData(json(result.getRuntimeData())).setProcessData(json(result.getProcessData()));
+        if (result instanceof ProcessNodeExecutionResultTaskAssignedCustomer) {
+            task.setStatus(ProcessTaskStatus.AwaitingCustomer);
+        } else if (result instanceof ProcessNodeExecutionResultTaskAssigned) {
+            task.setStatus(ProcessTaskStatus.AwaitingStaff);
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> json(Map<String, Object> value) {
+        var mapper = JsonMapperFactory.getInstance();
+        return mapper.readValue(mapper.writeValueAsString(value), HashMap.class);
+    }
+
+    private static void assertErrors(ResponseException error, String... elementIds) {
+        assertNotNull(error);
+        var states = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates();
+        assertEquals(Set.of(elementIds), states.keySet());
+        states.values().forEach(state -> assertNotNull(state.getError()));
+    }
+
+    private Map<String, List<String>> validateConfiguration() {
+        return node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                nodeEntity, configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring));
+    }
+
+    private void resolveAssignee(String userId) {
+        when(assigneeResolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(Optional.ofNullable(userId));
+    }
+
+    private ProcessExecutionData executionData() {
+        return new ProcessExecutionData().addProcessData(task.getProcessData());
+    }
+
+    private ProcessNodeExecutionInitContext<DataReviewActionNodeV1Config> initContext() {
+        return new ProcessNodeExecutionInitContext<>(logger(), nodeEntity, instance, task, null, executionData(), configuration);
+    }
+
+    private ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> staffContext() {
+        return new ProcessNodeExecutionContextUIStaff<>(logger(), nodeEntity, instance, task, null, reviewer, configuration, executionData());
+    }
+
+    private ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> participantContext() {
+        return new ProcessNodeExecutionContextUICustomer<>(logger(), nodeEntity, instance, task, null, IDENTITY_ID, configuration, null);
+    }
+
+    private static ProcessNodeExecutionLogger logger() {
+        return new ProcessNodeExecutionLogger(17L, 5L, null, null, mock(ProcessInstanceHistoryEventRepository.class));
+    }
+
+    private static String choice(String elementId) {
+        return "data-review-choice-" + elementId;
+    }
+
+    private static String note(String elementId) {
+        return "data-review-note-" + elementId;
+    }
+
+    private static String changeNote(String elementId) {
+        return "data-review-change-note-" + elementId;
+    }
+
+    private static GroupLayoutElement group(String id, BaseFormElement... children) {
+        var group = new GroupLayoutElement();
+        group.setId(id);
+        List.of(children).forEach(group::addChild);
+        return group;
+    }
+
+    private static TextInputElement text(String id, String label) {
+        return text(id, label, id);
+    }
+
+    private static TextInputElement text(String id, String label, String destinationKey) {
+        var text = new TextInputElement();
+        text.setId(id);
+        text.setLabel(label);
+        text.setDestinationKey(destinationKey);
+        return text;
+    }
+
+    private static ReviewFrameLayoutElement frame(Object layout, String fieldId) {
+        return element(layout, choice(fieldId), ReviewFrameLayoutElement.class);
+    }
+
+    private static <T extends BaseElement> T element(Object layout, String id, Class<T> type) {
+        return ((GroupLayoutElement) layout).findChild(id, type).orElseThrow();
+    }
+
+    // endregion
+}

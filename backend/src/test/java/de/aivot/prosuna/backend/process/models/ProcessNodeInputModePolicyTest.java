@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessa
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
@@ -57,6 +58,8 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
@@ -83,6 +86,8 @@ class ProcessNodeInputModePolicyTest {
         // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
+        assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext", "dataDefinition", "internalInformation",
+                "participantIdentityId", "editableFields", "staffCorrections", "execution_type", "manual_assignment");
         assertLiteralOnlyFields(
                 AttachMediaFilesActionNodeV1Config.class,
                 AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
@@ -198,6 +203,8 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "prompt");
         assertDynamicTextFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "prompt");
         assertDynamicTextFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, "reviewGoal");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);

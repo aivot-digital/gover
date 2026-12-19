@@ -62,4 +62,6 @@ export const ElementToMuiDataGridType: Record<ElementType, GridColDef['type'] | 
     [ElementType.ProcessAttachmentDisplay]: null,
     [ElementType.LinkButton]: null,
     [ElementType.ProcessExecutionSummary]: null,
+    [ElementType.UiStructureReference]: null,
+    [ElementType.ReviewFrame]: null,
 };
