@@ -268,7 +268,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 - **Akzeptieren.** Keine Korrektur ist offen. Bei **„Zustimmung einholen“** sind außerdem alle eigenen Korrekturen geeint. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
                 - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einer Korrektur, die zur Einigung vorgelegt wurde, stimmen sie zu, sie ändern die Angabe oder widersprechen mit einem Kommentar. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
-                - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
+                - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Mindestens eine Angabe ist nicht als korrekt bewertet oder Beteiligte haben einer Korrektur widersprochen. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
                 Widersprechen die Beteiligten einer Korrektur, die geeint werden muss, können Sie die Angabe nicht als korrekt bewerten. Korrigieren Sie sie erneut oder legen Sie sie mit **„Korrektur durch …“** und einem Kommentar noch einmal vor.
 
@@ -913,6 +913,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         checkRowIds(review, errors);
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
+        }
+
+        // An open objection of the participant is a reason to reject, even if staff consider every value correct.
+        if (EVENT_REJECT.equals(event) && review.fields().stream()
+                .allMatch(field -> field.choice() == Action.Correct && !openProposals.contains(field.id()))) {
+            throw ResponseException.badRequest("Sie haben alle Felder als korrekt bewertet. Ändern Sie mindestens eine Bewertung, bevor Sie die Daten endgültig ablehnen, oder akzeptieren Sie die Daten.");
         }
 
         if (EVENT_REQUEST_CORRECTION.equals(event)) {

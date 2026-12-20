@@ -398,7 +398,11 @@ class DataReviewActionNodeV1Test {
         handleUndecided(participantEvent(view, changeCity(view)));
         handleUndecided(staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()));
 
-        handle(staffEvent(event, staffView().data()));
+        var update = staffView().data();
+        if (EVENT_REJECT.equals(event)) {
+            update.putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Weiterhin falsch");
+        }
+        handle(staffEvent(event, update));
         assertEquals(decision, task.getProcessData().get("status"));
         assertEquals(2, task.getProcessData().get("reviewRounds"));
     }
@@ -423,6 +427,13 @@ class DataReviewActionNodeV1Test {
         assertEquals("rejected", result.getViaPort());
         assertEquals("rejected", result.getNodeData().get("decision"));
         assertEquals("Ida Muster", result.getProcessData().get("name"));
+    }
+
+    @Test
+    void dataWithoutAnyObjectionCannotBeRejected() throws Exception {
+        var error = staffErrors(EVENT_REJECT, othersCorrect(staffView().data()));
+
+        assertTrue(error.getMessage().contains("alle Felder als korrekt bewertet"), error.getMessage());
     }
 
     @Test
