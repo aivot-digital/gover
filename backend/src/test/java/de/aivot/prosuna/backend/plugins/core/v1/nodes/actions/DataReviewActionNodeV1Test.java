@@ -1362,6 +1362,29 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void defaultRowsIgnoreDiscardedEditsInAnotherList() throws Exception {
+        useChildren();
+        var guests = new ReplicatingContainerLayoutElement();
+        guests.setId("guests");
+        guests.setLabel("Gäste");
+        guests.setDestinationKey("guests");
+        guests.setChildren(List.of(text("guestName", "Name")));
+        guests.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(
+                JavascriptCode.of("ctx.effectiveValues.children.map(row => ({guestName: row.values.firstName}))")));
+        configuration.dataDefinition.addChild(guests);
+
+        // Staff changed the first child and removed the second one, then left both as they are.
+        var update = staffView().data();
+        putInRow(update, 0, "firstName", "Verworfen");
+        rows(update).removeLast();
+        staffEvent(EVENT_CONFIRM_REMAINING, update);
+        staffEvent(EVENT_ACCEPT, staffView().data());
+
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")), task.getProcessData().get("children"));
+        assertEquals(List.of(Map.of("guestName", "Kim"), Map.of("guestName", "Robin")), task.getProcessData().get("guests"));
+    }
+
+    @Test
     void ratesDefaultRowsThatAppearThroughAChangeOfTheParticipant() throws Exception {
         useDefaultRow(new NoCodeStaticValue(List.of(Map.of("firstName", "Ada"))));
         element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setVisibility(ElementVisibilityFunctions

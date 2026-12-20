@@ -791,19 +791,30 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         options.setLockedElementIds(locked.collect(Collectors.toSet()))
                 .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                 .setTrustedAuthoredValues(trusted);
-        addDefaultRows(context, inputs, options, trusted);
-        options.setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
+        lockRows(context, state, inputs, options, trusted);
+        addDefaultRows(context, state, inputs, options, trusted);
+    }
+
+    private static void lockRows(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                 @Nonnull DataReviewState state,
+                                 @Nonnull AuthoredElementValues inputs,
+                                 @Nonnull ElementDerivationOptions options,
+                                 @Nonnull AuthoredElementValues trusted) {
+        var definition = context.getConfigurationOfExecutingNode().dataDefinition;
+        options.setFixedRowContainerIds(fixedRowContainerIds(definition, inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice)))
-                .setRowOptions(rowOptions(configuration.dataDefinition, trusted, inputs,
+                .setRowOptions(rowOptions(definition, trusted, inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice),
                         (field, key) -> staffFrame(context, state, field, key)));
     }
 
     /**
      * Adds the rows that lists without a value take from their default, so that staff rate and correct them like rows
-     * from the process data. The rows still follow corrections of the fields from which the default computes them.
+     * from the process data. The rows still follow corrections of the fields from which the default computes them, but
+     * not discarded edits, because the options already lock the other rows.
      */
     private void addDefaultRows(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                @Nonnull DataReviewState state,
                                 @Nonnull AuthoredElementValues inputs,
                                 @Nonnull ElementDerivationOptions options,
                                 @Nonnull AuthoredElementValues trusted) {
@@ -824,6 +835,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 trusted.putLiteral(list.getId(), authoredInputValueService.toLiteralReplicatingContainerRows(list, rows));
             }
         });
+        lockRows(context, state, inputs, options, trusted);
     }
 
     @Nonnull
