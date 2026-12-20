@@ -159,8 +159,9 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
                 hint={inputModeFieldProps?.hint ?? element.hint ?? undefined}
                 error={inputModeFieldProps?.error ?? fieldError}
                 required={inputModeFieldProps?.required ?? element.required ?? undefined}
-                disabled={inputModeFieldProps?.disabled ?? Boolean(element.disabled || isBusy)}
-                readOnly={inputModeFieldProps?.readOnly}
+                disabled={inputModeFieldProps?.disabled}
+                // A disabled fieldset would also disable the downloads in the data sets. The fields inside are disabled one by one.
+                readOnly={inputModeFieldProps?.readOnly ?? Boolean(element.disabled || isBusy)}
                 busy={inputModeFieldProps?.busy ?? isContainerBusy}
                 externalAction={inputModeFieldProps?.externalAction}
                 labelAction={inputModeFieldProps?.labelAction}
