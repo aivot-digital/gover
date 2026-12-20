@@ -52,6 +52,7 @@ import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryServi
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
+import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
@@ -1129,6 +1130,74 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void ratesTheRowsThatADefaultSupplies() throws Exception {
+        useDefaultRow(new NoCodeStaticValue(List.of(Map.of("firstName", "Ada"))));
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        showDerivedRows(update);
+        putInRow(update, 0, choice("firstName"), "correct");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(Map.of("firstName", "Ada")), task.getProcessData().get("children"));
+
+        // Staff can also correct a single field of the row, or rate it with the remaining fields.
+        useDefaultRow(new NoCodeStaticValue(List.of(Map.of("firstName", "Ada"))));
+        task.setNodeData(Map.of());
+        assertTrue(deriveStaffInputs(staffView(), update).getElementStates().get("children").getSubStates().getFirst().getStates()
+                .get("firstName").getDisabled(), "The row is locked like one from the process data");
+        putInRow(update, 0, "firstName", "Adele");
+        putInRow(update, 0, choice("firstName"), "corrected");
+        putInRow(update, 0, note("firstName"), "Voller Vorname");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(Map.of("firstName", "Adele")), task.getProcessData().get("children"));
+        assertEquals("Ada", DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(entry -> entry.action() == DataReviewState.Action.Corrected).findFirst().orElseThrow().changes().getFirst().oldValue());
+
+        useDefaultRow(new NoCodeStaticValue(List.of(Map.of("firstName", "Ada"))));
+        task.setNodeData(Map.of());
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+        staffEvent(EVENT_ACCEPT, staffView().data());
+        assertEquals(List.of(Map.of("firstName", "Ada")), task.getProcessData().get("children"));
+    }
+
+    @Test
+    void defaultRowsFollowACorrection() throws Exception {
+        configuration.dataDefinition = group("data", text("name", "Name"));
+        useDefaultRow(new NoCodeReference("people"));
+        var people = new TableInputElement().setFields(List.of(
+                new TableInputElementColumn().setKey("firstName").setLabel("Vorname").setDatatype(TableColumnDataType.String)));
+        people.setId("people");
+        people.setLabel("Personen");
+        people.setDestinationKey("people");
+        configuration.dataDefinition.setChildren(List.of(people, configuration.dataDefinition.getChildren().getLast()));
+        task.getProcessData().put("people", List.of(Map.of("firstName", "Ada")));
+
+        var update = staffView().data().putLiteral(choice("children"), "correct");
+        showDerivedRows(update);
+        putInRow(update, 0, choice("firstName"), "correct");
+        update.putLiteral("people", List.of(Map.of("firstName", "Adele"))).putLiteral(choice("people"), "corrected").putLiteral(note("people"), "Voller Vorname");
+        staffEvent(EVENT_ACCEPT, update);
+
+        assertEquals(List.of(Map.of("firstName", "Adele")), task.getProcessData().get("children"));
+    }
+
+    @Test
+    void ratesDefaultRowsThatAppearThroughAChangeOfTheParticipant() throws Exception {
+        useDefaultRow(new NoCodeStaticValue(List.of(Map.of("firstName", "Ada"))));
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setVisibility(ElementVisibilityFunctions
+                .of(NoCodeExpression.of("equals", new NoCodeReference("name"), new NoCodeStaticValue("Ida Muster"))).recalculateReferencedIds());
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+        assertFalse(staffView().data().containsKey("children"), "The hidden list must not lose its default");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Tippfehler"));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral("name", "Ida Muster").putLiteral(choice("name"), "changed"));
+
+        var accept = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(accept, 0, choice("firstName"), "correct");
+        staffEvent(EVENT_ACCEPT, accept);
+
+        assertEquals(List.of(Map.of("firstName", "Ada")), task.getProcessData().get("children"));
+    }
+
+    @Test
     void ratesListsThatTheDefinitionLocksAsAWhole() throws Exception {
         useChildren();
         element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setDisabled(true);
@@ -1402,6 +1471,22 @@ class DataReviewActionNodeV1Test {
         rows.setChildren(List.of(text("firstName", "Vorname")));
         configuration.dataDefinition = group("data", text("name", "Name"), rows);
         task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
+    }
+
+    /** The children are not in the process data, so their rows come from the default. */
+    private void useDefaultRow(NoCodeOperand rows) {
+        useChildren();
+        task.getProcessData().remove("children");
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(rows));
+    }
+
+    /** Takes over the derived rows like the form does with the first input in a row. */
+    private void showDerivedRows(AuthoredElementValues update) throws Exception {
+        update.putLiteral("children", DataReviewForm.rows(deriveStaffInputs(staffView(), update).getEffectiveValues().get("children")).stream()
+                .map(row -> new ReplicatingContainerLayoutElementValue().setId(row.getId())
+                        .setValues(new AuthoredElementValues().putLiteral("firstName", row.getValues().get("firstName"))))
+                .toList());
     }
 
     /** The rows of the children, which stay in the data, so changes to them reach the data. */

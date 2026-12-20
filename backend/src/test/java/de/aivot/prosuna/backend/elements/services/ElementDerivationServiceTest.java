@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
@@ -88,6 +89,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1261,6 +1263,35 @@ class ElementDerivationServiceTest {
         var effectiveRows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
         var row = assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.getFirst());
         assertEquals("25", row.getValues().get("fee"));
+    }
+
+    @Test
+    void shouldGiveComputedRowsWithoutAnIdTheSameIdInEachDerivation() {
+        var petName = new TextInputElement();
+        petName.setId("petName");
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setChildren(List.of(petName));
+        var children = new ReplicatingContainerLayoutElement();
+        children.setId("children");
+        children.setChildren(List.of(pets));
+        children.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(List.of(
+                Map.of("pets", List.of(Map.of("petName", "Bello"), Map.of("petName", "Mia"))),
+                Map.of("id", "own-id", "values", Map.of())
+        ))));
+        var root = createRoot(List.of(children));
+
+        var first = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+        var second = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+
+        var states = first.getElementStates().get("children").getSubStates();
+        assertNotNull(states.getFirst().getId());
+        assertEquals("own-id", states.getLast().getId());
+        var petStates = states.getFirst().getStates().get("pets").getSubStates();
+        assertEquals(2, petStates.stream().map(ComputedElementSubState::getId).filter(Objects::nonNull).distinct().count());
+        assertEquals(states.getFirst().getId(), second.getElementStates().get("children").getSubStates().getFirst().getId());
+        var rows = assertInstanceOf(List.class, first.getEffectiveValues().get("children"));
+        assertEquals(states.getFirst().getId(), ((EffectiveReplicatingContainerLayoutElementValue) rows.getFirst()).getId());
     }
 
     @Test

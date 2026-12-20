@@ -761,12 +761,40 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         options.setLockedElementIds(locked.collect(Collectors.toSet()))
                 .setIgnoreAuthoredValuesOfNonEditableInputs(true)
-                .setTrustedAuthoredValues(trusted)
-                .setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
+                .setTrustedAuthoredValues(trusted);
+        addDefaultRows(context, inputs, options, trusted);
+        options.setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice)))
                 .setRowOptions(rowOptions(configuration.dataDefinition, trusted, inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice),
                         (field, key) -> staffFrame(context, state, field, key)));
+    }
+
+    /**
+     * Adds the rows that lists without a value take from their default, so that staff rate and correct them like rows
+     * from the process data. The rows still follow corrections of the fields from which the default computes them.
+     */
+    private void addDefaultRows(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                @Nonnull AuthoredElementValues inputs,
+                                @Nonnull ElementDerivationOptions options,
+                                @Nonnull AuthoredElementValues trusted) {
+        var definition = context.getConfigurationOfExecutingNode().dataDefinition;
+        var lists = DataReviewForm.fields(definition).stream()
+                .map(DataReviewForm::rowContainer)
+                .filter(list -> list != null && list.getValue() != null && !trusted.containsKey(list.getId()))
+                .toList();
+        if (lists.isEmpty()) {
+            return;
+        }
+        var inputsWithoutLists = inputs.clone();
+        lists.forEach(list -> inputsWithoutLists.remove(list.getId()));
+        var values = elementDerivationService.derive(new ElementDerivationRequest(
+                definition, inputsWithoutLists, options, context.getCurrentProcessExecutionData())).getEffectiveValues();
+        lists.forEach(list -> {
+            if (values.get(list.getId()) instanceof List<?> rows) {
+                trusted.putLiteral(list.getId(), authoredInputValueService.toLiteralReplicatingContainerRows(list, rows));
+            }
+        });
     }
 
     @Nonnull
@@ -898,9 +926,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 var review = reviewByStaff(context, update);
                 var draft = update.clone();
                 // The form shows every known row of a list with fixed rows, also one that staff removed before.
-                var known = staffData(context, review.state());
+                var options = new ElementDerivationOptions();
+                prepareStaffTaskViewDerivation(context, update, options);
+                var known = Objects.requireNonNull(options.getTrustedAuthoredValues());
                 fixedRowContainerIds(context.getConfigurationOfExecutingNode().dataDefinition, update,
-                        (key, choice) -> Action.Corrected.key().equals(choice))
+                        (key, choice) -> Action.Corrected.key().equals(choice)).stream()
+                        // A value for a hidden list would replace its default once the list appears.
+                        .filter(known::containsKey)
                         .forEach(id -> draft.putLiteral(id, ReplicatingContainerLayoutElement.keepKnownRows(
                                 known.getLiteral(id), draft.getLiteral(id))));
                 var openProposals = openProposals(context.getConfigurationOfExecutingNode(), review.state());
