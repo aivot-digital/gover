@@ -74,4 +74,30 @@ describe('DateFieldComponent', () => {
 
         expect(onChange).not.toHaveBeenCalled();
     });
+
+    it('should commit a pending typed value when the field loses focus', () => {
+        vi.useFakeTimers();
+        const onChange = vi.fn();
+        render(
+            <DateFieldComponent
+                label="Datum"
+                mode={DateFieldComponentModelMode.Day}
+                debounce={1000}
+                onChange={onChange}
+            />,
+        );
+
+        act(() => {
+            pickerState.props.slotProps.textField.onInput();
+            pickerState.props.onChange(DateTime.fromISO('2026-07-29T00:00:00Z'));
+        });
+        expect(onChange).not.toHaveBeenCalled();
+
+        act(() => pickerState.props.slotProps.textField.onBlur());
+        expect(onChange).toHaveBeenCalledExactlyOnceWith('2026-07-29');
+
+        act(() => vi.runAllTimers());
+        expect(onChange).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+    });
 });
