@@ -51,6 +51,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
@@ -387,6 +388,20 @@ class OzgCloudSendActionNodeV1Test {
         var applicant = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), OzgCloudSendActionNodeV1Config.class).applicant;
         assertEquals(visibleGroups.contains("applicantPerson") ? "Maxine" : null, applicant.person.firstName);
         assertEquals(visibleGroups.contains("applicantOrganization") ? "Muster GmbH" : null, applicant.organization.name);
+    }
+
+    @Test
+    void offersItsDefinitionAsASourceWithoutClaimingTheDataKeys() {
+        var origin = new ProcessNodeEntity().setId(3).setDataKey("ozgCloud");
+
+        var metadata = node.getMetadata(origin, configuration, ProcessNodeDefinitionMetadata.empty());
+
+        var offered = metadata.reusableUiDefinitions().getFirst();
+        assertSame(configuration.dataDefinition, offered.uiDefinition());
+        assertEquals("dataDefinition", offered.fieldId());
+        assertTrue(metadata.forwardedProcessDataKeys().isEmpty());
+        configuration.dataDefinition = null;
+        assertTrue(node.getMetadata(origin, configuration, ProcessNodeDefinitionMetadata.empty()).reusableUiDefinitions().isEmpty());
     }
 
     @Test

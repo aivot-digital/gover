@@ -45,6 +45,7 @@ import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -57,6 +58,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
@@ -391,6 +393,21 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                         "string | null"
                 )
         );
+    }
+
+    /** Offers only the UI definition. Its data keys belong to the elements that write them, because this one only reads them. */
+    @Nonnull
+    @Override
+    public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
+                                                     @Nonnull OzgCloudSendActionNodeV1Config configuration,
+                                                     @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
+        if (configuration.dataDefinition == null || configuration.dataDefinition.getChildren().isEmpty()) {
+            return previousMetadata;
+        }
+        return ProcessNodeDefinitionMetadata
+                .reuse(previousMetadata)
+                .addReusableUiDefinition("Zu übertragende Daten", null, configuration.dataDefinition, processNodeEntity,
+                        ProcessNodeDefinitionMetadata.ReusableUiDefinitionKind.UiDefinition, OzgCloudSendActionNodeV1Config.DATA_DEFINITION_FIELD_ID);
     }
 
     @Nullable
