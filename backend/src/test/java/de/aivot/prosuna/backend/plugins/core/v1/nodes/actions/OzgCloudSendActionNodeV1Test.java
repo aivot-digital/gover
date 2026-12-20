@@ -5,16 +5,21 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
+import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
+import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
@@ -385,6 +390,14 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @Test
+    void showsTheSettingsInTheAgreedOrder() throws Exception {
+        assertEquals(
+                List.of("endpoint", "responsibleUnitId", "dataDefinition", "attachmentSetDataKeys", "identityId", "transmitApplicant", "applicant"),
+                node.getConfigurationLayout(null).getChildren().stream().map(BaseElement::getId).toList()
+        );
+    }
+
+    @Test
     void labelsTheFieldsOfBothApplicantTypes() throws Exception {
         var layout = node.getConfigurationLayout(null);
 
@@ -594,6 +607,32 @@ class OzgCloudSendActionNodeV1Test {
                 processNode(), configuration, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
         ));
 
+        assertEquals(valid, errors == null);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // phase, address in the process data, valid
+            "Authoring, , true",
+            "Runtime, https://ozg-cloud.example.org/antrag, true",
+            "Runtime, ozg-cloud.example.org/antrag, false",
+    })
+    void checksAnAddressFromTheProcessDataAtRuntime(ProcessNodeConfigurationValidationPhase phase, String address, boolean valid) throws Exception {
+        var values = new AuthoredElementValues();
+        values.put("endpoint", new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "ozgCloudUrl", null)));
+        var processData = new HashMap<String, Object>();
+        processData.put("ozgCloudUrl", address);
+
+        var derivedData = elementDerivationService.derive(
+                new ElementDerivationRequest(node.getConfigurationLayout(null), values, new ElementDerivationOptions(),
+                        new ProcessExecutionData().addProcessData(processData)),
+                InputModeEvaluationContext.valueOf(phase.name())
+        );
+        var derivedConfiguration = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), OzgCloudSendActionNodeV1Config.class);
+
+        assertNull(derivedData.getElementStates().get("endpoint").getError());
+        assertEquals(address, derivedConfiguration.endpoint);
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(processNode(), derivedConfiguration, derivedData, phase));
         assertEquals(valid, errors == null);
     }
 

@@ -17,8 +17,8 @@ public class OzgCloudSendActionNodeV1Config {
     public static final String ENDPOINT_FIELD_ID = "endpoint";
     public static final String RESPONSIBLE_UNIT_ID_FIELD_ID = "responsibleUnitId";
     public static final String DATA_DEFINITION_FIELD_ID = "dataDefinition";
-    public static final String IDENTITY_ID_FIELD_ID = "identityId";
     public static final String ATTACHMENT_SET_DATA_KEYS_FIELD_ID = "attachmentSetDataKeys";
+    public static final String IDENTITY_ID_FIELD_ID = "identityId";
     public static final String TRANSMIT_APPLICANT_FIELD_ID = "transmitApplicant";
     public static final String APPLICANT_GROUP_ID = "applicant";
     public static final String APPLICANT_TYPE_FIELD_ID = "applicantType";
@@ -27,8 +27,9 @@ public class OzgCloudSendActionNodeV1Config {
     public static final String APPLICANT_PERSON_GROUP_ID = "applicantPerson";
     public static final String APPLICANT_ORGANIZATION_GROUP_ID = "applicantOrganization";
 
-    /** Receiving system. It is literal-only so that process data cannot redirect the transfer. */
-    @InputElementPOJOBinding(id = ENDPOINT_FIELD_ID, type = ElementType.Text, properties = {
+    /** Receiving system. A missing or incomplete runtime address fails the task before anything is sent. */
+    @InputElementPOJOBinding(id = ENDPOINT_FIELD_ID, type = ElementType.Text,
+            allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode}, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Adresse der OZG-Cloud (URL)"),
             @ElementPOJOBindingProperty(key = "hint", strValue = "Geben Sie die vollständige Adresse an, unter der die OZG-Cloud Daten entgegennimmt, zum Beispiel https://ozg-cloud.example.org/antrag."),
             @ElementPOJOBindingProperty(key = "required", boolValue = true)
@@ -49,29 +50,29 @@ public class OzgCloudSendActionNodeV1Config {
     /** Structure of the transmitted data. The fields read their values from the process data. */
     @InputElementPOJOBinding(id = DATA_DEFINITION_FIELD_ID, type = ElementType.UiDefinitionInput, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Zu übertragende Daten"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie mit einer UI-Definition fest, welche Angaben in welcher Gliederung übertragen werden, oder übernehmen Sie eine vorhandene UI-Struktur. "
-                    + "Der Datenschlüssel eines Feldes bestimmt, welcher Wert aus den Vorgangsdaten gesendet wird."),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie fest, welche Daten an die OZG-Cloud übertragen werden. Eingabeelemente mit Datenschlüssel erhalten den entsprechenden Wert aus den Vorgangsdaten. "
+                    + "Aus der UI-Definition wird zusätzlich ein PDF generiert, welches mit übertragen wird."),
             @ElementPOJOBindingProperty(key = "required", boolValue = true)
     })
     @Nullable
     public GroupLayoutElement dataDefinition;
 
-    /** Identity whose service account is transmitted. Without it, the data is sent without a mailbox. */
-    @InputElementPOJOBinding(id = IDENTITY_ID_FIELD_ID, type = ElementType.ProcessIdentityIdInput, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Identität für das Postfach"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Wählen Sie die Identität aus, deren Postfach die OZG-Cloud für Rückmeldungen erhält. "
-                    + "Übertragen werden Postfächer der BundID, der BayernID und des Servicekontos Schleswig-Holstein.")
-    })
-    @Nullable
-    public String identityId;
-
     /** Attachment sets sent in addition to the files in upload fields of {@link #dataDefinition}. */
     @InputElementPOJOBinding(id = ATTACHMENT_SET_DATA_KEYS_FIELD_ID, type = ElementType.ProcessInstanceAttachmentSetSelect, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Weitere Anlagensätze"),
-            @ElementPOJOBindingProperty(key = "hint", strValue = "Optional. Wählen Sie Anlagensätze aus, deren Anlagen zusätzlich übertragen werden. Dateien aus Anlagen-Feldern der UI-Definition werden immer übertragen.")
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie Anlagensätze aus, welche zusätzlich zu den zu übertragenden Daten an die OZG-Cloud gesendet werden.")
     })
     @Nullable
     public List<String> attachmentSetDataKeys;
+
+    /** Identity whose service account is transmitted. Without it, the data is sent without a mailbox. */
+    @InputElementPOJOBinding(id = IDENTITY_ID_FIELD_ID, type = ElementType.ProcessIdentityIdInput, properties = {
+            @ElementPOJOBindingProperty(key = "label", strValue = "Identität für das Postfach"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie die Identität aus, deren Postfach an die OZG-Cloud übertragen wird. "
+                    + "Es werden ausschließlich Postfächer der BundID, BayernID und des Servicekontos Schleswig-Holstein übertragen.")
+    })
+    @Nullable
+    public String identityId;
 
     /** Shows {@link #applicant}. Without it, OZG-Cloud receives no applicant. */
     @InputElementPOJOBinding(id = TRANSMIT_APPLICANT_FIELD_ID, type = ElementType.Checkbox, properties = {

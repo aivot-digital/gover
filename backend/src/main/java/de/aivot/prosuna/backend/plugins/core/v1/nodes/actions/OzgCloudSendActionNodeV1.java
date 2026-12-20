@@ -228,11 +228,11 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
 
                 # Was richten Sie ein?
 
-                - **„Adresse der OZG-Cloud (URL)“** ist die Adresse, unter der die OZG-Cloud Daten entgegennimmt.
+                - **„Adresse der OZG-Cloud (URL)“** ist die Adresse, unter der die OZG-Cloud Daten entgegennimmt. Sie können sie fest eingeben oder aus den Vorgangsdaten übernehmen.
                 - **„Zuständige Stelle“** ist die „OrganisationsEinheitID“ aus der OZG-Cloud. Sie können sie fest eingeben oder aus den Vorgangsdaten übernehmen, zum Beispiel nach einer Zuständigkeitsprüfung.
                 - **„Zu übertragende Daten“** legt mit einer UI-Definition fest, welche Angaben in welcher Gliederung gesendet werden. Der Datenschlüssel eines Feldes bestimmt den Wert aus den Vorgangsdaten. Sie können auch die UI-Struktur eines anderen Prozesselements übernehmen.
-                - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
                 - **„Weitere Anlagensätze“** sind optional. Ihre Anlagen werden zusätzlich zu den Dateien aus Anlagen-Feldern der UI-Definition gesendet.
+                - **„Identität für das Postfach“** ist optional. Die OZG-Cloud erhält das Postfach dieser Identität für Rückmeldungen.
                 - **„Antragstellende Person oder Organisation strukturiert übertragen“** ist optional. Schalten Sie die Option ein und wählen Sie aus, ob eine Privatperson oder eine Organisation den Antrag stellt. Ordnen Sie dann den angezeigten Feldern Werte aus dem Vorgang zu, zum Beispiel aus einem Formular oder aus einer Identität. Die OZG-Cloud zeigt diese Angaben als Daten der antragstellenden Person oder Organisation an.
 
                 # Was passiert bei der Ausführung?
@@ -258,6 +258,8 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                 Können in einem Prozess sowohl Privatpersonen als auch Organisationen einen Antrag stellen, verwenden Sie für jeden Fall ein eigenes Prozesselement, zum Beispiel nach dem Prozesselement „Bedingte Verzweigung“.
 
                 Felder, die nur einen Monat oder ein Jahr erfassen, werden als erster Tag dieses Zeitraums übertragen, weil die OZG-Cloud nur vollständige Datumsangaben annimmt. Das PDF zeigt den ursprünglichen Wert.
+
+                Übernehmen Sie die Adresse der OZG-Cloud nicht aus Angaben von Beteiligten. Diese könnten sonst bestimmen, wohin die Daten übertragen werden.
 
                 Die Übertragung erfolgt ohne Anmeldung an der OZG-Cloud. Der Zugriff muss dort für Ihre Prosuna-Instanz freigegeben sein, zum Beispiel über ihre IP-Adresse.
 

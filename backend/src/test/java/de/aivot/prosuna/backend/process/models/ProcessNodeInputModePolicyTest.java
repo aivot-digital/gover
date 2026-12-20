@@ -67,7 +67,7 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description");
         assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
-        assertDynamicFields(OzgCloudSendActionNodeV1Config.class, "responsibleUnitId", "applicantPersonFirstName", "applicantOrganizationName");
+        assertDynamicFields(OzgCloudSendActionNodeV1Config.class, "endpoint", "responsibleUnitId", "applicantPersonFirstName", "applicantOrganizationName");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -112,7 +112,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
-        assertLiteralOnlyFields(OzgCloudSendActionNodeV1Config.class, "endpoint", "dataDefinition", "identityId", "attachmentSetDataKeys", "transmitApplicant", "applicantType");
+        assertLiteralOnlyFields(OzgCloudSendActionNodeV1Config.class, "dataDefinition", "attachmentSetDataKeys", "identityId", "transmitApplicant", "applicantType");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
