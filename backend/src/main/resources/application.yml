@@ -74,7 +74,7 @@ spring:
       port: "${PROSUNA_REDIS_PORT}"
       database: "${PROSUNA_REDIS_DATABASE}"
 
-  # Set the default upload size limits
+  # Set the default upload size limits. The total limit also applies to the attachments of one transfer to OZG-Cloud.
   servlet:
     multipart:
       max-file-size: "${PROSUNA_MAX_UPLOAD_FILE:100MB}"

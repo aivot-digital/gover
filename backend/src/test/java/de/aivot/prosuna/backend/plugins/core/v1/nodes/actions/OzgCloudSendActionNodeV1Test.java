@@ -72,6 +72,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.MultiValueMap;
+import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
@@ -131,20 +132,7 @@ class OzgCloudSendActionNodeV1Test {
                 new InputVariableResolver(),
                 new AssetSelectionValidationService(mock(AssetRepository.class))
         );
-        node = new OzgCloudSendActionNodeV1(
-                httpService,
-                pdfService,
-                elementDerivationService,
-                new ElementDataTransformService(),
-                authoredInputValueService,
-                new FileUploadMultipartInputService(attachmentService, attachmentSetService, mock(AVService.class)),
-                attachmentService,
-                attachmentSetService,
-                storageService,
-                identityProviderRepository,
-                processVersionRepository,
-                jsonMapper
-        );
+        node = createNode(DataSize.ofMegabytes(1));
 
         configuration.endpoint = ENDPOINT;
         configuration.responsibleUnitId = "unit-7";
@@ -455,6 +443,59 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     @Test
+    void loadsNoFileIfTheAttachmentsAreTooLarge() throws Exception {
+        var setAttachmentKey = UUID.randomUUID();
+        configuration.attachmentSetDataKeys = List.of("bescheid");
+        when(attachmentSetService.findAllByProcessInstanceIdAndDataKey(1L, "bescheid"))
+                .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(5)));
+        var upload = attachment(UPLOAD_KEY, 1L, "Nachweis.pdf");
+        var setAttachment = attachment(setAttachmentKey, 1L, "Bescheid.pdf");
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(upload));
+        when(attachmentService.findAllByAttachmentSetId(5)).thenReturn(List.of(setAttachment));
+        // Each file fits on its own, but not both together.
+        upload.setSizeInBytes(512L * 1024 + 1);
+        setAttachment.setSizeInBytes(512L * 1024);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context()));
+
+        assertTrue(exception.getMessage().contains("höchstens 1 MB"), exception.getMessage());
+        verify(storageService, never()).getDocumentContent(any(), any());
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(longs = {0, 1})
+    void sendsNothingIfTheContentIsLargerThanTheKnownSize(Long sizeInBytes) throws Exception {
+        var upload = attachment(UPLOAD_KEY, 1L, "Nachweis.pdf");
+        upload.setSizeInBytes(sizeInBytes);
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(upload));
+        when(storageService.getDocumentContent(any(), any())).thenReturn(new ByteArrayInputStream(new byte[1024 * 1024 + 1]));
+
+        assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context()));
+
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+    }
+
+    @Test
+    void sendsFilesThatASingleUploadAccepts() throws Exception {
+        var upload = attachment(UPLOAD_KEY, 1L, "Nachweis.pdf");
+        upload.setSizeInBytes(1024L * 1024);
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(upload));
+        when(storageService.getDocumentContent(any(), any())).thenReturn(new ByteArrayInputStream(new byte[1024 * 1024]));
+
+        // The form data and the PDF do not count towards the limit.
+        assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+    }
+
+    @Test
+    void sendsFilesOfAnySizeIfUploadsAreUnlimited() throws Exception {
+        node = createNode(DataSize.ofBytes(-1));
+
+        assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+    }
+
+    @Test
     void failsIfASelectedAttachmentSetHasNoFiles() {
         configuration.attachmentSetDataKeys = List.of("bescheid");
 
@@ -554,6 +595,24 @@ class OzgCloudSendActionNodeV1Test {
         ));
 
         assertEquals(valid, errors == null);
+    }
+
+    private OzgCloudSendActionNodeV1 createNode(DataSize maxTotalSize) {
+        return new OzgCloudSendActionNodeV1(
+                httpService,
+                pdfService,
+                elementDerivationService,
+                new ElementDataTransformService(),
+                new AuthoredInputValueService(jsonMapper),
+                new FileUploadMultipartInputService(attachmentService, attachmentSetService, mock(AVService.class)),
+                attachmentService,
+                attachmentSetService,
+                storageService,
+                identityProviderRepository,
+                processVersionRepository,
+                jsonMapper,
+                maxTotalSize
+        );
     }
 
     private void selectApplicant(String type) {

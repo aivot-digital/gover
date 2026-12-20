@@ -77,10 +77,12 @@ import de.aivot.prosuna.backend.utils.MultipartUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.util.unit.DataSize;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -97,6 +99,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
@@ -142,6 +145,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
     private final IdentityProviderRepository identityProviderRepository;
     private final ProcessVersionRepository processVersionRepository;
     private final JsonMapper jsonMapper;
+    private final DataSize maxTotalSize;
 
     public OzgCloudSendActionNodeV1(HttpService httpService,
                                     PdfService pdfService,
@@ -154,7 +158,9 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
                                     StorageService storageService,
                                     IdentityProviderRepository identityProviderRepository,
                                     ProcessVersionRepository processVersionRepository,
-                                    JsonMapper jsonMapper) {
+                                    JsonMapper jsonMapper,
+                                    // The total limit of one upload also bounds the attachments of one transfer.
+                                    @Value("${spring.servlet.multipart.max-request-size}") DataSize maxTotalSize) {
         this.httpService = httpService;
         this.pdfService = pdfService;
         this.elementDerivationService = elementDerivationService;
@@ -167,6 +173,7 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         this.identityProviderRepository = identityProviderRepository;
         this.processVersionRepository = processVersionRepository;
         this.jsonMapper = jsonMapper;
+        this.maxTotalSize = maxTotalSize;
     }
 
     @Nonnull
@@ -451,13 +458,21 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
         formData.addAll(new OZGCloudDataFormatService().buildFormData(definition, new AuthoredElementValues(), derivedData));
         var payload = new OZGCloudPayload(control, formData);
 
+        var attachments = resolveAttachments(context, definition, derivedData);
+        var totalSize = attachments.stream().mapToLong(OzgCloudSendActionNodeV1::getKnownSize).sum();
+        requireWithinMaxTotalSize(totalSize);
+
         var fileNames = new ArrayList<String>();
         var body = new MultipartUtils.MultipartBodyPublisher()
                 // OZG-Cloud expects this part without a file name.
                 .addPart(PART_FORM_DATA, null, jsonMapper.writeValueAsBytes(payload));
         addFile(body, fileNames, PART_REPRESENTATION, pdfName, createPdf(context, document, title, derivedData));
-        for (var attachment : resolveAttachments(context, definition, derivedData)) {
-            addFile(body, fileNames, PART_ATTACHMENT, normalizeFileName(attachment.getFileName()), loadAttachment(attachment));
+        for (var attachment : attachments) {
+            var content = loadAttachment(attachment);
+            // A storage provider may not report the size of a file, or the file changed since it was indexed.
+            totalSize += content.length - getKnownSize(attachment);
+            requireWithinMaxTotalSize(totalSize);
+            addFile(body, fileNames, PART_ATTACHMENT, normalizeFileName(attachment.getFileName()), content);
         }
 
         var ozgCloudCase = readCase(send(endpoint, body));
@@ -730,6 +745,23 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
             return attachment;
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionUnknown(e, "Eine Datei aus den zu übertragenden Daten konnte nicht geladen werden.");
+        }
+    }
+
+    private static long getKnownSize(@Nonnull ProcessInstanceAttachmentEntity attachment) {
+        return Objects.requireNonNullElse(attachment.getSizeInBytes(), 0L);
+    }
+
+    /**
+     * All attachments are held in memory until the request is sent. Only they count, so that a transfer never rejects
+     * the files of a single accepted upload. A negative limit means unlimited, as for uploads.
+     */
+    private void requireWithinMaxTotalSize(long totalSize) throws ProcessNodeExecutionException {
+        if (!maxTotalSize.isNegative() && totalSize > maxTotalSize.toBytes()) {
+            throw new ProcessNodeExecutionExceptionIO(
+                    "Die Dateien sind für die Übertragung an die OZG-Cloud zu groß. Es wurden keine Daten übertragen. "
+                            + StorageService.describeUploadLimits(0, StorageService.toMegabytes(maxTotalSize))
+            );
         }
     }
 
