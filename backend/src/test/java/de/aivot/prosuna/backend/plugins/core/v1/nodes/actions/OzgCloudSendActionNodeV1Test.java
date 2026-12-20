@@ -77,6 +77,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -436,6 +437,19 @@ class OzgCloudSendActionNodeV1Test {
 
         assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context()));
 
+        verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
+        verify(storageService, never()).getDocumentContent(any(), any());
+    }
+
+    @Test
+    void doesNotSendReplacedFiles() throws Exception {
+        when(attachmentService.retrieve(UPLOAD_KEY)).thenReturn(Optional.of(
+                attachment(UPLOAD_KEY, 1L, "Nachweis.pdf").setRetained(true).setRemovedAt(Instant.now())
+        ));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context()));
+
+        assertTrue(exception.getMessage().contains("„Nachweis.pdf“"), exception.getMessage());
         verify(httpService, never()).request(any(), any(), any(MultipartUtils.MultipartBodyPublisher.class), any());
         verify(storageService, never()).getDocumentContent(any(), any());
     }

@@ -713,13 +713,21 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
     @Nonnull
     private ProcessInstanceAttachmentEntity retrieveAttachment(@Nonnull Long instanceId, @Nonnull UUID key) throws ProcessNodeExecutionException {
         try {
-            return processInstanceAttachmentService
+            var attachment = processInstanceAttachmentService
                     .retrieve(key)
                     // Process data can contain any key, so a key alone must not give access to files of other instances.
-                    .filter(attachment -> instanceId.equals(attachment.getProcessInstanceId()))
+                    .filter(candidate -> instanceId.equals(candidate.getProcessInstanceId()))
                     .orElseThrow(() -> new ProcessNodeExecutionExceptionMissingValue(
                             "Eine Datei aus den zu übertragenden Daten wurde im Vorgang nicht gefunden."
                     ));
+            // Replaced files are kept for traceability only. Attachment sets leave them out as well.
+            if (attachment.getRemovedAt() != null) {
+                throw new ProcessNodeExecutionExceptionMissingValue(
+                        "Die Datei %s aus den zu übertragenden Daten wurde im Vorgang ersetzt oder entfernt. Es wurden keine Daten übertragen.",
+                        StringUtils.quote(attachment.getFileName())
+                );
+            }
+            return attachment;
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionUnknown(e, "Eine Datei aus den zu übertragenden Daten konnte nicht geladen werden.");
         }
