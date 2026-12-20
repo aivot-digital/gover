@@ -1106,13 +1106,28 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     private <NodeConfig> ProcessNodeDefinitionMetadata calculateProcessDataKeyHintsForNode(@Nonnull ProcessNodeEntity node,
                                                                                            @Nonnull ProcessNodeDefinition<NodeConfig> provider,
                                                                                            @Nonnull ProcessNodeDefinitionMetadata previousMetadata) throws ResponseException {
-        var configuration = deriveConfiguration(node, provider, null, true);
+        var layout = getConfigLayoutElement(node, provider, null);
+        var configuration = deriveConfiguration(
+                node,
+                provider,
+                layout,
+                true,
+                new ProcessExecutionData(),
+                InputModeEvaluationContext.Authoring
+        );
         // The returned metadata belongs to the provider. Add the service hints to a copy that is always mutable.
         var currentMetadata = ProcessNodeDefinitionMetadata.reuse(provider.getMetadata(
                 node,
                 configuration.configuration(),
                 previousMetadata
         ));
+
+        for (var field : getUiDefinitionFields(layout)) {
+            currentMetadata.reusableUiDefinitions().replaceAll(definition ->
+                    field.getId().equals(definition.fieldId()) && node.getId().equals(definition.origin().getId())
+                            ? definition.withDisplayContext(field.getDisplayContext())
+                            : definition);
+        }
 
         for (var output : provider.getOutputs()) {
             currentMetadata.addInputVariable(new InputVariableSuggestion(

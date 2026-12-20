@@ -3,6 +3,8 @@ import {Grid} from '@mui/material';
 import DatabaseSearch from '@aivot/mui-material-symbols-400-n25-outlined/DatabaseSearch';
 import type {BaseEditorProps} from './base-editor';
 import type {UiStructureReferenceElement} from '../models/elements/form/content/ui-structure-reference-element';
+import {ElementDisplayContext} from '../data/element-type/element-child-options';
+import {useElementTreeContext} from '../components/element-tree-2/element-tree-context';
 import {SelectFieldComponent} from '../components/select-field/select-field-component';
 import {SelectElementDialog} from '../dialogs/select-element-dialog/select-element-dialog';
 import {
@@ -13,6 +15,9 @@ import {
     getReferenceableElements,
     getReferenceableUiDefinitions,
 } from '../modules/elements/utils/ui-structure-reference-utils';
+import {
+    type ProcessNodeDefinitionMetadataReusableUiDefinition,
+} from '../modules/process/entities/process-node-definition-metadata';
 import {generateComponentPath, generateComponentTitle} from '../utils/generate-component-title';
 import {isStringNullOrEmpty, stringOrDefault} from '../utils/string-utils';
 
@@ -32,6 +37,8 @@ export function UiStructureReferenceEditor(props: BaseEditorProps<UiStructureRef
     const processNodeEditor = useOptionalProcessNodeEditorContext();
     const metadata = processNodeEditor?.incomingMetadata;
 
+    const {displayContext} = useElementTreeContext();
+
     const definitions = useMemo(() => getReferenceableUiDefinitions(metadata?.reusableUiDefinitions), [metadata]);
     const uiDefinition = findReferencedUiDefinition(element, definitions);
     const selectableElements = useMemo(() => (
@@ -39,9 +46,19 @@ export function UiStructureReferenceEditor(props: BaseEditorProps<UiStructureRef
     ), [uiDefinition]);
 
     const sourceValue = createSourceValue(element.sourceNodeDataKey, element.sourceFieldId);
-    const sourceError = sourceValue != null && metadata != null && uiDefinition == null ?
-        `Die Quelle mit dem Datenschlüssel „${element.sourceNodeDataKey}“ ist nicht mehr verfügbar. Wählen Sie die Quelle neu aus.` :
-        configurationErrors?.sourceNodeDataKey?.join(' ');
+    const isSelected = (definition: ProcessNodeDefinitionMetadataReusableUiDefinition) => (
+        createSourceValue(definition.origin.dataKey, definition.fieldId) === sourceValue
+    );
+    const isCompatible = (definition: ProcessNodeDefinitionMetadataReusableUiDefinition) => (
+        displayContext === ElementDisplayContext.StaffFacing ||
+        definition.displayContext !== ElementDisplayContext.StaffFacing
+    );
+    let sourceError = configurationErrors?.sourceNodeDataKey?.join(' ');
+    if (sourceValue != null && metadata != null && uiDefinition == null) {
+        sourceError = `Die Quelle mit dem Datenschlüssel „${element.sourceNodeDataKey}“ ist nicht mehr verfügbar. Wählen Sie die Quelle neu aus.`;
+    } else if (definitions.some((definition) => isSelected(definition) && !isCompatible(definition))) {
+        sourceError = 'Die UI-Struktur dieser Quelle ist nur für Mitarbeiter:innen bestimmt und kann nicht für Beteiligte übernommen werden. Wählen Sie eine andere Quelle aus.';
+    }
     const elementError = uiDefinition != null &&
     !isStringNullOrEmpty(element.sourceElementId) &&
     !selectableElements.some((candidate) => candidate.element.id === element.sourceElementId) ?
@@ -58,11 +75,14 @@ export function UiStructureReferenceEditor(props: BaseEditorProps<UiStructureRef
                     label="Quelle"
                     hint="Vorheriges Prozesselement, dessen UI-Struktur übernommen wird. In Formularen für Beteiligte können Sie nur Strukturen übernehmen, die ebenfalls für Beteiligte bestimmt sind."
                     value={sourceValue}
-                    options={definitions.map((definition) => ({
-                        label: stringOrDefault(definition.origin.name, 'Unbenanntes Prozesselement'),
-                        subLabel: `${definition.label} · Datenschlüssel: ${definition.origin.dataKey}`,
-                        value: createSourceValue(definition.origin.dataKey, definition.fieldId) ?? '',
-                    }))}
+                    // An incompatible source stays in the list while it is selected, so the field still names it.
+                    options={definitions
+                        .filter((definition) => isCompatible(definition) || isSelected(definition))
+                        .map((definition) => ({
+                            label: stringOrDefault(definition.origin.name, 'Unbenanntes Prozesselement'),
+                            subLabel: `${definition.label} · Datenschlüssel: ${definition.origin.dataKey}`,
+                            value: createSourceValue(definition.origin.dataKey, definition.fieldId) ?? '',
+                        }))}
                     onChange={(value) => {
                         const definition = definitions
                             .find(({origin, fieldId}) => createSourceValue(origin.dataKey, fieldId) === value);
@@ -77,7 +97,7 @@ export function UiStructureReferenceEditor(props: BaseEditorProps<UiStructureRef
                     error={sourceError}
                     emptyStatePlaceholder={processNodeEditor?.incomingMetadataLoadFailed ?
                         'Quellen konnten nicht geladen werden' :
-                        'Keine vorherige UI-Struktur vorhanden'}
+                        'Keine passende vorherige UI-Struktur vorhanden'}
                 />
             </Grid>
             <Grid size={{xs: 12, lg: 6}}>
