@@ -689,6 +689,17 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void update_GroupsUploadsByTheTrustedRowsIfReplacedFilesAreRetired() throws ResponseException {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        provider.retiresReplacedFiles = true;
+        var fixture = createFixture(provider, new AuthoredElementValues().putLiteral("field", "normalized"));
+
+        fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null, "inline-submit", Map.of(), null, new MockHttpServletResponse());
+
+        assertTrue(fixture.fileUploadMultipartInputService().receivedTrustedData.containsKey("field"));
+    }
+
+    @Test
     void update_StoresUploadsWithTheElementStatesOfTheSubmittedInputs() throws ResponseException {
         var normalizedInputs = new AuthoredElementValues();
         normalizedInputs.putLiteral("field", "normalized");
@@ -713,6 +724,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals("submitted", requests.get(0).authoredElementValues().getLiteral("field"));
         assertEquals("submitted", fixture.fileUploadMultipartInputService().receivedInputs.getLiteral("field"));
         assertSame(fixture.elementDerivationService().elementStates, fixture.fileUploadMultipartInputService().receivedElementStates);
+        assertNull(fixture.fileUploadMultipartInputService().receivedTrustedData);
         // Uploaded files pass the file type, virus and size checks before they are stored.
         assertTrue(fixture.fileUploadMultipartInputService().storedValidatedFiles);
         // The provider receives the derivation of the inputs that reference the stored attachments.
@@ -1857,6 +1869,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private boolean storedValidatedFiles;
         private final AuthoredElementValues normalizedInputs;
         private AuthoredElementValues receivedInputs;
+        private AuthoredElementValues receivedTrustedData;
         private ComputedElementStates receivedElementStates;
         private List<UUID> removableAttachmentKeys = List.of();
         private Set<UUID> ownUploadKeys = Set.of();
@@ -1880,9 +1893,11 @@ class CustomerProcessInstanceTaskViewControllerTest {
                                                    List<String> fileUris,
                                                    Long processInstanceId,
                                                    Long processInstanceTaskId,
-                                                   String uploadedByUserId) {
+                                                   String uploadedByUserId,
+                                                   AuthoredElementValues trustedData) {
             storedValidatedFiles = validatedFiles;
             receivedInputs = inputs;
+            receivedTrustedData = trustedData;
             receivedElementStates = elementStates;
             return new NormalizationResult(normalizedInputs, List.of());
         }
@@ -2133,6 +2148,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private String eventInvokedWith;
         private boolean acceptsInvalidInputs;
         private boolean locksInputs;
+        private boolean retiresReplacedFiles;
         private AuthoredElementValues configurationUsedForEvent;
         private DerivedRuntimeElementData derivedDataUsedForEvent;
 
@@ -2159,6 +2175,11 @@ class CustomerProcessInstanceTaskViewControllerTest {
             if (locksInputs) {
                 options.setLockedElementIds(inputs.keySet());
             }
+        }
+
+        @Override
+        public boolean retiresReplacedFiles() {
+            return retiresReplacedFiles;
         }
 
         @Override

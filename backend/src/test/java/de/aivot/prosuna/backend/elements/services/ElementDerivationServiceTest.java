@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
@@ -88,6 +89,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -673,6 +675,46 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldGiveExpressionsInRowsTheValuesOutsideTheRowsAsProcessData() {
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setDestinationKey("uploaderName");
+        var date = new TextInputElement();
+        date.setId("date");
+        var upload = new FileUploadInputElement();
+        upload.setId("invoice");
+        upload.setSubmittedFileName("Rechnung");
+        // A data key of the container exposes its authored rows unless they stay out of "$" while the rows are derived.
+        upload.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of(
+                "({...element, submittedFileName: $.uploaderName + '-' + ctx.effectiveValues.date + ($.invoices === undefined ? '' : '-rows')})"
+        )));
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setDestinationKey("invoices");
+        rows.setChildren(List.of(date, upload));
+        var rowValues = new AuthoredElementValues();
+        rowValues.putLiteral("date", "2026-12-17");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("name", "Mustermann");
+        authoredValues.putLiteral("rows", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("row-1").setValues(rowValues)
+        ));
+
+        var result = derive(
+                createRoot(List.of(name, rows)),
+                authoredValues,
+                new ElementDerivationOptions(),
+                new ProcessExecutionData(),
+                InputModeEvaluationContext.Runtime
+        );
+
+        var uploadState = result.getElementStates().get("rows").getSubStates().getFirst().getStates().get("invoice");
+        assertNull(uploadState.getError());
+        var override = assertInstanceOf(FileUploadInputElement.class, uploadState.getOverride());
+        assertEquals("Mustermann-2026-12-17", override.getSubmittedFileName());
+    }
+
+    @Test
     void shouldValidateReplicatingContainerAgainstTheEffectiveValuesOfItsRows() {
         var child = new TextInputElement();
         child.setId("name");
@@ -1224,6 +1266,35 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldGiveComputedRowsWithoutAnIdTheSameIdInEachDerivation() {
+        var petName = new TextInputElement();
+        petName.setId("petName");
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setChildren(List.of(petName));
+        var children = new ReplicatingContainerLayoutElement();
+        children.setId("children");
+        children.setChildren(List.of(pets));
+        children.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(List.of(
+                Map.of("pets", List.of(Map.of("petName", "Bello"), Map.of("petName", "Mia"))),
+                Map.of("id", "own-id", "values", Map.of())
+        ))));
+        var root = createRoot(List.of(children));
+
+        var first = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+        var second = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+
+        var states = first.getElementStates().get("children").getSubStates();
+        assertNotNull(states.getFirst().getId());
+        assertEquals("own-id", states.getLast().getId());
+        var petStates = states.getFirst().getStates().get("pets").getSubStates();
+        assertEquals(2, petStates.stream().map(ComputedElementSubState::getId).filter(Objects::nonNull).distinct().count());
+        assertEquals(states.getFirst().getId(), second.getElementStates().get("children").getSubStates().getFirst().getId());
+        var rows = assertInstanceOf(List.class, first.getEffectiveValues().get("children"));
+        assertEquals(states.getFirst().getId(), ((EffectiveReplicatingContainerLayoutElementValue) rows.getFirst()).getId());
+    }
+
+    @Test
     void shouldMatchNumberFieldValuesInNoCodeEqualityThroughProcessDataAndFieldReferences() {
         var amount = new NumberInputElement();
         amount.setId("amount");
@@ -1481,7 +1552,7 @@ class ElementDerivationServiceTest {
                 new ElementDerivationOptions()
                         .setTrustedAuthoredValues(trustedValues)
                         .setRowOptions(Map.of("rows", Map.of(
-                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of())
+                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of(), Set.of(), Map.of())
                         )))
         );
 
@@ -1550,7 +1621,7 @@ class ElementDerivationServiceTest {
                 createRoot(List.of(createRows("rows", frame))),
                 authoredValues,
                 new ElementDerivationOptions().setRowOptions(Map.of("rows", Map.of(
-                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement))
+                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement), Set.of(), Map.of())
                 )))
         );
 

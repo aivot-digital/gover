@@ -206,6 +206,7 @@ export const ConditionOperatorHint: Record<ElementType, Partial<Record<Condition
     [ElementType.ProcessInstanceAttachmentSetSelect]: null,
     [ElementType.ProcessIdentityIdInput]: null,
     [ElementType.SecretSelectInput]: null,
+    [ElementType.IconSelectInput]: null,
     [ElementType.AssetSelectInput]: null,
     [ElementType.DepartmentSelectInput]: null,
     [ElementType.HtmlTemplateInput]: null,

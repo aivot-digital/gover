@@ -398,6 +398,33 @@ describe('replicating container error suppression', () => {
         ]);
     });
 
+    it('should include the review frame of a changed field if it has a status', () => {
+        const review = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: ['changed', 'unchanged', 'unrated'].map((id) => ({
+                id: `rating-${id}`,
+                type: ElementType.ReviewFrame,
+                children: [{id, type: ElementType.Text}],
+            })),
+        } as AnyElement;
+        const ratings = {
+            'rating-changed': literalAuthoredValue('corrected'),
+            'rating-unchanged': literalAuthoredValue('corrected'),
+        };
+        const nextValues = {
+            ...ratings,
+            changed: literalAuthoredValue('new'),
+            unrated: literalAuthoredValue('new'),
+        };
+
+        expect(collectChangedElementErrorSuppressionTargets(review, ratings, nextValues)).toEqual([
+            {elementId: 'rating-changed', parentRows: []},
+            {elementId: 'changed', parentRows: []},
+            {elementId: 'unrated', parentRows: []},
+        ]);
+    });
+
     it('should treat a deleted row as a container change without suppressing remaining row children', () => {
         const retainedRow = {
             id: 'row-2',
@@ -1019,5 +1046,44 @@ describe('collectTransientFileUploadItems', () => {
         });
 
         expect(collectTransientFileUploadItems(root, authoredValues, derivedData)).toEqual([transientFile, firstRowFile, secondRowFile]);
+    });
+
+    it('should collect only the items of retained rows and unlocked fields while the server keeps the rows fixed', () => {
+        const thirdRowFile = {name: 'third.pdf', size: 5, uri: 'blob:third'};
+        const createRow = (id: string, file: unknown) => ({id, values: {rowUpload: literalAuthoredValue([file])}});
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                rows: ['row-1', 'row-2', 'row-3'].map((id) => ({id, values: {rowUpload: [storedFile]}})),
+            },
+            elementStates: {
+                rows: {
+                    visible: true,
+                    rowsFixed: true,
+                    subStates: [
+                        {id: 'row-1', states: {rowUpload: {visible: true}}},
+                        {id: 'row-2', states: {rowUpload: {visible: true, disabled: true}}},
+                        {id: 'row-3', states: {rowUpload: {visible: true}}},
+                    ],
+                },
+            },
+        });
+
+        // The first row was removed and another one added, so no retained row is at its position in the fixed rows.
+        expect(collectTransientFileUploadItems(root, {
+            rows: literalAuthoredValue([
+                createRow('row-3', thirdRowFile),
+                createRow('row-new', firstRowFile),
+                createRow('row-2', secondRowFile),
+            ]),
+        }, derivedData)).toEqual([thirdRowFile]);
+    });
+
+    it('should collect the items of fields that only their definition disables, because staff input takes them', () => {
+        const disabledUpload = {...upload, disabled: true} as AnyElement;
+        const derivedData = createDerivedRuntimeElementData({
+            elementStates: {upload: {visible: true, disabled: false}},
+        });
+
+        expect(collectTransientFileUploadItems(disabledUpload, authoredValues, derivedData)).toEqual([transientFile]);
     });
 });

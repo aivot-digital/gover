@@ -1,4 +1,4 @@
-import React, {type ReactNode, type RefObject, useCallback, useContext, useId, useMemo, useRef, useState} from 'react';
+import React, {type ReactNode, type RefObject, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useDrag, useDrop} from 'react-dnd';
 import {type ReplicatingContainerLayout} from '../../models/elements/form/layout/replicating-container-layout';
 import Box from '@mui/material/Box';
@@ -19,6 +19,7 @@ import {ConfirmDialog} from '../../dialogs/confirm-dialog/confirm-dialog';
 import {hasDerivableAspects} from '../../utils/has-derivable-aspects';
 import {flattenElements} from '../../utils/flatten-elements';
 import {
+    type AuthoredElementValues,
     type ReplicatingContainerElementValue,
     type ReplicatingContainerElementValues,
     resolveAuthoredReplicatingContainerElementValues,
@@ -90,6 +91,23 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
     const rowDragType = `replicating-container-row:${useId()}`;
     const listRef = useRef<HTMLDivElement | null>(null);
 
+    // Fields of a row may report changes before the next render, e.g. after browser autofill, or with outdated values.
+    const latestValueRef = useRef(value);
+    useLayoutEffect(() => {
+        latestValueRef.current = value;
+    });
+
+    const applyRowChange = (row: ReplicatingContainerElementValue, rowIndex: number, data: AuthoredElementValues, changedElementId: string) => (
+        (latestValueRef.current ?? []).map((latestRow, index) => (
+            (row.id != null ? latestRow.id === row.id : index === rowIndex)
+                ? updateReplicatingContainerElementValues(latestRow, {
+                    ...resolveAuthoredReplicatingContainerElementValues(latestRow),
+                    [changedElementId]: data[changedElementId],
+                })
+                : latestRow
+        ))
+    );
+
     const handleAdd = useCallback(() => {
         const updatedValue: ReplicatingContainerElementValues = [
             ...(value ?? []),
@@ -106,7 +124,8 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
     }, [element, setValue, value]);
 
     const handleDelete = useCallback((_: ReplicatingContainerElementValue, index: number) => {
-        const newValue = (value ?? [])
+        // The confirmation may have been open while fields of other rows stored their values.
+        const newValue = (latestValueRef.current ?? [])
             .filter((_: ReplicatingContainerElementValue, i: number) => i !== index);
 
         const allChildIds = flattenElements(element, false)
@@ -114,7 +133,7 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
 
         setValue(newValue.length === 0 ? null : newValue, allChildIds);
         setConfirmDelete(undefined);
-    }, [element, setValue, value]);
+    }, [element, setValue]);
 
     const handleMove = useCallback((fromIndex: number, toIndex: number) => {
         const rows = [...(value ?? [])];
@@ -140,8 +159,9 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
                 hint={inputModeFieldProps?.hint ?? element.hint ?? undefined}
                 error={inputModeFieldProps?.error ?? fieldError}
                 required={inputModeFieldProps?.required ?? element.required ?? undefined}
-                disabled={inputModeFieldProps?.disabled ?? Boolean(element.disabled || isBusy)}
-                readOnly={inputModeFieldProps?.readOnly}
+                disabled={inputModeFieldProps?.disabled}
+                // A disabled fieldset would also disable the downloads in the data sets. The fields inside are disabled one by one.
+                readOnly={inputModeFieldProps?.readOnly ?? Boolean(element.disabled || isBusy)}
                 busy={inputModeFieldProps?.busy ?? isContainerBusy}
                 externalAction={inputModeFieldProps?.externalAction}
                 labelAction={inputModeFieldProps?.labelAction}
@@ -283,14 +303,12 @@ export function ReplicatingContainerView(props: BaseViewProps<ReplicatingContain
                                                     authoredElementValues={rowValues}
                                                     derivedData={rowDerivedData}
                                                     onAuthoredElementValuesChange={(data, triggeringElementIds) => {
-                                                        const newValue = (value ?? [])
-                                                            .map((v, i) => i === valueIndex ? updateReplicatingContainerElementValues(v, data) : v);
+                                                        const newValue = applyRowChange(val, valueIndex, data, triggeringElementIds[0]);
+                                                        latestValueRef.current = newValue;
                                                         setValue(newValue, triggeringElementIds);
                                                     }}
                                                     onElementBlur={(data, triggeringElementIds) => {
-                                                        const newValue = (value ?? [])
-                                                            .map((v, i) => i === valueIndex ? updateReplicatingContainerElementValues(v, data) : v);
-                                                        onBlur(newValue, triggeringElementIds);
+                                                        onBlur(applyRowChange(val, valueIndex, data, triggeringElementIds[0]), triggeringElementIds);
                                                     }}
                                                 />
                                             ))}

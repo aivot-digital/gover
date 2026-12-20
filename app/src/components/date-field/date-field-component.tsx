@@ -111,6 +111,7 @@ export function DateFieldComponent({
                 clearTimeout(debounceTimeoutRef.current);
             }
             debounceTimeoutRef.current = setTimeout(() => {
+                debounceTimeoutRef.current = null;
                 triggerChange(newDate);
             }, debounce);
         } else {
@@ -125,7 +126,13 @@ export function DateFieldComponent({
     };
 
     const handleBlur = () => {
-        if (lastInputWasTypingRef.current && bufferInputUntilBlur) {
+        // Commit a pending input before a click on a button can submit the form without it.
+        const hasPendingInput = debounceTimeoutRef.current != null;
+        if (debounceTimeoutRef.current) {
+            clearTimeout(debounceTimeoutRef.current);
+            debounceTimeoutRef.current = null;
+        }
+        if (hasPendingInput || (lastInputWasTypingRef.current && bufferInputUntilBlur)) {
             triggerChange(localValue);
         }
     };

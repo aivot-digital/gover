@@ -85,6 +85,8 @@ vi.mock('../../../elements/components/element-derivation-context', async () => {
                 Unveränderte Werte melden
             </button>
             <ViewAttachmentButton/>
+            <output data-testid="authored-values">{JSON.stringify(props.authoredElementValues)}</output>
+            <output data-testid="computed-errors">{JSON.stringify(props.computedErrors ?? {})}</output>
         </>
     )};
 });
@@ -100,9 +102,13 @@ function createTaskView(data: AuthoredElementValues): TaskView {
     };
 }
 
-async function renderPage(initialValues: AuthoredElementValues, targetLoader?: () => Promise<null>) {
+async function renderPage(
+    initialValues: AuthoredElementValues,
+    targetLoader?: () => Promise<null>,
+    initialView: Partial<TaskView> = {},
+) {
     const getTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getStaffTaskView')
-        .mockResolvedValue(createTaskView(initialValues));
+        .mockResolvedValue({...createTaskView(initialValues), ...initialView});
     const putTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'putStaffTaskView')
         .mockResolvedValue(createTaskView(initialValues));
     const router = createMemoryRouter([
@@ -375,6 +381,79 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         fireEvent.click(await screen.findByRole('button', {name: 'Seite verlassen'}));
         expect(await screen.findByText('Zielseite')).toBeInTheDocument();
         expect(putTaskView).toHaveBeenCalledTimes(reason === 'offline' ? 0 : 1);
+    });
+});
+
+describe('ProcessTaskViewPageEdit events', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        testState.dispatch.mockReset();
+        testState.item.task.status = ProcessTaskStatus.InProgress;
+    });
+
+    it('drops the errors of fields changed since the rejected event and keeps the others', async () => {
+        const view: Partial<TaskView> = {
+            layout: {
+                ...layout,
+                children: [
+                    ...['confirmed', 'edited', 'open'].map((id) => ({
+                        ...generateElementWithDefaultValues(ElementType.Text),
+                        id,
+                    })),
+                    {
+                        ...generateElementWithDefaultValues(ElementType.ReplicatingContainer),
+                        id: 'rows',
+                        children: [{...generateElementWithDefaultValues(ElementType.Text), id: 'rowRating'}],
+                    },
+                ],
+            } as TaskView['layout'],
+            events: [{event: 'accept', label: 'Akzeptieren'}, {event: 'confirm', label: 'Übrige bestätigen'}],
+        };
+        const {putTaskView} = await renderPage({}, undefined, view);
+        vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockResolvedValue({
+            ...new ProcessInstanceTaskApiService().initialize(),
+            status: ProcessTaskStatus.InProgress,
+        });
+        putTaskView.mockRejectedValueOnce({
+            status: 400,
+            message: 'Bitte prüfen Sie die markierten Felder.',
+            displayableToUser: true,
+            details: {
+                effectiveValues: {},
+                elementStates: {
+                    confirmed: {error: 'Bewertung fehlt (bestätigt)'},
+                    edited: {error: 'Bewertung fehlt (bearbeitet)'},
+                    open: {error: 'Bewertung fehlt (offen)'},
+                    // The rejected values lack this row, because the server restored it after its removal.
+                    rows: {subStates: [{id: 'row-1', states: {rowRating: {error: 'Bewertung fehlt (Datensatz)'}}}]},
+                },
+            },
+        });
+
+        fireEvent.click(screen.getByRole('button', {name: 'Akzeptieren'}));
+        await waitFor(() => expect(screen.getByTestId('computed-errors')).toHaveTextContent('(bestätigt)'));
+
+        testState.nextValues = {edited: literalAuthoredValue('corrected')};
+        await waitFor(() => {
+            fireEvent.click(screen.getByRole('button', {name: 'Werte ändern'}));
+            expect(screen.getByTestId('authored-values')).toHaveTextContent('corrected');
+        });
+        putTaskView.mockImplementation(async (_, __, values) => ({
+            ...createTaskView({
+                ...values,
+                confirmed: literalAuthoredValue('correct'),
+                rows: literalAuthoredValue([{id: 'row-1', values: {rowRating: literalAuthoredValue('correct')}}]),
+            }),
+            ...view,
+        }));
+        fireEvent.click(screen.getByRole('button', {name: 'Übrige bestätigen'}));
+
+        await waitFor(() => expect(screen.getByTestId('authored-values')).toHaveTextContent('"confirmed":{"type":"Literal","value":"correct"}'));
+        const errors = screen.getByTestId('computed-errors');
+        expect(errors).not.toHaveTextContent('(bestätigt)');
+        expect(errors).not.toHaveTextContent('(bearbeitet)');
+        expect(errors).not.toHaveTextContent('(Datensatz)');
+        expect(errors).toHaveTextContent('(offen)');
     });
 });
 

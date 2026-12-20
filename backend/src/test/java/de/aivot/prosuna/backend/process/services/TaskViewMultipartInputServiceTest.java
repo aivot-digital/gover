@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -661,6 +662,62 @@ class FileUploadMultipartInputServiceTest {
                 .stream()
                 .map(ProcessInstanceAttachmentEntity::getGroup)
                 .toList());
+    }
+
+    @Test
+    void normalizeInputs_AddsUploadsInTrustedRowsToTheGroupOfTheirStoredFiles() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var documents = createUpload("documents", "document");
+        documents.setIsMultifile(true);
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setChildren(List.of(createUpload("passport", "passport")));
+        var persons = new ReplicatingContainerLayoutElement();
+        persons.setId("persons");
+        persons.setChildren(List.of(documents, pets));
+        var layout = createLayout(persons);
+
+        var firstDocument = storedItemOf(attachmentService.create(storedAttachment("document-1.pdf", "form-1")));
+        var secondDocument = storedItemOf(attachmentService.create(storedAttachment("document-2.pdf", "form-1")));
+        var firstPassport = storedItemOf(attachmentService.create(storedAttachment("passport.pdf", "form-1/form-pet-1")));
+        var secondPassport = storedItemOf(attachmentService.create(storedAttachment("passport.pdf", "form-2/form-pet-2")));
+        var ungrouped = storedItemOf(attachmentService.create(storedAttachment("document-1.pdf", null)));
+        var trusted = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("view-1", Map.of("documents", List.of(firstDocument, secondDocument),
+                        "pets", List.of(createReplicatingRow("view-pet-1", Map.of("passport", List.of(firstPassport)))))),
+                createReplicatingRow("view-2", Map.of(
+                        "pets", List.of(createReplicatingRow("view-pet-2", Map.of("passport", List.of(secondPassport)))))),
+                createReplicatingRow("view-3", Map.of("documents", List.of(ungrouped)))
+        ));
+        var inputs = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("new", Map.of("documents", List.of(createFileItem("a.pdf", "blob:a", 1)),
+                        "pets", List.of(createReplicatingRow("new-pet", Map.of("passport", List.of(createFileItem("b.pdf", "blob:b", 1))))))),
+                createReplicatingRow("view-3", Map.of("documents", List.of(createFileItem("c.pdf", "blob:c", 1)))),
+                createReplicatingRow("view-2", Map.of("documents", List.of(createFileItem("d.pdf", "blob:d", 1)))),
+                createReplicatingRow("view-1", Map.of("documents", List.of(secondDocument, createFileItem("e.pdf", "blob:e", 1)),
+                        "pets", List.of(
+                                createReplicatingRow("new-pet", Map.of("passport", List.of(createFileItem("f.pdf", "blob:f", 1)))),
+                                createReplicatingRow("view-pet-1", Map.of("passport", List.of(createFileItem("g.pdf", "blob:g", 1)))))))
+        ));
+        var names = List.of("a", "b", "c", "d", "e", "f", "g");
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user",
+                trusted
+        );
+
+        assertEquals(
+                List.of("new", "new/new-pet", "view-3", "form-2", "form-1", "form-1/new-pet", "form-1/form-pet-1"),
+                attachmentService.createdAttachments().stream().skip(5).map(ProcessInstanceAttachmentEntity::getGroup).toList()
+        );
     }
 
     @Test
@@ -1291,6 +1348,52 @@ class FileUploadMultipartInputServiceTest {
         element.setVisibility(new ElementVisibilityFunctions().setNoCode(NoCodeStaticValue.of(false)));
     }
 
+    @Test
+    void normalizeInputs_KeepsTheGroupsOfFieldsAndRowsApart() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var proofs = createUpload("proofs", "proof");
+        proofs.setIsMultifile(true);
+        var persons = new ReplicatingContainerLayoutElement();
+        persons.setId("persons");
+        persons.setChildren(List.of(createUpload("idCard", "id-card"), proofs));
+        var layout = createLayout(persons);
+
+        // Another task collected the proofs, so the files of the first row have two groups. One of them is the ID that
+        // the second row has in this view, because both tasks number their rows.
+        var idCard = storedItemOf(attachmentService.create(storedAttachment("id-card.pdf", "form-1")));
+        var proof = storedItemOf(attachmentService.create(storedAttachment("proof-1.pdf", "row-2")));
+        var inputs = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("row-1", Map.of("idCard", List.of(createFileItem("a.pdf", "blob:a", 1)),
+                        "proofs", List.of(proof, createFileItem("b.pdf", "blob:b", 1)))),
+                createReplicatingRow("row-2", Map.of("proofs", List.of(createFileItem("c.pdf", "blob:c", 1))))
+        ));
+        var names = List.of("a", "b", "c");
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user",
+                new AuthoredElementValues().putLiteral("persons", List.of(
+                        createReplicatingRow("row-1", Map.of("idCard", List.of(idCard), "proofs", List.of(proof))),
+                        createReplicatingRow("row-2", Map.of())))
+        );
+
+        assertEquals(
+                List.of("form-1", "row-2", "row-2-9"),
+                attachmentService.createdAttachments().stream().skip(2).map(ProcessInstanceAttachmentEntity::getGroup).toList()
+        );
+    }
+
+    private static ProcessInstanceAttachmentEntity storedAttachment(String fileName, String group) {
+        return ProcessInstanceAttachmentEntity.of(fileName, fileName, group, 1, 42L, null, new byte[]{1});
+    }
+
     private static GroupLayoutElement createLayout(BaseFormElement... children) {
         var layout = new GroupLayoutElement();
         layout.setId("root");
@@ -1383,6 +1486,15 @@ class FileUploadMultipartInputServiceTest {
         public void replace(Long processInstanceId, Collection<UUID> attachmentKeys) {
             assertEquals(42L, processInstanceId);
             replacedKeys.addAll(attachmentKeys);
+        }
+
+        @Override
+        public Map<UUID, String> findGroups(Long processInstanceId, Collection<UUID> attachmentKeys) {
+            assertEquals(42L, processInstanceId);
+            return createdAttachments
+                    .stream()
+                    .filter(attachment -> attachmentKeys.contains(attachment.getKey()) && attachment.getGroup() != null)
+                    .collect(Collectors.toMap(ProcessInstanceAttachmentEntity::getKey, ProcessInstanceAttachmentEntity::getGroup));
         }
 
         private List<RemovedUploadUpdate> removedUploadUpdates() {

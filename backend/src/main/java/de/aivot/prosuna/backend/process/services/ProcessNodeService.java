@@ -523,15 +523,39 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             var provider = processNodeProviderService
                     .getProcessNodeDefinition(node)
                     .orElseThrow(ResponseException::badRequest);
-            var field = findUiDefinitionField(getConfigLayoutElement(node, provider, null), fieldId);
+            var layout = getConfigLayoutElement(node, provider, null);
+            var field = findUiDefinitionField(layout, fieldId);
             var uiDefinition = getStoredUiDefinition(node, field);
-            return uiDefinition == null
+            return uiDefinition == null || !exposesUiDefinition(node, provider, layout, fieldId)
                     ? null
                     : new UiStructureReferenceResolver.Source(uiDefinition, field.getDisplayContext(), precedesNode);
-        } catch (ResponseException exception) {
+        } catch (ResponseException | ElementDataConversionException | RuntimeException exception) {
             logger.warn("Could not load the UI definition {} of process node {}.", fieldId, node.getId(), exception);
             return null;
         }
+    }
+
+    /**
+     * Nodes keep stored UI definitions that their current configuration no longer uses, so only their metadata tells
+     * which ones can be referenced. References in the node are not resolved here, because nodes can refer to each other.
+     */
+    private <NodeConfig> boolean exposesUiDefinition(@Nonnull ProcessNodeEntity node,
+                                                     @Nonnull ProcessNodeDefinition<NodeConfig> provider,
+                                                     @Nonnull ConfigLayoutElement layout,
+                                                     @Nonnull String fieldId) throws ResponseException, ElementDataConversionException {
+        var options = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
+        var derivedData = elementDerivationService.derive(
+                new ElementDerivationRequest(layout, node.getConfiguration(), options, new ProcessExecutionData()),
+                InputModeEvaluationContext.Authoring
+        );
+        var configuration = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), provider.getNodeConfigurationClass());
+        // Copied, because plugin providers may leave lists unset.
+        return ProcessNodeDefinitionMetadata
+                .reuse(provider.getMetadata(node, configuration, ProcessNodeDefinitionMetadata.empty()))
+                .reusableUiDefinitions()
+                .stream()
+                .anyMatch(definition -> fieldId.equals(definition.fieldId()));
     }
 
     @Nullable
@@ -641,16 +665,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 .getConfigurationLayout(context);
     }
 
-    public void requireReadableDepartmentSelections(@Nonnull UserEntity user,
-                                                    @Nonnull ProcessNodeEntity node) throws ResponseException {
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node) throws ResponseException {
+        requireWritableConfiguration(user, node, null);
+    }
+
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
         var provider = processNodeProviderService
                 .getProcessNodeDefinition(node)
                 .orElseThrow(ResponseException::badRequest);
         var layout = getConfigLayoutElement(node, provider, user);
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, existingConfiguration);
     }
 
-    public <NodeConfig> void requireReadableDepartmentSelections(
+    public <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
@@ -663,18 +693,20 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 processVersion,
                 node
         ));
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, null);
     }
 
-    private <NodeConfig> void requireReadableDepartmentSelections(
+    private <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
-            @Nonnull ConfigLayoutElement layout
+            @Nonnull ConfigLayoutElement layout,
+            @Nullable AuthoredElementValues existingConfiguration
     ) throws ResponseException {
         var configuration = new AuthoredElementValues();
         configuration.putAll(provider.getInitialConfiguration());
         configuration.putAll(node.getConfiguration());
+        provider.requireConfigurationWritePermission(user, configuration, existingConfiguration);
 
         var departmentInputs = new LinkedList<DepartmentSelectInputElement>();
         ElementStreamUtils.applyAction(layout, element -> {
@@ -1074,13 +1106,28 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     private <NodeConfig> ProcessNodeDefinitionMetadata calculateProcessDataKeyHintsForNode(@Nonnull ProcessNodeEntity node,
                                                                                            @Nonnull ProcessNodeDefinition<NodeConfig> provider,
                                                                                            @Nonnull ProcessNodeDefinitionMetadata previousMetadata) throws ResponseException {
-        var configuration = deriveConfiguration(node, provider, null, true);
+        var layout = getConfigLayoutElement(node, provider, null);
+        var configuration = deriveConfiguration(
+                node,
+                provider,
+                layout,
+                true,
+                new ProcessExecutionData(),
+                InputModeEvaluationContext.Authoring
+        );
         // The returned metadata belongs to the provider. Add the service hints to a copy that is always mutable.
         var currentMetadata = ProcessNodeDefinitionMetadata.reuse(provider.getMetadata(
                 node,
                 configuration.configuration(),
                 previousMetadata
         ));
+
+        for (var field : getUiDefinitionFields(layout)) {
+            currentMetadata.reusableUiDefinitions().replaceAll(definition ->
+                    field.getId().equals(definition.fieldId()) && node.getId().equals(definition.origin().getId())
+                            ? definition.withDisplayContext(field.getDisplayContext())
+                            : definition);
+        }
 
         for (var output : provider.getOutputs()) {
             currentMetadata.addInputVariable(new InputVariableSuggestion(

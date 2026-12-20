@@ -52,6 +52,7 @@ import {
     AssignmentContextValue,
 } from '../models/elements/form/input/assignment-context-field-element';
 import {DataModelSelectFieldElement} from '../models/elements/form/input/data-model-select-field-element';
+import type {IconSelectInputElement} from '../models/elements/form/input/icon-select-input-element';
 import {DataObjectSelectFieldElement} from '../models/elements/form/input/data-object-select-field-element';
 import {NoCodeInputFieldElement} from '../models/elements/form/input/no-code-input-field-element';
 import {
@@ -177,6 +178,7 @@ const YupSchemaMap: {
     [ElementType.ProcessInstanceAttachmentSetSelect]: chipInputFieldToYup,
     [ElementType.ProcessIdentityIdInput]: dynamicSelectFieldToYup,
     [ElementType.SecretSelectInput]: dynamicSelectFieldToYup,
+    [ElementType.IconSelectInput]: iconSelectFieldToYup,
     [ElementType.AssetSelectInput]: dynamicSelectFieldToYup,
     [ElementType.DepartmentSelectInput]: departmentSelectFieldToYup,
 };
@@ -395,6 +397,15 @@ function selectFieldToYup(elem: SelectFieldElement): Schema {
     }
 
     return selectFieldSchema;
+}
+
+function iconSelectFieldToYup(elem: IconSelectInputElement): Schema {
+    const message = 'Wählen Sie ein gültiges Symbol aus.';
+    const schema = yup.string()
+        .transform((_, raw: unknown) => typeof raw === 'string' ? raw.trim() : raw)
+        .typeError(message)
+        .matches(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, {message, excludeEmptyString: true});
+    return elem.required ? schema.required('Wählen Sie ein Symbol aus.') : schema.nullable();
 }
 
 function dynamicSelectFieldToYup(elem: DataModelSelectFieldElement | DataObjectSelectFieldElement): Schema {

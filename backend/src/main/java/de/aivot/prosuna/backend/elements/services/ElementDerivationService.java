@@ -428,12 +428,30 @@ public class ElementDerivationService {
 
                 // Test if the child data is a list of child data sets.
                 if (rawEffectiveChildDataSetList instanceof List<?> effectiveChildDataSetList) {
+                    // Expressions in rows only see the row's values, so "$" carries the values outside the rows, as it does outside
+                    // the container. The container's own value still holds the authored rows until they are derived, so it stays out.
+                    var valuesOutsideRows = new EffectiveElementValues();
+                    valuesOutsideRows.putAll(effectiveElementValues);
+                    valuesOutsideRows.remove(replicatingContainer.getId());
+                    var rowProcessExecutionData = processExecutionData.patchWithElementData(
+                            elementDataTransformService,
+                            rootElement,
+                            valuesOutsideRows,
+                            computedElementStates
+                    );
+
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
                     // Iterate through the list of all child data sets.
                     for (var itemIndex = 0; itemIndex < effectiveChildDataSetList.size(); itemIndex++) {
                         var rawEffectiveChildDataSet = effectiveChildDataSetList.get(itemIndex);
                         if (rawEffectiveChildDataSet instanceof ReplicatingContainerLayoutElementValue effectiveChildDataSet) {
+                            // Computed rows often lack an ID, but views and callers match rows by it in later requests.
+                            if (childRowValuesAlreadyResolved && effectiveChildDataSet.getId() == null) {
+                                effectiveChildDataSet.setId(AuthoredInputValueService.positionalRowId(
+                                        "computed/" + replicatingContainer.getId() + "/" + itemIndex + "/"));
+                            }
+
                             // Create a new container for the computed element states of the current child data set.
                             // Add this to the list of computed element states of the replicating list container.
                             var childItemElementStates = new ComputedElementStates();
@@ -464,7 +482,7 @@ public class ElementDerivationService {
                                         new ValueScope(scope, replicatingContainer.getId(), childEffectiveElementValues,
                                                 childItemElementStates),
                                         selectDependencies,
-                                        processExecutionData,
+                                        rowProcessExecutionData,
                                         childAuthoredElementValues,
                                         childEffectiveElementValues,
                                         childItemElementStates,

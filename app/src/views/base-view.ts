@@ -26,6 +26,7 @@ export interface BaseViewProps<M extends AnyElement, V> {
     errorDetails?: Record<string, any> | null | undefined;
 
     authoredElementValues: AuthoredElementValues;
+    /** The first triggering ID is the changed element. Only its value is applied, the other values may be outdated. */
     onAuthoredElementValuesChange: (data: AuthoredElementValues, triggeringElementIds: string[]) => void;
     onElementBlur?: (data: AuthoredElementValues, triggeringElementIds: string[]) => void;
 

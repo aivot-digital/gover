@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.enums.OptionsSourceType;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -111,7 +112,7 @@ public record ProcessNodeDefinitionMetadata(
                                                                  ReusableUiDefinitionKind kind,
                                                                  @Nullable
                                                                  String fieldId) {
-        return addReusableUiDefinition(new ReusableUiDefinition(label, subLabel, uiDefinition, origin, kind, fieldId));
+        return addReusableUiDefinition(new ReusableUiDefinition(label, subLabel, uiDefinition, origin, kind, fieldId, null));
     }
 
     public ProcessNodeDefinitionMetadata addReusableUiDefinition(ReusableUiDefinition reusableUiDefinition) {
@@ -520,13 +521,21 @@ public record ProcessNodeDefinitionMetadata(
             @Nonnull
             ReusableUiDefinitionKind kind,
             @Nullable
-            String fieldId
+            String fieldId,
+            // Audience of the configuration field. Set by the process node service, so providers do not need to pass it.
+            @Nullable
+            ElementDisplayContext displayContext
     ) {
         public ReusableUiDefinition(@Nonnull String label,
                                     @Nullable String subLabel,
                                     @Nonnull BaseElement uiDefinition,
                                     @Nonnull ProcessNodeEntity origin) {
-            this(label, subLabel, uiDefinition, origin, ReusableUiDefinitionKind.UiDefinition, null);
+            this(label, subLabel, uiDefinition, origin, ReusableUiDefinitionKind.UiDefinition, null, null);
+        }
+
+        @Nonnull
+        public ReusableUiDefinition withDisplayContext(@Nullable ElementDisplayContext displayContext) {
+            return new ReusableUiDefinition(label, subLabel, uiDefinition, origin, kind, fieldId, displayContext);
         }
     }
 

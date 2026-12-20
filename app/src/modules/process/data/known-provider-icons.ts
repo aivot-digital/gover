@@ -1,4 +1,5 @@
 import AltRoute from '@aivot/mui-material-symbols-400-n25-outlined/AltRoute';
+import AttachFileAdd from '@aivot/mui-material-symbols-400-n25-outlined/AttachFileAdd';
 import CallSplit from '@aivot/mui-material-symbols-400-n25-outlined/CallSplit';
 import Code from '@aivot/mui-material-symbols-400-n25-outlined/Code';
 import FactCheck from '@aivot/mui-material-symbols-400-n25-outlined/FactCheck';
@@ -42,6 +43,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'http_request': Api,
     'mail': Mail,
     'pdf': EditDocument,
+    'attach_media_files': AttachFileAdd,
     'data_type_validation': RuleFolder,
     'default-termination': LineEndSquare,
     'approval': ApprovalDelegation,
@@ -49,6 +51,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'data_change': EditNote,
     'data_review': RateReview,
     'manual_action': AdsClick,
+    'manual_trigger': AdsClick,
     'communication_message': Chat,
     'fit_connect_send_json': Send,
     'form_request': DynamicForm,

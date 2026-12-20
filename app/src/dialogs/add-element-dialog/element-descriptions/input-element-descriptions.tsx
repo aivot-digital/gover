@@ -5,11 +5,17 @@ import {CheckboxFieldComponent} from '../../../components/checkbox-field/checkbo
 import {MultiChoiceCombobox} from '../../../components/multi-checkbox-field/multi-choice-combobox';
 import {MultiCheckboxComponent} from '../../../components/multi-checkbox-field/multi-checkbox-component';
 import {ChipInputFieldComponent} from '../../../components/chip-input-field/chip-input-field-component';
+import {IconPickerField} from '../../../components/icon-picker-field/icon-picker-field';
 import {RichTextInputComponent} from '../../../components/rich-text-input-component/rich-text-input-component';
 import {TextFieldComponent} from '../../../components/text-field/text-field-component';
 import {TableFieldComponent2} from '../../../components/table-field/table-field-component-2';
 import {FileUploadComponent} from '../../../components/file-upload-field/file-upload-component';
 import {ElementDescriptionContent} from '../element-description-content';
+
+function IconSelectExample() {
+    const [value, setValue] = useState<string | null>('call');
+    return <IconPickerField label="Symbol für den Kontaktweg" value={value} onChange={setValue}/>;
+}
 
 function ChipInputExamples() {
     const [topics, setTopics] = useState<string[] | null>(['Wohnen', 'Familie']);
@@ -100,6 +106,17 @@ export const inputElementDescriptions: Partial<Record<ElementType, ReactNode>> =
                 ]}
                 onChange={() => {}}
             />
+        </ElementDescriptionContent>
+    ),
+    [ElementType.IconSelectInput]: (
+        <ElementDescriptionContent
+            key={ElementType.IconSelectInput}
+            usage="Lassen Sie Mitarbeiter:innen ein Symbol auswählen, zum Beispiel einen Telefonhörer für einen Anruf."
+            settings="Geben Sie dem Feld einen Titel, der den Zweck des Symbols beschreibt. Legen Sie bei Bedarf fest, dass eine Auswahl erforderlich ist."
+            notes="Die Auswahl lässt sich über den Namen des Symbols oder einen passenden Suchbegriff wie „Rückruf“ eingrenzen."
+            technicalDetails="Das Feld speichert die Kennung des Symbols als Text (`String`), zum Beispiel `call` für „Telefonanruf“."
+        >
+            <IconSelectExample/>
         </ElementDescriptionContent>
     ),
     [ElementType.ChipInput]: (

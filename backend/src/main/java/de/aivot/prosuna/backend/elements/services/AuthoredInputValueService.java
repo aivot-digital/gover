@@ -158,7 +158,7 @@ public class AuthoredInputValueService {
                 }
 
                 var rowPath = path + element.getId() + "/" + index + "/";
-                row.setId(UUID.nameUUIDFromBytes(rowPath.getBytes(StandardCharsets.UTF_8)).toString());
+                row.setId(positionalRowId(rowPath));
                 if (row.getValues() != null) {
                     for (var child : replicatingContainer.getChildren()) {
                         assignPositionalRowIds(child, row.getValues(), rowPath);
@@ -173,6 +173,11 @@ public class AuthoredInputValueService {
                 assignPositionalRowIds(child, values, path);
             }
         }
+    }
+
+    @Nonnull
+    static String positionalRowId(@Nonnull String rowPath) {
+        return UUID.nameUUIDFromBytes(rowPath.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     @Nonnull

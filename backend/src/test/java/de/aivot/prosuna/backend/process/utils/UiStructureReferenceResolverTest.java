@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -199,6 +200,24 @@ class UiStructureReferenceResolverTest {
     }
 
     @Test
+    void shouldReportDependentSelectsWithoutTheSelectTheyDependOn() {
+        source("source", () -> group("root", group("address",
+                select("region"),
+                select("city").setDependsOnSelectFieldId("region"))));
+
+        assertEquals(List.of("Element „city“: Das Element verwendet „region“ aus derselben Quelle. Übernehmen Sie auch dieses Element."),
+                resolve(group("target", reference("ref", "source", "city"))).problems());
+        assertEquals(List.of(), resolve(group("target",
+                reference("ref_a", "source", "region"),
+                reference("ref_b", "source", "city")
+        )).problems());
+
+        var complete = resolve(group("target", reference("ref", "source", "address")));
+        assertEquals(List.of(), complete.problems());
+        assertEquals("region", assertInstanceOf(SelectInputElement.class, find(complete.uiDefinition(), "city")).getDependsOnSelectFieldId());
+    }
+
+    @Test
     void shouldReportReferencesInsideRows() {
         source("source", () -> group("root", text("field")));
 
@@ -280,6 +299,12 @@ class UiStructureReferenceResolverTest {
         rows.setId(id);
         rows.setChildren(new LinkedList<>(List.of(children)));
         return rows;
+    }
+
+    private static SelectInputElement select(String id) {
+        var select = new SelectInputElement();
+        select.setId(id);
+        return select;
     }
 
     private static TextInputElement text(String id) {

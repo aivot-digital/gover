@@ -73,10 +73,15 @@ public class ElementDerivationOptions {
     /**
      * Options for one row of a replicating container, in addition to those of the container.
      *
-     * @param lockedElementIds see {@link #getLockedElementIds()}
-     * @param replacedElements see {@link #getReplacedElements()}
+     * @param lockedElementIds     see {@link #getLockedElementIds()}
+     * @param replacedElements     see {@link #getReplacedElements()}
+     * @param fixedRowContainerIds see {@link #getFixedRowContainerIds()}, for the containers inside the row
+     * @param rowOptions           see {@link #getRowOptions()}, for the rows of the containers inside the row
      */
-    public record RowOptions(@Nonnull Set<String> lockedElementIds, @Nonnull Map<String, BaseElement> replacedElements) {
+    public record RowOptions(@Nonnull Set<String> lockedElementIds,
+                             @Nonnull Map<String, BaseElement> replacedElements,
+                             @Nonnull Set<String> fixedRowContainerIds,
+                             @Nonnull Map<String, Map<String, RowOptions>> rowOptions) {
     }
 
     // region copy
@@ -122,6 +127,9 @@ public class ElementDerivationOptions {
     public ElementDerivationOptions copyForUseInRow(@Nonnull String containerId, @Nullable String rowId) {
         var copy = copyForUseInChild(containerId);
         var row = rowId == null ? null : rowOptions.getOrDefault(containerId, Map.of()).get(rowId);
+        // Containers in different rows share their ID, so their options only apply inside the row that they belong to.
+        copy.fixedRowContainerIds = row == null ? Set.of() : row.fixedRowContainerIds();
+        copy.rowOptions = row == null ? Map.of() : row.rowOptions();
         if (row != null) {
             var locked = new HashSet<>(copy.lockedElementIds);
             locked.addAll(row.lockedElementIds());

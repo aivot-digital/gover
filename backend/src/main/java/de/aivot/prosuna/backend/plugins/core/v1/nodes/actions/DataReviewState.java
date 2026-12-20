@@ -20,6 +20,7 @@ import java.util.Map;
  * @param remark  the internal remark of staff, which participants never see
  * @param notice  the notice to participants that came with the open correction request, or {@code null}
  * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
+ * @param internalValues the internal information by element ID, which participants never see, see {@code values}
  * @param fields  the visible fields at the last hand-over with their current rating
  * @param history all ratings, changes and comments in chronological order
  */
@@ -28,6 +29,7 @@ record DataReviewState(
         @Nullable String remark,
         @Nullable String notice,
         @Nullable Map<String, Object> values,
+        @Nullable Map<String, Object> internalValues,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
 ) {
@@ -38,6 +40,7 @@ record DataReviewState(
     static final String FIELDS = "fields";
     static final String HISTORY = "history";
     static final String VALUES = "unmapped";
+    static final String INTERNAL_VALUES = "internalValues";
 
     @Nonnull
     static DataReviewState from(@Nullable Map<String, Object> nodeData) {
@@ -47,6 +50,7 @@ record DataReviewState(
                 data.get(REMARK) instanceof String remark ? remark : null,
                 data.get(NOTICE) instanceof String notice ? notice : null,
                 data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
+                data.get(INTERNAL_VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(INTERNAL_VALUES)),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
         );
@@ -63,15 +67,17 @@ record DataReviewState(
         data.put(FIELDS, toJsonValue(fields));
         data.put(HISTORY, toJsonValue(history));
         data.put(VALUES, toJsonValue(values));
+        data.put(INTERNAL_VALUES, toJsonValue(internalValues));
         return data;
     }
 
     @Nonnull
     DataReviewState next(int nextRound, @Nullable String nextRemark, @Nullable String nextNotice,
-                         @Nonnull Map<String, Object> nextValues, @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
+                         @Nonnull Map<String, Object> nextValues, @Nullable Map<String, Object> nextInternalValues,
+                         @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, nextFields, nextHistory);
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */

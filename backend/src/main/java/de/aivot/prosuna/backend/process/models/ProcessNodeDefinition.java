@@ -19,6 +19,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.executionResult.*;
 import de.aivot.prosuna.backend.process.models.processContext.*;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -112,6 +113,15 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Whether the output mappings also apply when a result only updates the task, for example with a saved draft.
+     * Override this with {@code false} if the outputs are only final when the task completes, so that the process data
+     * keep their previous values until then.
+     */
+    default boolean mapsOutputsOfUpdates() {
+        return true;
+    }
+
+    /**
      * Get the configuration layout for nodes of this provider type. This is rendered in the process node editor. <br/> Make sure to display all configuration fields defined for
      * this node in the layout returned by this method, otherwise they won't be saved when editing a node of this type. If no layout is returned, only the default fields of a node
      * can be configured.
@@ -136,6 +146,15 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues();
+    }
+
+    /**
+     * Checks permissions for saving authored values. Existing values come from the same stored element and
+     * provider version. Creation, import and provider replacement have no existing values.
+     */
+    default void requireConfigurationWritePermission(@Nonnull UserEntity user,
+                                                     @Nonnull AuthoredElementValues configuration,
+                                                     @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
     }
 
     /**
@@ -288,6 +307,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
         var layout = new GroupLayoutElement();
         layout.setId(getKey() + "-staff-task-view");
         return ProcessNodeStaffView.of(context, layout, List.of(), new AuthoredElementValues());
+    }
+
+    /**
+     * Returns whether a task takes the files out of use that its task views replace. New files in a list row can then
+     * join the attachment group of the row. If the replaced files stay in use, exports by group would overwrite them.
+     */
+    default boolean retiresReplacedFiles() {
+        return false;
     }
 
     /**

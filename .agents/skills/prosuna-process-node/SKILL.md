@@ -72,7 +72,7 @@ Result rules:
 - **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task.
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
 - **Always name the port.** `new ProcessNodeExecutionResultTaskCompleted()` without `setViaPort(...)` completes via the port `default`.
-- On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match.
+- On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match. `TaskUpdated` applies the mappings as well. If the outputs are only final on completion, override `mapsOutputsOfUpdates()` with `false`.
 - The controllers only call `onEvent…` for events the current view offers. Still handle unknown events with `default -> throw unavailableStaffTaskEvent(event, update)` (staff) or a typed exception (customer).
 
 ## 4. Files and skeleton

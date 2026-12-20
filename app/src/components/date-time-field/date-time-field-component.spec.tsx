@@ -94,4 +94,29 @@ describe('DateTimeFieldComponent', () => {
 
         expect(onChange).toHaveBeenCalledWith('2026-10-25T02:30:00+02:00');
     });
+
+    it('should commit a pending typed value when the field loses focus', () => {
+        vi.useFakeTimers();
+        const onChange = vi.fn();
+        render(
+            <DateTimeFieldComponent
+                label="Termin"
+                debounce={1000}
+                onChange={onChange}
+            />,
+        );
+
+        act(() => {
+            pickerState.props.slotProps.textField.onInput();
+            pickerState.props.onChange(DateTime.fromISO('2026-07-29T09:00:00', {zone: 'Europe/Berlin'}));
+        });
+        expect(onChange).not.toHaveBeenCalled();
+
+        act(() => pickerState.props.slotProps.textField.onBlur());
+        expect(onChange).toHaveBeenCalledExactlyOnceWith('2026-07-29T09:00:00+02:00');
+
+        act(() => vi.runAllTimers());
+        expect(onChange).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+    });
 });

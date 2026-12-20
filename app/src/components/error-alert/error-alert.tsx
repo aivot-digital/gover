@@ -9,13 +9,12 @@ import EditOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Edit'
 import {
     AuthoredElementValues,
     DerivedRuntimeElementData,
-    getLiteralElementValue,
     resolveReplicatingContainerElementValues,
 } from '../../models/element-data';
 import {isAnyElementWithChildren} from '../../models/elements/any-element-with-children';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {IdentityCustomerInputKey} from '../../modules/identity/constants/identity-customer-input-key';
-import {resolveElementState, resolveReplicatingContainerItemDerivedData} from '../../utils/element-data-utils';
+import {resolveElementState, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
 
 const noLinkKeys = [SummaryAttachmentsTooLargeKey];
 
@@ -93,7 +92,8 @@ export function _collectErrors(
 
     if (isAnyElementWithChildren(element) && element.children != null) {
         if (element.type === ElementType.ReplicatingContainer) {
-            const childElementValues = getLiteralElementValue<unknown[]>(authoredElementValues, element.id);
+            // The form shows these rows, which differ from the authored ones while the server keeps the rows fixed.
+            const childElementValues = resolveValue(element, authoredElementValues, derivedData);
 
             if (Array.isArray(childElementValues)) {
                 for (let index = 0; index < childElementValues.length; index++) {

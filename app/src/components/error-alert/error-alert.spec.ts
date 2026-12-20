@@ -98,4 +98,31 @@ describe('collectErrors', () => {
             },
         ]);
     });
+
+    it('should collect the errors of fixed rows that the server restored after they were removed', () => {
+        const element = {
+            id: 'rows',
+            type: ElementType.ReplicatingContainer,
+            label: 'Rows',
+            children: [{id: 'street', type: ElementType.Text, label: 'Street'}],
+        } as any;
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                rows: [{id: 'row-1', values: {street: 'Hauptstraße'}}, {id: 'row-2', values: {street: null}}],
+            },
+            elementStates: {
+                rows: {
+                    rowsFixed: true,
+                    subStates: [
+                        {id: 'row-1', states: {street: {}}},
+                        {id: 'row-2', states: {street: {error: 'Street is required'}}},
+                    ],
+                },
+            },
+        });
+
+        expect(collectErrors(element, {
+            rows: literalAuthoredValue([{id: 'row-1', values: {street: literalAuthoredValue('Hauptstraße')}}]),
+        }, derivedData)).toEqual([{id: 'street', label: 'Street', error: 'Street is required'}]);
+    });
 });

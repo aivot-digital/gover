@@ -87,6 +87,7 @@ export function TimeFieldComponent(props: TimeFieldComponentProps) {
                 clearTimeout(debounceTimeoutRef.current);
             }
             debounceTimeoutRef.current = setTimeout(() => {
+                debounceTimeoutRef.current = null;
                 triggerChange(newDate);
             }, props.debounce);
         } else {
@@ -125,7 +126,13 @@ export function TimeFieldComponent(props: TimeFieldComponentProps) {
     };
 
     const handleBlur = () => {
-        if (lastInputWasTypingRef.current && props.bufferInputUntilBlur) {
+        // Commit a pending input before a click on a button can submit the form without it.
+        const hasPendingInput = debounceTimeoutRef.current != null;
+        if (debounceTimeoutRef.current) {
+            clearTimeout(debounceTimeoutRef.current);
+            debounceTimeoutRef.current = null;
+        }
+        if (hasPendingInput || (lastInputWasTypingRef.current && props.bufferInputUntilBlur)) {
             triggerChange(localValue);
         }
     };

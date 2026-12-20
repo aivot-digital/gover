@@ -37,6 +37,7 @@ import {ElementIsInput} from '../../../../data/element-type/element-is-input';
 import {HtmlTemplateInputElement} from './html-template-input-element';
 import {StoragePathSelectorInputElement} from './storage-path-selector-input-element';
 import {AssetSelectInputElement} from './asset-select-input-element';
+import type {IconSelectInputElement} from './icon-select-input-element';
 import {DepartmentSelectInputElement} from './department-select-input-element';
 import {PaymentConfigElement} from './payment-config-element';
 
@@ -74,6 +75,7 @@ export type AnyInputElement = (
     HtmlTemplateInputElement |
     StoragePathSelectorInputElement |
     AssetSelectInputElement |
+    IconSelectInputElement |
     DepartmentSelectInputElement |
     UiDefinitionInputFieldElement |
     IdentityConfigElement |

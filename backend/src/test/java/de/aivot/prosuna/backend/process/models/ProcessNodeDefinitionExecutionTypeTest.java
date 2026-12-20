@@ -5,9 +5,11 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.*;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
@@ -79,6 +81,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(AiCompletionActionNodeV1.class),
                 automatic(AiProcessDataTransformationActionNodeV1.class),
                 manual(ApprovalActionNodeV1.class),
+                automatic(AttachMediaFilesActionNodeV1.class),
                 mixedAutomatic(CommunicationMessageActionNodeV1.class),
                 automatic(CounterActionNodeV1.class),
                 manual(DataChangeActionNodeV1.class),
@@ -97,6 +100,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(DataTypeValidationControlNodeV1.class),
                 automatic(IfFlowControlNodeV1.class),
                 automatic(DefaultTerminationNodeV1.class),
+                manual(ManualTriggerNodeV1.class),
                 automatic(WebhookTriggerNodeV1.class),
                 semiAutomatic(FormTriggerNodeV1.class)
         );

@@ -182,4 +182,86 @@ describe('ReviewFrameView', () => {
         const message = await screen.findByText('Wählen Sie eine Bewertung.');
         expect(screen.getByRole('button', {name: 'Bewertung: Name: Nicht bewertet'})).toHaveAttribute('aria-describedby', message.id);
     });
+
+    it('shows and changes the status of a single row of a list inside a row', async () => {
+        const option = (value: string | null, label: string) => ({value, label, tone: ReviewFrameTone.Neutral, icon: ReviewFrameIcon.Pending});
+        const petFrame = {
+            id: 'pet-frame',
+            type: ElementType.ReviewFrame,
+            label: 'Bewertung: Tiername',
+            required: true,
+            options: [option('correct', 'Korrekt')],
+            pending: option(null, 'Nicht bewertet'),
+            children: [{id: 'petName', type: ElementType.Text, label: 'Tiername'}],
+        };
+        const list = (id: string, label: string, headlineTemplate: string, children: unknown[]) => ({
+            id, label, headlineTemplate, children, type: ElementType.ReplicatingContainer,
+        });
+        const root = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [list('children', 'Kinder', 'Kind #', [list('pets', 'Haustiere', 'Haustier #', [petFrame])])],
+        } as unknown as AnyElement;
+        const pet = (id: string, petName: string) => ({id, values: {petName: literalAuthoredValue(petName)}});
+        const onChange = vi.fn();
+        const petState = (isRequested: boolean) => ({
+            'pet-frame': {
+                visible: true,
+                override: isRequested ? {...petFrame, instruction: 'Bitte Mia prüfen'} : undefined,
+            },
+            petName: {visible: true, disabled: !isRequested},
+        });
+        const Review = () => {
+            const [values, setValues] = useState<AuthoredElementValues>({
+                children: literalAuthoredValue([{id: 'kim', values: {pets: literalAuthoredValue([pet('bello', 'Bello'), pet('mia', 'Mia')])}}]),
+            });
+            return (
+                <ElementDerivationContext
+                    element={root}
+                    authoredElementValues={values}
+                    onAuthoredElementValuesChange={(next) => {
+                        setValues(next);
+                        onChange(next);
+                    }}
+                    onDerive={() => Promise.resolve({
+                        effectiveValues: {
+                            children: [{id: 'kim', values: {pets: [{id: 'bello', values: {petName: 'Bello'}}, {id: 'mia', values: {petName: 'Mia'}}]}}],
+                        },
+                        elementStates: {
+                            root: {visible: true},
+                            children: {
+                                visible: true,
+                                rowsFixed: true,
+                                subStates: [{
+                                    id: 'kim',
+                                    states: {
+                                        pets: {
+                                            visible: true,
+                                            rowsFixed: true,
+                                            subStates: [{id: 'bello', states: petState(false)}, {id: 'mia', states: petState(true)}],
+                                        },
+                                    },
+                                }],
+                            },
+                        },
+                    } as never)}
+                />
+            );
+        };
+        render(<Review/>);
+
+        const mia = await screen.findByRole('group', {name: 'Haustier 2'});
+        await waitFor(() => expect(within(mia).getByRole('textbox', {name: /Tiername/})).toBeEnabled());
+        expect(within(mia).getByText('Bitte Mia prüfen')).toBeInTheDocument();
+        const bello = screen.getByRole('group', {name: 'Haustier 1'});
+        expect(within(bello).getByRole('textbox', {name: /Tiername/})).toBeDisabled();
+        expect(within(bello).queryByText('Bitte Mia prüfen')).not.toBeInTheDocument();
+
+        fireEvent.click(within(mia).getByRole('button', {name: 'Bewertung: Tiername: Nicht bewertet'}));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Korrekt'}));
+
+        await waitFor(() => expect(within(mia).getByRole('button', {name: 'Bewertung: Tiername: Korrekt'})).toBeInTheDocument());
+        expect(within(bello).getByRole('button', {name: 'Bewertung: Tiername: Nicht bewertet'})).toBeInTheDocument();
+        expect(JSON.stringify(onChange.mock.lastCall?.[0]).match(/"pet-frame"/g)).toHaveLength(1);
+    });
 });

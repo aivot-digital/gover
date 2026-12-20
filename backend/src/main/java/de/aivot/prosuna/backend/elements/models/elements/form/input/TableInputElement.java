@@ -6,12 +6,14 @@ import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.enums.TableColumnDataType;
 import de.aivot.prosuna.backend.exceptions.RequiredValidationException;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
+import de.aivot.prosuna.backend.utils.NumberUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.stream.Collectors;
 
 public class TableInputElement extends BaseInputElement<List<Map<String, Object>>> implements PrintableElement<List<Map<String, Object>>> {
     @Nullable
@@ -69,24 +71,21 @@ public class TableInputElement extends BaseInputElement<List<Map<String, Object>
             return "Keine Spalten definiert";
         }
 
-        var sb = new StringBuilder();
+        return value.stream()
+                .map(row -> fields.stream()
+                        .map(column -> column.getLabel() + ": " + displayCell(column, row.get(column.getKey())))
+                        .collect(Collectors.joining(", ")))
+                .collect(Collectors.joining(" | "));
+    }
 
-        for (var column : fields) {
-            sb.append(column.getLabel());
-            sb.append(',');
+    @Nonnull
+    private static String displayCell(@Nonnull TableInputElementColumn column, @Nullable Object value) {
+        if (value == null || value instanceof String text && text.isBlank()) {
+            return "Keine Angabe";
         }
-        sb.append('\n');
-
-        for (var row : value) {
-            for (var col : fields) {
-                var cellValue = row.get(col.getKey());
-                sb.append(cellValue == null ? "" : cellValue);
-                sb.append(',');
-            }
-            sb.append('\n');
-        }
-
-        return sb.toString();
+        return value instanceof Number number
+                ? NumberInputElement.formatGermanNumber(number, Objects.requireNonNullElse(column.getDecimalPlaces(), NumberUtils.DEFAULT_SCALE))
+                : value.toString();
     }
 
     @Override

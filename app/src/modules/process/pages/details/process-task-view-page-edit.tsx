@@ -36,6 +36,7 @@ import {
     ProcessTaskInputSaveState,
     ProcessTaskInputSaveStateChip,
 } from './components/process-task-input-save-state-chip';
+import {applyElementErrorSuppressions, collectChangedElementErrorSuppressionTargets} from '../../../../utils/element-data-utils';
 import {deepEquals} from '../../../../utils/equality-utils';
 import {ConfirmDialog} from '../../../../dialogs/confirm-dialog/confirm-dialog';
 import {AuthService} from '../../../../services/auth-service';
@@ -85,6 +86,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const inFlightSavePromiseRef = useRef<Promise<boolean> | null>(null);
     const latestTaskInputDataRef = useRef<AuthoredElementValues>({});
     const lastPersistedTaskInputDataRef = useRef<AuthoredElementValues>({});
+    const rejectedEventPayloadRef = useRef<AuthoredElementValues>({});
     const pendingOfflineRetryRef = useRef(false);
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
@@ -759,6 +761,16 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     updatedTask.status === ProcessTaskStatus.AwaitingStaff) {
                     refresh();
                     setTaskView(updatedTaskView);
+                    // Events may change the values without validating them, so the errors of unchanged fields still apply.
+                    setDerivedErrors((errors) => errors && applyElementErrorSuppressions(
+                        errors,
+                        collectChangedElementErrorSuppressionTargets(
+                            updatedTaskView.layout,
+                            rejectedEventPayloadRef.current,
+                            updatedTaskView.data,
+                            true,
+                        ),
+                    ));
                     setRemovableAttachmentKeys(new Set(updatedTaskView.removableAttachmentKeys));
                     setTaskAttachmentsReloadCount((count) => count + 1);
                     setTaskInputData(updatedTaskView.data);
@@ -786,6 +798,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
                 if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
+                    rejectedEventPayloadRef.current = eventPayload;
                     setDerivedErrors(err.details);
                 } else if (!isApiUnreachableError(err)) {
                     dispatch(showApiErrorSnackbar(err, 'Die Aufgabe konnte nicht verarbeitet werden.'));
