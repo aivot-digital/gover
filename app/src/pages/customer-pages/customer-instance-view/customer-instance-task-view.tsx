@@ -159,9 +159,12 @@ export function CustomerInstanceTaskView() {
         if (
             previousTaskState.instanceAccessKey === instanceAccessKey &&
             previousTaskState.taskAccessKey === taskAccessKey &&
-            previousTaskState.taskIsActive &&
-            !taskIsActive
+            previousTaskState.taskIsActive !== taskIsActive
         ) {
+            if (taskIsActive) {
+                // The reload would discard what somebody enters in the outdated view until it finishes.
+                setTaskView(null);
+            }
             void retrieveTaskView();
         }
     }, [instanceAccessKey, retrieveTaskView, taskAccessKey, taskIsActive]);

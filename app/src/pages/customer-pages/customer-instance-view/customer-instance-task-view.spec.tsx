@@ -686,6 +686,36 @@ describe('CustomerInstanceTaskView', () => {
         expect(mocks.elementDerivationProps.onEvent).toBeUndefined();
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
+
+    it('reloads the task view once when polling reports that the finished task is active again', async () => {
+        let resolveTaskView!: (view: TaskViewResponse) => void;
+        const getTaskView = vi.mocked(CustomerTaskViewApiService.prototype.getTaskView)
+            .mockResolvedValueOnce(createTaskView({data: {state: literalAuthoredValue('receipt')}, events: []}))
+            .mockReturnValueOnce(new Promise((resolve) => {
+                resolveTaskView = resolve;
+            }));
+        mocks.taskIsActive = false;
+        const rendered = render(<CustomerInstanceTaskView/>);
+        await waitFor(() => expect(mocks.elementDerivationProps?.authoredElementValues).toEqual({state: literalAuthoredValue('receipt')}));
+
+        mocks.taskIsActive = true;
+        rendered.rerender(<CustomerInstanceTaskView/>);
+
+        await waitFor(() => expect(getTaskView).toHaveBeenCalledTimes(2));
+        // Input in the outdated view would be lost as soon as the new one arrives.
+        expect(screen.queryByRole('button', {name: 'Werte ändern'})).not.toBeInTheDocument();
+
+        await act(async () => resolveTaskView(createTaskView({data: {state: literalAuthoredValue('correction')}})));
+        expect(mocks.elementDerivationProps.authoredElementValues).toEqual({state: literalAuthoredValue('correction')});
+        expect(mocks.elementDerivationProps.readOnly).toBe(false);
+        expect(screen.getByRole('button', {name: 'Daten einreichen'})).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', {name: 'Werte ändern'}));
+        rendered.rerender(<CustomerInstanceTaskView/>);
+
+        expect(mocks.elementDerivationProps.authoredElementValues).toEqual({field: 'edited'});
+        expect(getTaskView).toHaveBeenCalledTimes(2);
+    });
 });
 
 function createTaskView(overrides?: Partial<ReadyCustomerTaskView>): ReadyCustomerTaskView {
