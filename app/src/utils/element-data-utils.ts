@@ -250,16 +250,22 @@ export interface ElementErrorSuppressionTarget {
     parentRows: ElementErrorSuppressionRow[];
 }
 
+/**
+ * @param includeNewRows whether the values of rows that the previous values lack count as changed, e.g. because the
+ *     server restored and changed a removed row
+ */
 export function collectChangedElementErrorSuppressionTargets(
     rootElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    includeNewRows: boolean = false,
 ): ElementErrorSuppressionTarget[] {
     return collectChangedElementErrorSuppressionTargetsRecursively(
         rootElement,
         previousAuthoredElementValues,
         nextAuthoredElementValues,
         [],
+        includeNewRows,
     );
 }
 
@@ -268,6 +274,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
     parentRows: ElementErrorSuppressionRow[],
+    includeNewRows: boolean,
 ): ElementErrorSuppressionTarget[] {
     const previousValue = previousAuthoredElementValues[currentElement.id];
     const nextValue = nextAuthoredElementValues[currentElement.id];
@@ -288,7 +295,8 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
 
         for (let nextRowIndex = 0; nextRowIndex < nextRows.length; nextRowIndex++) {
             const nextRow = nextRows[nextRowIndex];
-            const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex);
+            const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex) ??
+                (includeNewRows ? {} : undefined);
             if (previousRow === undefined) {
                 continue;
             }
@@ -315,6 +323,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                     previousRowValues,
                     nextRowValues,
                     nextParentRows,
+                    includeNewRows,
                 ));
             }
         }
@@ -329,6 +338,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
                 parentRows,
+                includeNewRows,
             ));
         }
     }
