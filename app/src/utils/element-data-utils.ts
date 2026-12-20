@@ -482,8 +482,9 @@ export function walkAuthoredElementValues(
  * with a transient `blob:` URI.
  *
  * The backend stores files only for upload fields whose value its derivation takes and discards the others. With the
- * derived data of exactly these values, the files of hidden upload fields are left out. Fields with an unknown state
- * count as visible, because the backend rejects a submission that lacks the file of an upload field it takes.
+ * derived data of exactly these values, the files of hidden and locked upload fields and of rows that the server does
+ * not retain are left out. Fields with an unknown state count as visible and unlocked, because the backend rejects a
+ * submission that lacks the file of an upload field it takes.
  */
 export function collectTransientFileUploadItems(
     element: AnyElement,
@@ -491,22 +492,27 @@ export function collectTransientFileUploadItems(
     derivedData?: DerivedRuntimeElementData | null,
 ): FileUploadElementItem[] {
     const items: FileUploadElementItem[] = [];
-    collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData?.elementStates ?? null, items);
+    collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData ?? createDerivedRuntimeElementData(), items);
     return items;
 }
 
 function collectTransientFileUploadItemsOfElement(
     element: AnyElement,
     authoredElementValues: AuthoredElementValues,
-    elementStates: ComputedElementStates | null,
+    derivedData: DerivedRuntimeElementData,
     items: FileUploadElementItem[],
 ): void {
-    const elementState = elementStates?.[element.id];
+    const elementState = resolveElementState(element, derivedData);
     if (elementState?.visible === false) {
         return;
     }
 
-    const value = getLiteralAuthoredValue(authoredElementValues[element.id]);
+    const authoredValue = resolveDisabled(element, derivedData)
+        ? null
+        : getLiteralAuthoredValue(authoredElementValues[element.id]);
+    const value = elementState?.rowsFixed && isReplicatingContainerLayout(element)
+        ? resolveFixedRows(element, derivedData.effectiveValues[element.id], authoredValue)
+        : authoredValue;
 
     if (element.type === ElementType.FileUpload) {
         if (Array.isArray(value)) {
@@ -528,9 +534,12 @@ function collectTransientFileUploadItemsOfElement(
                 return;
             }
 
-            const rowStates = resolveTransientFileUploadRowStates(elementState, row, index);
+            const rowDerivedData = {
+                ...resolveReplicatingContainerItemDerivedData(element, derivedData, index),
+                elementStates: resolveTransientFileUploadRowStates(elementState, row, index),
+            };
             for (const child of element.children || []) {
-                collectTransientFileUploadItemsOfElement(child, rowValues, rowStates, items);
+                collectTransientFileUploadItemsOfElement(child, rowValues, rowDerivedData, items);
             }
         });
         return;
@@ -538,7 +547,7 @@ function collectTransientFileUploadItemsOfElement(
 
     if (isAnyElementWithChildren(element)) {
         for (const child of element.children || []) {
-            collectTransientFileUploadItemsOfElement(child, authoredElementValues, elementStates, items);
+            collectTransientFileUploadItemsOfElement(child, authoredElementValues, derivedData, items);
         }
     }
 }
@@ -551,11 +560,11 @@ function resolveTransientFileUploadRowStates(
     containerState: ComputedElementState | undefined,
     row: unknown,
     index: number,
-): ComputedElementStates | null {
+): ComputedElementStates {
     const subState = containerState?.subStates?.[index];
     const rowId = isReplicatingContainerElementValue(row) ? row.id ?? null : null;
     if (subState == null || !isComputedElementSubState(subState) || (subState.id ?? null) !== rowId) {
-        return null;
+        return {};
     }
 
     return subState.states ?? {};

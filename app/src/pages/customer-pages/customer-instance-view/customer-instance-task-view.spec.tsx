@@ -515,9 +515,10 @@ describe('CustomerInstanceTaskView', () => {
         }));
     });
 
-    it('sends only the files of upload fields that the derivation of the submitted values shows', async () => {
+    it('sends only the files of upload fields that the derivation of the submitted values shows and leaves unlocked', async () => {
         const visibleFile = {name: 'visible.pdf', size: 1, uri: 'blob:visible'};
         const hiddenFile = {name: 'hidden.pdf', size: 2, uri: 'blob:hidden'};
+        const discardedFile = {name: 'discarded.pdf', size: 3, uri: 'blob:discarded'};
         vi.mocked(CustomerTaskViewApiService.prototype.getTaskView).mockResolvedValue(createTaskView({
             layout: {
                 id: 'root',
@@ -525,6 +526,7 @@ describe('CustomerInstanceTaskView', () => {
                 children: [
                     {id: 'visibleUpload', type: ElementType.FileUpload},
                     {id: 'hiddenUpload', type: ElementType.FileUpload},
+                    {id: 'lockedUpload', type: ElementType.FileUpload},
                 ],
             } as GroupLayout,
         }));
@@ -532,11 +534,13 @@ describe('CustomerInstanceTaskView', () => {
             .mockResolvedValue(createDerivedRuntimeElementData({
                 elementStates: {
                     hiddenUpload: {visible: false},
+                    lockedUpload: {visible: true, disabled: true},
                 },
             }));
         const values = {
             visibleUpload: literalAuthoredValue([visibleFile]),
             hiddenUpload: literalAuthoredValue([hiddenFile]),
+            lockedUpload: literalAuthoredValue([discardedFile]),
         };
 
         render(<CustomerInstanceTaskView/>);

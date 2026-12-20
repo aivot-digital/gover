@@ -50,6 +50,21 @@ describe('collectTaskViewFileUploads', () => {
         expect(files).toEqual([visibleFile]);
     });
 
+    it('should leave out a discarded replacement in an upload field that the server locked', async () => {
+        const derive = vi.fn().mockResolvedValue(createDerivedRuntimeElementData({
+            effectiveValues: {
+                visibleUpload: [visibleFile],
+                hiddenUpload: [{name: 'original.pdf', size: 3, uri: 'process-instance-attachment:original'}],
+            },
+            elementStates: {
+                visibleUpload: {visible: true, disabled: false},
+                hiddenUpload: {visible: true, disabled: true},
+            },
+        }));
+
+        expect(await collectTaskViewFileUploads(layout, values, derive)).toEqual([visibleFile]);
+    });
+
     it('should send all files when the derivation fails', async () => {
         const derive = vi.fn().mockRejectedValue(new Error('network'));
 
