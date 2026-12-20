@@ -508,6 +508,45 @@ class DataReviewActionNodeV1Test {
         assertFalse(result.getNodeData().get("unmapped").toString().contains("note"));
     }
 
+    @Test
+    void summariesDoNotWriteTheValuesThatTheyShow() throws Exception {
+        var submitted = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(text("shownCity", "Ort", "city"));
+        var shownDocument = upload("shownDocument");
+        shownDocument.setDestinationKey("document");
+        summary.addChild(shownDocument);
+        configuration.dataDefinition = group("data", text("city", "Ort"), upload("document"), summary);
+        task.getProcessData().put("document", List.of(file(submitted, "antrag.pdf")));
+
+        var result = staffEvent(EVENT_ACCEPT, staffView().data()
+                .putLiteral("city", "Neustadt").putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Umgezogen")
+                .putLiteral("document", List.of(file(replacement, "antrag-neu.pdf")))
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei"));
+
+        assertEquals("Neustadt", result.getProcessData().get("city"));
+        assertEquals(Set.of(replacement), FileUploadMultipartInputService.findAttachmentKeys(task.getProcessData().get("document")));
+        assertEquals("Neustadt", ((Map<?, ?>) result.getNodeData().get("data")).get("city"));
+        verify(attachmentService).replace(17L, List.of(submitted));
+    }
+
+    @Test
+    void summariesInDynamicStructuresDoNotWriteTheValuesThatTheyShow() throws Exception {
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(text("shownCity", "Ort", "city"));
+        var address = group("address", text("city", "Ort"), summary);
+        address.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, name: 'Anschrift'})")));
+        configuration.dataDefinition = group("data", address);
+
+        var result = staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("city", "Neustadt")
+                .putLiteral(choice("address"), "corrected").putLiteral(note("address"), "Umgezogen"));
+
+        assertEquals("Neustadt", result.getProcessData().get("city"));
+    }
+
     // endregion
 
     // region Rules for participants

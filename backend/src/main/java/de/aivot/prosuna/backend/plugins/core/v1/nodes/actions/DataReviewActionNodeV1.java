@@ -961,8 +961,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                               @Nonnull AuthoredElementValues update,
                                               @Nonnull Review review,
                                               @Nonnull String port) throws ResponseException {
-        var definition = context.getConfigurationOfExecutingNode().dataDefinition;
+        var definition = DataReviewForm.copy(context.getConfigurationOfExecutingNode().dataDefinition);
         var derived = review.derived();
+        DataReviewForm.removeSummaries(definition);
+        DataReviewForm.removeSummaries(derived.getElementStates());
         var accepted = PORT_ACCEPTED.equals(port);
         var state = recordStaffReview(context, update, review, !accepted, null);
 

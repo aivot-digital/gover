@@ -21,6 +21,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -150,6 +151,35 @@ final class DataReviewForm {
                     .collect(Collectors.toCollection(ArrayList::new)));
         }
         return element;
+    }
+
+    /** Summaries show values of other fields, which may be outdated, so they must not write them. */
+    static void removeSummaries(@Nonnull BaseElement element) {
+        if (element instanceof GroupLayoutElement group) {
+            group.setChildren(withoutSummaries(group.getChildren()));
+        } else if (element instanceof ReplicatingContainerLayoutElement container) {
+            container.setChildren(withoutSummaries(container.getChildren()));
+        }
+    }
+
+    /** Removes the summaries from the dynamic structures, which replace the elements of the definition. */
+    static void removeSummaries(@Nonnull ComputedElementStates states) {
+        states.values().forEach(state -> {
+            if (state.getOverride() != null) {
+                removeSummaries(state.getOverride());
+            }
+            if (state.getSubStates() != null) {
+                state.getSubStates().forEach(row -> removeSummaries(row.getStates()));
+            }
+        });
+    }
+
+    @Nonnull
+    private static List<BaseFormElement> withoutSummaries(@Nonnull List<BaseFormElement> children) {
+        var kept = new ArrayList<>(children);
+        kept.removeIf(SummaryLayoutElement.class::isInstance);
+        kept.forEach(DataReviewForm::removeSummaries);
+        return kept;
     }
 
     private static boolean isField(@Nonnull BaseElement element) {
