@@ -164,7 +164,7 @@ public class ElementDataTransformService {
                                                        @Nonnull AuthoredElementValues currentValues) {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         alignRows(rootElement, derivedRuntimeData.getEffectiveValues(), derivedRuntimeData.getElementStates(),
-                processDataCopy, currentValues, List.of());
+                processDataCopy, List.of(), currentValues, List.of(), new HashSet<>());
         return buildPayload(
                 rootElement,
                 derivedRuntimeData.getEffectiveValues(),
@@ -173,13 +173,20 @@ public class ElementDataTransformService {
         );
     }
 
-    /** Brings the rows in the payload into the order of the form, because values are written to rows by position. */
+    /**
+     * Brings the rows in the payload into the order of the form, because values are written to rows by position.
+     *
+     * @param payloadPath  the path of the payload in the process data, which is not empty for the payload of a row
+     * @param alignedLists the paths of all arrays in the process data that are in order already
+     */
     private void alignRows(@Nullable BaseElement element,
                            @Nonnull Map<String, Object> effectiveValues,
                            @Nonnull ComputedElementStates computedElementStates,
                            @Nonnull Map<String, Object> payload,
+                           @Nonnull List<String> payloadPath,
                            @Nonnull AuthoredElementValues currentValues,
-                           @Nonnull List<Integer> replicationIndices) {
+                           @Nonnull List<Integer> replicationIndices,
+                           @Nonnull Set<List<String>> alignedLists) {
         if (element == null) {
             return;
         }
@@ -189,7 +196,7 @@ public class ElementDataTransformService {
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
             if (runtimeElement instanceof LayoutElement<?> layoutElement) {
                 for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, currentValues, replicationIndices);
+                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignedLists);
                 }
             }
             return;
@@ -205,15 +212,22 @@ public class ElementDataTransformService {
                 ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
                 List.<ReplicatingContainerLayoutElementValue>of()
         );
-        var currentIndices = rows.stream()
-                .map(row -> findRowIndex(currentRows, resolveReplicatingContainerItemId(row)))
-                .toList();
+        var currentIndices = new ArrayList<Integer>();
+        for (var row : rows) {
+            currentIndices.add(findUnusedRowIndex(currentRows, resolveReplicatingContainerItemId(row), currentIndices));
+        }
 
-        for (var segments : findRowListSegments(replicatingContainer, replicationIndices)) {
-            if (readPayloadValue(payload, segments, 0) instanceof List<?> items) {
+        var rowListSegments = findRowListSegments(replicatingContainer, replicationIndices);
+        for (var segments : rowListSegments) {
+            // Several containers can address the same array, but its rows must move only once.
+            if (alignedLists.add(append(payloadPath, segments)) && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {
                     alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
+                }
+                // Rows without a value must not leave empty entries. Writing a value extends the array again.
+                while (!alignedItems.isEmpty() && alignedItems.getLast() == null) {
+                    alignedItems.removeLast();
                 }
                 writePayloadValue(payload, segments, 0, alignedItems);
             }
@@ -235,8 +249,12 @@ public class ElementDataTransformService {
                         rowValues,
                         resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
                         hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
+                        hasOwnRows
+                                ? append(append(payloadPath, rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
+                                : payloadPath,
                         currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
-                        appendReplicationIndex(replicationIndices, rowIndex)
+                        appendReplicationIndex(replicationIndices, rowIndex),
+                        alignedLists
                 );
             }
         }
@@ -283,9 +301,19 @@ public class ElementDataTransformService {
         }
     }
 
-    private static int findRowIndex(@Nonnull List<ReplicatingContainerLayoutElementValue> rows, @Nullable String rowId) {
+    @Nonnull
+    private static List<String> append(@Nonnull List<String> path, @Nonnull List<String> segments) {
+        var appended = new ArrayList<>(path);
+        appended.addAll(segments);
+        return appended;
+    }
+
+    /** Uses each row once, so that a submitted row that repeats an ID does not get data of the original row. */
+    private static int findUnusedRowIndex(@Nonnull List<ReplicatingContainerLayoutElementValue> rows,
+                                          @Nullable String rowId,
+                                          @Nonnull List<Integer> usedIndices) {
         for (var index = 0; index < rows.size(); index++) {
-            if (rowId != null && rowId.equals(rows.get(index).getId())) {
+            if (rowId != null && rowId.equals(rows.get(index).getId()) && !usedIndices.contains(index)) {
                 return index;
             }
         }
