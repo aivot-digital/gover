@@ -110,8 +110,8 @@ final class DataReviewForm {
     }
 
     /**
-     * The field as a container whose rows are rated field by field, or {@code null}. Ask only for fields outside rows:
-     * a container inside a row is a field of that row. A container that the UI definition disables stays a whole,
+     * The field as a container whose rows are rated field by field, or {@code null}. A container inside a row is a field
+     * of that row, and its own rows are rated the same way. A container that the UI definition disables stays a whole,
      * because the form disables everything inside it, including the choices.
      */
     @Nullable
@@ -132,7 +132,17 @@ final class DataReviewForm {
         return fields;
     }
 
-    /** Frames the fields in the rows of a container, which share one definition. */
+    /** Frames the fields in the rows of a list and of the lists inside these rows. Other fields have no rows to frame. */
+    static void frameRows(@Nonnull BaseFormElement field, @Nonnull UnaryOperator<BaseFormElement> frame) {
+        if (rowContainer(field) instanceof ReplicatingContainerLayoutElement container) {
+            mapRowFields(container, rowField -> {
+                frameRows(rowField, frame);
+                return frame.apply(rowField);
+            });
+        }
+    }
+
+    /** Maps the fields in the rows of a container, which share one definition. */
     static void mapRowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull UnaryOperator<BaseFormElement> mapper) {
         container.setChildren(container.getChildren().stream()
                 .map(child -> mapFields(child, mapper))
@@ -393,18 +403,20 @@ final class DataReviewForm {
     }
 
     /**
-     * Whether rows were added or removed. The rows are matched by ID, so a new order is no change, and neither are
-     * changes inside the rows, whose fields are rated on their own.
+     * Whether rows were added, removed or moved. The rows are matched by ID, so changes inside them do not count, because
+     * their fields are rated on their own.
+     *
+     * @param keyPrefix see {@link #changes(BaseElement, String, Map, DerivedRuntimeElementData)}
      */
     @Nonnull
-    static List<Change> rowChanges(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull Map<String, Object> before,
-                                   @Nonnull DerivedRuntimeElementData after) {
+    static List<Change> rowChanges(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull String keyPrefix,
+                                   @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
         var oldValue = before.get(container.getId());
         var newValue = after.getEffectiveValues().get(container.getId());
         if (rowIds(oldValue).equals(rowIds(newValue))) {
             return List.of();
         }
-        return List.of(new Change(container.getId(), label(container),
+        return List.of(new Change(keyPrefix + container.getId(), label(container),
                 DataReviewState.toJsonValue(oldValue), DataReviewState.toJsonValue(newValue),
                 display(container, oldValue), display(container, newValue)));
     }
@@ -414,6 +426,16 @@ final class DataReviewForm {
         return rows(value).stream()
                 .map(EffectiveReplicatingContainerLayoutElementValue::getId)
                 .toList();
+    }
+
+    /** The values of the row with this ID, or none without such a row. */
+    @Nonnull
+    static Map<String, Object> rowValues(@Nullable Object value, @Nullable String rowId) {
+        return rows(value).stream()
+                .filter(row -> rowId != null && rowId.equals(row.getId()) && row.getValues() != null)
+                .findFirst()
+                .<Map<String, Object>>map(EffectiveReplicatingContainerLayoutElementValue::getValues)
+                .orElse(Map.of());
     }
 
     /** Rows from a derivation keep their values as they are, stored rows are converted. */
@@ -459,8 +481,8 @@ final class DataReviewForm {
 
     /** The error states of a row, so that the form shows the errors in that row. */
     @Nonnull
-    static ComputedElementStates rowErrors(@Nonnull DerivedRuntimeElementData errors, @Nonnull String containerId, @Nullable String rowId) {
-        var state = errors.getElementStates().computeIfAbsent(containerId, id -> new ComputedElementState());
+    static ComputedElementStates rowErrors(@Nonnull ComputedElementStates errors, @Nonnull String containerId, @Nullable String rowId) {
+        var state = errors.computeIfAbsent(containerId, id -> new ComputedElementState());
         if (state.getSubStates() == null) {
             state.setSubStates(new LinkedList<>());
         }

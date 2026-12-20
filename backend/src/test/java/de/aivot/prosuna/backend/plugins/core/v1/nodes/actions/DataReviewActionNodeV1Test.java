@@ -72,6 +72,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
@@ -1251,15 +1252,106 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void ratesEachFieldOfListsInsideRows() throws Exception {
+        usePets();
+
+        // Every level needs its own ratings, and the errors appear in the row where the choice is missing.
+        var incomplete = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        rateRows(incomplete, "correct");
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, incomplete).getDetails()).getElementStates();
+        assertTrue(errors.get("children").getSubStates().getLast().getStates().isEmpty(), "Kim has no pets to rate");
+        var petErrors = errors.get("children").getSubStates().getFirst().getStates().get("pets").getSubStates();
+        assertEquals(2, petErrors.size());
+        petErrors.forEach(row -> assertEquals(Set.of(choice("petName")), row.getStates().keySet()));
+
+        // Staff correct Bello and request a correction of Mia. A change without a choice has no effect.
+        var update = staffView().data();
+        var pets = pets(update, 0);
+        pets.get(0).getValues().putLiteral("petName", "Balu").putLiteral(choice("petName"), "corrected").putLiteral(note("petName"), "Laut Pass");
+        pets.get(1).getValues().putLiteral("petName", "Verworfen").putLiteral(choice("petName"), "correction_needed").putLiteral(note("petName"), "Bitte prüfen");
+        staffEvent(EVENT_CONFIRM_REMAINING, update);
+        staffEvent(EVENT_REQUEST_CORRECTION, draft());
+        assertEquals(List.of("Kinder › Datensatz 1 › Haustiere › Datensatz 2 › Name"), DataReviewState.from(task.getNodeData()).fields().stream()
+                .filter(field -> field.rating() == DataReviewState.Action.CorrectionNeeded).map(DataReviewState.Field::label).toList());
+
+        // The participant can only change the requested pet and no list.
+        var view = participantView();
+        var input = view.data();
+        var answers = pets(input, 0);
+        answers.get(0).getValues().putLiteral("petName", "Manipuliert").putLiteral(choice("petName"), "kept");
+        answers.get(1).getValues().putLiteral("petName", "Mila").putLiteral(choice("petName"), "changed");
+        answers.add(new ReplicatingContainerLayoutElementValue().setId("added")
+                .setValues(new AuthoredElementValues().putLiteral("petName", "Neu")));
+        var derived = deriveLikeTheController(view, input).getElementStates().get("children").getSubStates().getFirst().getStates().get("pets");
+        assertTrue(derived.isRowsFixed());
+        assertEquals(2, derived.getSubStates().size());
+        assertTrue(derived.getSubStates().get(0).getStates().get("petName").getDisabled());
+        assertFalse(derived.getSubStates().get(1).getStates().get("petName").getDisabled());
+        assertEquals("Hinweis der Prüfung: Bitte prüfen", assertInstanceOf(ReviewFrameLayoutElement.class,
+                derived.getSubStates().get(1).getStates().get(choice("petName")).getOverride()).getInstruction());
+        participantEvent(view, input);
+
+        var accept = staffView().data();
+        assertEquals("correct", pets(accept, 0).get(0).getValues().getLiteral(choice("petName")));
+        assertNull(pets(accept, 0).get(1).getValues().getLiteral(choice("petName")));
+        pets(accept, 0).get(1).getValues().putLiteral(choice("petName"), "correct");
+        var result = staffEvent(EVENT_ACCEPT, accept);
+        assertEquals(Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Balu", "chip", 21), Map.of("petName", "Mila", "chip", 22))),
+                ((List<?>) result.getProcessData().get("children")).getFirst());
+    }
+
+    @Test
+    void rowsOfAListInsideARowOnlyChangeWithTheChoiceForThatList() throws Exception {
+        usePets();
+        var removed = staffView().data();
+        pets(removed, 0).removeFirst();
+        var children = deriveStaffInputs(staffView(), removed).getElementStates().get("children").getSubStates();
+        assertEquals(2, children.getFirst().getStates().get("pets").getSubStates().size());
+
+        // Confirming the remaining fields also confirms the restored row.
+        staffEvent(EVENT_CONFIRM_REMAINING, removed);
+        assertEquals("correct", pets(draft(), 0).getFirst().getValues().getLiteral(choice("petName")));
+
+        var repeated = draft();
+        rows(repeated).getFirst().getValues().putLiteral(choice("pets"), "corrected").putLiteral(note("pets"), "Doppelt");
+        var repeatedPets = pets(repeated, 0);
+        repeatedPets.add(repeatedPets.getFirst());
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, repeated).getDetails()).getElementStates();
+        assertTrue(errors.get("children").getSubStates().getFirst().getStates().get("pets").getError().contains("nicht zugeordnet"));
+
+        var update = draft();
+        rows(update).getFirst().getValues().putLiteral(choice("pets"), "corrected").putLiteral(note("pets"), "Abgemeldet");
+        pets(update, 0).removeFirst();
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Mia", "chip", 22))),
+                ((List<?>) task.getProcessData().get("children")).getFirst());
+        var entry = DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(candidate -> candidate.action() == DataReviewState.Action.Corrected).findFirst().orElseThrow();
+        assertEquals("Kinder › Datensatz 1 › Haustiere", entry.label());
+        assertEquals(entry.elementId(), entry.changes().getFirst().elementId());
+    }
+
+    @Test
+    void ratesTheRowsThatADefaultSuppliesInsideARow() throws Exception {
+        usePets();
+        ((ReplicatingContainerLayoutElement) element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).getChildren().getLast())
+                .setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeStaticValue(List.of(Map.of("petName", "Rex")))));
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+
+        var update = draft();
+        var rex = pets(update, 1).getFirst().getValues();
+        assertEquals("correct", rex.getLiteral(choice("petName")));
+        rex.putLiteral("petName", "Max").putLiteral(choice("petName"), "corrected").putLiteral(note("petName"), "Umbenannt");
+        staffEvent(EVENT_ACCEPT, update);
+
+        assertEquals(Map.of("firstName", "Kim", "pets", List.of(Map.of("petName", "Max"))), ((List<?>) task.getProcessData().get("children")).getLast());
+        assertEquals("Rex", DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(entry -> entry.action() == DataReviewState.Action.Corrected).findFirst().orElseThrow().changes().getFirst().oldValue());
+    }
+
+    @Test
     void unreviewedDataStaysWithItsRowOverSeveralRounds() throws Exception {
-        useChildren();
-        var pets = new ReplicatingContainerLayoutElement();
-        pets.setId("pets");
-        pets.setLabel("Haustiere");
-        pets.setDestinationKey("pets");
-        pets.setChildren(List.of(text("petName", "Name")));
-        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
-                .setChildren(List.of(text("firstName", "Vorname"), pets));
+        usePets();
         var unreviewedFile = UUID.randomUUID();
         task.getProcessData().put("children", List.of(
                 Map.of("firstName", "Kim", "ref", 1, "scan", List.of(file(unreviewedFile, "kim.pdf"))),
@@ -1272,6 +1364,7 @@ class DataReviewActionNodeV1Test {
                 .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
         rows(update).removeFirst();
         rateRows(update, "correct");
+        ratePets(update, 0, "correct");
         staffEvent(EVENT_REQUEST_CORRECTION, update);
 
         // The participant adds Sam, moves Alex before Robin and removes the first pet of Robin.
@@ -1280,6 +1373,7 @@ class DataReviewActionNodeV1Test {
         var input = view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so")
                 .putLiteral(choice("children"), "changed");
         rateRows(input, "kept");
+        ratePets(input, 0, "kept");
         var robin = rows(input).getFirst().getValues().putLiteral(choice("pets"), "changed");
         robin.putLiteral("pets", ReplicatingContainerLayoutElement._formatValue(robin.getLiteral("pets")).subList(1, 2));
         rows(input).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
@@ -1798,6 +1892,33 @@ class DataReviewActionNodeV1Test {
         task.getProcessData().put("children", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")));
     }
 
+    /** The children have pets, which are a list inside their row. */
+    private void usePets() {
+        useChildren();
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setLabel("Haustiere");
+        pets.setDestinationKey("pets");
+        pets.setChildren(List.of(text("petName", "Name")));
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setChildren(List.of(text("firstName", "Vorname"), pets));
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Bello", "chip", 21), Map.of("petName", "Mia", "chip", 22))),
+                Map.of("firstName", "Kim")));
+    }
+
+    private static List<ReplicatingContainerLayoutElementValue> pets(AuthoredElementValues data, int child) {
+        var values = rows(data).get(child).getValues();
+        var pets = ReplicatingContainerLayoutElement._formatValue(values.getLiteral("pets"));
+        values.putLiteral("pets", pets);
+        return pets;
+    }
+
+    /** The inputs that were saved automatically. */
+    private AuthoredElementValues draft() {
+        return ProcessNodeDefinition.getAutoSavedTaskViewData(task.getRuntimeData(), STAFF_TASK_VIEW_DATA_RUNTIME_KEY);
+    }
+
     /** The children are not in the process data, so their rows come from the default. */
     private void useDefaultRow(NoCodeOperand rows) {
         useChildren();
@@ -1833,6 +1954,10 @@ class DataReviewActionNodeV1Test {
 
     private static void rateRows(AuthoredElementValues data, String choice) {
         rows(data).forEach(row -> List.of("firstName", "pets").forEach(id -> row.getValues().putLiteral(choice(id), choice)));
+    }
+
+    private static void ratePets(AuthoredElementValues data, int child, String choice) {
+        pets(data, child).forEach(row -> row.getValues().putLiteral(choice("petName"), choice));
     }
 
     private void requestCityCorrection() throws Exception {

@@ -1552,7 +1552,7 @@ class ElementDerivationServiceTest {
                 new ElementDerivationOptions()
                         .setTrustedAuthoredValues(trustedValues)
                         .setRowOptions(Map.of("rows", Map.of(
-                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of())
+                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of(), Set.of(), Map.of())
                         )))
         );
 
@@ -1621,7 +1621,7 @@ class ElementDerivationServiceTest {
                 createRoot(List.of(createRows("rows", frame))),
                 authoredValues,
                 new ElementDerivationOptions().setRowOptions(Map.of("rows", Map.of(
-                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement))
+                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement), Set.of(), Map.of())
                 )))
         );
 
