@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
@@ -218,6 +219,10 @@ public class UiStructureReferenceResolver {
             if (input.getValidation() != null) {
                 addAll(referencedIds, input.getValidation().getReferencedIds());
             }
+        }
+        // Without the other select, neither the options nor the submitted value are restricted to its selection.
+        if (element instanceof SelectInputElement select && select.getDependsOnSelectFieldId() != null) {
+            referencedIds.add(select.getDependsOnSelectFieldId());
         }
         return referencedIds;
     }
