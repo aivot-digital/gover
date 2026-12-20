@@ -201,6 +201,7 @@ public class PdfService {
 
     /**
      * Prints values that are already derived, so that the document matches data the caller uses elsewhere.
+     * Part of the API for plugins: the OZG-Cloud plugin calls this method.
      *
      * @param form the titles and the layout to print; its root element must be set
      */

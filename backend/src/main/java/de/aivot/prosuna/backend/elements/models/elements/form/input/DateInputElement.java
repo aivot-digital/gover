@@ -404,7 +404,7 @@ public class DateInputElement extends BaseInputElement<TemporalAccessor> impleme
     }
 
     @Nullable
-    public static LocalDate toLocalDate(@Nullable TemporalAccessor value) {
+    static LocalDate toLocalDate(@Nullable TemporalAccessor value) {
         return switch (value) {
             case null -> null;
             case LocalDate localDate -> localDate;

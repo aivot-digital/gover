@@ -35,7 +35,7 @@
 * **Payment:** Stop naming the payment service provider in the payment notes shown to participants, e.g. „ePayBL“, which payers do not know as the operator of the payment.
 * **App:** Let staff save the settings of payment, communication and storage providers and data objects when a required field keeps its preselected value.
 * **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
-* **System:** Add the process element „Datenübertragung an OZG-Cloud“. It sends process data in the structure of a UI definition to OZG-Cloud, together with a PDF, attachments, the applicant and the mailbox of one identity. It replaces the OZG-Cloud destination of version 4.
+* **System:** Move the connection to OZG-Cloud into a separate plugin. Its process element „Datenübertragung an OZG-Cloud“ replaces the OZG-Cloud destination of version 4.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)
 
