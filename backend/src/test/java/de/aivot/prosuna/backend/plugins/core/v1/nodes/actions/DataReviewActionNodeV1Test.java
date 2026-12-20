@@ -111,6 +111,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -195,6 +196,22 @@ class DataReviewActionNodeV1Test {
     void offersOnePortPerDecisionAndOneDeadlinePerSide() {
         assertEquals(List.of("accepted", "rejected"), node.getPorts(configuration).stream().map(ProcessNodePort::key).toList());
         assertEquals(List.of("dataReview", "dataCorrection"), node.getDeadlines(configuration).stream().map(ProcessNodeDeadlineDefinition::key).toList());
+    }
+
+    @Test
+    void declaresEveryActionThatTheHistoryRecords() {
+        var declared = node.getOutputs().stream()
+                .filter(output -> output.key().equals("history"))
+                .map(output -> output.typeDefinition().replaceFirst(".*action: ([^;]*);.*", "$1"))
+                .findFirst().orElseThrow();
+
+        // Keeping a value is only a choice, which the history records as an objection or a comment.
+        assertEquals(
+                Arrays.stream(DataReviewState.Action.values())
+                        .filter(action -> action != DataReviewState.Action.Kept)
+                        .map(action -> "\"" + DataReviewState.toJsonValue(action) + "\"")
+                        .collect(Collectors.toSet()),
+                Set.of(declared.split(" \\| ")));
     }
 
     @Test

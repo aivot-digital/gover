@@ -437,7 +437,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 new ProcessNodeOutput(DataReviewState.HISTORY, "Austausch",
                         "Alle Bewertungen, Änderungen und Kommentare in zeitlicher Reihenfolge.",
                         "Array<{ round: number; at: string; staff: boolean; personId: string; personName: string | null; elementId: string; label: string; "
-                                + "action: \"correct\" | \"corrected\" | \"correction_needed\" | \"not_rated\" | \"changed\" | \"objected\" | \"commented\"; note: string | null; "
+                                + "action: \"correct\" | \"corrected\" | \"correction_needed\" | \"not_rated\" | \"changed\" | \"agreed\" | \"objected\" | \"commented\"; note: string | null; "
                                 + "changes: Array<{ elementId: string; label: string; oldValue: unknown; newValue: unknown; oldText: string; newText: string }> }>"),
                 new ProcessNodeOutput(OUTPUT_DATA, "Geprüfte Daten mit Datenschlüssel",
                         "Die geprüften Angaben aus Feldern mit Datenschlüssel, aufgebaut nach diesen Datenschlüsseln.",
