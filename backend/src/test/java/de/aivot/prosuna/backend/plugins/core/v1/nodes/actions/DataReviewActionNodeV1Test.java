@@ -572,22 +572,77 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
-    void staffCannotChangeLockedFieldsSummariesOrInternalInformationUnnoticed() throws Exception {
+    void staffCannotChangeLockedFieldsOrSummariesUnnoticed() throws Exception {
         var summary = new SummaryLayoutElement();
         summary.setId("summary");
         summary.addChild(text("summaryCity", "Ort", "city"));
         configuration.dataDefinition.findChild("name", TextInputElement.class).orElseThrow().setDisabled(true);
         configuration.dataDefinition = group("data", configuration.dataDefinition.getChildren().getFirst(), summary);
         configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"));
+        configuration.internalInformation.findChild("note", TextInputElement.class).orElseThrow().setDisabled(true);
 
         var view = staffView();
         assertEquals("bleibt", view.data().getLiteral("note"));
-        assertTrue(deriveStaffInputs(view, view.data()).getElementStates().get("note").getDisabled());
         var result = staffEvent(EVENT_ACCEPT, view.data().putLiteral(choice("name"), "correct")
                 .putLiteral("name", "Manipuliert").putLiteral("summaryCity", "Manipuliert").putLiteral("note", "Manipuliert"));
 
         assertEquals(Map.of("name", "Ida Mustr", "city", "Musterstadt", "untouched", "bleibt"), result.getProcessData());
         assertFalse(result.getNodeData().get("unmapped").toString().contains("note"));
+    }
+
+    @Test
+    void staffEditInternalInformationAcrossRoundsWithoutShowingItToParticipants() throws Exception {
+        var required = text("reference", "Aktenzeichen");
+        required.setRequired(true);
+        var computed = text("greeting", "Anrede", null);
+        computed.setDisabled(true);
+        computed.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript)
+                .setJavascriptCode(JavascriptCode.of("'Hallo ' + ctx.effectiveValues.city")));
+        // The data key of the name is also reviewed, so the reviewed value wins.
+        configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"), required, computed, text("shownName", "Name", "name"));
+
+        var children = ((GroupLayoutElement) staffView().layout()).getChildren().stream().map(BaseElement::getId).toList();
+        assertTrue(children.indexOf("internal") > children.indexOf("data"));
+        assertFalse(Boolean.TRUE.equals(deriveStaffInputs(staffView(), staffView().data()).getElementStates().get("note").getDisabled()));
+
+        // Without the required reference, staff can request a correction, but not decide.
+        var update = othersCorrect(staffView().data().putLiteral("note", "Nur intern")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var view = participantView();
+        assertFalse(json(Map.of("view", view)).toString().contains("Nur intern"));
+        participantEvent(view, changeCity(view));
+        assertEquals("bleibt", task.getProcessData().get("untouched"));
+
+        var next = othersCorrect(staffView().data());
+        assertEquals("Nur intern", next.getLiteral("note"));
+        assertEquals("Hallo Neustadt", deriveStaffInputs(staffView(), next).getEffectiveValues().get("greeting"));
+        assertErrors(staffErrors(EVENT_ACCEPT, next), "reference");
+        var result = staffEvent(EVENT_ACCEPT, next.putLiteral("reference", "AZ-1").putLiteral("shownName", "Anders"));
+
+        assertEquals(Map.of("name", "Ida Mustr", "city", "Neustadt", "untouched", "Nur intern", "reference", "AZ-1"), result.getProcessData());
+        assertEquals(Map.of("note", "Nur intern", "reference", "AZ-1", "greeting", "Hallo Neustadt", "shownName", "Anders"),
+                result.getNodeData().get("internalValues"));
+        assertFalse(result.getNodeData().get("unmapped").toString().contains("Nur intern"));
+    }
+
+    @Test
+    void keepsTheFilesOfTheInternalInformation() throws Exception {
+        var internal = UUID.randomUUID();
+        var removed = UUID.randomUUID();
+        configuration.internalInformation = group("internal", upload("evidence"));
+        task.getProcessData().put("evidence", List.of(file(removed, "alt.pdf")));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("evidence", List.of(file(internal, "neu.pdf")))
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(internal), Map.of());
+        verify(attachmentService).retain(17L, Set.of());
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals(Set.of(internal), FileUploadMultipartInputService.findAttachmentKeys(task.getProcessData().get("evidence")));
+        verify(attachmentService).replace(17L, List.of(removed));
     }
 
     @Test

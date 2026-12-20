@@ -47,7 +47,7 @@ public class DataReviewActionNodeV1Config {
     @Nullable
     public GroupLayoutElement dataDefinition;
 
-    /** Read-only context for staff. Nothing is displayed if it is missing. */
+    /** Context that only staff see and, unless the UI definition prevents it, edit. Nothing is displayed if it is missing. */
     @InputElementPOJOBinding(id = INTERNAL_INFORMATION_FIELD_ID, type = ElementType.UiDefinitionInput, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Interne Zusatzinformationen"),
             @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie Daten für die Prüfung fest, welche ausschließlich durch Mitarbeiter:innen einsehbar sind. Beteiligte können diese Daten nicht einsehen.")

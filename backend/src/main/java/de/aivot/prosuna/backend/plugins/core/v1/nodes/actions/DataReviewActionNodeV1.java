@@ -236,7 +236,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Beschreiben Sie unter **„Prüfziel“**, worauf bei der Prüfung zu achten ist.
 
-                Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** zeigen Sie Mitarbeiter:innen bei Bedarf weitere Vorgangsdaten an, die Beteiligte nicht sehen.
+                Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** gestalten Sie bei Bedarf weitere Felder, die nur Mitarbeiter:innen sehen. Sollen einzelne Felder nicht bearbeitet werden, deaktivieren Sie diese oder fügen Sie sie in eine Zusammenfassung ein.
 
                 Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt.
 
@@ -276,7 +276,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 # Welches Ergebnis steht danach bereit?
 
-                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen.
+                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen. Das gilt auch für die internen Zusatzinformationen. Verwenden beide Bereiche denselben Datenschlüssel, gilt die geprüfte Angabe.
 
                 Hat die Prüfung Dateien ersetzt oder entfernt, arbeiten spätere Prozesselemente nur noch mit den aktuellen Anlagen. Frühere Dateien, die eingereicht oder an die andere Seite übergeben wurden, bleiben bis zur Löschung des Vorgangs erhalten. Sie sind im Vorgangsverlauf verlinkt. Von dort erreichen Sie alle früheren Stände auch über **„Im Prozessmodell ansehen“** und **„Anlagensätze anzeigen“**.
 
@@ -453,6 +453,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 new ProcessNodeOutput(DataReviewState.VALUES, "Feldwerte nach Element-ID",
                         "Die geprüften Feldwerte unter ihrer jeweiligen Element-ID. Ein Datenschlüssel ist dafür nicht erforderlich.",
                         "Record<string, unknown>"),
+                new ProcessNodeOutput(DataReviewState.INTERNAL_VALUES, "Interne Zusatzinformationen nach Element-ID",
+                        "Die Werte der internen Zusatzinformationen unter ihrer jeweiligen Element-ID. Ohne interne Zusatzinformationen ist der Wert null.",
+                        "Record<string, unknown> | null"),
                 new ProcessNodeOutput(OUTPUT_PROCESSED_BY_USER_ID, "Entschieden durch",
                         "Die Kennung des Kontos der Person, die die Entscheidung getroffen hat.",
                         "string"),
@@ -475,7 +478,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         return ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.dataDefinition, processNodeEntity, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID);
+                .withLayout(configuration.dataDefinition, processNodeEntity, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID)
+                .withLayout(configuration.internalInformation, processNodeEntity, DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID);
     }
 
     @Nullable
@@ -572,10 +576,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         layout.setId(DataReviewForm.id("staff-view"));
         layout.addChild(headline("goal-headline", "Prüfziel"));
         layout.addChild(richText("goal", configuration.reviewGoal));
-        if (configuration.internalInformation != null) {
-            layout.addChild(headline("internal-headline", "Interne Zusatzinformationen"));
-            layout.addChild(configuration.internalInformation);
-        }
         layout.addChild(headline("data-headline", "Zu prüfende Daten"));
         layout.addChild(richText("staff-introduction",
                 "Wählen Sie zu jedem Feld zuerst eine Bewertung. Mit „Selbst korrigieren“ geben Sie das Feld für Ihre Änderung frei."
@@ -607,6 +607,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             return staffFrame(context, state, field, field.getId());
         }));
+        if (configuration.internalInformation != null) {
+            layout.addChild(headline("internal-headline", "Interne Zusatzinformationen"));
+            layout.addChild(configuration.internalInformation);
+        }
         layout.addChild(headline("decision-headline", "Ergebnis der Prüfung"));
         var remark = new RichTextInputElement();
         remark.setId(REMARK_FIELD_ID);
@@ -713,10 +717,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                             @Nonnull DataReviewState state) {
         var configuration = context.getConfigurationOfExecutingNode();
         var processData = context.getThisTask().getProcessData();
-        var data = initialData(configuration, processData, state);
+        var data = initialData(configuration.dataDefinition, processData, state.values());
         if (configuration.internalInformation != null) {
-            data.putAll(literals(configuration.internalInformation,
-                    elementDataTransformService.buildEffectiveValues(configuration.internalInformation, processData)));
+            data.putAll(initialData(configuration.internalInformation, processData, state.internalValues()));
         }
         return data;
     }
@@ -783,7 +786,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         lockStaffInputs(context, inputs, options);
     }
 
-    /** Staff only edit the fields that they chose to correct themselves. */
+    /** Staff only edit the fields that they chose to correct themselves, and the internal information. */
     private void lockStaffInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                  @Nonnull AuthoredElementValues inputs,
                                  @Nonnull ElementDerivationOptions options) {
@@ -794,9 +797,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var locked = DataReviewForm.lockedElementIds(configuration.dataDefinition,
                 field -> DataReviewForm.rowContainer(field) != null
                         || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
-        if (configuration.internalInformation != null) {
-            locked = Stream.concat(locked, Stream.of(configuration.internalInformation.getId()));
-        }
         options.setLockedElementIds(locked.collect(Collectors.toSet()))
                 .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                 .setTrustedAuthoredValues(trusted);
@@ -911,6 +911,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
         }
         checkRowIds(review, errors);
+        // The internal information is only written with the decision, so it may stay incomplete until then.
+        if (configuration.internalInformation != null && !EVENT_REQUEST_CORRECTION.equals(event)) {
+            var internalInformation = deriveInternalInformation(context, update);
+            DataReviewForm.fields(configuration.internalInformation)
+                    .forEach(field -> errors.getElementStates().putAll(DataReviewForm.errors(field, internalInformation)));
+        }
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
         }
@@ -1001,7 +1007,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         };
     }
 
-    /** Derives only the reviewed data, so that neither ratings nor internal information become part of the result. */
+    /** Derives only the reviewed data, so that neither ratings nor internal information reach the participant. */
     @Nonnull
     private Review reviewByStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                  @Nonnull AuthoredElementValues update) {
@@ -1024,10 +1030,48 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 context.getConfigurationOfExecutingNode().dataDefinition, inputs, options, context.getCurrentProcessExecutionData()));
     }
 
+    /** Derives the internal information together with the reviewed data, because the form lets it depend on them. */
+    @Nonnull
+    private DerivedRuntimeElementData deriveInternalInformation(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                                @Nonnull AuthoredElementValues inputs) {
+        var configuration = context.getConfigurationOfExecutingNode();
+        var options = new ElementDerivationOptions();
+        lockStaffInputs(context, inputs, options);
+        return elementDerivationService.derive(new ElementDerivationRequest(
+                staffLayout(configuration.dataDefinition, configuration.internalInformation),
+                inputs, options, context.getCurrentProcessExecutionData()));
+    }
+
+    /** Only for the values. The participant's layout must never contain the internal information. */
+    @Nonnull
+    private static GroupLayoutElement staffLayout(@Nonnull GroupLayoutElement dataDefinition, @Nullable GroupLayoutElement internalInformation) {
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("staff-data"));
+        layout.addChild(dataDefinition);
+        if (internalInformation != null) {
+            layout.addChild(internalInformation);
+        }
+        return layout;
+    }
+
+    @Nullable
+    private static Map<String, Object> internalValues(@Nonnull DataReviewActionNodeV1Config configuration,
+                                                      @Nullable DerivedRuntimeElementData derived,
+                                                      @Nonnull Predicate<String> filter) {
+        if (configuration.internalInformation == null || derived == null) {
+            return null;
+        }
+        var values = new LinkedHashMap<>(derived.getEffectiveValues());
+        values.keySet().retainAll(elementIds(configuration.internalInformation).keySet());
+        values.keySet().removeIf(filter.negate());
+        return values;
+    }
+
     @Nonnull
     private DataReviewState recordStaffReview(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                               @Nonnull AuthoredElementValues update,
                                               @Nonnull Review review,
+                                              @Nullable Map<String, Object> internalValues,
                                               boolean recordUnrated,
                                               @Nullable String notice) {
         var user = context.getCallingUser();
@@ -1041,7 +1085,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .map(field -> new DataReviewState.Field(field.id(), field.label(), field.rating(), field.note()))
                 .toList();
         return review.state().next(review.state().round(), trimmed(update.getLiteral(REMARK_FIELD_ID)), notice,
-                review.derived().getEffectiveValues(), fields, entries);
+                review.derived().getEffectiveValues(), internalValues, fields, entries);
     }
 
     @Nonnull
@@ -1049,12 +1093,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                               @Nonnull AuthoredElementValues update,
                                               @Nonnull Review review,
                                               @Nonnull String port) throws ResponseException {
-        var definition = DataReviewForm.copy(context.getConfigurationOfExecutingNode().dataDefinition);
+        var configuration = context.getConfigurationOfExecutingNode();
+        var definition = DataReviewForm.copy(configuration.dataDefinition);
         var derived = review.derived();
         DataReviewForm.removeSummaries(definition);
         DataReviewForm.removeSummaries(derived.getElementStates());
+        var internalDefinition = configuration.internalInformation == null ? null : DataReviewForm.copy(configuration.internalInformation);
+        var internalDerived = internalDefinition == null ? null : deriveInternalInformation(context, update);
+        var internalValues = internalValues(configuration, internalDerived, id -> true);
         var accepted = PORT_ACCEPTED.equals(port);
-        var state = recordStaffReview(context, update, review, !accepted, null);
+        var state = recordStaffReview(context, update, review, internalValues, !accepted, null);
 
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
@@ -1063,13 +1111,21 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
 
         var earlierData = context.getThisTask().getProcessData();
-        var processData = elementDataTransformService.buildUpdatedProcessData(definition, derived, earlierData,
-                literals(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData)));
         // Fields without a data key have their files only here. The process data also cover hidden fields and data keys
         // outside the review, which may reference the same file.
         var currentFiles = attachmentKeys(definition, derived.getEffectiveValues());
+        var processData = earlierData;
+        if (internalDefinition != null) {
+            currentFiles.addAll(attachmentKeys(internalDefinition, internalValues));
+            DataReviewForm.removeSummaries(internalDefinition);
+            DataReviewForm.removeSummaries(internalDerived.getElementStates());
+            processData = updatedProcessData(internalDefinition, internalDerived, processData, earlierData);
+        }
+        // The reviewed data come last, so that they win where the internal information uses the same data key.
+        processData = updatedProcessData(definition, derived, processData, earlierData);
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
-        fileUploadMultipartInputService.replaceAttachments(definition, context.getThisProcessInstance().getId(), context.getThisTask().getId(),
+        fileUploadMultipartInputService.replaceAttachments(staffLayout(definition, internalDefinition),
+                context.getThisProcessInstance().getId(), context.getThisTask().getId(),
                 FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(earlierData)), currentFiles);
 
         context.getLogger().logf(
@@ -1089,16 +1145,31 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setProcessData(processData);
     }
 
+    /** @param earlierData the process data from which the review started, so that rows keep the data that the form does not show */
+    @Nonnull
+    private Map<String, Object> updatedProcessData(@Nonnull GroupLayoutElement definition,
+                                                   @Nonnull DerivedRuntimeElementData derived,
+                                                   @Nonnull Map<String, Object> processData,
+                                                   @Nonnull Map<String, Object> earlierData) {
+        return elementDataTransformService.buildUpdatedProcessData(definition, derived, processData,
+                literals(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData)));
+    }
+
     /**
      * Keeps the files that one side hands over to the other, so that every version stays available in a dispute. Files
      * that someone removed before choosing to leave the field as it is are in use again.
      */
     private void handOverFiles(@Nonnull ProcessNodeExecutionContextBase context,
-                               @Nonnull GroupLayoutElement definition,
+                               @Nonnull DataReviewActionNodeV1Config configuration,
                                @Nonnull DataReviewState state) throws ResponseException {
         var instanceId = context.getThisProcessInstance().getId();
-        var files = attachmentKeys(definition, Objects.requireNonNullElse(state.values(), Map.of()));
-        fileUploadMultipartInputService.replaceAttachments(definition, instanceId, context.getThisTask().getId(), Set.of(), files);
+        var files = attachmentKeys(configuration.dataDefinition, Objects.requireNonNullElse(state.values(), Map.of()));
+        var currentFiles = new HashSet<>(files);
+        if (configuration.internalInformation != null && state.internalValues() != null) {
+            currentFiles.addAll(attachmentKeys(configuration.internalInformation, state.internalValues()));
+        }
+        fileUploadMultipartInputService.replaceAttachments(staffLayout(configuration.dataDefinition, configuration.internalInformation),
+                instanceId, context.getThisTask().getId(), Set.of(), currentFiles);
         processInstanceAttachmentService.retain(instanceId, files);
     }
 
@@ -1117,8 +1188,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
-        var state = recordStaffReview(context, update, review, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
-        handOverFiles(context, configuration.dataDefinition, state);
+        // Computed values are left out, so that they follow the corrections of the participant in the next round.
+        var known = staffData(context, review.state());
+        var internalValues = internalValues(configuration,
+                configuration.internalInformation == null ? null : deriveInternalInformation(context, update),
+                id -> known.containsKey(id) || update.containsKey(id));
+        var state = recordStaffReview(context, update, review, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
+        handOverFiles(context, configuration, state);
 
         var markdown = content;
         if (state.notice() != null) {
@@ -1175,7 +1251,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(task.getNodeData());
-        var data = initialData(configuration, task.getProcessData(), state)
+        var data = initialData(configuration.dataDefinition, task.getProcessData(), state.values())
                 .putLiteral(REVISION_FIELD_ID, revision(context));
 
         var layout = new GroupLayoutElement();
@@ -1307,7 +1383,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setFixedRowContainerIds(fixedRowContainerIds(configuration.dataDefinition, inputs,
                         (key, choice) -> isUnlocked(configuration, state, key, choice)))
                 .setRowOptions(rowOptions(configuration.dataDefinition,
-                        initialData(configuration, context.getThisTask().getProcessData(), state), inputs,
+                        initialData(configuration.dataDefinition, context.getThisTask().getProcessData(), state.values()), inputs,
                         (key, choice) -> isUnlocked(configuration, state, key, choice),
                         (field, key) -> participantFrame(configuration, state, field, key, true)));
     }
@@ -1451,8 +1527,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         null))
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
-                review.derived().getEffectiveValues(), fields, entries);
-        handOverFiles(context, configuration.dataDefinition, state);
+                review.derived().getEffectiveValues(), review.state().internalValues(), fields, entries);
+        handOverFiles(context, configuration, state);
 
         var previousReviewerId = review.state().history().stream()
                 .filter(Entry::staff)
@@ -1572,12 +1648,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * to the next, so that their ratings and history stay with them when rows are removed or moved.
      */
     @Nonnull
-    private AuthoredElementValues initialData(@Nonnull DataReviewActionNodeV1Config configuration,
+    private AuthoredElementValues initialData(@Nonnull GroupLayoutElement definition,
                                               @Nonnull Map<String, Object> processData,
-                                              @Nonnull DataReviewState state) {
-        return state.values() != null
-                ? authoredInputValueService.toLiteralAuthoredElementValues(configuration.dataDefinition, state.values())
-                : literals(configuration.dataDefinition, elementDataTransformService.buildEffectiveValues(configuration.dataDefinition, processData));
+                                              @Nullable Map<String, Object> lastValues) {
+        return lastValues != null
+                ? authoredInputValueService.toLiteralAuthoredElementValues(definition, lastValues)
+                : literals(definition, elementDataTransformService.buildEffectiveValues(definition, processData));
     }
 
     @Nonnull
