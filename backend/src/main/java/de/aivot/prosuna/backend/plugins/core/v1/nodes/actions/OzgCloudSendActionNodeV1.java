@@ -77,6 +77,7 @@ import de.aivot.prosuna.backend.utils.MultipartUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -783,15 +784,32 @@ public class OzgCloudSendActionNodeV1 implements ProcessNodeDefinition<OzgCloudS
             );
         }
 
+        var responseBody = response.getBody();
+        var responseText = responseBody == null ? "" : new String(responseBody, StandardCharsets.UTF_8);
         if (!response.getStatusCode().is2xxSuccessful()) {
-            var responseBody = response.getBody();
             throw new ProcessNodeExecutionExceptionIO(
-                    new ExternalServiceResponseException(responseBody == null ? null : new String(responseBody, StandardCharsets.UTF_8)),
+                    new ExternalServiceResponseException(responseText),
                     "Die OZG-Cloud hat die Daten nicht angenommen und mit dem Statuscode %d geantwortet.",
                     response.getStatusCode().value()
             );
         }
-        return response.getBody();
+        if (isWebPage(response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE), responseText)) {
+            throw new ProcessNodeExecutionExceptionIO(
+                    new ExternalServiceResponseException(responseText),
+                    "%s",
+                    "Die Adresse der OZG-Cloud hat mit einer Webseite geantwortet und die Daten nicht bestätigt. Prüfen Sie die Adresse und ob die Daten in der OZG-Cloud angekommen sind, bevor Sie die Aufgabe erneut ausführen."
+            );
+        }
+        return responseBody;
+    }
+
+    /** A wrong address or a redirect to a login page can answer with status 200, although no adapter received the data. */
+    private static boolean isWebPage(@Nullable String contentType, @Nonnull String responseText) {
+        var text = responseText.replaceFirst("^[\\s\\uFEFF]+", "").toLowerCase(Locale.ROOT);
+        var containsPage = text.startsWith("<") && (text.contains("<!doctype html") || text.contains("<html"));
+        var declaresPage = contentType != null && contentType.toLowerCase(Locale.ROOT).contains("html");
+        // The documentation leaves the answer open, so an empty answer and JSON are accepted with any content type.
+        return containsPage || declaresPage && !text.isEmpty() && !text.startsWith("{");
     }
 
     @Nonnull

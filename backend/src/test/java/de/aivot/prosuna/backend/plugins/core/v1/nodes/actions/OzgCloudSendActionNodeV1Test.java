@@ -68,6 +68,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.MultiValueMap;
@@ -471,6 +472,37 @@ class OzgCloudSendActionNodeV1Test {
         assertNull(result.getNodeData().get("ozgCloudCaseId"));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "null", textBlock = """
+            text/html;charset=UTF-8 | <!DOCTYPE html><html><body>Willkommen</body></html>
+            TEXT/HTML               | <h1>Willkommen</h1>
+            text/html               | Willkommen
+            null                    | <!doctype html><title>Willkommen</title>
+            application/json        | <?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"></html>
+            """)
+    void failsIfAWebPageAnswers(String contentType, String body) throws Exception {
+        respondWith(200, contentType, "\uFEFF\n" + body);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context()));
+
+        assertTrue(exception.getMessage().contains("mit einer Webseite geantwortet"), exception.getMessage());
+        assertTrue(exception.getCause().getMessage().contains(body));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            text/html        | ''
+            text/html        | {"vorgang": {}}
+            application/json | {"hinweis": "<html>"}
+            application/xml  | <antwort/>
+            kein Medientyp   | OK
+            """)
+    void completesTheTaskIfTheAnswerIsNoWebPage(String contentType, String body) throws Exception {
+        respondWith(200, contentType, body);
+
+        assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context()));
+    }
+
     @Test
     void failsIfOzgCloudRejectsTheData() throws Exception {
         respondWith(422);
@@ -543,8 +575,14 @@ class OzgCloudSendActionNodeV1Test {
     }
 
     private void respondWith(int status, String body) throws Exception {
+        respondWith(status, null, body);
+    }
+
+    private void respondWith(int status, String contentType, String body) throws Exception {
+        var response = ResponseEntity.status(status);
+        if (contentType != null) response.header(HttpHeaders.CONTENT_TYPE, contentType);
         when(httpService.request(eq(HttpMethod.POST), eq(URI.create(ENDPOINT)), any(MultipartUtils.MultipartBodyPublisher.class), any()))
-                .thenReturn(ResponseEntity.status(status).body(body == null ? null : body.getBytes(StandardCharsets.UTF_8)));
+                .thenReturn(response.body(body == null ? null : body.getBytes(StandardCharsets.UTF_8)));
     }
 
     @SuppressWarnings("unchecked")
