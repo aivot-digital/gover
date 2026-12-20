@@ -125,7 +125,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                             element.instruction != null && element.instruction.trim().length > 0 &&
                             <Typography
                                 variant="body2"
-                                sx={{flex: 1, minWidth: 0, py: 0.5}}
+                                sx={{flex: 1, minWidth: 0, py: 0.5, whiteSpace: 'pre-line'}}
                             >
                                 {element.instruction}
                             </Typography>

@@ -242,6 +242,9 @@ class DataReviewActionNodeV1Test {
 
         assertEquals(ElementDisplayContext.CustomerFacing, layout.findChild("dataDefinition", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
         assertEquals(ElementDisplayContext.StaffFacing, layout.findChild("internalInformation", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
+        assertEquals(List.of("reviewGoal", "dataDefinition", "internalInformation", "participantIdentityId", "staffCorrections", "editableFields"),
+                layout.getChildren().stream().map(BaseElement::getId).limit(6).toList());
+        assertEquals("assignmentContext", layout.getChildren().getLast().getId());
         assertEquals(2, layout.findChild("editableFields", SelectInputElement.class).orElseThrow().getOptions().size());
         assertEquals("marked", node.getInitialConfiguration().getLiteral("editableFields"));
         assertEquals(2, layout.findChild("staffCorrections", SelectInputElement.class).orElseThrow().getOptions().size());
@@ -932,6 +935,21 @@ class DataReviewActionNodeV1Test {
         for (var internal : List.of("Ada Beispiel", "staff-1", "Interner Vermerk", "Geheimes Prüfziel", "bleibt")) {
             assertFalse(json.contains(internal), internal);
         }
+    }
+
+    @Test
+    void listsExplainHowToChangeTheirRowsInAdditionToTheRequest() throws Exception {
+        useChildren();
+        assertTrue(frame(staffView().layout(), "children").getInstruction().contains("ihre Reihenfolge angepasst werden muss"));
+        var update = staffView().data().putLiteral(choice("name"), "correct")
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Ein Kind fehlt");
+        rateRows(update, "correct");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        assertEquals("""
+                Hinweis der Prüfung: Ein Kind fehlt
+                Mit „Angabe ändern“ können Sie Datensätze hinzufügen, entfernen oder gegebenenfalls ihre Reihenfolge ändern. \
+                Die Angaben innerhalb jedes Datensatzes bearbeiten Sie einzeln.""", frame(participantView().layout(), "children").getInstruction());
     }
 
     @Test

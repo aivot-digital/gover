@@ -234,21 +234,25 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 # Was richten Sie ein?
 
-                Beschreiben Sie unter **„Prüfziel“**, worauf bei der Prüfung zu achten ist. Unter **„Verantwortlicher Personenkreis“** legen Sie fest, wer für die Prüfung infrage kommt.
+                Beschreiben Sie unter **„Prüfziel“**, worauf bei der Prüfung zu achten ist.
 
                 Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** zeigen Sie Mitarbeiter:innen bei Bedarf weitere Vorgangsdaten an, die Beteiligte nicht sehen.
 
-                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt. Unter **„Nachrichtenversand“** legen Sie fest, ob die Nachricht automatisch versendet wird oder ob die prüfende Person Betreff und Nachricht vor dem Versand sieht und ändern kann. Die vorbereitete Nachricht gilt für jede Korrekturrunde. Den Link zur Aufgabe ergänzt Prosuna automatisch, ebenso einen **„Hinweis an Beteiligte“**, falls die prüfende Person einen eingibt.
+                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt.
 
-                Unter **„Bearbeitung durch Beteiligte“** legen Sie fest, welche Felder bei einer Korrektur geändert werden dürfen.
+                Unter **„Zustimmung der Beteiligten“** legen Sie fest, ob eigene Korrekturen der Mitarbeiter:innen mit den Beteiligten geeint werden müssen.
 
-                - **Nur neue, korrigierte und beanstandete Felder.** Beteiligte bearbeiten Felder, für die eine Korrektur angefordert wurde oder die Mitarbeiter:innen korrigiert haben. Hinzu kommen Felder, die erst durch ihre Änderungen sichtbar werden.
-                - **Alle Felder.** Beteiligte dürfen zusätzlich alle anderen Felder ändern.
+                - **Ohne Zustimmung akzeptieren.** Mitarbeiter:innen akzeptieren Angaben, die sie selbst korrigiert haben, ohne Rückfrage.
+                - **Zustimmung einholen.** Mitarbeiter:innen legen eigene Korrekturen mit **„Korrektur anfordern“** den Beteiligten vor. Erst wenn diese zustimmen, sind die Angaben geeint und können akzeptiert werden.
 
-                Unter **„Korrekturen durch Mitarbeiter:innen“** legen Sie fest, ob eigene Korrekturen mit den Beteiligten geeint werden müssen.
+                Unter **„Bearbeitbare Felder“** legen Sie fest, welche Felder Beteiligte bei einer angeforderten Korrektur ändern dürfen.
 
-                - **Direkt akzeptieren.** Mitarbeiter:innen akzeptieren Angaben, die sie selbst korrigiert haben, ohne Rückfrage.
-                - **Einigung mit Beteiligten.** Mitarbeiter:innen legen eigene Korrekturen mit **„Korrektur anfordern“** den Beteiligten vor. Erst wenn diese zustimmen, sind die Angaben geeint und können akzeptiert werden.
+                - **Nur beanstandete, korrigierte und neu sichtbare Felder.** Beteiligte bearbeiten Felder, für die eine Korrektur angefordert wurde oder die Mitarbeiter:innen korrigiert haben. Hinzu kommen Felder, die erst durch ihre Änderungen sichtbar werden.
+                - **Alle bearbeitbaren Felder.** Beteiligte dürfen zusätzlich alle anderen Felder ändern, die in der UI-Definition nicht gesperrt sind.
+
+                Unter **„Nachrichtenversand“** legen Sie fest, ob die Nachricht automatisch versendet wird oder ob die zuständige Person Betreff und Nachricht vor dem Versand prüft und bei Bedarf ändert. Die vorbereitete Nachricht gilt für jede Korrekturanforderung. Den Link zur Aufgabe ergänzt Prosuna automatisch, ebenso einen **„Hinweis an Beteiligte“**, falls die zuständige Person einen eingibt.
+
+                Unter **„Verantwortlicher Personenkreis“** legen Sie fest, wer für die Prüfung infrage kommt.
 
                 Unter **„Fristen“** können Sie je eine Frist in Tagen für die Prüfung und für die Korrektur festlegen. Beide Fristen beginnen in jeder Runde neu.
 
@@ -262,7 +266,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Zu den letzten beiden Bewertungen gehört ein Kommentar, den auch die Beteiligten sehen. Sind alle sichtbaren Felder bewertet, gibt es drei Möglichkeiten.
 
-                - **Akzeptieren.** Keine Korrektur ist offen. Bei **„Einigung mit Beteiligten“** sind außerdem alle eigenen Korrekturen geeint. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
+                - **Akzeptieren.** Keine Korrektur ist offen. Bei **„Zustimmung einholen“** sind außerdem alle eigenen Korrekturen geeint. Der Vorgang folgt dem Ausgang **„Akzeptiert“**.
                 - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einer Korrektur, die zur Einigung vorgelegt wurde, stimmen sie zu, sie ändern die Angabe oder widersprechen mit einem Kommentar. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
@@ -343,13 +347,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 });
         layout.findChild(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, SelectInputElement.class)
                 .ifPresent(field -> field.setOptions(List.of(
-                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur neue, korrigierte und beanstandete Felder"),
-                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL, "Alle Felder")
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur beanstandete, korrigierte und neu sichtbare Felder"),
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL, "Alle bearbeitbaren Felder")
                 )));
         layout.findChild(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_FIELD_ID, SelectInputElement.class)
                 .ifPresent(field -> field.setOptions(List.of(
-                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT, "Direkt akzeptieren"),
-                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE, "Einigung mit Beteiligten")
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT, "Ohne Zustimmung akzeptieren"),
+                        SelectInputElementOption.of(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE, "Zustimmung einholen")
                 )));
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
@@ -357,14 +361,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                             context.processDefinitionVersion().getProcessVersion());
                     removeChild(group, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
                     group.findChild(SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_FIELD_ID, SelectInputElement.class)
-                            .ifPresent(field -> field.setHint("Beim automatischen Versand geht die vorbereitete Nachricht mit jeder Korrekturanforderung unverändert hinaus. "
-                                    + "Andernfalls sieht die prüfende Person Betreff und Nachricht vor dem Versand und kann sie ändern."));
-                    var hint = "Bitten Sie um die Korrektur der Angaben. Die Nachricht wird in jeder Runde versendet. "
-                            + "Der Link zur Aufgabe und ein Hinweis an Beteiligte aus der Prüfung werden automatisch ergänzt.";
+                            .ifPresent(field -> field.setHint("Legen Sie fest, ob die vorbereitete Nachricht bei jeder Korrekturanforderung automatisch versendet wird "
+                                    + "oder Mitarbeiter:innen Betreff und Nachricht vor dem Versand prüfen und bei Bedarf ändern können."));
+                    var request = "Bitten Sie die Beteiligten, die Angaben zu prüfen und bei Bedarf zu korrigieren. ";
+                    var addition = " Prosuna ergänzt automatisch den Link zur Aufgabe und gegebenenfalls einen Hinweis der zuständigen Person.";
                     group.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
-                            .ifPresent(field -> field.setHint(hint));
+                            .ifPresent(field -> field.setHint(request + "Die Nachricht wird bei jeder Korrekturanforderung verwendet." + addition));
                     group.findChild(SemiAutomaticMessageConfig.ManualContent.CONTENT_FIELD_ID, RichTextInputElement.class)
-                            .ifPresent(field -> field.setHint(hint + " Die prüfende Person kann die Nachricht vor dem Versand ändern."));
+                            .ifPresent(field -> field.setHint(request + "Die Nachricht wird bei jeder Korrekturanforderung vorbelegt "
+                                    + "und kann von der zuständigen Person vor dem Versand geprüft und angepasst werden." + addition));
                 });
         return layout;
     }
@@ -596,7 +601,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 // The derivation replaces these frames in the rows that the review knows.
                 DataReviewForm.mapRowFields(container, rowField -> staffFrame(context, state, rowField, null));
                 return staffFrame(context, state, container, container.getId())
-                        .setInstruction("Bewerten Sie hier, ob Datensätze fehlen oder zu viel sind. Mit „Selbst korrigieren“ können Sie Datensätze hinzufügen oder entfernen. Die Angaben in den Datensätzen bewerten Sie einzeln.");
+                        .setInstruction("Prüfen Sie, ob Datensätze fehlen, überzählig sind oder ihre Reihenfolge angepasst werden muss. "
+                                + "Mit „Selbst korrigieren“ können Sie Datensätze hinzufügen, entfernen oder gegebenenfalls verschieben. "
+                                + "Bewerten Sie die Angaben innerhalb jedes Datensatzes einzeln.");
             }
             return staffFrame(context, state, field, field.getId());
         }));
@@ -604,12 +611,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var remark = new RichTextInputElement();
         remark.setId(REMARK_FIELD_ID);
         remark.setLabel("Prüfvermerk");
-        remark.setHint("Halten Sie bei Bedarf interne Hinweise zur Prüfung fest. Beteiligte sehen den Vermerk nicht.");
+        remark.setHint("Dokumentieren Sie bei Bedarf Ihre Beobachtungen, die Ergebnisse der Prüfung oder die Gründe für Ihre Entscheidung. "
+                + "Der Prüfvermerk dient der internen Nachvollziehbarkeit und ist für Beteiligte nicht sichtbar.");
         layout.addChild(remark);
         var notice = new TextInputElement().setIsMultiline(true);
         notice.setId(NOTICE_FIELD_ID);
         notice.setLabel("Hinweis an Beteiligte");
-        notice.setHint("Beteiligte erhalten diesen Hinweis nur mit „Korrektur anfordern“, in der Nachricht und in ihrer Aufgabe.");
+        notice.setHint("Ergänzen Sie bei Bedarf einen Hinweis zur Bearbeitung der Angaben. "
+                + "Bei einer Korrekturanforderung fügt Prosuna diesen Hinweis der Nachricht hinzu und zeigt ihn in der Aufgabe für Beteiligte an.");
         layout.addChild(notice);
 
         data.putLiteral(REMARK_FIELD_ID, state.remark());
@@ -1253,10 +1262,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return DataReviewForm.frame(field, key, "Ihre Rückmeldung", Action.Changed, isProposed ? AGREEMENT_CHOICES : PARTICIPANT_CHOICES,
                         pending, true, state, false)
                 // The request is the work instruction, so it stays in view instead of only in the history.
-                .setInstruction(request != null ? "Hinweis der Prüfung: " + request
-                        : confirmation != null ? confirmation.label() + "."
-                        : !inRow && DataReviewForm.rowContainer(field) != null ? "Mit „Angabe ändern“ können Sie Datensätze hinzufügen oder entfernen."
-                        : null)
+                .setInstruction(Stream.of(
+                                request != null ? "Hinweis der Prüfung: " + request
+                                        : confirmation != null ? confirmation.label() + "."
+                                        : "",
+                                !inRow && DataReviewForm.rowContainer(field) != null
+                                        ? "Mit „Angabe ändern“ können Sie Datensätze hinzufügen, entfernen oder gegebenenfalls ihre Reihenfolge ändern. "
+                                        + "Die Angaben innerhalb jedes Datensatzes bearbeiten Sie einzeln."
+                                        : "")
+                        .filter(text -> !text.isEmpty())
+                        .collect(Collectors.joining("\n")))
                 .setChildren(List.of(
                         field,
                         DataReviewForm.note(DataReviewForm.changeNoteId(field), field, "Erläutern Sie bei Bedarf Ihre Änderung.", false, Action.Changed),
