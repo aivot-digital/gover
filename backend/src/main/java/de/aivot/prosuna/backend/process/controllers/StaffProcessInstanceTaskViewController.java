@@ -265,7 +265,8 @@ public class StaffProcessInstanceTaskViewController {
                 fileUris,
                 taskViewData.instance().getId(),
                 taskViewData.task().getId(),
-                user.getId()
+                user.getId(),
+                taskViewData.provider.retiresReplacedFiles() ? derivationOptions.getTrustedAuthoredValues() : null
         ).inputs();
 
         Optional<ProcessNodeExecutionResult> res;

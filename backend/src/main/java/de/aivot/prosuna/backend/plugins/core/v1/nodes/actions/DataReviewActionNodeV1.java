@@ -744,6 +744,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return ProcessNodeDefinition.getAutoSavedTaskViewData(context.getThisTask().getRuntimeData(), REQUEST_RUNTIME_KEY);
     }
 
+    @Override
+    public boolean retiresReplacedFiles() {
+        return true;
+    }
+
     /** Staff only edit the fields that they chose to correct themselves. */
     @Override
     public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,

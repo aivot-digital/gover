@@ -641,7 +641,8 @@ public class CustomerProcessInstanceTaskViewController {
                 fileUris,
                 taskViewData.instance.getId(),
                 taskViewData.task.getId(),
-                null
+                null,
+                taskViewData.provider.retiresReplacedFiles() ? customerView.trustedData() : null
         ).inputs();
 
         // The provider receives the stored attachments instead of the transient files.

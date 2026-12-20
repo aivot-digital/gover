@@ -58,6 +58,8 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -96,6 +98,8 @@ import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Arrays;
@@ -1078,6 +1082,53 @@ class DataReviewActionNodeV1Test {
         assertEquals("own-id", children.getLast().get("id"));
         assertEquals(List.of(Map.of("petName", "Mia", "chip", 22)), children.getLast().get("pets"));
         verify(attachmentService).replace(17L, List.of(unreviewedFile));
+    }
+
+    @Test
+    void newFilesOfBothSidesJoinTheAttachmentGroupOfTheirRow() throws Exception {
+        useChildren();
+        var scans = upload("scans");
+        scans.setIsMultifile(true);
+        scans.setSubmittedFileName("scan");
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setChildren(List.of(scans));
+        var groups = new HashMap<UUID, String>(Map.of(UUID.randomUUID(), "form-row", UUID.randomUUID(), "form-row"));
+        task.getProcessData().put("children", List.of(Map.of("scans", groups.keySet().stream().map(key -> file(key, "a.pdf")).toList())));
+        when(attachmentService.findGroups(eq(17L), any())).thenReturn(groups);
+        when(attachmentService.create(any())).thenAnswer(call -> {
+            ProcessInstanceAttachmentEntity attachment = call.getArgument(0);
+            attachment.setKey(UUID.randomUUID());
+            groups.put(attachment.getKey(), attachment.getGroup());
+            return attachment;
+        });
+        var sets = mock(ProcessInstanceAttachmentSetService.class);
+        when(sets.create(any())).thenReturn(new ProcessInstanceAttachmentSetEntity().setId(1));
+        var uploads = new FileUploadMultipartInputService(attachmentService, sets, null);
+        var files = new MultipartFile[]{new MockMultipartFile("files", "neu.pdf", "application/pdf", new byte[]{1})};
+        var newFile = Map.of("name", "neu.pdf", "uri", "blob:neu", "size", 1);
+        assertTrue(node.retiresReplacedFiles());
+
+        // Staff replace the second file.
+        var update = staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")
+                .putLiteral(choice("children"), "correct");
+        putInRow(update, 0, choice("scans"), "corrected");
+        putInRow(update, 0, note("scans"), "Falsche Datei");
+        putInRow(update, 0, "scans", List.of(((List<?>) rows(update).getFirst().getValues().getLiteral("scans")).getFirst(), newFile));
+        var options = new ElementDerivationOptions();
+        node.prepareStaffTaskViewDerivation(staffContext(), update, options);
+        update = uploads.normalizeInputs((BaseElement) staffView().layout(), update, deriveStaffInputs(staffView(), update).getElementStates(),
+                files, List.of("blob:neu"), 17L, 5L, "staff-1", options.getTrustedAuthoredValues()).inputs();
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        // The participant replaces both files.
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        var view = participantView();
+        var input = view.data();
+        putInRow(input, 0, choice("scans"), "changed");
+        putInRow(input, 0, "scans", List.of(newFile));
+        uploads.normalizeInputs(view.layout(), input, deriveLikeTheController(view, input).getElementStates(),
+                files, List.of("blob:neu"), 17L, 5L, null, trustedData());
+
+        assertEquals(List.of("form-row", "form-row", "form-row", "form-row"), List.copyOf(groups.values()));
     }
 
     @Test

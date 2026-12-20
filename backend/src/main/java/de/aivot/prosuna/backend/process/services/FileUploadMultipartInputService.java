@@ -78,7 +78,29 @@ public class FileUploadMultipartInputService {
                                                @Nonnull Long processInstanceId,
                                                @Nullable Long processInstanceTaskId,
                                                @Nullable String uploadedByUserId) throws ResponseException {
-        return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, new LinkedHashMap<>(), new LinkedHashMap<>());
+        return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, null);
+    }
+
+    /**
+     * Stores the files like the method above, but new files in a row of the trusted data join the attachment group that
+     * the files of this row already have, because a task view can show the row under another ID than the original form.
+     *
+     * @param trustedData the data of the view from stable sources, without values that its user saved, or {@code null}
+     *                    to group new files by the row IDs of the inputs
+     */
+    @Nonnull
+    public NormalizationResult normalizeInputs(@Nonnull BaseElement layout,
+                                               @Nonnull AuthoredElementValues inputs,
+                                               @Nonnull ComputedElementStates elementStates,
+                                               @Nullable MultipartFile[] files,
+                                               @Nullable List<String> fileUris,
+                                               @Nonnull Long processInstanceId,
+                                               @Nullable Long processInstanceTaskId,
+                                               @Nullable String uploadedByUserId,
+                                               @Nullable AuthoredElementValues trustedData) throws ResponseException {
+        return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, new LinkedHashMap<>(), new LinkedHashMap<>(),
+                // Only new files need a group.
+                files == null || files.length == 0 || trustedData == null ? Map.of() : findStoredGroupsByRow(layout, trustedData, processInstanceId));
     }
 
     @Nonnull
@@ -91,7 +113,8 @@ public class FileUploadMultipartInputService {
                                                 @Nullable Long processInstanceTaskId,
                                                 @Nullable String uploadedByUserId,
                                                 @Nonnull Map<String, ProcessInstanceAttachmentSetEntity> attachmentSetsByDataKey,
-                                                @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey) throws ResponseException {
+                                                @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey,
+                                                @Nonnull Map<String, String> storedGroupsByRow) throws ResponseException {
         var remainingFiles = new LinkedList<MultipartFile>();
         if (files != null) {
             remainingFiles.addAll(Arrays.asList(files));
@@ -121,6 +144,7 @@ public class FileUploadMultipartInputService {
                 nextAttachmentPositionsByDataKey,
                 referencedAttachmentKeys,
                 attachmentPositions,
+                storedGroupsByRow,
                 null,
                 false
         );
@@ -159,6 +183,7 @@ public class FileUploadMultipartInputService {
                                   @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey,
                                   @Nonnull Set<UUID> referencedAttachmentKeys,
                                   @Nonnull Map<UUID, Integer> attachmentPositions,
+                                  @Nonnull Map<String, String> storedGroupsByRow,
                                   @Nullable String attachmentGroup,
                                   boolean hasMissingAttachmentGroupPart) throws ResponseException {
         if (element instanceof FileUploadInputElement fileUploadElement) {
@@ -198,7 +223,7 @@ public class FileUploadMultipartInputService {
                             nextAttachmentPositionsByDataKey,
                             referencedAttachmentKeys,
                             attachmentPositions,
-                            attachmentGroup,
+                            resolveStoredGroup(attachmentGroup, storedGroupsByRow),
                             hasMissingAttachmentGroupPart
                     )
             );
@@ -249,6 +274,7 @@ public class FileUploadMultipartInputService {
                             nextAttachmentPositionsByDataKey,
                             referencedAttachmentKeys,
                             attachmentPositions,
+                            storedGroupsByRow,
                             childAttachmentGroup,
                             childHasMissingAttachmentGroupPart
                     );
@@ -278,11 +304,76 @@ public class FileUploadMultipartInputService {
                         nextAttachmentPositionsByDataKey,
                         referencedAttachmentKeys,
                         attachmentPositions,
+                        storedGroupsByRow,
                         attachmentGroup,
                         hasMissingAttachmentGroupPart
                 );
             }
         }
+    }
+
+    /** Returns the groups that the stored files in the rows of the values belong to, by the group that the row IDs give. */
+    @Nonnull
+    private Map<String, String> findStoredGroupsByRow(@Nonnull BaseElement layout,
+                                                      @Nonnull AuthoredElementValues values,
+                                                      @Nonnull Long processInstanceId) {
+        var groupsByRow = new HashMap<String, String>();
+        var groupsByKey = processInstanceAttachmentService.findGroups(processInstanceId, findReferencedAttachmentKeys(layout, values));
+        collectStoredGroupsByRow(layout, values, null, groupsByKey, groupsByRow);
+        return groupsByRow;
+    }
+
+    private void collectStoredGroupsByRow(@Nonnull BaseElement element,
+                                          @Nonnull AuthoredElementValues values,
+                                          @Nullable String rowGroup,
+                                          @Nonnull Map<UUID, String> groupsByKey,
+                                          @Nonnull Map<String, String> groupsByRow) {
+        if (element instanceof FileUploadInputElement) {
+            if (rowGroup != null) {
+                findReferencedAttachmentKeys(element, values).stream()
+                        .map(groupsByKey::get)
+                        .filter(Objects::nonNull)
+                        .findFirst()
+                        .ifPresent(group -> groupsByRow.putIfAbsent(rowGroup, group));
+            }
+        } else if (element instanceof ReplicatingContainerLayoutElement replicatingContainer) {
+            if (!(values.getLiteral(replicatingContainer.getId()) instanceof List<?> rawRows)) {
+                return;
+            }
+            for (var rawRow : rawRows) {
+                var row = resolveReplicatingContainerRowValue(rawRow);
+                var rowId = row == null ? null : StringUtils.toNullableTrimmedString(row.getId());
+                if (rowId == null || row.getValues() == null) {
+                    continue;
+                }
+                var childRowGroup = appendAttachmentGroup(rowGroup, rowId);
+                for (var child : replicatingContainer.getChildren()) {
+                    collectStoredGroupsByRow(child, row.getValues(), childRowGroup, groupsByKey, groupsByRow);
+                }
+                // The group of a nested row starts with the group of the row around it, which may have no own files.
+                var storedGroup = groupsByRow.get(childRowGroup);
+                if (rowGroup != null && storedGroup != null && storedGroup.contains("/")) {
+                    groupsByRow.putIfAbsent(rowGroup, storedGroup.substring(0, storedGroup.lastIndexOf('/')));
+                }
+            }
+        } else if (element instanceof LayoutElement<?> layoutElement) {
+            for (var child : layoutElement.getChildren()) {
+                collectStoredGroupsByRow(child, values, rowGroup, groupsByKey, groupsByRow);
+            }
+        }
+    }
+
+    /** Replaces the part of the group that stands for a row with stored files, so a new nested row keeps its own part. */
+    @Nullable
+    private static String resolveStoredGroup(@Nullable String group, @Nonnull Map<String, String> storedGroupsByRow) {
+        if (group == null) {
+            return null;
+        }
+        if (storedGroupsByRow.containsKey(group)) {
+            return storedGroupsByRow.get(group);
+        }
+        var end = group.lastIndexOf('/');
+        return end < 0 ? group : resolveStoredGroup(group.substring(0, end), storedGroupsByRow) + group.substring(end);
     }
 
     /**

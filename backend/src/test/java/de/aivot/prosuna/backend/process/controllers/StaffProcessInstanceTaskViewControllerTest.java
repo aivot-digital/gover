@@ -359,6 +359,19 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void update_GroupsUploadsByTheTrustedRowsOnlyIfReplacedFilesAreRetired() throws ResponseException {
+        for (var retiresReplacedFiles : List.of(true, false)) {
+            var provider = new EventValidatedStaffProcessNodeDefinition();
+            provider.retiresReplacedFiles = retiresReplacedFiles;
+            var fixture = createFixture(provider, new TestElementDerivationService());
+
+            fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+
+            assertSame(retiresReplacedFiles ? provider.trustedData : null, fixture.fileUploadMultipartInputService().receivedTrustedData);
+        }
+    }
+
+    @Test
     void update_AutoSaveWithInvalidInputsPersistsDraftWithoutValidation() throws ResponseException {
         var provider = new EventValidatedStaffProcessNodeDefinition();
         var elementDerivationService = new TestElementDerivationService();
@@ -893,6 +906,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean validatedFiles;
         private boolean storedValidatedFiles;
         private ComputedElementStates receivedElementStates;
+        private AuthoredElementValues receivedTrustedData;
         private List<UUID> removableAttachmentKeys = List.of();
         private Long removableAttachmentsTaskId;
 
@@ -913,9 +927,11 @@ class StaffProcessInstanceTaskViewControllerTest {
                                                    List<String> fileUris,
                                                    Long processInstanceId,
                                                    Long processInstanceTaskId,
-                                                   String uploadedByUserId) {
+                                                   String uploadedByUserId,
+                                                   AuthoredElementValues trustedData) {
             storedValidatedFiles = validatedFiles;
             receivedElementStates = elementStates;
+            receivedTrustedData = trustedData;
             return new NormalizationResult(inputs, List.of());
         }
 
@@ -945,12 +961,19 @@ class StaffProcessInstanceTaskViewControllerTest {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
+        private boolean retiresReplacedFiles;
+        private final AuthoredElementValues trustedData = new AuthoredElementValues();
 
         @Override
         public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
                                                    @Nonnull AuthoredElementValues inputs,
                                                    @Nonnull ElementDerivationOptions options) {
-            options.setLockedElementIds(inputs.keySet());
+            options.setLockedElementIds(inputs.keySet()).setTrustedAuthoredValues(trustedData);
+        }
+
+        @Override
+        public boolean retiresReplacedFiles() {
+            return retiresReplacedFiles;
         }
 
         @Override

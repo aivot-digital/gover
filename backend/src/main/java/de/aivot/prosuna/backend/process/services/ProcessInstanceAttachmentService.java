@@ -48,6 +48,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Service
@@ -394,6 +395,14 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 .forEach(attachment -> processInstanceAttachmentRepository.save(attachment
                         .setRetained(true)
                         .setRemovedAt(Objects.requireNonNullElse(attachment.getRemovedAt(), now))));
+    }
+
+    /** Returns the groups of those given attachments of an instance that belong to one. */
+    @Nonnull
+    public Map<UUID, String> findGroups(@Nonnull Long processInstanceId, @Nonnull Collection<UUID> attachmentKeys) {
+        return findAllNotDue(processInstanceId, attachmentKeys)
+                .filter(attachment -> attachment.getGroup() != null)
+                .collect(Collectors.toMap(ProcessInstanceAttachmentEntity::getKey, ProcessInstanceAttachmentEntity::getGroup));
     }
 
     @Nonnull
