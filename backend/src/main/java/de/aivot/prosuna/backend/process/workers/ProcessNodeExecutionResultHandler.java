@@ -1167,7 +1167,7 @@ public class ProcessNodeExecutionResultHandler {
             context.processInstanceTask.setStatus(ProcessTaskStatus.Running);
         }
         context.processInstanceTask.setUpdated(Instant.now());
-        assignAndSaveDataLayersAndStatusOverride(context, true);
+        assignAndSaveDataLayersAndStatusOverride(context, context.provider.mapsOutputsOfUpdates());
 
         if (context.triggeringUser != null && context.processInstance.getStatus() != ProcessInstanceStatus.Running) {
             context.processInstance.setStatus(ProcessInstanceStatus.Running);

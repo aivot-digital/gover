@@ -50,6 +50,7 @@ import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
@@ -57,6 +58,7 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
@@ -64,6 +66,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
@@ -72,6 +75,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
+import de.aivot.prosuna.backend.process.models.ProcessNodePortResolution;
 import de.aivot.prosuna.backend.process.models.ProcessNodeStaffView;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
@@ -87,17 +91,30 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeService;
+import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.user.services.UserDeputyService;
+import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
@@ -355,6 +372,30 @@ class DataReviewActionNodeV1Test {
         assertTrue(summary.contains("Ida Mustr"), summary);
     }
 
+    @ParameterizedTest
+    @CsvSource({"accept, accepted", "reject, rejected"})
+    void mapsOutputsOnlyWithTheFinalDecision(String event, String decision) throws Exception {
+        useManualMessage();
+        nodeEntity.setOutputMappings(Map.of("decision", "status", "rounds", "reviewRounds"));
+        task.getProcessData().putAll(Map.of("status", "pending", "reviewRounds", 0));
+        instance.setStatus(ProcessInstanceStatus.Running);
+
+        handleUndecided(node.init(initContext()));
+        handleUndecided(staffSave(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+        handleUndecided(staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()));
+        handleUndecided(staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()));
+        handleUndecided(staffEvent(EVENT_BACK_TO_REVIEW, staffView().data()));
+        handleUndecided(staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()));
+        handleUndecided(staffEvent(EVENT_SEND_MESSAGE, staffView().data()));
+        var view = participantView();
+        handleUndecided(participantEvent(view, changeCity(view)));
+        handleUndecided(staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()));
+
+        handle(staffEvent(event, staffView().data()));
+        assertEquals(decision, task.getProcessData().get("status"));
+        assertEquals(2, task.getProcessData().get("reviewRounds"));
+    }
+
     @Test
     void assignsAnotherReviewerIfThePreviousOneIsNoLongerAvailable() throws Exception {
         when(assignmentService.canReceiveTaskAssignment(eq("staff-1"), anyLong(), any())).thenReturn(false);
@@ -598,10 +639,7 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void letsStaffEditTheMessageBeforeItIsSent() throws Exception {
-        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
-        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
-        configuration.messageConfig.manualContent.subject = " Bitte anpassen ";
-        configuration.messageConfig.manualContent.content = "<p>Vorlage</p>";
+        useManualMessage();
         var request = othersCorrect(staffView().data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")
                 .putLiteral(NOTICE_FIELD_ID, "Bis Freitag"));
@@ -1510,6 +1548,38 @@ class DataReviewActionNodeV1Test {
         participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
     }
 
+    private void useManualMessage() {
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        configuration.messageConfig.manualContent.subject = " Bitte anpassen ";
+        configuration.messageConfig.manualContent.content = "<p>Vorlage</p>";
+    }
+
+    /** Passes a result through the platform, which applies the output mappings. */
+    private void handle(ProcessNodeExecutionResult result) throws Exception {
+        var ports = mock(ProcessNodeService.class);
+        when(ports.resolvePorts(nodeEntity, node, configuration)).thenReturn(
+                new ProcessNodePortResolution(node.getPorts(configuration), List.of(), node.getDeadlines(configuration)));
+        var edges = mock(ProcessEdgeRepository.class);
+        when(edges.findByFromNodeIdAndViaPort(anyInt(), anyString())).thenAnswer(invocation ->
+                Optional.of(new ProcessEdgeEntity(1, 2, 3, 1, 4, invocation.getArgument(1))));
+        var users = mock(UserService.class);
+        when(users.retrieve(anyString())).thenReturn(Optional.of(reviewer));
+        // Sending the message is not part of these tests.
+        result.setCommunicationRequest(null);
+        new ProcessNodeExecutionResultHandler(assignmentService, mock(ProcessWorkRequestService.class), null,
+                mock(ProcessInstanceRepository.class), mock(ProcessVersionRepository.class), mock(ProcessInstanceTaskRepository.class),
+                edges, users, mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
+                null, null, null, ports, null, attachmentService, mock(UserDeputyService.class))
+                .handleResult(logger(), reviewer, node, configuration, nodeEntity, instance, task, null, result);
+    }
+
+    private void handleUndecided(ProcessNodeExecutionResult result) throws Exception {
+        handle(result);
+        assertEquals("pending", task.getProcessData().get("status"), result.getClass().getSimpleName());
+        assertEquals(0, task.getProcessData().get("reviewRounds"), result.getClass().getSimpleName());
+    }
+
     /** An upload field outside and inside the rows of the children. */
     private void useUploads() {
         useChildren();
@@ -1627,7 +1697,15 @@ class DataReviewActionNodeV1Test {
         return node.getCustomerTaskView(participantContext());
     }
 
+    /** Saves the inputs automatically, like the task view does after each change. */
+    private ProcessNodeExecutionResult staffSave(AuthoredElementValues update) throws Exception {
+        node.prepareStaffTaskViewDerivation(staffContext(), update, new ElementDerivationOptions());
+        return apply(node.onAutoSaveFromStaffTaskView(staffContext(), update).orElseThrow());
+    }
+
     private ProcessNodeExecutionResult staffEvent(String event, AuthoredElementValues update) throws Exception {
+        // The controller derives the inputs before it validates them.
+        node.prepareStaffTaskViewDerivation(staffContext(), update, new ElementDerivationOptions());
         node.validateStaffTaskViewEvent(staffContext(), update, new DerivedRuntimeElementData(), event);
         return apply(node.onEventFromStaffTaskView(staffContext(), update, event).orElseThrow());
     }

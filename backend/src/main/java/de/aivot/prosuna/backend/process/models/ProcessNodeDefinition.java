@@ -113,6 +113,15 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Whether the output mappings also apply when a result only updates the task, for example with a saved draft.
+     * Override this with {@code false} if the outputs are only final when the task completes, so that the process data
+     * keep their previous values until then.
+     */
+    default boolean mapsOutputsOfUpdates() {
+        return true;
+    }
+
+    /**
      * Get the configuration layout for nodes of this provider type. This is rendered in the process node editor. <br/> Make sure to display all configuration fields defined for
      * this node in the layout returned by this method, otherwise they won't be saved when editing a node of this type. If no layout is returned, only the default fields of a node
      * can be configured.

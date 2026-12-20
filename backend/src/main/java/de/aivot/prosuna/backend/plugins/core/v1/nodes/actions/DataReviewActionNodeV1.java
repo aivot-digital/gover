@@ -454,6 +454,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         );
     }
 
+    /** Until the decision, the outputs are missing or describe a round that is still open. */
+    @Override
+    public boolean mapsOutputsOfUpdates() {
+        return false;
+    }
+
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
