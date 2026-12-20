@@ -690,6 +690,28 @@ describe('ElementDerivationContext', () => {
         await waitFor(() => expect(onDerive).not.toHaveBeenCalled());
     });
 
+    it('keeps values without an element when an element changes', async () => {
+        const onAuthoredElementValuesChange = vi.fn();
+
+        render(
+            <ElementDerivationContext
+                element={createRootElement()}
+                authoredElementValues={{field: literalAuthoredValue(null), revision: literalAuthoredValue('2')}}
+                onAuthoredElementValuesChange={onAuthoredElementValuesChange}
+                onDerive={() => Promise.resolve(createDerivedRuntimeElementData())}
+                deriveOnMount={false}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
+
+        // Task views use such values to recognize inputs from an outdated view.
+        expect(onAuthoredElementValuesChange).toHaveBeenCalledWith({
+            field: literalAuthoredValue('valid'),
+            revision: literalAuthoredValue('2'),
+        });
+    });
+
     it('should not persist external computed errors when authored values change', async () => {
         const onAuthoredElementValuesChange = vi.fn();
         const onDerivedDataChange = vi.fn();

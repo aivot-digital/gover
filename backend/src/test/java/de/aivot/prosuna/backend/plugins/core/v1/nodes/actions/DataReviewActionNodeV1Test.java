@@ -50,6 +50,7 @@ import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
@@ -113,8 +114,10 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
@@ -147,6 +150,7 @@ import static org.mockito.Mockito.when;
 /** Runs the review with the real derivation, so that visibility, validation and locked inputs behave as in the task views. */
 class DataReviewActionNodeV1Test {
     private static final String IDENTITY_ID = "applicant";
+    private static final String REVISION = "data-review-revision";
 
     private final AssignmentContextAssigneeResolverService assigneeResolver = mock(AssignmentContextAssigneeResolverService.class);
     private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
@@ -652,14 +656,20 @@ class DataReviewActionNodeV1Test {
         assertEquals("<p>Vorlage</p>", messageView.data().getLiteral(MESSAGE_CONTENT_FIELD_ID));
         assertErrors(staffErrors(EVENT_SEND_MESSAGE, messageView.data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, " ")), MESSAGE_SUBJECT_FIELD_ID);
 
+        // A tab that still shows the review must not replace the draft of the message.
+        assertOutdated(() -> staffSave(request));
+        staffSave(messageView.data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Entwurf"));
+        assertEquals("Entwurf", staffView().data().getLiteral(MESSAGE_SUBJECT_FIELD_ID));
+
         // Going back restores the review with its ratings.
         staffEvent(EVENT_BACK_TO_REVIEW, messageView.data());
+        assertOutdated(() -> staffSave(messageView.data()));
         assertEquals("correction_needed", staffView().data().getLiteral(choice("city")));
 
         staffEvent(EVENT_REQUEST_CORRECTION, request);
         // The message step sends only the message, the review inputs come from the server.
         var sent = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_SEND_MESSAGE,
-                new AuthoredElementValues().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Geänderter Betreff")
+                staffView().data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Geänderter Betreff")
                         .putLiteral(MESSAGE_CONTENT_FIELD_ID, "<p>Geändert</p>")));
         var message = sent.getCommunicationRequest().message();
         assertEquals("Geänderter Betreff", message.subject());
@@ -809,13 +819,79 @@ class DataReviewActionNodeV1Test {
         participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
         assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")), choice("name"));
 
-        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Laut Ausweis Muster"));
         view = participantView();
         participantEvent(view, view.data().putLiteral(choice("name"), "agreed"));
         var staffView = staffView();
         assertEquals("correct", staffView.data().getLiteral(choice("name")));
         assertEquals("Geeint", frame(staffView.layout(), "name").getOptions().getFirst().label());
         assertEquals("Ida Muster", staffEvent(EVENT_ACCEPT, staffView.data()).getProcessData().get("name"));
+    }
+
+    @Test
+    void participantsCannotAgreeToAProposalThatTheirTabDoesNotShow() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        proposeName("Ida Muster");
+        var outdatedTab = participantView();
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustermann"));
+        proposeName("Ida Mustermann");
+
+        assertOutdated(() -> participantEvent(outdatedTab, outdatedTab.data().putLiteral(choice("name"), "agreed")));
+        assertTrue(DataReviewState.from(task.getNodeData()).history().stream()
+                .noneMatch(entry -> entry.action() == DataReviewState.Action.Agreed));
+
+        var reloaded = participantView();
+        assertEquals("Ida Mustermann", reloaded.data().getLiteral("name"));
+        participantEvent(reloaded, reloaded.data().putLiteral(choice("name"), "agreed"));
+    }
+
+    @Test
+    void staffCannotRateOrSaveInATabThatShowsAnEarlierRound() throws Exception {
+        var outdatedInput = othersCorrect(staffView().data());
+        requestCityCorrection();
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+
+        assertOutdated(() -> staffEvent(EVENT_ACCEPT, outdatedInput));
+        assertOutdated(() -> staffEvent(EVENT_CONFIRM_REMAINING, outdatedInput));
+        // An automatic save would otherwise rate the new value as correct in the draft of this round.
+        assertOutdated(() -> staffSave(outdatedInput));
+        assertEquals("Neustadt", staffView().data().getLiteral("city"));
+        assertNull(staffView().data().getLiteral(choice("city")));
+    }
+
+    @Test
+    void inputsWithoutARevisionAreOutdated() throws Exception {
+        var staffInput = othersCorrect(staffView().data());
+        staffInput.remove(REVISION);
+        assertOutdated(() -> staffEvent(EVENT_ACCEPT, staffInput));
+        assertOutdated(() -> staffSave(staffInput));
+
+        requestCityCorrection();
+        var view = participantView();
+        var participantInput = changeCity(view);
+        participantInput.remove(REVISION);
+        assertOutdated(() -> participantEvent(view, participantInput));
+    }
+
+    @Test
+    void aTabStaysUsableWhileItsRoundIsOpen() throws Exception {
+        // The input of one tab is saved, completed, rejected by the validation and sent again.
+        var staffInput = staffView().data().putLiteral(choice("city"), "correction_needed");
+        staffSave(staffInput);
+        staffEvent(EVENT_CONFIRM_REMAINING, staffInput);
+        assertEquals("correct", staffView().data().getLiteral(choice("name")), "A reload shows the draft");
+        staffInput.putLiteral(choice("name"), "correct");
+        assertErrors(staffErrors(EVENT_REQUEST_CORRECTION, staffInput), note("city"));
+        staffSave(staffInput.putLiteral(note("city"), "Bitte prüfen"));
+        staffEvent(EVENT_REQUEST_CORRECTION, staffInput);
+
+        var view = participantView();
+        assertErrors(participantErrors(view, view.data()), choice("city"));
+        participantEvent(view, changeCity(view));
+        // The receipt is derived as well, but it has no inputs that could be outdated.
+        node.prepareCustomerTaskViewDerivation(participantContext(), new AuthoredElementValues(), new ElementDerivationOptions());
     }
 
     @Test
@@ -1539,11 +1615,15 @@ class DataReviewActionNodeV1Test {
 
     // region Helpers
 
+    private void proposeName(String name) throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", name)
+                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+    }
+
     /** Staff correct the name, which needs the participant's agreement, and the participant objects. */
     private void objectToCorrectedName() throws Exception {
         configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
-        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", "Ida Muster")
-                .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
+        proposeName("Ida Muster");
         var view = participantView();
         participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
     }
@@ -1682,7 +1762,7 @@ class DataReviewActionNodeV1Test {
         return element(layout, choiceId, ReviewFrameLayoutElement.class).getOptions().stream().map(ReviewFrameStatus::value).toList();
     }
 
-    private DerivedRuntimeElementData deriveStaffInputs(ProcessNodeStaffView view, AuthoredElementValues update) {
+    private DerivedRuntimeElementData deriveStaffInputs(ProcessNodeStaffView view, AuthoredElementValues update) throws ResponseException {
         var options = new ElementDerivationOptions();
         node.prepareStaffTaskViewDerivation(staffContext(), update, options);
         return derivationService.derive(new ElementDerivationRequest((BaseElement) view.layout(), update, options, executionData()));
@@ -1731,7 +1811,7 @@ class DataReviewActionNodeV1Test {
         }
     }
 
-    private DerivedRuntimeElementData deriveLikeTheController(ProcessNodeCustomerView view, AuthoredElementValues update) {
+    private DerivedRuntimeElementData deriveLikeTheController(ProcessNodeCustomerView view, AuthoredElementValues update) throws ResponseException {
         var options = new ElementDerivationOptions()
                 .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                 // The view is created again for each request, so a client cannot influence the trusted values.
@@ -1763,6 +1843,13 @@ class DataReviewActionNodeV1Test {
     private static Map<String, Object> json(Map<String, Object> value) {
         var mapper = JsonMapperFactory.getInstance();
         return mapper.readValue(mapper.writeValueAsString(value), HashMap.class);
+    }
+
+    private static void assertOutdated(Executable action) {
+        var error = assertThrows(ResponseException.class, action);
+        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        assertEquals(LockVersioned.CONFLICT_DETAILS, error.getDetails());
+        assertTrue(error.getMessage().contains("Laden Sie die Seite neu"), error.getMessage());
     }
 
     private static void assertErrors(ResponseException error, String... elementIds) {

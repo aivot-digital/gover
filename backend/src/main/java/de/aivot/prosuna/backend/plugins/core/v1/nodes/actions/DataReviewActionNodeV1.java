@@ -42,6 +42,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatu
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
@@ -133,6 +134,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     static final String NOTICE_FIELD_ID = DataReviewForm.id("notice");
     static final String MESSAGE_SUBJECT_FIELD_ID = DataReviewForm.id("message-subject");
     static final String MESSAGE_CONTENT_FIELD_ID = DataReviewForm.id("message-content");
+    /** Has no element. The forms keep the value in their data and send it back with every input. */
+    private static final String REVISION_FIELD_ID = DataReviewForm.id("revision");
     /** The review inputs of a correction request whose message staff still edit. */
     private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
 
@@ -617,7 +620,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .filter(field -> state.rating(key + field.getId()) == Action.Correct)
                 .forEach(field -> values.putLiteral(DataReviewForm.choiceId(field), Action.Correct.key())));
 
-        return ProcessNodeStaffView.of(
+        return withRevision(context, ProcessNodeStaffView.of(
                 context,
                 layout,
                 List.of(
@@ -627,7 +630,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         new TaskViewEvent("Übrige Felder als korrekt markieren", EVENT_CONFIRM_REMAINING, "text")
                 ),
                 data
-        );
+        ));
     }
 
     /**
@@ -732,7 +735,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         message.setRequired(true);
         layout.addChild(message);
 
-        return ProcessNodeStaffView.of(
+        return withRevision(context, ProcessNodeStaffView.of(
                 context,
                 layout,
                 List.of(
@@ -742,7 +745,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 new AuthoredElementValues()
                         .putLiteral(MESSAGE_SUBJECT_FIELD_ID, content == null ? null : trimmed(content.subject))
                         .putLiteral(MESSAGE_CONTENT_FIELD_ID, content == null ? null : trimmed(content.content))
-        );
+        ));
+    }
+
+    /** A saved draft always belongs to the current round, because every hand-over discards it. */
+    @Nonnull
+    private static ProcessNodeStaffView withRevision(@Nonnull ProcessNodeExecutionContextBase context, @Nonnull ProcessNodeStaffView view) {
+        view.data().putLiteral(REVISION_FIELD_ID, revision(context));
+        return view;
     }
 
     @Nullable
@@ -755,11 +765,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return true;
     }
 
-    /** Staff only edit the fields that they chose to correct themselves. */
+    /** The first step for all inputs of the view, so this also keeps outdated inputs out of the draft. */
     @Override
     public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                                @Nonnull AuthoredElementValues inputs,
-                                               @Nonnull ElementDerivationOptions options) {
+                                               @Nonnull ElementDerivationOptions options) throws ResponseException {
+        requireCurrentRevision(context, inputs);
+        lockStaffInputs(context, inputs, options);
+    }
+
+    /** Staff only edit the fields that they chose to correct themselves. */
+    private void lockStaffInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                 @Nonnull AuthoredElementValues inputs,
+                                 @Nonnull ElementDerivationOptions options) {
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
         var trusted = staffData(context, state);
@@ -938,7 +956,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 var draft = update.clone();
                 // The form shows every known row of a list with fixed rows, also one that staff removed before.
                 var options = new ElementDerivationOptions();
-                prepareStaffTaskViewDerivation(context, update, options);
+                lockStaffInputs(context, update, options);
                 var known = Objects.requireNonNull(options.getTrustedAuthoredValues());
                 fixedRowContainerIds(context.getConfigurationOfExecutingNode().dataDefinition, update,
                         (key, choice) -> Action.Corrected.key().equals(choice)).stream()
@@ -974,7 +992,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private DerivedRuntimeElementData deriveForStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                                      @Nonnull AuthoredElementValues inputs) {
         var options = new ElementDerivationOptions();
-        prepareStaffTaskViewDerivation(context, inputs, options);
+        lockStaffInputs(context, inputs, options);
         return elementDerivationService.derive(new ElementDerivationRequest(
                 context.getConfigurationOfExecutingNode().dataDefinition, inputs, options, context.getCurrentProcessExecutionData()));
     }
@@ -1130,7 +1148,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(task.getNodeData());
-        var data = initialData(configuration, task.getProcessData(), state);
+        var data = initialData(configuration, task.getProcessData(), state)
+                .putLiteral(REVISION_FIELD_ID, revision(context));
 
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("participant-view"));
@@ -1240,7 +1259,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
                                                   @Nonnull AuthoredElementValues inputs,
-                                                  @Nonnull ElementDerivationOptions options) {
+                                                  @Nonnull ElementDerivationOptions options) throws ResponseException {
+        // Otherwise the link only shows a receipt, which has no inputs.
+        if (context.getThisTask().getStatus() == ProcessTaskStatus.AwaitingCustomer) {
+            requireCurrentRevision(context, inputs);
+        }
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
         // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
@@ -1490,6 +1513,26 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     // region Shared
+
+    /**
+     * Identifies what a task view shows. The values and ratings to answer only change with the round, and within a round
+     * the message step replaces the review.
+     */
+    @Nonnull
+    private static String revision(@Nonnull ProcessNodeExecutionContextBase context) {
+        var task = context.getThisTask();
+        return DataReviewState.from(task.getNodeData()).round() + (task.getRuntimeData().containsKey(REQUEST_RUNTIME_KEY) ? "-message" : "");
+    }
+
+    /** Rejects inputs from a view that shows something else by now, because they would apply to values nobody saw there. */
+    private static void requireCurrentRevision(@Nonnull ProcessNodeExecutionContextBase context,
+                                               @Nonnull AuthoredElementValues inputs) throws ResponseException {
+        if (!revision(context).equals(inputs.getLiteral(REVISION_FIELD_ID))) {
+            throw ResponseException.conflictWithDetails(
+                    "Die Aufgabe wurde zwischenzeitlich geändert. Laden Sie die Seite neu, bevor Sie die Aufgabe weiter bearbeiten.",
+                    LockVersioned.CONFLICT_DETAILS);
+        }
+    }
 
     /**
      * The values of the last hand-over or, in the first round, the process data. Rows keep their IDs from one hand-over
