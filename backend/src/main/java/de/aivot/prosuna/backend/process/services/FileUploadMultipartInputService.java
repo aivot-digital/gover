@@ -100,7 +100,7 @@ public class FileUploadMultipartInputService {
                                                @Nullable AuthoredElementValues trustedData) throws ResponseException {
         return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, new LinkedHashMap<>(), new LinkedHashMap<>(),
                 // Only new files need a group.
-                files == null || files.length == 0 || trustedData == null ? Map.of() : findStoredGroupsByRow(layout, trustedData, processInstanceId));
+                files == null || files.length == 0 || trustedData == null ? Map.of() : findStoredGroups(layout, trustedData, processInstanceId));
     }
 
     @Nonnull
@@ -114,7 +114,7 @@ public class FileUploadMultipartInputService {
                                                 @Nullable String uploadedByUserId,
                                                 @Nonnull Map<String, ProcessInstanceAttachmentSetEntity> attachmentSetsByDataKey,
                                                 @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey,
-                                                @Nonnull Map<String, String> storedGroupsByRow) throws ResponseException {
+                                                @Nonnull Map<RowFiles, String> storedGroups) throws ResponseException {
         var remainingFiles = new LinkedList<MultipartFile>();
         if (files != null) {
             remainingFiles.addAll(Arrays.asList(files));
@@ -144,7 +144,7 @@ public class FileUploadMultipartInputService {
                 nextAttachmentPositionsByDataKey,
                 referencedAttachmentKeys,
                 attachmentPositions,
-                storedGroupsByRow,
+                storedGroups,
                 null,
                 false
         );
@@ -183,7 +183,7 @@ public class FileUploadMultipartInputService {
                                   @Nonnull Map<String, Integer> nextAttachmentPositionsByDataKey,
                                   @Nonnull Set<UUID> referencedAttachmentKeys,
                                   @Nonnull Map<UUID, Integer> attachmentPositions,
-                                  @Nonnull Map<String, String> storedGroupsByRow,
+                                  @Nonnull Map<RowFiles, String> storedGroups,
                                   @Nullable String attachmentGroup,
                                   boolean hasMissingAttachmentGroupPart) throws ResponseException {
         if (element instanceof FileUploadInputElement fileUploadElement) {
@@ -223,7 +223,7 @@ public class FileUploadMultipartInputService {
                             nextAttachmentPositionsByDataKey,
                             referencedAttachmentKeys,
                             attachmentPositions,
-                            resolveStoredGroup(attachmentGroup, storedGroupsByRow),
+                            resolveStoredGroup(attachmentGroup, fileUploadElement.getId(), storedGroups, processInstanceTaskId),
                             hasMissingAttachmentGroupPart
                     )
             );
@@ -274,7 +274,7 @@ public class FileUploadMultipartInputService {
                             nextAttachmentPositionsByDataKey,
                             referencedAttachmentKeys,
                             attachmentPositions,
-                            storedGroupsByRow,
+                            storedGroups,
                             childAttachmentGroup,
                             childHasMissingAttachmentGroupPart
                     );
@@ -304,7 +304,7 @@ public class FileUploadMultipartInputService {
                         nextAttachmentPositionsByDataKey,
                         referencedAttachmentKeys,
                         attachmentPositions,
-                        storedGroupsByRow,
+                        storedGroups,
                         attachmentGroup,
                         hasMissingAttachmentGroupPart
                 );
@@ -312,29 +312,36 @@ public class FileUploadMultipartInputService {
         }
     }
 
-    /** Returns the groups that the stored files in the rows of the values belong to, by the group that the row IDs give. */
-    @Nonnull
-    private Map<String, String> findStoredGroupsByRow(@Nonnull BaseElement layout,
-                                                      @Nonnull AuthoredElementValues values,
-                                                      @Nonnull Long processInstanceId) {
-        var groupsByRow = new HashMap<String, String>();
-        var groupsByKey = processInstanceAttachmentService.findGroups(processInstanceId, findReferencedAttachmentKeys(layout, values));
-        collectStoredGroupsByRow(layout, values, null, groupsByKey, groupsByRow);
-        return groupsByRow;
+    /** The files of a row, named by the group that its row IDs give, or only those in one of its upload fields. */
+    private record RowFiles(@Nonnull String rowGroup, @Nullable String fieldId) {
     }
 
-    private void collectStoredGroupsByRow(@Nonnull BaseElement element,
+    /** Returns the groups that the stored files in the rows of the values belong to. */
+    @Nonnull
+    private Map<RowFiles, String> findStoredGroups(@Nonnull BaseElement layout,
+                                                      @Nonnull AuthoredElementValues values,
+                                                      @Nonnull Long processInstanceId) {
+        var storedGroups = new HashMap<RowFiles, String>();
+        var groupsByKey = processInstanceAttachmentService.findGroups(processInstanceId, findReferencedAttachmentKeys(layout, values));
+        collectStoredGroups(layout, values, null, groupsByKey, storedGroups);
+        return storedGroups;
+    }
+
+    private void collectStoredGroups(@Nonnull BaseElement element,
                                           @Nonnull AuthoredElementValues values,
                                           @Nullable String rowGroup,
                                           @Nonnull Map<UUID, String> groupsByKey,
-                                          @Nonnull Map<String, String> groupsByRow) {
+                                          @Nonnull Map<RowFiles, String> storedGroups) {
         if (element instanceof FileUploadInputElement) {
             if (rowGroup != null) {
                 findReferencedAttachmentKeys(element, values).stream()
                         .map(groupsByKey::get)
                         .filter(Objects::nonNull)
                         .findFirst()
-                        .ifPresent(group -> groupsByRow.putIfAbsent(rowGroup, group));
+                        .ifPresent(group -> {
+                            storedGroups.putIfAbsent(new RowFiles(rowGroup, element.getId()), group);
+                            storedGroups.putIfAbsent(new RowFiles(rowGroup, null), group);
+                        });
             }
         } else if (element instanceof ReplicatingContainerLayoutElement replicatingContainer) {
             if (!(values.getLiteral(replicatingContainer.getId()) instanceof List<?> rawRows)) {
@@ -348,32 +355,43 @@ public class FileUploadMultipartInputService {
                 }
                 var childRowGroup = appendAttachmentGroup(rowGroup, rowId);
                 for (var child : replicatingContainer.getChildren()) {
-                    collectStoredGroupsByRow(child, row.getValues(), childRowGroup, groupsByKey, groupsByRow);
+                    collectStoredGroups(child, row.getValues(), childRowGroup, groupsByKey, storedGroups);
                 }
                 // The group of a nested row starts with the group of the row around it, which may have no own files.
-                var storedGroup = groupsByRow.get(childRowGroup);
+                var storedGroup = storedGroups.get(new RowFiles(childRowGroup, null));
                 if (rowGroup != null && storedGroup != null && storedGroup.contains("/")) {
-                    groupsByRow.putIfAbsent(rowGroup, storedGroup.substring(0, storedGroup.lastIndexOf('/')));
+                    storedGroups.putIfAbsent(new RowFiles(rowGroup, null), storedGroup.substring(0, storedGroup.lastIndexOf('/')));
                 }
             }
         } else if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                collectStoredGroupsByRow(child, values, rowGroup, groupsByKey, groupsByRow);
+                collectStoredGroups(child, values, rowGroup, groupsByKey, storedGroups);
             }
         }
     }
 
-    /** Replaces the part of the group that stands for a row with stored files, so a new nested row keeps its own part. */
+    /**
+     * Returns the group that the files of the field already have, or else those of its row. For a row without stored
+     * files, only the part of the group that stands for a row around it is replaced.
+     */
     @Nullable
-    private static String resolveStoredGroup(@Nullable String group, @Nonnull Map<String, String> storedGroupsByRow) {
+    private static String resolveStoredGroup(@Nullable String group,
+                                             @Nullable String fieldId,
+                                             @Nonnull Map<RowFiles, String> storedGroups,
+                                             @Nullable Long processInstanceTaskId) {
         if (group == null) {
             return null;
         }
-        if (storedGroupsByRow.containsKey(group)) {
-            return storedGroupsByRow.get(group);
+        var storedGroup = storedGroups.getOrDefault(new RowFiles(group, fieldId), storedGroups.get(new RowFiles(group, null)));
+        if (storedGroup != null) {
+            return storedGroup;
         }
         var end = group.lastIndexOf('/');
-        return end < 0 ? group : resolveStoredGroup(group.substring(0, end), storedGroupsByRow) + group.substring(end);
+        var newGroup = end < 0
+                ? group
+                : resolveStoredGroup(group.substring(0, end), null, storedGroups, processInstanceTaskId) + group.substring(end);
+        // Tasks can give their rows the same IDs, and an export would overwrite the files of the other row.
+        return storedGroups.containsValue(newGroup) ? newGroup + "-" + processInstanceTaskId : newGroup;
     }
 
     /**
