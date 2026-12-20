@@ -1080,6 +1080,31 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void removedRowsLeaveListsThatOnlyTheirFieldsAddress() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("firstName", "Vorname", "people.children[*].firstName")));
+        task.getProcessData().remove("children");
+        var earlierData = new HashMap<>(task.getProcessData());
+        var children = List.of(Map.of("firstName", "Kim", "ref", 1), Map.of("firstName", "Robin", "ref", 2));
+        earlierData.put("people", Map.of("children", children, "count", 2));
+
+        for (var kept : List.of(List.of(0), List.of(1), List.of(1, 0), List.<Integer>of())) {
+            task.setProcessData(new HashMap<>(earlierData)).setNodeData(Map.of());
+            var update = staffView().data().putLiteral(choice("name"), "correct")
+                    .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Nicht im Haushalt");
+            var keptRows = kept.stream().map(rows(update)::get).toList();
+            // The form sends no value for a list without rows.
+            update.putLiteral("children", keptRows.isEmpty() ? null : keptRows);
+            keptRows.forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+            staffEvent(EVENT_ACCEPT, update);
+
+            assertEquals(Map.of("children", kept.stream().map(children::get).toList(), "count", 2), task.getProcessData().get("people"));
+        }
+    }
+
+    @Test
     void ratingsAndHistoryStayWithTheirRow() throws Exception {
         useChildren();
         var update = staffView().data().putLiteral(choice("name"), "correct")

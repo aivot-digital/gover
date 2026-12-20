@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.submission.services;
 
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
@@ -17,6 +18,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TimeRangeInp
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
@@ -124,6 +126,48 @@ class DestinationKeyPayloadServiceTest {
         assertEquals("Vorheriger Name", person.get("name"));
         assertNull(currentProcessData.get("optional"));
         assertNotSame(currentProcessData, updatedProcessData);
+    }
+
+    @Test
+    void shouldKeepUnmappedDataWithNestedRowsThatOnlyTheirFieldsAddress() {
+        var childName = new TextInputElement();
+        childName.setId("childName");
+        childName.setDestinationKey("families[*].children[*].name");
+        var children = new ReplicatingContainerLayoutElement();
+        children.setId("children");
+        children.setChildren(new LinkedList<>(List.of(childName)));
+        var families = new ReplicatingContainerLayoutElement();
+        families.setId("families");
+        families.setChildren(new LinkedList<>(List.of(children)));
+
+        var currentValues = new AuthoredElementValues().putLiteral("families", List.of(
+                row("f1", "children", List.of(row("c1", "childName", "Kim"), row("c2", "childName", "Robin"))),
+                row("f2", "children", List.of(row("c3", "childName", "Alex")))));
+        var effectiveValues = new EffectiveElementValues();
+        effectiveValues.put("families", List.of(
+                Map.of("id", "f2", "values", Map.of("children", List.of(
+                        Map.of("id", "new", "values", Map.of("childName", "Sam")),
+                        Map.of("id", "c3", "values", Map.of("childName", "Alex"))))),
+                Map.of("id", "f1", "values", Map.of("children", List.of(
+                        Map.of("id", "c2", "values", Map.of("childName", "Robyn")))))));
+
+        var updated = service.buildUpdatedProcessData(
+                createRoot(families),
+                new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
+                Map.of("families", List.of(
+                        Map.of("code", "A", "children", List.of(Map.of("name", "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2))),
+                        Map.of("code", "B", "children", List.of(Map.of("name", "Alex", "ref", 3))))),
+                currentValues
+        );
+
+        assertEquals(Map.of("families", List.of(
+                Map.of("code", "B", "children", List.of(Map.of("name", "Sam"), Map.of("name", "Alex", "ref", 3))),
+                Map.of("code", "A", "children", List.of(Map.of("name", "Robyn", "ref", 2)))
+        )), updated);
+    }
+
+    private static ReplicatingContainerLayoutElementValue row(String id, String elementId, Object value) {
+        return new ReplicatingContainerLayoutElementValue().setId(id).setValues(new AuthoredElementValues().putLiteral(elementId, value));
     }
 
     @Test

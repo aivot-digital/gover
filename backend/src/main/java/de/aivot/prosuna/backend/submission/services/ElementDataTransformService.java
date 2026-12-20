@@ -195,10 +195,12 @@ public class ElementDataTransformService {
             return;
         }
 
-        if (!(effectiveValues.get(replicatingContainer.getId()) instanceof List<?> rows)) {
+        if (!effectiveValues.containsKey(replicatingContainer.getId())) {
             return;
         }
 
+        // A list without rows has no value.
+        var rows = effectiveValues.get(replicatingContainer.getId()) instanceof List<?> list ? list : List.of();
         var currentRows = Objects.requireNonNullElse(
                 ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
                 List.<ReplicatingContainerLayoutElementValue>of()
@@ -207,33 +209,76 @@ public class ElementDataTransformService {
                 .map(row -> findRowIndex(currentRows, resolveReplicatingContainerItemId(row)))
                 .toList();
 
-        var segments = substituteWildcardSegments(parseDestinationKeySegments(replicatingContainer.getDestinationKey()), replicationIndices);
-        if (segments.isEmpty() || !(readPayloadValue(payload, segments, 0) instanceof List<?> items)) {
-            return;
+        for (var segments : findRowListSegments(replicatingContainer, replicationIndices)) {
+            if (readPayloadValue(payload, segments, 0) instanceof List<?> items) {
+                var alignedItems = new LinkedList<Object>();
+                for (var currentIndex : currentIndices) {
+                    alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
+                }
+                writePayloadValue(payload, segments, 0, alignedItems);
+            }
         }
 
-        var alignedItems = new LinkedList<Object>();
-        for (var currentIndex : currentIndices) {
-            alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
-        }
-        writePayloadValue(payload, segments, 0, alignedItems);
-
+        var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
+        var alignedItems = resolveExistingReplicatingContainerItems(payload, replicatingContainer, replicationIndices);
         for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
-            if (rowValues == null || !(alignedItems.get(rowIndex) instanceof Map<?, ?> rowPayload)) {
+            if (rowValues == null) {
                 continue;
             }
 
-            var currentRowValues = currentRows.get(currentIndices.get(rowIndex)).getValues();
+            var currentIndex = currentIndices.get(rowIndex);
+            var currentRowValues = currentIndex >= 0 ? currentRows.get(currentIndex).getValues() : null;
             for (var child : replicatingContainer.getChildren()) {
                 alignRows(
                         child,
                         rowValues,
                         resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
-                        toStringObjectMap(rowPayload),
+                        hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
                         currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
                         appendReplicationIndex(replicationIndices, rowIndex)
                 );
+            }
+        }
+    }
+
+    /**
+     * Finds the arrays in the payload that hold the rows of a container: the one it addresses itself, or else those that
+     * the wildcard destination keys of its children address.
+     */
+    @Nonnull
+    private Set<List<String>> findRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                                  @Nonnull List<Integer> replicationIndices) {
+        if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
+            return Set.of(substituteWildcardSegments(
+                    parseDestinationKeySegments(replicatingContainer.getDestinationKey()),
+                    replicationIndices
+            ));
+        }
+
+        var rowListSegments = new LinkedHashSet<List<String>>();
+        for (var child : replicatingContainer.getChildren()) {
+            collectWildcardListSegments(child, replicationIndices, rowListSegments);
+        }
+        return rowListSegments;
+    }
+
+    private void collectWildcardListSegments(@Nonnull BaseElement element,
+                                             @Nonnull List<Integer> replicationIndices,
+                                             @Nonnull Set<List<String>> listSegments) {
+        if (element instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
+            var segments = substituteWildcardSegments(parseDestinationKeySegments(inputElement.getDestinationKey()), replicationIndices);
+            var wildcardIndex = segments.indexOf("*");
+            if (wildcardIndex > 0) {
+                listSegments.add(List.copyOf(segments.subList(0, wildcardIndex)));
+            }
+            // The keys inside a container with its own key are relative to its rows.
+            return;
+        }
+
+        if (element instanceof LayoutElement<?> layoutElement) {
+            for (var child : layoutElement.getChildren()) {
+                collectWildcardListSegments(child, replicationIndices, listSegments);
             }
         }
     }
