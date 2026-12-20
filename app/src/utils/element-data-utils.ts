@@ -25,6 +25,7 @@ import {isAnyElementWithChildren} from '../models/elements/any-element-with-chil
 import {isAnyInputElement} from '../models/elements/form/input/any-input-element';
 import {type FileUploadElementItem, isFileUploadElementItem} from '../models/elements/form/input/file-upload-element';
 import {isReplicatingContainerLayout, type ReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
+import {isReviewFrameLayout} from '../models/elements/form/layout/review-frame-layout';
 import {IdentityCustomerInputKey} from '../modules/identity/constants/identity-customer-input-key';
 import {ElementType} from '../data/element-type/element-type';
 import {deepEquals} from './equality-utils';
@@ -332,8 +333,9 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     if (isAnyElementWithChildren(currentElement)) {
+        const childTargets: ElementErrorSuppressionTarget[] = [];
         for (const child of currentElement.children ?? []) {
-            targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
+            childTargets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                 child,
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
@@ -341,6 +343,16 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 includeNewRows,
             ));
         }
+
+        // The error of a selected status can ask to change the framed value. A missing status stays an error.
+        if (isReviewFrameLayout(currentElement) && targets.length === 0 && childTargets.length > 0 &&
+            getLiteralAuthoredValue(nextValue) != null) {
+            targets.push({
+                elementId: currentElement.id,
+                parentRows,
+            });
+        }
+        targets.push(...childTargets);
     }
 
     return targets;

@@ -398,6 +398,33 @@ describe('replicating container error suppression', () => {
         ]);
     });
 
+    it('should include the review frame of a changed field if it has a status', () => {
+        const review = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: ['changed', 'unchanged', 'unrated'].map((id) => ({
+                id: `rating-${id}`,
+                type: ElementType.ReviewFrame,
+                children: [{id, type: ElementType.Text}],
+            })),
+        } as AnyElement;
+        const ratings = {
+            'rating-changed': literalAuthoredValue('corrected'),
+            'rating-unchanged': literalAuthoredValue('corrected'),
+        };
+        const nextValues = {
+            ...ratings,
+            changed: literalAuthoredValue('new'),
+            unrated: literalAuthoredValue('new'),
+        };
+
+        expect(collectChangedElementErrorSuppressionTargets(review, ratings, nextValues)).toEqual([
+            {elementId: 'rating-changed', parentRows: []},
+            {elementId: 'changed', parentRows: []},
+            {elementId: 'unrated', parentRows: []},
+        ]);
+    });
+
     it('should treat a deleted row as a container change without suppressing remaining row children', () => {
         const retainedRow = {
             id: 'row-2',
