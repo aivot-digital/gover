@@ -97,6 +97,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -1030,6 +1031,55 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void unreviewedDataStaysWithItsRowOverSeveralRounds() throws Exception {
+        useChildren();
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setLabel("Haustiere");
+        pets.setDestinationKey("pets");
+        pets.setChildren(List.of(text("petName", "Name")));
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setChildren(List.of(text("firstName", "Vorname"), pets));
+        var unreviewedFile = UUID.randomUUID();
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Kim", "ref", 1, "scan", List.of(file(unreviewedFile, "kim.pdf"))),
+                Map.of("firstName", "Robin", "ref", 2, "id", "own-id",
+                        "pets", List.of(Map.of("petName", "Bello", "chip", 21), Map.of("petName", "Mia", "chip", 22))),
+                Map.of("firstName", "Alex", "ref", 3)));
+
+        // Staff remove Kim.
+        var update = staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")
+                .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+        rows(update).removeFirst();
+        rateRows(update, "correct");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        // The participant adds Sam, moves Alex before Robin and removes the first pet of Robin.
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        var view = participantView();
+        var input = view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so")
+                .putLiteral(choice("children"), "changed");
+        rateRows(input, "kept");
+        var robin = rows(input).getFirst().getValues().putLiteral(choice("pets"), "changed");
+        robin.putLiteral("pets", ReplicatingContainerLayoutElement._formatValue(robin.getLiteral("pets")).subList(1, 2));
+        rows(input).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
+        Collections.reverse(rows(input));
+        participantEvent(view, input);
+
+        var accept = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        rateRows(accept, "correct");
+        staffEvent(EVENT_ACCEPT, accept);
+
+        var children = ((List<?>) task.getProcessData().get("children")).stream().map(Map.class::cast).toList();
+        assertEquals(List.of("Sam", "Alex", "Robin"), children.stream().map(row -> row.get("firstName")).toList());
+        assertEquals(Arrays.asList(null, 3, 2), children.stream().map(row -> row.get("ref")).toList());
+        assertEquals("own-id", children.getLast().get("id"));
+        assertEquals(List.of(Map.of("petName", "Mia", "chip", 22)), children.getLast().get("pets"));
+        verify(attachmentService).replace(17L, List.of(unreviewedFile));
+    }
+
+    @Test
     void ratingsAndHistoryStayWithTheirRow() throws Exception {
         useChildren();
         var update = staffView().data().putLiteral(choice("name"), "correct")
@@ -1344,6 +1394,10 @@ class DataReviewActionNodeV1Test {
 
     private static void putInRow(AuthoredElementValues data, int index, String elementId, Object value) {
         rows(data).get(index).getValues().putLiteral(elementId, value);
+    }
+
+    private static void rateRows(AuthoredElementValues data, String choice) {
+        rows(data).forEach(row -> List.of("firstName", "pets").forEach(id -> row.getValues().putLiteral(choice(id), choice)));
     }
 
     private void requestCityCorrection() throws Exception {

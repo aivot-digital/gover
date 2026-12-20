@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.submission.services;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
@@ -10,6 +11,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
@@ -145,6 +147,104 @@ public class ElementDataTransformService {
                 derivedRuntimeData.getElementStates(),
                 processDataCopy
         );
+    }
+
+    /**
+     * Applies runtime-derived form values like
+     * {@link #buildUpdatedProcessData(BaseElement, DerivedRuntimeElementData, Map)}, but keeps data that the form does
+     * not contain with its row when rows were added, removed or moved. Rows are matched by ID instead of position, and
+     * new rows start without data of another row.
+     *
+     * @param currentValues the values read from {@code currentProcessData}, whose rows have the IDs that the form used
+     */
+    @Nonnull
+    public Map<String, Object> buildUpdatedProcessData(@Nullable BaseElement rootElement,
+                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+                                                       @Nonnull Map<String, Object> currentProcessData,
+                                                       @Nonnull AuthoredElementValues currentValues) {
+        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
+        alignRows(rootElement, derivedRuntimeData.getEffectiveValues(), derivedRuntimeData.getElementStates(),
+                processDataCopy, currentValues, List.of());
+        return buildPayload(
+                rootElement,
+                derivedRuntimeData.getEffectiveValues(),
+                derivedRuntimeData.getElementStates(),
+                processDataCopy
+        );
+    }
+
+    /** Brings the rows in the payload into the order of the form, because values are written to rows by position. */
+    private void alignRows(@Nullable BaseElement element,
+                           @Nonnull Map<String, Object> effectiveValues,
+                           @Nonnull ComputedElementStates computedElementStates,
+                           @Nonnull Map<String, Object> payload,
+                           @Nonnull AuthoredElementValues currentValues,
+                           @Nonnull List<Integer> replicationIndices) {
+        if (element == null) {
+            return;
+        }
+
+        var elementState = computedElementStates.get(element.getId());
+        var runtimeElement = resolveRuntimeElement(element, elementState);
+        if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
+            if (runtimeElement instanceof LayoutElement<?> layoutElement) {
+                for (var child : layoutElement.getChildren()) {
+                    alignRows(child, effectiveValues, computedElementStates, payload, currentValues, replicationIndices);
+                }
+            }
+            return;
+        }
+
+        if (!(effectiveValues.get(replicatingContainer.getId()) instanceof List<?> rows)) {
+            return;
+        }
+
+        var currentRows = Objects.requireNonNullElse(
+                ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
+                List.<ReplicatingContainerLayoutElementValue>of()
+        );
+        var currentIndices = rows.stream()
+                .map(row -> findRowIndex(currentRows, resolveReplicatingContainerItemId(row)))
+                .toList();
+
+        var segments = substituteWildcardSegments(parseDestinationKeySegments(replicatingContainer.getDestinationKey()), replicationIndices);
+        if (segments.isEmpty() || !(readPayloadValue(payload, segments, 0) instanceof List<?> items)) {
+            return;
+        }
+
+        var alignedItems = new LinkedList<Object>();
+        for (var currentIndex : currentIndices) {
+            alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
+        }
+        writePayloadValue(payload, segments, 0, alignedItems);
+
+        for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
+            if (rowValues == null || !(alignedItems.get(rowIndex) instanceof Map<?, ?> rowPayload)) {
+                continue;
+            }
+
+            var currentRowValues = currentRows.get(currentIndices.get(rowIndex)).getValues();
+            for (var child : replicatingContainer.getChildren()) {
+                alignRows(
+                        child,
+                        rowValues,
+                        resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
+                        toStringObjectMap(rowPayload),
+                        currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
+                        appendReplicationIndex(replicationIndices, rowIndex)
+                );
+            }
+        }
+    }
+
+    private static int findRowIndex(@Nonnull List<ReplicatingContainerLayoutElementValue> rows, @Nullable String rowId) {
+        for (var index = 0; index < rows.size(); index++) {
+            if (rowId != null && rowId.equals(rows.get(index).getId())) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     /**
