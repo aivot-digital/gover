@@ -2230,6 +2230,17 @@ class ProcessNodeServiceTest {
 
             return layout;
         }
+
+        @Override
+        public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
+                                                         @Nonnull TestNodeConfig configuration,
+                                                         @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
+            return previousMetadata.withLayout(
+                    (GroupLayoutElement) processNodeEntity.getConfiguration().getLiteral(FIELD_ID),
+                    processNodeEntity,
+                    FIELD_ID
+            );
+        }
     }
 
     private static final class DepartmentSelectionTestNodeDefinition extends HintingTestNodeDefinition {

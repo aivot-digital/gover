@@ -523,15 +523,39 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             var provider = processNodeProviderService
                     .getProcessNodeDefinition(node)
                     .orElseThrow(ResponseException::badRequest);
-            var field = findUiDefinitionField(getConfigLayoutElement(node, provider, null), fieldId);
+            var layout = getConfigLayoutElement(node, provider, null);
+            var field = findUiDefinitionField(layout, fieldId);
             var uiDefinition = getStoredUiDefinition(node, field);
-            return uiDefinition == null
+            return uiDefinition == null || !exposesUiDefinition(node, provider, layout, fieldId)
                     ? null
                     : new UiStructureReferenceResolver.Source(uiDefinition, field.getDisplayContext(), precedesNode);
-        } catch (ResponseException exception) {
+        } catch (ResponseException | ElementDataConversionException | RuntimeException exception) {
             logger.warn("Could not load the UI definition {} of process node {}.", fieldId, node.getId(), exception);
             return null;
         }
+    }
+
+    /**
+     * Nodes keep stored UI definitions that their current configuration no longer uses, so only their metadata tells
+     * which ones can be referenced. References in the node are not resolved here, because nodes can refer to each other.
+     */
+    private <NodeConfig> boolean exposesUiDefinition(@Nonnull ProcessNodeEntity node,
+                                                     @Nonnull ProcessNodeDefinition<NodeConfig> provider,
+                                                     @Nonnull ConfigLayoutElement layout,
+                                                     @Nonnull String fieldId) throws ResponseException, ElementDataConversionException {
+        var options = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
+        var derivedData = elementDerivationService.derive(
+                new ElementDerivationRequest(layout, node.getConfiguration(), options, new ProcessExecutionData()),
+                InputModeEvaluationContext.Authoring
+        );
+        var configuration = ElementPOJOMapper.mapToPOJO(derivedData.getEffectiveValues(), provider.getNodeConfigurationClass());
+        // Copied, because plugin providers may leave lists unset.
+        return ProcessNodeDefinitionMetadata
+                .reuse(provider.getMetadata(node, configuration, ProcessNodeDefinitionMetadata.empty()))
+                .reusableUiDefinitions()
+                .stream()
+                .anyMatch(definition -> fieldId.equals(definition.fieldId()));
     }
 
     @Nullable
