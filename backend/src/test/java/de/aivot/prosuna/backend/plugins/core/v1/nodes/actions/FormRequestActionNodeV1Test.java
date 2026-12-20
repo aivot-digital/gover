@@ -906,7 +906,7 @@ class FormRequestActionNodeV1Test {
         assertEquals(automatic ? null : "staff-1", event.getTriggeringUserId());
         assertEquals(automatic ? null : "staff-1", event.getConcernedUserId());
         assertEquals(RECIPIENT_IDENTITY_ID, event.getConcernedIdentityId());
-        assertEquals(expectedTitle, event.getConcernedIdentityTitle());
+        assertEquals(expectedTitle == null ? RECIPIENT_IDENTITY_ID : expectedTitle, event.getConcernedIdentityTitle());
     }
 
     @ParameterizedTest
@@ -933,7 +933,7 @@ class FormRequestActionNodeV1Test {
         assertNull(event.getTriggeringUserId());
         assertNull(event.getConcernedUserId());
         assertEquals(RECIPIENT_IDENTITY_ID, event.getConcernedIdentityId());
-        assertEquals(expectedTitle, event.getConcernedIdentityTitle());
+        assertEquals(expectedTitle == null ? RECIPIENT_IDENTITY_ID : expectedTitle, event.getConcernedIdentityTitle());
         assertEquals(RECIPIENT_IDENTITY_ID, event.getDetails().get("identityId"));
     }
 

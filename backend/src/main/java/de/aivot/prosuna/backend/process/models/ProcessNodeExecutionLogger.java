@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 public class ProcessNodeExecutionLogger {
     private static final Logger logger = LoggerFactory.getLogger(ProcessNodeExecutionLogger.class);
@@ -221,7 +222,8 @@ public class ProcessNodeExecutionLogger {
                     userId,
                     concernedUserId,
                     concernedIdentityId,
-                    concernedIdentityTitle
+                    // The database only accepts the ID and the title together, but not every identity has a title.
+                    concernedIdentityId == null ? null : Objects.requireNonNullElse(concernedIdentityTitle, concernedIdentityId)
             ));
         } catch (Exception e) {
             logger

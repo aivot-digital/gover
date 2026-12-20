@@ -1,6 +1,9 @@
 package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
+import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
@@ -118,6 +121,22 @@ class ProcessTaskDeadlineServiceTest {
         assertTrue(event.getValue().getHistoryRelevant());
         assertTrue(event.getValue().getAudit());
         assertEquals("Frist überschritten", event.getValue().getTitle());
+        assertEquals("customer-id", event.getValue().getConcernedIdentityId());
+        assertEquals("customer-id", event.getValue().getConcernedIdentityTitle());
+    }
+
+    @Test
+    void namesTheIdentityWhoseDeadlineExpired() {
+        var identities = new IdentityDataMap();
+        identities.put("customer-id", new IdentityData("session", "customer-id", IdentityType.Email, null, null, null,
+                "person@example.test", Map.of(), null, Map.of(), "Antragstellende Person"));
+        instance.setIdentities(identities);
+
+        service.expireIfDue(instance, task);
+
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals("Antragstellende Person", event.getValue().getConcernedIdentityTitle());
     }
 
     @Test

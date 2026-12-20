@@ -9,6 +9,7 @@ import io.sentry.SentryEvent;
 import io.sentry.logback.SentryAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
@@ -109,6 +110,22 @@ class ProcessNodeExecutionLoggerTest {
         assertEquals(new ArrayList<>(originalDetails.keySet()), new ArrayList<>(event.getDetails().keySet()));
         details.put("fileName", "changed.pdf");
         assertEquals("file.pdf", event.getDetails().get("fileName"));
+    }
+
+    /** The database rejects an event that has only one of them, which would roll back the whole operation. */
+    @ParameterizedTest
+    @CsvSource({"applicant,,applicant", "applicant,Antragstellende Person,Antragstellende Person", ",,"})
+    void saveEvent_StoresTheIdentityAlwaysWithATitle(String identityId, String identityTitle, String expectedTitle) {
+        var repository = mock(ProcessInstanceHistoryEventRepository.class);
+        var logger = new ProcessNodeExecutionLogger(42L, 9L, null, null, repository);
+
+        logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, null, identityId, identityTitle,
+                "Frist überschritten", Map.of(), "Frist überschritten");
+
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(repository).save(event.capture());
+        assertEquals(identityId, event.getValue().getConcernedIdentityId());
+        assertEquals(expectedTitle, event.getValue().getConcernedIdentityTitle());
     }
 
     @Test

@@ -33,8 +33,9 @@ public class ProcessTaskDeadlineResultHandler {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void handle(@Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessNodeDeadlineDefinition definition,
-                       @Nonnull ProcessEdgeEntity edge, @Nonnull Instant now, @Nonnull ProcessNodeExecutionLogger logger) {
+    public void handle(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
+                       @Nonnull ProcessNodeDeadlineDefinition definition, @Nonnull ProcessEdgeEntity edge,
+                       @Nonnull Instant now, @Nonnull ProcessNodeExecutionLogger logger) {
         var data = new ProcessTaskDeadlineExceededData(definition.key(), definition.label(), task.getDeadline(), now);
         var nodeData = new LinkedHashMap<>(task.getNodeData());
         nodeData.put(ProcessTaskDeadlineExceededData.NODE_DATA_KEY, data.toMap());
@@ -48,7 +49,8 @@ public class ProcessTaskDeadlineResultHandler {
         workRequests.enqueueTransition(task.getProcessInstanceId(), task.getId(), edge.getViaPort(), edge.getToNodeId());
         var details = new LinkedHashMap<>(data.toMap());
         details.put("viaPort", edge.getViaPort());
+        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(task.getAssignedCustomerIdentityId());
         logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, task.getAssignedUserId(),
-                task.getAssignedCustomerIdentityId(), null, "Frist überschritten", details, "%s", summary);
+                task.getAssignedCustomerIdentityId(), identity == null ? null : identity.title(), "Frist überschritten", details, "%s", summary);
     }
 }
