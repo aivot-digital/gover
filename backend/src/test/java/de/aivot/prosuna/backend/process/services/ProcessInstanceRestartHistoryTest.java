@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
-import de.aivot.prosuna.backend.process.dtos.RunningExecutionDTO;
 import de.aivot.prosuna.backend.process.enums.ProcessHistoryEventScope;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -24,11 +23,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.test.context.ContextConfiguration;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
@@ -53,7 +48,6 @@ public class ProcessInstanceRestartHistoryTest {
     private JsonMapper jsonMapper;
     private ProcessInstanceEventLogService service;
     private ProcessInstanceHistoryService history;
-    private final ProcessTaskExecutionTracker tracker = mock(ProcessTaskExecutionTracker.class);
 
     @BeforeEach
     void setup() {
@@ -112,7 +106,7 @@ public class ProcessInstanceRestartHistoryTest {
         sql("update process_instance_tasks set status = 2, process_version = 1, started = '2026-08-14 08:00:00+00'");
         var factory = new JpaRepositoryFactory(em);
         var tasks = factory.getRepository(ProcessInstanceTaskRepository.class);
-        history = new ProcessInstanceHistoryService(tasks, mock(PermissionService.class), tracker);
+        history = new ProcessInstanceHistoryService(tasks, mock(PermissionService.class));
         var events = factory.getRepository(ProcessInstanceHistoryEventRepository.class);
         var instances = mock(ProcessInstanceRepository.class);
         when(instances.findById(12L)).thenReturn(Optional.of(new ProcessInstanceEntity()
@@ -123,42 +117,6 @@ public class ProcessInstanceRestartHistoryTest {
         when(nodes.findAllById(any())).thenReturn(List.of(node));
         service = new ProcessInstanceEventLogService(events, instances, tasks, nodes,
                 mock(ProcessNodeDefinitionService.class), mock(UserRepository.class));
-    }
-
-    @Test
-    void preservesStoredHistoryAndDistinguishesUnavailableLiveStatusFromAnEmptyList() throws ResponseException {
-        when(tracker.running(12L)).thenReturn(null).thenReturn(null).thenReturn(List.of());
-        var result = history.getTasks("actor", 12L, PageRequest.of(0, 2), null);
-        assertTrue(result.runningExecutionsUnavailable());
-        assertTrue(result.runningExecutions().isEmpty());
-        assertEquals(6, result.tasks().getTotalElements());
-        var unavailable = assertThrows(ResponseException.class, () -> history.getRunningExecutions("actor", 12L));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unavailable.getStatus());
-        assertEquals(List.of(), history.getRunningExecutions("actor", 12L));
-    }
-
-    @Test
-    void showsTheLiveEntryOnlyToReadersThatCannotYetSeeTheStoredTask(@Autowired PlatformTransactionManager transactions)
-            throws ResponseException {
-        var entry = new RunningExecutionDTO(880, 56, 1, Instant.now(), null);
-        when(tracker.running(12L)).thenReturn(List.of(entry));
-        sql("insert into process_instance_tasks (id, process_instance_id, process_node_id, process_version, status) values (880, 12, 56, 1, 0)");
-        var reader = new TransactionTemplate(transactions);
-        reader.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        reader.executeWithoutResult(status -> assertDoesNotThrow(() ->
-                assertEquals(List.of(entry), history.getRunningExecutions("actor", 12L))));
-        assertTrue(history.getTasks("actor", 12L, PageRequest.of(0, 2), null).runningExecutions().isEmpty());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"active", "current", "latest", "880"})
-    void aLiveTargetSelectsTheLastPageWithoutChangingTheCount(String target) throws ResponseException {
-        var live = new RunningExecutionDTO(880, 56, 1, Instant.now(), null);
-        when(tracker.running(12L)).thenReturn(List.of(live));
-        var result = history.getTasks("actor", 12L, PageRequest.of(0, 2), target);
-        assertEquals(2, result.tasks().getNumber());
-        assertEquals(6, result.tasks().getTotalElements());
-        assertEquals(List.of(live), result.runningExecutions());
     }
 
     @Test

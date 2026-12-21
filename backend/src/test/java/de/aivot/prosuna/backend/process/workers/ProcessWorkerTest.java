@@ -28,7 +28,6 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
-import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionTracker;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.Test;
@@ -150,7 +149,7 @@ class ProcessWorkerTest {
                                               ProcessTaskExecutionService execution) {
         return new ProcessWorker(instanceRepository, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
                 taskRepository, mock(ProcessNodeExecutionResultHandler.class), mock(ProcessDataService.class),
-                loggerFactory, mock(ProcessNodeService.class), execution, mock(ProcessTaskExecutionTracker.class));
+                loggerFactory, mock(ProcessNodeService.class), execution);
     }
 
     @ParameterizedTest
@@ -173,7 +172,7 @@ class ProcessWorkerTest {
                 mock(ProcessDataService.class),
                 mock(ProcessNodeExecutionLoggerFactory.class),
                 mock(ProcessNodeService.class),
-                passthrough(), mock(ProcessTaskExecutionTracker.class)
+                passthrough()
         );
 
         when(taskRepository.findById(100L)).thenReturn(Optional.of(new ProcessInstanceTaskEntity().setId(100L).setProcessNodeId(11)));
@@ -289,7 +288,7 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
-                passthrough(), mock(ProcessTaskExecutionTracker.class)
+                passthrough()
         );
 
         worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(42L, null, null, null, 11, null));
@@ -442,7 +441,7 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
-                passthrough(), mock(ProcessTaskExecutionTracker.class)
+                passthrough()
         );
 
         worker.resumeLocked(42L, 100L);
@@ -502,19 +501,13 @@ class ProcessWorkerTest {
         when(executionLogger.withTaskId(100L)).thenReturn(executionLogger);
         var loggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
         when(loggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
-        var tracker = mock(ProcessTaskExecutionTracker.class);
-        var types = new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
-        when(definition.getExecutionTypes()).thenReturn(types);
-        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory,
-                nodeService, passthrough(), tracker);
+        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory, nodeService, passthrough());
 
         if (resume) {
             worker.resumeLocked(42L, 100L);
-            verifyNoInteractions(tracker);
             verify(definition).resume(argThat(context -> context.getConfigurationOfExecutingNode() == effectiveConfiguration));
         } else {
             worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(42L, null, null, null, 11, null));
-            verify(tracker).track(argThat(created -> created.getId() == 100L && created.getStarted() != null), same(types));
             verify(definition).init(argThat(context -> context.getConfigurationOfExecutingNode() == effectiveConfiguration));
         }
 

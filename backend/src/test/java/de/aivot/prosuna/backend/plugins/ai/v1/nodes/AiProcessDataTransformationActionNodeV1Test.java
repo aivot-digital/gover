@@ -25,7 +25,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase.*;
-import static de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -54,7 +53,6 @@ class AiProcessDataTransformationActionNodeV1Test {
         config.request.reasoningEffort = (String) node.getInitialConfiguration().getLiteral("reasoningEffort");
         f.reply("{\"betrag\":15}");
         var result = node.init(f.context(config));
-        assertEquals(List.of(AwaitingResponse, ProcessingResponse), f.steps);
         var body = f.request();
         assertEquals("json_schema", body.at("/response_format/type").asString());
         assertEquals("none", body.path("reasoning_effort").asString());

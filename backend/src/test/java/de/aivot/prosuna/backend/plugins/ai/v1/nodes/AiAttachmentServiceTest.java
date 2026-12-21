@@ -33,7 +33,6 @@ import java.util.zip.CRC32;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -193,7 +192,6 @@ class AiAttachmentServiceTest {
         var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
         assertTrue(error.getMessage().contains("Eine Anlage"));
         assertFalse(error.getMessage().contains(reference));
-        assertEquals(List.of(PreparingAttachments), f.steps);
         noSubmission();
     }
 
@@ -209,7 +207,6 @@ class AiAttachmentServiceTest {
         when(f.pdf.postMultipart(eq(TEXT), any())).thenReturn(new HttpResponseImpl<>(200, "Beleg".getBytes(UTF_8)));
         f.reply("OK");
         var result = node.init(f.context(config));
-        assertEquals(List.of(PreparingAttachments, AwaitingResponse, ProcessingResponse), f.steps);
         var request = f.request();
         assertEquals("Anfrage\n\nAnlage 1\nBeleg\n\nAnlage 2\nStadt\nKöln", request.at("/messages/1/content").asString());
         assertFalse(f.bodyText().contains("Daten[1]"));

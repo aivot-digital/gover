@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 
-import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
@@ -125,7 +124,7 @@ class AiChatErrorTest {
         var field = new AiProcessDataTransformationActionNodeV1Config.ResultField();
         field.key = "stadt";
         field.type = "text";
-        structured.fields = java.util.List.of(field);
+        structured.fields = List.of(field);
         f.respond(400, "{\"error\":{\"param\":\"response_format\",\"message\":\"private\"}}");
         var error = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> new AiProcessDataTransformationActionNodeV1(f.chat).init(f.context(structured)));
@@ -164,6 +163,5 @@ class AiChatErrorTest {
         assertFalse(read.getMessage().contains("private"));
         assertNull(read.getCause());
         assertNull(connection.getCause());
-        assertEquals(List.of(ProcessTaskExecutionStep.AwaitingResponse, ProcessTaskExecutionStep.AwaitingResponse), f.steps);
     }
 }

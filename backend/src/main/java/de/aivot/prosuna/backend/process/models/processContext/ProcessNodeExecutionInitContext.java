@@ -5,13 +5,10 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
-
-import java.util.function.Consumer;
 
 public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExecutionContextBase {
     /**
@@ -32,9 +29,6 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      */
     @Nonnull
     private final EffectiveElementValues effectiveConfigurationValuesOfExecutingNode;
-
-    @Nonnull
-    private final Consumer<ProcessTaskExecutionStep> stepReporter;
 
     public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
                                            @Nonnull ProcessNodeEntity thisNode,
@@ -63,29 +57,10 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                            @Nonnull ProcessExecutionData currentProcessExecutionData,
                                            @Nonnull NodeConfig configurationOfExecutingNode,
                                            @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode) {
-        this(logger, thisNode, thisProcessInstance, thisTask, testClaim, currentProcessExecutionData,
-                configurationOfExecutingNode, effectiveConfigurationValuesOfExecutingNode, step -> {});
-    }
-
-    public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
-                                           @Nonnull ProcessNodeEntity thisNode,
-                                           @Nonnull ProcessInstanceEntity thisProcessInstance,
-                                           @Nonnull ProcessInstanceTaskEntity thisTask,
-                                           @Nullable ProcessTestClaimEntity testClaim,
-                                           @Nonnull ProcessExecutionData currentProcessExecutionData,
-                                           @Nonnull NodeConfig configurationOfExecutingNode,
-                                           @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode,
-                                           @Nonnull Consumer<ProcessTaskExecutionStep> stepReporter) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
-        this.stepReporter = stepReporter;
         this.currentProcessExecutionData = currentProcessExecutionData;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.effectiveConfigurationValuesOfExecutingNode = effectiveConfigurationValuesOfExecutingNode;
-    }
-
-    /** Optional hint for the live history only. It never advances the process or writes an event log entry. */
-    public void reportStep(@Nonnull ProcessTaskExecutionStep step) {
-        stepReporter.accept(step);
     }
 
     @Nonnull

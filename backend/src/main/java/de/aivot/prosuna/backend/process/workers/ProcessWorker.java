@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -23,7 +22,6 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
-import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionTracker;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -38,7 +36,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 
 @Service
@@ -52,7 +49,6 @@ public class ProcessWorker {
     private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
     private final ProcessNodeService processNodeService;
     private final ProcessTaskExecutionService execution;
-    private final ProcessTaskExecutionTracker tracker;
 
     @Autowired
     public ProcessWorker(ProcessInstanceRepository processInstanceRepository,
@@ -62,8 +58,7 @@ public class ProcessWorker {
                          ProcessNodeExecutionResultHandler processNodeExecutionResultHandler,
                          ProcessDataService processDataService,
                          ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
-                         ProcessNodeService processNodeService, ProcessTaskExecutionService execution,
-                         @Nonnull ProcessTaskExecutionTracker tracker) {
+                         ProcessNodeService processNodeService, ProcessTaskExecutionService execution) {
         this.processInstanceRepository = processInstanceRepository;
         this.processDefinitionNodeRepository = processDefinitionNodeRepository;
         this.processNodeProviderService = processNodeProviderService;
@@ -73,7 +68,6 @@ public class ProcessWorker {
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.processNodeService = processNodeService;
         this.execution = execution;
-        this.tracker = tracker;
     }
 
     /**
@@ -359,8 +353,7 @@ public class ProcessWorker {
         ProcessNodeExecutionResult initResult;
         ProcessNodeExecutionInitContext<NodeConfig> context;
         try {
-            var reporter = tracker.track(taskEntity, currentNodeProvider.getExecutionTypes());
-            context = getRuntimeContext(logger, processInstance, taskEntity, currentNode, currentNodeProvider, reporter);
+            context = getRuntimeContext(logger, processInstance, taskEntity, currentNode, currentNodeProvider);
             initResult = currentNodeProvider.init(context);
         } catch (ProcessNodeExecutionException e) {
             taskEntity.setStatus(ProcessTaskStatus.Failed);
@@ -405,7 +398,7 @@ public class ProcessWorker {
         ProcessNodeExecutionResult resumeResult;
         ProcessNodeExecutionInitContext<NodeConfig> context;
         try {
-            context = getRuntimeContext(logger, processInstance, taskEntity, currentNode, currentNodeProvider, step -> {});
+            context = getRuntimeContext(logger, processInstance, taskEntity, currentNode, currentNodeProvider);
             resumeResult = currentNodeProvider.resume(context);
         } catch (ProcessNodeExecutionException e) {
             taskEntity.setStatus(ProcessTaskStatus.Failed);
@@ -435,8 +428,7 @@ public class ProcessWorker {
                                                                                        @Nonnull ProcessInstanceEntity processInstance,
                                                                                        @Nonnull ProcessInstanceTaskEntity taskEntity,
                                                                                        @Nonnull ProcessNodeEntity currentNode,
-                                                                                       @Nonnull ProcessNodeDefinition<NodeConfig> currentNodeProvider,
-                                                                                       @Nonnull Consumer<ProcessTaskExecutionStep> stepReporter) throws ProcessNodeExecutionException {
+                                                                                       @Nonnull ProcessNodeDefinition<NodeConfig> currentNodeProvider) throws ProcessNodeExecutionException {
         var processData = processDataService
                 .foldProcessInstanceData(
                         processInstance,
@@ -475,8 +467,7 @@ public class ProcessWorker {
                 null,
                 processData,
                 configuration.configuration(),
-                configuration.derivedRuntimeElementData().getEffectiveValues(),
-                stepReporter
+                configuration.derivedRuntimeElementData().getEffectiveValues()
         );
     }
 

@@ -5,7 +5,6 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.ai.properties.AiPluginProperties;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
@@ -123,9 +122,6 @@ public class AiChatService {
                 throw new ProcessNodeExecutionExceptionInvalidDataType(
                         "Die KI-Anfrage enthält technische Zugangsdaten oder interne Anlagenverweise. Prüfen Sie die Modellkennung, die Aufgabe, die zusätzlichen Vorgaben und die Kontextdaten.");
             }
-            if (config.attachmentSetDataKeys != null && !config.attachmentSetDataKeys.isEmpty()) {
-                context.reportStep(ProcessTaskExecutionStep.PreparingAttachments);
-            }
             files = attachments.prepare(context.getThisProcessInstance().getId(),
                     config.attachmentSetDataKeys == null ? List.of() : config.attachmentSetDataKeys, mode);
             // Generated documents can contain access links. Inspect the extracted text, never the encoded images.
@@ -159,9 +155,7 @@ public class AiChatService {
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         try {
-            context.reportStep(ProcessTaskExecutionStep.AwaitingResponse);
             var response = AiProviderHttp.send(http, outgoing, properties.getMaxResponseBytes());
-            context.reportStep(ProcessTaskExecutionStep.ProcessingResponse);
             if (response.statusCode() / 100 != 2) {
                 throw AiChatError.rejected(response.statusCode(), response.body(), budget);
             }

@@ -11,7 +11,6 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
@@ -30,7 +29,6 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +41,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 final class AiNodeTestFixture {
-    final List<ProcessTaskExecutionStep> steps = new ArrayList<>();
     final HttpClient http = mock(HttpClient.class);
     final HttpService pdf = mock(HttpService.class);
     final SecretService secrets = mock(SecretService.class);
@@ -81,7 +78,7 @@ final class AiNodeTestFixture {
 
     <T> ProcessNodeExecutionInitContext<T> context(T config) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), node, instance, task, null,
-                data, config, new EffectiveElementValues(), steps::add);
+                data, config, new EffectiveElementValues());
     }
 
     <T> ProcessNodeConfigurationValidationContext<T> validation(T config, ProcessNodeConfigurationValidationPhase phase) {
