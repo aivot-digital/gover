@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
@@ -47,6 +48,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
@@ -64,8 +66,10 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -80,6 +84,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,6 +107,96 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ProcessNodeExecutionResultHandlerTest {
+    @Test
+    void missingResultRecordsOneEventWithProviderDetails() {
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService());
+        var repository = mock(ProcessInstanceHistoryEventRepository.class);
+        var logger = new ProcessNodeExecutionLogger(42L, 9L, null, null, repository);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(
+                logger, null, new TestProcessNodeDefinition("Interner Anbieter"), new AuthoredElementValues(),
+                processNode("Prüfung zu 100 %"), processInstance(), processInstanceTask(null), null, null));
+        assertTrue(exception.getMessage().contains("test.task"));
+        assertFalse(exception.getMessage().contains("Prüfung zu 100 %"));
+        logger.logException(exception);
+
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(repository).save(event.capture());
+        assertEquals("Leeres Ergebnis", event.getValue().getTitle());
+        assertEquals("Das Prozesselement „Prüfung zu 100 %“ hat kein verwertbares Ergebnis geliefert. "
+                + "Bitte wenden Sie sich an den technischen Support.", event.getValue().getMessage());
+        assertEquals(Map.of("providerName", "Interner Anbieter"), event.getValue().getDetails());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertTrue(event.getValue().getTechnical());
+        assertTrue(event.getValue().getAudit());
+    }
+
+    @ParameterizedTest
+    @MethodSource("executionErrors")
+    void executionErrorsPersistDiagnosticsSeparatelyFromTheMessage(
+            ProcessNodeExecutionResult result,
+            Class<? extends ProcessNodeExecutionException> exceptionType,
+            String expectedMessage,
+            String detailKey,
+            String detailValue,
+            String previousAssignedUserId
+    ) throws ResponseException {
+        var users = mock(UserService.class);
+        when(users.retrieve("invalid-account")).thenThrow(ResponseException.badRequest("Ungültiges Konto."));
+        var handler = createHandler(new ArrayList<>(), users, new RecordingProcessTaskMailService(),
+                null, new ArrayList<>(), null, null, null, null);
+        var repository = mock(ProcessInstanceHistoryEventRepository.class);
+        var logger = new ProcessNodeExecutionLogger(42L, 9L, null, "triggering-identity", repository);
+
+        var exception = assertThrows(exceptionType, () -> handler.handleResult(
+                logger, null, new TestProcessNodeDefinition("Interner Anbieter"), new AuthoredElementValues(),
+                processNode("Prüfung"), processInstance(), processInstanceTask(previousAssignedUserId), null, result));
+        assertTrue(exception.getMessage().contains("test.task"), exception::getMessage);
+        assertFalse(exception.getMessage().contains("Prüfung"));
+        if ("resultClass".equals(detailKey)) {
+            assertTrue(exception.getMessage().contains(detailValue));
+        } else {
+            assertFalse(exception.getMessage().contains(detailValue));
+        }
+        verifyNoInteractions(repository);
+        logger.logException(exception);
+
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(repository).save(event.capture());
+        assertEquals(expectedMessage + " Bitte wenden Sie sich an den technischen Support.", event.getValue().getMessage());
+        assertEquals("Interner Anbieter", event.getValue().getDetails().get("providerName"));
+        assertEquals(detailValue, event.getValue().getDetails().get(detailKey));
+        assertEquals("triggering-identity", event.getValue().getDetails().get("identityId"));
+        assertEquals(exceptionType.getName(), event.getValue().getDetails().get("exceptionType"));
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertTrue(event.getValue().getTechnical());
+        assertTrue(event.getValue().getAudit());
+    }
+
+    private static Stream<Arguments> executionErrors() {
+        var unknownResult = new ProcessNodeExecutionResult() {};
+        var taskAssignmentMessage = "Die Aufgabe für das Prozesselement „Prüfung“ konnte nicht zugewiesen werden.";
+        var clearAssignmentMessage = "Die Aufgabenzuweisung für das Prozesselement „Prüfung“ konnte nicht aufgehoben werden.";
+        return Stream.of(
+                Arguments.of(unknownResult, ProcessNodeExecutionExceptionBrokenImplementation.class,
+                        "Das Prozesselement „Prüfung“ hat kein verwertbares Ergebnis geliefert.",
+                        "resultClass", unknownResult.getClass().getName(), null),
+                Arguments.of(ProcessNodeExecutionResultTaskAssigned.of("unknown-account"), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        taskAssignmentMessage, "assignedUserId", "unknown-account", null),
+                Arguments.of(ProcessNodeExecutionResultTaskAssigned.of("invalid-account"), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        taskAssignmentMessage, "assignedUserId", "invalid-account", null),
+                Arguments.of(ProcessNodeExecutionResultInstanceAssigned.assign("invalid-account"), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        "Die Zuweisung des Vorgangs konnte im Prozesselement „Prüfung“ nicht verarbeitet werden.",
+                        "userId", "invalid-account", null),
+                Arguments.of(new ProcessNodeExecutionResultNoop().setClearCurrentlyAssignedUser(true), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        clearAssignmentMessage, "userId", "invalid-account", "invalid-account"),
+                Arguments.of(new ProcessNodeExecutionResultNoop().setClearCurrentlyAssignedUser(true), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        clearAssignmentMessage, "userId", "unknown-account", "unknown-account"),
+                Arguments.of(ProcessNodeExecutionResultTaskAssignedCustomer.of("unknown-identity"), ProcessNodeExecutionExceptionInvalidAssignment.class,
+                        taskAssignmentMessage, "assignedIdentityId", "unknown-identity", null)
+        );
+    }
+
     @ParameterizedTest
     @EnumSource(value = ProcessTaskStatus.class, names = {"Running", "AwaitingStaff", "InProgress"})
     void staffUpdatesPersistTheTimestampOfEachSave(ProcessTaskStatus initialStatus) throws Exception {
@@ -1440,7 +1535,6 @@ class ProcessNodeExecutionResultHandlerTest {
         assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Assigned User");
     }
 
-    // The exception message reaches the application log and Sentry, the history message names the person.
     private static void assertNamedOnlyInTheHistory(ProcessNodeExecutionException exception, String name) {
         assertFalse(exception.getMessage().contains(name));
         assertTrue(exception.getHistoryMessage().contains(name));
@@ -1512,6 +1606,19 @@ class ProcessNodeExecutionResultHandlerTest {
                                                                    DepartmentService departmentService,
                                                                    ProcessVersionRepository versions,
                                                                    ProcessInstanceAttachmentService attachmentService) {
+        return createHandler(savedTasks, new TestUserService(users), mailService, communicationService, savedInstances,
+                processService, departmentService, versions, attachmentService);
+    }
+
+    private static ProcessNodeExecutionResultHandler createHandler(List<ProcessInstanceTaskEntity> savedTasks,
+                                                                   UserService userService,
+                                                                   ProcessTaskMailService mailService,
+                                                                   CommunicationService communicationService,
+                                                                   List<ProcessInstanceEntity> savedInstances,
+                                                                   ProcessService processService,
+                                                                   DepartmentService departmentService,
+                                                                   ProcessVersionRepository versions,
+                                                                   ProcessInstanceAttachmentService attachmentService) {
         var assignments = mock(ProcessAssignmentService.class);
         try {
             doAnswer(invocation -> {
@@ -1530,7 +1637,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 versions,
                 createTaskRepository(savedTasks),
                 proxy(ProcessEdgeRepository.class),
-                new TestUserService(users),
+                userService,
                 mailService,
                 null,
                 null,

@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -31,9 +32,12 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.UnexpectedRollbackException;
 
 import java.lang.reflect.Proxy;
@@ -186,7 +190,8 @@ class ProcessWorkerTest {
 
     @ParameterizedTest
     @EnumSource(ExecutionFailure.class)
-    void doWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure) {
+    @ExtendWith(OutputCaptureExtension.class)
+    void doWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure, CapturedOutput output) {
         var processInstance = new ProcessInstanceEntity(
                 42L,
                 null,
@@ -208,7 +213,7 @@ class ProcessWorkerTest {
                 null
         );
 
-        var processNodeDefinition = new ThrowingProcessNodeDefinition();
+        var processNodeDefinition = new ThrowingProcessNodeDefinition(executionFailure == ExecutionFailure.MISSING_RESULT);
         var processNode = new ProcessNodeEntity()
                 .setId(11)
                 .setProcessId(7)
@@ -287,7 +292,7 @@ class ProcessWorkerTest {
                         JsonMapperTestUtils.createMapper()
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
-                new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
+                new TestProcessNodeService(executionFailure),
                 passthrough()
         );
 
@@ -301,19 +306,33 @@ class ProcessWorkerTest {
         var failedTask = savedTasks.getLast();
         assertEquals(ProcessTaskStatus.Failed, failedTask.getStatus());
         assertNotNull(failedTask.getFinished());
-        assertEquals(executionFailure == ExecutionFailure.PROVIDER, processNodeDefinition.wasInitCalled());
+        assertEquals(executionFailure == ExecutionFailure.PROVIDER || executionFailure == ExecutionFailure.MISSING_RESULT,
+                processNodeDefinition.wasInitCalled());
         assertFalse(resultHandler.wasHandleResultCalled());
 
         var errorEvents = savedEvents.stream()
                 .filter(event -> event.getLevel() == ProcessNodeExecutionLogLevel.Error)
                 .toList();
         assertEquals(1, errorEvents.size());
-        assertEquals(failedTask.getId(), errorEvents.getFirst().getProcessInstanceTaskId());
+        var event = errorEvents.getFirst();
+        assertEquals(failedTask.getId(), event.getProcessInstanceTaskId());
+        assertTrue(event.getMessage().contains(processNode.getName()));
+        assertEquals(processNodeDefinition.getName(), event.getDetails().get("providerName"));
+        if (executionFailure == ExecutionFailure.PROVIDER) {
+            assertTrue(event.getMessage().contains("nicht gestartet werden"));
+        }
+        if (executionFailure == ExecutionFailure.MISSING_RESULT) {
+            assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
+        assertFalse(output.getAll().contains(processNode.getName()));
+        assertFalse(output.getAll().contains(processNodeDefinition.getName()));
     }
 
     @ParameterizedTest
     @EnumSource(ExecutionFailure.class)
-    void resumeWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure) {
+    @ExtendWith(OutputCaptureExtension.class)
+    void resumeWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure, CapturedOutput output) {
         var processInstance = new ProcessInstanceEntity(
                 42L,
                 null,
@@ -335,7 +354,7 @@ class ProcessWorkerTest {
                 null
         );
 
-        var processNodeDefinition = new ThrowingProcessNodeDefinition();
+        var processNodeDefinition = new ThrowingProcessNodeDefinition(executionFailure == ExecutionFailure.MISSING_RESULT);
         var processNode = new ProcessNodeEntity()
                 .setId(11)
                 .setProcessId(7)
@@ -440,7 +459,7 @@ class ProcessWorkerTest {
                         JsonMapperTestUtils.createMapper()
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
-                new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
+                new TestProcessNodeService(executionFailure),
                 passthrough()
         );
 
@@ -455,14 +474,27 @@ class ProcessWorkerTest {
         assertEquals(currentTask, failedTask);
         assertEquals(ProcessTaskStatus.Failed, failedTask.getStatus());
         assertNotNull(failedTask.getFinished());
-        assertEquals(executionFailure == ExecutionFailure.PROVIDER, processNodeDefinition.wasResumeCalled());
+        assertEquals(executionFailure == ExecutionFailure.PROVIDER || executionFailure == ExecutionFailure.MISSING_RESULT,
+                processNodeDefinition.wasResumeCalled());
         assertFalse(resultHandler.wasHandleResultCalled());
 
         var errorEvents = savedEvents.stream()
                 .filter(event -> event.getLevel() == ProcessNodeExecutionLogLevel.Error)
                 .toList();
         assertEquals(1, errorEvents.size());
-        assertEquals(failedTask.getId(), errorEvents.getFirst().getProcessInstanceTaskId());
+        var event = errorEvents.getFirst();
+        assertEquals(failedTask.getId(), event.getProcessInstanceTaskId());
+        assertTrue(event.getMessage().contains(processNode.getName()));
+        assertEquals(processNodeDefinition.getName(), event.getDetails().get("providerName"));
+        if (executionFailure == ExecutionFailure.PROVIDER) {
+            assertTrue(event.getMessage().contains("nicht fortgesetzt werden"));
+        }
+        if (executionFailure == ExecutionFailure.MISSING_RESULT) {
+            assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
+        assertFalse(output.getAll().contains(processNode.getName()));
+        assertFalse(output.getAll().contains(processNodeDefinition.getName()));
     }
 
     @ParameterizedTest
@@ -518,7 +550,9 @@ class ProcessWorkerTest {
 
     private enum ExecutionFailure {
         RUNTIME_CONFIGURATION,
+        RUNTIME_CONFIGURATION_EXCEPTION,
         PROVIDER,
+        MISSING_RESULT,
     }
 
     private interface ProxyHandler {
@@ -549,8 +583,13 @@ class ProcessWorkerTest {
     }
 
     private static final class ThrowingProcessNodeDefinition implements ProcessNodeDefinition<AuthoredElementValues> {
+        private final boolean emptyResult;
         private boolean initCalled;
         private boolean resumeCalled;
+
+        private ThrowingProcessNodeDefinition(boolean emptyResult) {
+            this.emptyResult = emptyResult;
+        }
 
         @Override
         public String getParentPluginKey() {
@@ -603,12 +642,18 @@ class ProcessWorkerTest {
         @Override
         public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<AuthoredElementValues> context) {
             initCalled = true;
+            if (emptyResult) {
+                return null;
+            }
             throw new RuntimeException("init failure");
         }
 
         @Override
         public ProcessNodeExecutionResult resume(@Nonnull ProcessNodeExecutionInitContext<AuthoredElementValues> context) {
             resumeCalled = true;
+            if (emptyResult) {
+                return null;
+            }
             throw new RuntimeException("resume failure");
         }
 
@@ -628,11 +673,11 @@ class ProcessWorkerTest {
     }
 
     private static final class TestProcessNodeService extends ProcessNodeService {
-        private final boolean invalidRuntimeConfiguration;
+        private final ExecutionFailure executionFailure;
 
-        private TestProcessNodeService(boolean invalidRuntimeConfiguration) {
+        private TestProcessNodeService(ExecutionFailure executionFailure) {
             super(null, null, null, null, null, null, null, new ProsunaConfig(), null, null, null, null, null);
-            this.invalidRuntimeConfiguration = invalidRuntimeConfiguration;
+            this.executionFailure = executionFailure;
         }
 
         @Nonnull
@@ -643,11 +688,14 @@ class ProcessWorkerTest {
                 UserEntity user,
                 @Nonnull Boolean skipErrors,
                 @Nonnull ProcessExecutionData processExecutionData
-        ) {
+        ) throws ResponseException {
+            if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION_EXCEPTION) {
+                throw ResponseException.badRequest("invalid node configuration");
+            }
             @SuppressWarnings("unchecked")
             var configuration = (NodeConfig) new AuthoredElementValues();
             var derivedRuntimeElementData = new DerivedRuntimeElementData();
-            if (invalidRuntimeConfiguration) {
+            if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
                 derivedRuntimeElementData.putError("configuration", "invalid runtime configuration");
             }
             return new ProcessConfigurationDetails<>(configuration, derivedRuntimeElementData);
