@@ -1,11 +1,17 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.ServerConfiguration;
+import de.aivot.prosuna.backend.asset.services.AssetContentResolverService;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.exceptions.HttpResponseTooLargeException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
-import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.AssetVisibility;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.input.InputModePolicy;
@@ -32,32 +38,47 @@ import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
+import de.aivot.prosuna.backend.utils.NumberUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.FilteredHostException;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.boot.ssl.SslBundleKey;
+import org.springframework.boot.ssl.SslStoreBundle;
+import org.springframework.boot.ssl.pem.PemSslStoreBundle;
+import org.springframework.boot.ssl.pem.PemSslStoreDetails;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
+import tools.jackson.dataformat.xml.XmlMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.*;
+import java.util.regex.Pattern;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.safeUrl;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.document;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.list;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
 
 @Component
 public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1Config> {
@@ -79,6 +100,15 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     private static final String OUTPUT_HEADERS_TYPE_DEFINITION = "Record<string, Array<string>>";
     private static final String OUTPUT_FILES_TYPE_DEFINITION =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
+    // Diagnostic element data with what was actually sent; header values are never stored.
+    private static final String NODE_DATA_REQUEST = "request";
+    private static final int REQUEST_BODY_EXCERPT_MAX_CHARACTERS = 2000;
+    // Session cookies of the target system are no result for later process steps.
+    private static final Set<String> UNSTORED_RESPONSE_HEADERS = Set.of("set-cookie", "set-cookie2");
+    private static final String DEFAULT_FREE_BODY_CONTENT_TYPE = "text/plain; charset=UTF-8";
+    // The mapping of XML webhook bodies, so both turn the same XML into the same structure; it rejects DTDs.
+    private static final XmlMapper XML_MAPPER = ServerConfiguration.createXmlMapperBuilder().build();
+    private static final Pattern PEM_BLOCK = Pattern.compile("(-----BEGIN [^-]+-----)(.*?)(-----END [^-]+-----)", Pattern.DOTALL);
 
     private static final Set<String> SUPPORTED_METHODS = Set.of(
             HttpActionNodeV1Config.HTTP_METHOD_OPT_GET,
@@ -98,13 +128,15 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_JSON,
             HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA,
             HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FORMURLENCODED,
-            HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL
+            HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL,
+            HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT
     );
 
     private static final Set<String> RESPONSE_BODY_TYPES = Set.of(
             HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_JSON,
             HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_TEXT,
-            HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_DATEI
+            HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_DATEI,
+            HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML
     );
 
     private static final String MULTIPART_ATTACHMENT_FIELD_NAME = "files";
@@ -117,28 +149,34 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     @Value("classpath:/nodes/configs/HttpActionNodeV1Config.json")
     private Resource configResource;
 
-    private final HttpService httpService;
+    private final AuthoredTargetHttpService httpService;
+    private final HttpServiceProperties httpServiceProperties;
     private final TemplateRenderService templateRenderService;
     private final JavascriptEngineFactoryService javascriptEngineFactoryService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private final StorageService storageService;
     private final SecretService secretService;
+    private final AssetContentResolverService assetContentResolverService;
 
-    public HttpActionNodeV1(HttpService httpService,
+    public HttpActionNodeV1(AuthoredTargetHttpService httpService,
+                            HttpServiceProperties httpServiceProperties,
                             TemplateRenderService templateRenderService,
                             JavascriptEngineFactoryService javascriptEngineFactoryService,
                             ProcessInstanceAttachmentService processInstanceAttachmentService,
                             ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
                             StorageService storageService,
-                            SecretService secretService) {
+                            SecretService secretService,
+                            AssetContentResolverService assetContentResolverService) {
         this.httpService = httpService;
+        this.httpServiceProperties = httpServiceProperties;
         this.templateRenderService = templateRenderService;
         this.javascriptEngineFactoryService = javascriptEngineFactoryService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
         this.storageService = storageService;
         this.secretService = secretService;
+        this.assetContentResolverService = assetContentResolverService;
     }
 
     @Nonnull
@@ -157,14 +195,78 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             default -> "Information";
         } : "";
         var attachmentKey = StringUtils.toNullableTrimmedString(summary.data(OUTPUT_NAME_ATTACHMENT_KEY));
+        // Only executions that recorded their request show it; older ones keep their former summary.
+        var request = map(summary.data(NODE_DATA_REQUEST));
+        var recorded = !request.isEmpty();
         return "Die HTTP-Schnittstelle wurde" + summary.completedAt() + " aufgerufen."
                 + section("Endpunkt", url)
+                + (recorded ? detail("Anfrage", describeRequest(request)) : "")
+                + (recorded ? detail("Gesendete HTTP-Header", joined(list(request.get("headerNames")), null)) : "")
+                + (recorded ? detail("Gesendete Anlagen", joined(list(request.get("attachments")), "fileName")) : "")
                 + section("HTTP-Statuscode", text(code) + (category.isEmpty() ? "" : " (" + category + ")"))
+                + (recorded ? detail("Antwortformat (Content-Type)", responseContentType(summary.data(OUTPUT_NAME_HEADERS))) : "")
+                + (recorded && attachmentKey == null ? detail("Verarbeitetes Ergebnis", describeProcessedResult(configuration)) : "")
                 + (attachmentKey == null ? "" : section("Antwortanlage", document(attachmentKey, "Antwortanlage ansehen")))
                 + detail("Dateiname", summary.data(OUTPUT_NAME_FILE_NAME))
                 + detail("Dateityp (MIME-Typ)", summary.data(OUTPUT_NAME_MIME_TYPE))
                 + detail("Dateigröße in Bytes", summary.data(OUTPUT_NAME_SIZE_BYTES))
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
+    }
+
+    @Nonnull
+    private static String describeRequest(@Nonnull Map<?, ?> request) {
+        var method = Objects.toString(request.get("method"), "");
+        var contentType = request.get("contentType");
+        var size = request.get("bodySizeBytes");
+        if (contentType == null && size == null) {
+            return method + " ohne Anfrageinhalt";
+        }
+
+        var parts = new ArrayList<String>();
+        parts.add(method);
+        if (contentType != null) {
+            parts.add(contentType.toString());
+        }
+        if (size != null) {
+            parts.add(size + " Bytes");
+        }
+        return String.join(", ", parts);
+    }
+
+    /**
+     * @param key the entry key of map items, or {@code null} for plain values
+     */
+    @Nullable
+    private static String joined(@Nonnull List<?> items, @Nullable String key) {
+        var values = items
+                .stream()
+                .map(item -> key == null ? item : map(item).get(key))
+                .filter(Objects::nonNull)
+                .map(Object::toString)
+                .toList();
+        return values.isEmpty() ? null : String.join(", ", values);
+    }
+
+    @Nullable
+    private static Object responseContentType(@Nullable Object headers) {
+        for (var entry : map(headers).entrySet()) {
+            if (org.springframework.http.HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey().toString())) {
+                var values = list(entry.getValue());
+                return values.isEmpty() ? entry.getValue() : values.getFirst();
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static String describeProcessedResult(@Nonnull HttpActionNodeV1Config configuration) {
+        var responseType = configuration.responseConfig == null ? null : StringUtils.toNullableTrimmedString(configuration.responseConfig.responseBodyType);
+        return switch (responseType == null ? HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_TEXT : responseType) {
+            case HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_JSON -> "Antwortdaten aus JSON in den Elementdaten";
+            case HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML -> "Antwortdaten aus XML als JSON-Struktur in den Elementdaten";
+            case HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_TEXT -> "Antworttext in den Elementdaten";
+            default -> null;
+        };
     }
 
     @Nonnull
@@ -213,41 +315,49 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     @Override
     public String getDescription() {
         return """
-                ### Wofür verwenden Sie dieses Prozesselement?
+                # Wofür verwenden Sie dieses Prozesselement?
 
                 Verbinden Sie einen Vorgang mit einem Fachsystem oder einem anderen Dienst, der eine HTTP-Schnittstelle bereitstellt. Sie können dort Informationen abrufen oder Daten aus dem Vorgang übermitteln und die Antwort in weiteren Schritten verwenden.
 
-                ### Was richten Sie ein?
+                # Was richten Sie ein?
 
-                Geben Sie die Adresse der HTTP-Schnittstelle an und wählen Sie die vom Zielsystem verlangte HTTP-Methode. Falls ein Zugang erforderlich ist, richten Sie Basic mit Nutzername und gespeichertem Passwort oder einen Bearer-Token ein. Zusätzliche HTTP-Header können Sie gesondert ergänzen.
+                Geben Sie die Adresse der HTTP-Schnittstelle an und wählen Sie die vom Zielsystem verlangte HTTP-Methode. Parameter für die Adresse tragen Sie unter „URL-Parameter“ ein; Prosuna kodiert Namen und Werte dabei, auch wenn sie Leerzeichen, Umlaute oder Sonderzeichen enthalten.
 
-                Für POST, PUT und PATCH wählen Sie das Format des Anfrageinhalts. JSON kann aus einem Vorgangsdatenpfad gelesen oder mit Low-Code zusammengestellt werden. Bei Formulardaten legen Sie Feldnamen und Werte fest. Mit „Formulardaten mit Dateien (Multipart)“ können Sie zusätzlich vollständige Anlagensätze übertragen. „Ohne Anfrageinhalt“ sendet keine Daten im Anfragekörper. GET und DELETE werden hier ebenfalls ohne Anfrageinhalt ausgeführt.
+                Falls ein Zugang erforderlich ist, richten Sie Basic mit Nutzername und gespeichertem Passwort oder einen Bearer-Token ein. Einen festen Token hinterlegen Sie als gespeichertes Geheimnis, einen Token aus einem vorherigen Schritt fügen Sie über eine Variable ein. Verlangt das Zielsystem ein Client-Zertifikat, wählen Sie unter „Client-Zertifikat“ eine private .p12- oder .pfx-Datei oder ein PEM-Zertifikat aus „Dateien und Medien“ und das Geheimnis mit dem Passwort oder dem privaten Schlüssel. Zusätzliche HTTP-Header ergänzen Sie gesondert, vertrauliche Werte wie API-Schlüssel unter „HTTP-Header aus Geheimnissen“.
 
-                Tragen Sie die zugelassenen HTTP-Statuscodes ein, zum Beispiel 200 oder 201. Legen Sie anschließend fest, ob die Antwort als JSON, Text oder Datei verarbeitet werden soll. Für eine Datei geben Sie den gewünschten Namen einschließlich Dateiendung an.
+                Für POST, PUT und PATCH wählen Sie das Format des Anfrageinhalts. Als JSON senden Sie alle Vorgangsdaten, die Angaben unter einem Vorgangsdatenpfad oder mit Low-Code zusammengestellte Daten. Mit „Freier Inhalt mit Low-Code“ erstellt ein Low-Code-Skript den Inhalt als Text, zum Beispiel ein XML-Dokument. Für JSON und freien Inhalt können Sie den Content-Type festlegen. Bei Formulardaten legen Sie Feldnamen und Werte fest. Mit „Formulardaten mit Dateien (Multipart)“ übertragen Sie zusätzlich vollständige Anlagensätze unter dem Feldnamen „files“ oder unter eigenen Feldnamen. „Ohne Anfrageinhalt“ sendet keine Daten im Anfragekörper. GET und DELETE werden hier ebenfalls ohne Anfrageinhalt ausgeführt.
 
-                ### Was passiert bei der Ausführung?
+                Tragen Sie die zugelassenen HTTP-Statuscodes ein, zum Beispiel 200 oder 201. Legen Sie anschließend fest, ob die Antwort als JSON, XML, Text oder Datei verarbeitet werden soll. Für eine Datei geben Sie den gewünschten Namen einschließlich Dateiendung an.
 
-                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. JSON-Antworten werden eingelesen, Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
+                # Was passiert bei der Ausführung?
 
-                Wenn der Statuscode zugelassen ist und die Antwort verarbeitet werden konnte, setzt Prosuna den Vorgang über „Antwort verarbeitet“ fort. Andernfalls schlägt die Aufgabe fehl. Für diesen Schritt entsteht keine Mitarbeitendenaufgabe.
+                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. Zuerst prüft Prosuna den Statuscode. Danach werden JSON-Antworten eingelesen, XML-Antworten in eine JSON-Struktur umgewandelt und Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
 
-                ### Welches Ergebnis steht danach bereit?
+                Wenn der Statuscode zugelassen ist und die Antwort verarbeitet werden konnte, setzt Prosuna den Vorgang über „Antwort verarbeitet“ fort. Andernfalls schlägt die Aufgabe fehl, ebenso bei einem Verbindungsfehler. Für diesen Schritt entsteht keine Mitarbeitendenaufgabe.
 
-                In den Elementdaten stehen der HTTP-Statuscode und die Antwortheader bereit. Bei JSON- und Textantworten stehen dort zusätzlich der Antworttext und die Antwortdaten. Bei einer Datei stehen stattdessen Angaben zur gespeicherten Anlage und ein Dateiverweis bereit.
+                # Welches Ergebnis steht danach bereit?
 
-                Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt den aufgerufenen Endpunkt und den erhaltenen HTTP-Statuscode.
+                In den Elementdaten stehen der HTTP-Statuscode und die Antwortheader bereit; Set-Cookie-Header speichert Prosuna nicht. Bei JSON-, XML- und Textantworten stehen dort zusätzlich der Antworttext und die Antwortdaten. Bei einer Datei stehen stattdessen Angaben zur gespeicherten Anlage und ein Dateiverweis bereit.
 
-                ### Wie sieht ein Beispiel aus?
+                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Adresse ohne Parameter, die Namen der URL-Parameter und Header, Content-Type, Größe und Anfang des Anfrageinhalts sowie die übertragenen Anlagen. Die Werte von Headern und URL-Parametern speichert Prosuna nicht, weil sie Zugangsdaten enthalten können.
 
-                Ein Fachsystem soll die Angaben zur Person erhalten. Sie wählen POST, das Format JSON und den Vorgangsdatenpfad „person“. Die Schnittstelle antwortet mit 201 und einer JSON-Antwort mit der externen Kennung. Wenn Sie 201 zugelassen haben, stellt Prosuna die Antwort in den Elementdaten für den nächsten Schritt bereit.
+                Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt den Endpunkt, Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
 
-                ### Was ist zu beachten?
+                # Wie sieht ein Beispiel aus?
+
+                Ein Fachsystem soll die Angaben zur Person erhalten. Sie wählen POST, das Format JSON, die Quelle „Ausgewählte Vorgangsdaten“ und den Vorgangsdatenpfad „person“. Die Schnittstelle antwortet mit 201 und einer JSON-Antwort mit der externen Kennung. Wenn Sie 201 zugelassen haben, stellt Prosuna die Antwort in den Elementdaten für den nächsten Schritt bereit.
+
+                # Was ist zu beachten?
 
                 Die Einstellungen müssen zu den Vorgaben der angesprochenen Schnittstelle passen. Ein zugelassener HTTP-Statuscode bedeutet nicht automatisch, dass die gewünschte fachliche Bearbeitung im Zielsystem abgeschlossen ist. Prüfen Sie bei Bedarf die Antwortdaten in einem nachfolgenden Schritt.
 
-                Ein Bearer-Token muss bei der Ausführung gültig sein. Dieses Element beschafft oder erneuert ihn nicht selbst.
+                Ein Bearer-Token muss bei der Ausführung gültig sein. Dieses Element beschafft oder erneuert ihn nicht selbst und unterstützt keine Anmeldeabläufe nach OAuth oder mit JWT. Selbst signierte Serverzertifikate werden nicht unterstützt.
 
-                Wenn die Aufgabe nach dem Absenden fehlschlägt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen.
+                Prosuna wiederholt einen fehlgeschlagenen Aufruf nicht automatisch. War das Zielsystem vorübergehend nicht erreichbar, starten Sie die fehlgeschlagene Aufgabe neu. Wenn die Aufgabe nach dem Absenden fehlschlägt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen.
+
+                Adressen, die auf den Prosuna-Server selbst, auf Link-Local-Adressen wie Metadatendienste von Cloud-Anbietern oder auf andere besondere Netze verweisen, sind gesperrt, auch als Ziel einer Weiterleitung. Adressen in privaten Netzen bleiben erreichbar. Antworten, die nicht als Datei gespeichert werden, liest Prosuna bis zu einer vom Betrieb festgelegten Größe, standardmäßig 10 MB. Für Dateien gilt die Größenbeschränkung des Speicheranbieters für Anlagen. Die Wartezeiten für Verbindungsaufbau und Antwort gelten für alle HTTP-Aufrufe gemeinsam.
+
+                Beim Export eines Prozesses werden gespeicherte Geheimnisse, Header aus Geheimnissen und das Client-Zertifikat nicht übernommen. Wählen Sie sie nach dem Import neu aus.
                 """;
     }
 
@@ -302,16 +412,16 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     public List<ProcessNodeOutput> getOutputs() {
         return List.of(
                 new ProcessNodeOutput(OUTPUT_NAME_STATUS_CODE, "HTTP-Statuscode", "Der Statuscode der HTTP-Antwort.", "number"),
-                new ProcessNodeOutput(OUTPUT_NAME_HEADERS, "Antwortheader", "Die Header der HTTP-Antwort mit ihren jeweiligen Werten.", OUTPUT_HEADERS_TYPE_DEFINITION),
-                new ProcessNodeOutput(OUTPUT_NAME_RAW_BODY, "Antworttext", "Der als Text gelesene Antwortinhalt bei JSON- und Textantworten.", "string | null"),
-                new ProcessNodeOutput(OUTPUT_NAME_PROCESSED_RESPONSE, "Antwortdaten", "Der eingelesene JSON-Wert beziehungsweise der Antworttext. Eine zusätzliche Nachbearbeitung findet hier nicht statt.", "unknown"),
+                new ProcessNodeOutput(OUTPUT_NAME_HEADERS, "Antwortheader", "Die Header der HTTP-Antwort mit ihren jeweiligen Werten, ohne Set-Cookie.", OUTPUT_HEADERS_TYPE_DEFINITION),
+                new ProcessNodeOutput(OUTPUT_NAME_RAW_BODY, "Antworttext", "Der als Text gelesene Antwortinhalt bei JSON-, XML- und Textantworten.", "string | null"),
+                new ProcessNodeOutput(OUTPUT_NAME_PROCESSED_RESPONSE, "Antwortdaten", "Der eingelesene JSON-Wert, die in eine JSON-Struktur umgewandelte XML-Antwort beziehungsweise der Antworttext. Eine zusätzliche Nachbearbeitung findet hier nicht statt.", "unknown"),
                 new ProcessNodeOutput(OUTPUT_NAME_FILE_NAME, "Dateiname der Antwortanlage", "Der Dateiname der gespeicherten Antwortanlage.", "string | null"),
                 new ProcessNodeOutput(OUTPUT_NAME_MIME_TYPE, "Dateityp (MIME-Typ)", "Der von der Schnittstelle angegebene Dateityp der Antwortdatei; ohne Angabe wird application/octet-stream verwendet.", "string | null"),
                 new ProcessNodeOutput(OUTPUT_NAME_SIZE_BYTES, "Dateigröße in Bytes", "Die Größe der gespeicherten Antwortdatei in Bytes.", "number | null"),
                 new ProcessNodeOutput(OUTPUT_NAME_ATTACHMENT_KEY, "Anlagenschlüssel", "Der Schlüssel der gespeicherten Anlage.", "string | null"),
                 new ProcessNodeOutput(OUTPUT_NAME_STORAGE_PROVIDER_ID, "Speicheranbieter-ID", "Die ID des Speicheranbieters der gespeicherten Anlage.", "number | null"),
                 new ProcessNodeOutput(OUTPUT_NAME_STORAGE_PATH_FROM_ROOT, "Speicherpfad", "Der Speicherpfad der gespeicherten Anlage.", "string | null"),
-                new ProcessNodeOutput(OUTPUT_NAME_FILES, "Dateiverweise", "Eine Liste mit dem Dateiverweis auf die gespeicherte Antwortanlage. Bei JSON- und Textantworten bleibt diese Liste leer.", OUTPUT_FILES_TYPE_DEFINITION)
+                new ProcessNodeOutput(OUTPUT_NAME_FILES, "Dateiverweise", "Eine Liste mit dem Dateiverweis auf die gespeicherte Antwortanlage. Bei JSON-, XML- und Textantworten bleibt diese Liste leer.", OUTPUT_FILES_TYPE_DEFINITION)
         );
     }
 
@@ -337,6 +447,18 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         return previousMetadata;
     }
 
+    @Nonnull
+    @Override
+    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
+        configuration.remove(HttpActionNodeV1Config.BasicAuthConfig.PASSWORD_SECRET_KEY_FIELD_ID);
+        configuration.remove(HttpActionNodeV1Config.BearerSecretAuthConfig.BEARER_TOKEN_SECRET_KEY_FIELD_ID);
+        configuration.remove(HttpActionNodeV1Config.CLIENT_CERTIFICATE_ASSET_KEY_FIELD_ID);
+        configuration.remove(HttpActionNodeV1Config.CLIENT_CERTIFICATE_SECRET_KEY_FIELD_ID);
+        // The rows only make sense with their secrets, which belong to this installation.
+        configuration.remove(HttpActionNodeV1Config.AdditionalSettings.SECRET_HEADERS_FIELD_ID);
+        return configuration;
+    }
+
     @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
@@ -345,15 +467,40 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             throw new ProcessNodeExecutionExceptionInvalidConfiguration("Die HTTP-Methode %s wird nicht unterstützt.", StringUtils.quote(configuration.httpMethod));
         }
 
-        var uri = buildUri(context, configuration.url);
+        var uri = buildUri(context, configuration);
         var headers = buildHeaders(context, configuration);
         var responseType = normalizeResponseBodyType(configuration.responseConfig);
         var allowedStatusCodes = parseAllowedStatusCodes(configuration.responseConfig);
+        var clientCertificate = loadClientCertificate(configuration);
+        var maxResponseBytes = resolveMaxResponseBytes(responseType);
 
         ResponseEntity<byte[]> response;
+        PreparedRequest request;
         try {
-            response = executeRequest(context, configuration, method, uri, headers);
+            request = prepareRequest(context, configuration, method, uri, headers);
+            response = httpService.request(
+                    HttpMethod.valueOf(method),
+                    uri,
+                    request.body(),
+                    request.headers(),
+                    maxResponseBytes,
+                    clientCertificate
+            );
+        } catch (HttpResponseTooLargeException e) {
+            throw new ProcessNodeExecutionExceptionIO(
+                    e,
+                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s.",
+                    formatMegabytes(maxResponseBytes)
+            );
         } catch (HttpConnectionException e) {
+            var filteredHost = findCause(e, FilteredHostException.class);
+            if (filteredHost != null) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        e,
+                        "Die Adresse %s ist für HTTP-Aufrufe aus Prozessen gesperrt, weil sie auf den Prosuna-Server selbst oder ein besonderes Netz verweist. Der Betrieb kann Adressbereiche mit PROSUNA_HTTP_ALLOWED_ADDRESSES freigeben.",
+                        StringUtils.quote(filteredHost.getHost())
+                );
+            }
             // The two-argument overload drops the cause; use the cause-preserving formatted overload.
             throw new ProcessNodeExecutionExceptionIO(
                     e,
@@ -369,22 +516,30 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             );
         }
 
-        var result = handleResponse(context, responseType, allowedStatusCodes, uri, response);
+        var result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
         result.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(result.getRuntimeData(),
                 Map.of("endpoint", safeUrl(uri))));
         return result;
     }
 
+    /**
+     * @param body     what the HTTP client serializes, or {@code null} for a request without a body
+     * @param snapshot the element data entry that records what was sent
+     */
+    private record PreparedRequest(@Nullable Object body,
+                                   @Nonnull HttpServiceHeaders headers,
+                                   @Nonnull Map<String, Object> snapshot) {
+    }
+
     @Nonnull
-    private ResponseEntity<byte[]> executeRequest(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
-                                                  @Nonnull HttpActionNodeV1Config configuration,
-                                                  @Nonnull String method,
-                                                  @Nonnull URI uri,
-                                                  @Nonnull HttpServiceHeaders headers) throws Exception {
-        var httpMethod = HttpMethod.valueOf(method);
+    private PreparedRequest prepareRequest(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
+                                           @Nonnull HttpActionNodeV1Config configuration,
+                                           @Nonnull String method,
+                                           @Nonnull URI uri,
+                                           @Nonnull HttpServiceHeaders headers) throws Exception {
         var requestData = configuration.requestData;
         if (!BODY_METHODS.contains(method) || requestData == null) {
-            return httpService.request(httpMethod, uri, headers);
+            return prepared(method, uri, null, headers, List.of(), List.of());
         }
 
         var requestContentType = normalizeRequestContentType(requestData.requestContentType);
@@ -397,32 +552,259 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
         return switch (requestContentType) {
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_JSON -> {
-                var payload = buildJsonBody(context, requestData);
-                var requestHeaders = HttpServiceHeaders
-                        .create()
-                        .with(headers)
-                        .withContentType(HttpServiceHeaders.APPLICATION_JSON);
-                yield httpService.request(httpMethod, uri, payload, requestHeaders);
+                var contentType = resolveBodyContentType(requestData, HttpServiceHeaders.APPLICATION_JSON);
+                var payload = encodeText(buildJsonBody(context, requestData), contentType);
+                yield prepared(method, uri, payload, withContentType(headers, contentType), List.of(), List.of());
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FORMURLENCODED -> {
                 var payload = buildFormUrlEncodedBody(context, requestData);
-                var requestHeaders = HttpServiceHeaders
-                        .create()
-                        .with(headers)
-                        .withContentType(HttpServiceHeaders.APPLICATION_X_WWW_FORM_URLENCODED);
-                yield httpService.request(httpMethod, uri, payload, requestHeaders);
+                var requestHeaders = withContentType(headers, MediaType.parseMediaType(HttpServiceHeaders.APPLICATION_X_WWW_FORM_URLENCODED));
+                yield prepared(method, uri, payload, requestHeaders, List.of(), List.of());
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA -> {
-                var payload = buildMultipartBody(context, requestData);
-                var requestHeaders = HttpServiceHeaders
-                        .create()
-                        .with(headers)
-                        .withContentType(HttpServiceHeaders.MULTIPART_FORM_DATA);
-                yield httpService.request(httpMethod, uri, payload, requestHeaders);
+                var formFields = buildFormFields(context, requestData);
+                var attachments = new ArrayList<Map<String, Object>>();
+                var payload = buildMultipartBody(context, requestData, formFields, attachments).build();
+                var requestHeaders = withContentType(headers, MediaType.MULTIPART_FORM_DATA);
+                yield prepared(method, uri, payload, requestHeaders, attachments, List.copyOf(formFields.keySet()));
             }
-            case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL -> httpService.request(httpMethod, uri, headers);
+            case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT -> {
+                var contentType = resolveBodyContentType(requestData, DEFAULT_FREE_BODY_CONTENT_TYPE);
+                var payload = encodeText(buildFreeBody(context, requestData), contentType);
+                yield prepared(method, uri, payload, withContentType(headers, contentType), List.of(), List.of());
+            }
+            case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL ->
+                    prepared(method, uri, null, headers, List.of(), List.of());
             default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration("Der Datentyp für ausgehende Daten ist ungültig.");
         };
+    }
+
+    /**
+     * Records the request without header values, the query values and the user info of the URL, because these can
+     * hold credentials. The body is kept as a short excerpt; a multipart body is described by its parts.
+     */
+    @Nonnull
+    private static PreparedRequest prepared(@Nonnull String method,
+                                            @Nonnull URI uri,
+                                            @Nullable Object body,
+                                            @Nonnull HttpServiceHeaders headers,
+                                            @Nonnull List<Map<String, Object>> attachments,
+                                            @Nonnull List<String> formFieldNames) {
+        var headerNames = new ArrayList<String>();
+        var contentType = new String[1];
+        headers.forEach((name, value) -> {
+            headerNames.add(name);
+            if (org.springframework.http.HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(name)) {
+                contentType[0] = value;
+            }
+        });
+
+        var snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("method", method);
+        snapshot.put("url", urlWithoutQuery(uri));
+        snapshot.put("queryParameterNames", queryParameterNames(uri));
+        snapshot.put("headerNames", headerNames);
+        snapshot.put("contentType", contentType[0]);
+        if (body instanceof byte[] bytes) {
+            snapshot.put("bodySizeBytes", bytes.length);
+            snapshot.put("bodyExcerpt", excerpt(new String(bytes, StandardCharsets.UTF_8)));
+        } else if (body instanceof String text) {
+            snapshot.put("bodySizeBytes", text.getBytes(StandardCharsets.UTF_8).length);
+            snapshot.put("bodyExcerpt", excerpt(text));
+        } else {
+            snapshot.put("bodySizeBytes", null);
+            snapshot.put("bodyExcerpt", null);
+        }
+        snapshot.put("formFieldNames", formFieldNames);
+        snapshot.put("attachments", attachments);
+        return new PreparedRequest(body, headers, snapshot);
+    }
+
+    @Nonnull
+    private static HttpServiceHeaders withContentType(@Nonnull HttpServiceHeaders headers,
+                                                      @Nonnull MediaType contentType) {
+        return HttpServiceHeaders
+                .create()
+                .with(headers)
+                .withContentType(contentType.toString());
+    }
+
+    @Nonnull
+    private static MediaType resolveBodyContentType(@Nonnull HttpActionNodeV1Config.RequestData requestData,
+                                                    @Nonnull String defaultContentType) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var configuredContentType = StringUtils.toNullableTrimmedString(requestData.requestBodyContentType);
+        try {
+            return MediaType.parseMediaType(configuredContentType == null ? defaultContentType : configuredContentType);
+        } catch (InvalidMediaTypeException e) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    e,
+                    "Der Content-Type %s ist ungültig. Geben Sie ihn zum Beispiel als „application/xml“ an.",
+                    StringUtils.quote(configuredContentType)
+            );
+        }
+    }
+
+    /**
+     * Encodes the body in the charset of its Content-Type, or in UTF-8. Bytes keep the HTTP client from choosing
+     * ISO-8859-1 for text types without a charset.
+     */
+    @Nonnull
+    private static byte[] encodeText(@Nonnull String text, @Nonnull MediaType contentType) {
+        return text.getBytes(contentType.getCharset() != null ? contentType.getCharset() : StandardCharsets.UTF_8);
+    }
+
+    @Nonnull
+    private String buildFreeBody(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
+                                 @Nonnull HttpActionNodeV1Config.RequestData requestData) throws Exception {
+        var result = evaluateRequestCode(context, requestData.requestBodyLowCode);
+        if (result == null) {
+            return "";
+        }
+        if (!(result instanceof String text)) {
+            throw new ProcessNodeExecutionExceptionInvalidDataType(
+                    "Das Low-Code-Skript für den Anfrageinhalt muss einen Text zurückgeben, zum Beispiel ein XML-Dokument als Zeichenkette."
+            );
+        }
+        return text;
+    }
+
+    @Nullable
+    private static String urlWithoutQuery(@Nonnull URI uri) {
+        try {
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath(), null, null).toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Nonnull
+    private static List<String> queryParameterNames(@Nonnull URI uri) {
+        var rawQuery = uri.getRawQuery();
+        if (StringUtils.isNullOrEmpty(rawQuery)) {
+            return List.of();
+        }
+
+        var names = new ArrayList<String>();
+        for (var parameter : rawQuery.split("&")) {
+            var rawName = parameter.split("=", 2)[0];
+            try {
+                names.add(URLDecoder.decode(rawName, StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException e) {
+                names.add(rawName);
+            }
+        }
+        return names;
+    }
+
+    @Nonnull
+    private static String excerpt(@Nonnull String text) {
+        if (text.length() <= REQUEST_BODY_EXCERPT_MAX_CHARACTERS) {
+            return text;
+        }
+        // Never end inside a surrogate pair: PostgreSQL rejects the lone half in JSON.
+        var end = Character.isHighSurrogate(text.charAt(REQUEST_BODY_EXCERPT_MAX_CHARACTERS - 1))
+                ? REQUEST_BODY_EXCERPT_MAX_CHARACTERS - 1
+                : REQUEST_BODY_EXCERPT_MAX_CHARACTERS;
+        return text.substring(0, end) + "…";
+    }
+
+    private long resolveMaxResponseBytes(@Nonnull String responseType) {
+        var maxResponseBytes = httpServiceProperties.getMaxResponseSize().toBytes();
+        if (HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_DATEI.equals(responseType)) {
+            // A file response becomes an attachment, so the limit of the storage provider for attachments applies.
+            var maxFileBytes = processInstanceAttachmentService.getEffectiveMaxFileSizeInBytes();
+            return maxFileBytes > 0 ? maxFileBytes : maxResponseBytes;
+        }
+        return maxResponseBytes;
+    }
+
+    @Nonnull
+    private static String formatMegabytes(long bytes) {
+        return NumberUtils.formatGermanNumber(bytes / (1024d * 1024d), 0, 2) + " MB";
+    }
+
+    @Nullable
+    private static <T extends Throwable> T findCause(@Nonnull Throwable error, @Nonnull Class<T> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private SslBundle loadClientCertificate(@Nonnull HttpActionNodeV1Config configuration) throws ProcessNodeExecutionException {
+        var assetKey = StringUtils.toNullableTrimmedString(configuration.clientCertificateAssetKey);
+        if (assetKey == null) {
+            return null;
+        }
+
+        byte[] content;
+        try {
+            // A PKCS#12 file holds the private key, so only private assets qualify.
+            content = assetContentResolverService.resolveContent(assetKey, AssetVisibility.Private, "Das Client-Zertifikat");
+        } catch (ResponseException e) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, "%s", e.getTitle());
+        }
+
+        var secretKey = StringUtils.toNullableTrimmedString(configuration.clientCertificateSecretKey);
+        try {
+            SslBundle bundle;
+            if (isPem(content)) {
+                var privateKey = readSecretValue(
+                        secretKey,
+                        "Wählen Sie das gespeicherte Geheimnis mit dem privaten Schlüssel zum Client-Zertifikat aus.",
+                        "Der private Schlüssel zum Client-Zertifikat konnte nicht gelesen werden."
+                );
+                var details = PemSslStoreDetails
+                        .forCertificates(new String(content, StandardCharsets.UTF_8))
+                        .withPrivateKey(normalizePem(privateKey));
+                bundle = SslBundle.of(new PemSslStoreBundle(details, null));
+            } else {
+                var password = secretKey == null ? "" : readSecretValue(
+                        secretKey,
+                        "Wählen Sie das gespeicherte Geheimnis mit dem Passwort des Client-Zertifikats aus.",
+                        "Das Passwort des Client-Zertifikats konnte nicht gelesen werden."
+                );
+                var keyStore = KeyStore.getInstance("PKCS12");
+                keyStore.load(new ByteArrayInputStream(content), password.toCharArray());
+                bundle = SslBundle.of(SslStoreBundle.of(keyStore, password, null), SslBundleKey.of(password));
+            }
+            // Builds the key material now, so a wrong password or key is reported before the request.
+            bundle.createSslContext();
+            return bundle;
+        } catch (ProcessNodeExecutionException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    e,
+                    "%s",
+                    "Das Client-Zertifikat konnte nicht gelesen werden. Prüfen Sie die Datei und das gewählte Geheimnis mit dem Passwort oder privaten Schlüssel."
+            );
+        }
+    }
+
+    private static boolean isPem(@Nonnull byte[] content) {
+        return new String(content, 0, Math.min(content.length, 64), StandardCharsets.US_ASCII)
+                .stripLeading()
+                .startsWith("-----BEGIN ");
+    }
+
+    /**
+     * The value field of a stored secret holds one line, so a pasted PEM key may arrive without its line breaks.
+     */
+    @Nonnull
+    private static String normalizePem(@Nonnull String pem) {
+        var matcher = PEM_BLOCK.matcher(pem);
+        var normalized = new StringBuilder();
+        while (matcher.find()) {
+            normalized
+                    .append(matcher.group(1)).append('\n')
+                    .append(matcher.group(2).replaceAll("\\s+", "")).append('\n')
+                    .append(matcher.group(3)).append('\n');
+        }
+        return normalized.isEmpty() ? pem : normalized.toString();
     }
 
     @Nonnull
@@ -430,22 +812,23 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                                                       @Nonnull String responseType,
                                                       @Nonnull Set<Integer> allowedStatusCodes,
                                                       @Nonnull URI requestUri,
-                                                      @Nonnull ResponseEntity<byte[]> response) throws ProcessNodeExecutionException {
+                                                      @Nonnull ResponseEntity<byte[]> response,
+                                                      @Nonnull Map<String, Object> requestSnapshot) throws ProcessNodeExecutionException {
         var statusCode = response.getStatusCode().value();
         var headers = copyHeaders(response.getHeaders());
-        var statusCodeAllowed = allowedStatusCodes.contains(statusCode);
+
+        // Checked before the body is read, so an error page in another format reports the status, not a parser error.
+        if (!allowedStatusCodes.contains(statusCode)) {
+            throw new ProcessNodeExecutionExceptionIO(
+                    new ExternalServiceResponseException(decodeResponseBody(response)),
+                    "Die HTTP-Schnittstelle hat mit dem Statuscode %d geantwortet. Für diese Aufgabe sind folgende Statuscodes zugelassen: %s.",
+                    statusCode,
+                    allowedStatusCodes.stream().sorted().map(String::valueOf).toList()
+            );
+        }
 
         if (HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_DATEI.equals(responseType)) {
             var metadata = createBaseMetadata(statusCode, headers, null, null);
-
-            if (!statusCodeAllowed) {
-                throw new ProcessNodeExecutionExceptionIO(
-                        new ExternalServiceResponseException(decodeResponseBody(response)),
-                        "Die HTTP-Schnittstelle hat mit dem Statuscode %d geantwortet. Für diese Aufgabe sind folgende Statuscodes zugelassen: %s.",
-                        statusCode,
-                        allowedStatusCodes.stream().map(String::valueOf).toList()
-                );
-            }
 
             byte[] responseBytes = response.getBody() != null ? response.getBody() : new byte[0];
             String fileName = resolveResponseFileName(context, response, responseBytes, requestUri);
@@ -491,6 +874,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                         "Der Dateiverweis für die als Datei empfangene HTTP-Antwort konnte nicht bereitgestellt werden."
                 );
             }
+            metadata.put(NODE_DATA_REQUEST, requestSnapshot);
 
             return ProcessNodeExecutionResultTaskCompleted.of(SUCCESS_PORT)
                     .setNodeData(metadata);
@@ -499,40 +883,37 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         String rawBody = decodeResponseBody(response);
         Object processedResponse;
         try {
-            processedResponse = parseResponseBody(responseType, rawBody);
+            processedResponse = parseResponseBody(responseType, rawBody, response);
         } catch (JacksonException e) {
             throw new ProcessNodeExecutionExceptionInvalidDataType(
                     e,
                     "Die Antwort der HTTP-Schnittstelle konnte nicht als %s verarbeitet werden.",
-                    responseType.equals(HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_JSON) ? "JSON" : "Text"
+                    responseTypeLabel(responseType)
             );
         }
 
-        if (!statusCodeAllowed) {
-            throw new ProcessNodeExecutionExceptionIO(
-                    new ExternalServiceResponseException(rawBody),
-                    "Die HTTP-Schnittstelle hat mit dem Statuscode %d geantwortet. Für diese Aufgabe sind folgende Statuscodes zugelassen: %s.",
-                    statusCode,
-                    allowedStatusCodes.stream().map(String::valueOf).toList()
-            );
-        }
-
+        var metadata = createBaseMetadata(statusCode, headers, rawBody, processedResponse);
+        metadata.put(NODE_DATA_REQUEST, requestSnapshot);
         return ProcessNodeExecutionResultTaskCompleted
                 .of(SUCCESS_PORT)
-                .setNodeData(createBaseMetadata(statusCode, headers, rawBody, processedResponse));
+                .setNodeData(metadata);
     }
 
     @Nonnull
     private URI buildUri(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
-                         @Nullable String url) throws ProcessNodeExecutionException {
-        var renderedUrl = url;
+                         @Nonnull HttpActionNodeV1Config configuration) throws ProcessNodeExecutionException {
+        var renderedUrl = configuration.url;
         if (StringUtils.isNullOrEmpty(renderedUrl)) {
             throw new ProcessNodeExecutionExceptionMissingValue("Geben Sie die Zieladresse (URL) für den HTTP-Aufruf an.");
         }
 
+        var queryParameters = buildQueryParameters(context, configuration.queryParameters);
         try {
-            return UriComponentsBuilder
-                    .fromUriString(renderedUrl.trim())
+            var builder = UriComponentsBuilder.fromUriString(renderedUrl.trim());
+            for (var parameter : queryParameters) {
+                builder.queryParam(encodeQueryComponent(parameter.getKey()), encodeQueryComponent(parameter.getValue()));
+            }
+            return builder
                     .build(true)
                     .toUri();
         } catch (Exception e) {
@@ -544,12 +925,69 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     }
 
     @Nonnull
+    private List<Map.Entry<String, String>> buildQueryParameters(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
+                                                                 @Nullable List<Map<String, Object>> rows) throws ProcessNodeExecutionException {
+        var parameters = new ArrayList<Map.Entry<String, String>>();
+        if (rows == null) {
+            return parameters;
+        }
+
+        for (var row : rows) {
+            if (row == null) {
+                continue;
+            }
+
+            var name = interpolateNullable(context, readRowValue(row, "name"), TemplateOutputFormat.SingleLineText);
+            if (StringUtils.isNullOrEmpty(name)) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration("Geben Sie für jeden URL-Parameter einen Parameternamen an.");
+            }
+
+            var value = interpolateNullable(context, readRowValue(row, "value"), TemplateOutputFormat.SingleLineText);
+            parameters.add(Map.entry(name.trim(), value == null ? "" : value));
+        }
+
+        return parameters;
+    }
+
+    @Nonnull
+    private static String encodeQueryComponent(@Nonnull String value) {
+        // %20 instead of the form encoding's +, which servers that follow RFC 3986 strictly would keep as a plus sign.
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    @Nonnull
     private HttpServiceHeaders buildHeaders(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
                                             @Nonnull HttpActionNodeV1Config configuration) throws ProcessNodeExecutionException {
         var headers = HttpServiceHeaders.create();
         addAdditionalHeaders(context, headers, configuration.additionalSettings);
+        addSecretHeaders(headers, configuration.additionalSettings);
         addAuthenticationHeader(context, headers, configuration);
         return headers;
+    }
+
+    private void addSecretHeaders(@Nonnull HttpServiceHeaders headers,
+                                  @Nullable HttpActionNodeV1Config.AdditionalSettings additionalSettings) throws ProcessNodeExecutionException {
+        if (additionalSettings == null || additionalSettings.secretHeaders == null) {
+            return;
+        }
+
+        for (var header : additionalSettings.secretHeaders) {
+            if (header == null) {
+                continue;
+            }
+
+            var name = StringUtils.toNullableTrimmedString(header.name);
+            if (name == null) {
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration("Geben Sie für jeden HTTP-Header aus einem Geheimnis einen Headernamen an.");
+            }
+
+            var value = readSecretValue(
+                    header.secretKey,
+                    "Wählen Sie für den HTTP-Header %s das gespeicherte Geheimnis aus.".formatted(StringUtils.quote(name)),
+                    "Das gespeicherte Geheimnis für den HTTP-Header %s konnte nicht gelesen werden.".formatted(StringUtils.quote(name))
+            );
+            headers.with(name, value.trim());
+        }
     }
 
     private void addAdditionalHeaders(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
@@ -595,7 +1033,11 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                     throw new ProcessNodeExecutionExceptionMissingValue("Geben Sie den Nutzernamen für die Basic-Authentifizierung an.");
                 }
 
-                var password = readSecretValue(basicAuthConfig.passwordSecretKey);
+                var password = readSecretValue(
+                        basicAuthConfig.passwordSecretKey,
+                        "Wählen Sie das gespeicherte Geheimnis mit dem Passwort für die Basic-Authentifizierung aus.",
+                        "Das gespeicherte Passwort für die Basic-Authentifizierung konnte nicht gelesen werden."
+                );
                 headers.withBasicAuth(username.trim(), password);
             }
             case HttpActionNodeV1Config.AUTH_METHOD_OPT_BEARER_HEADERTOKEN -> {
@@ -611,6 +1053,18 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 headers.withAuthorizationBearer(bearerToken.trim());
             }
+            case HttpActionNodeV1Config.AUTH_METHOD_OPT_BEARER_GEHEIMNIS -> {
+                var bearerSecretAuthConfig = configuration.bearerSecretAuthConfig;
+                var bearerToken = readSecretValue(
+                        bearerSecretAuthConfig == null ? null : bearerSecretAuthConfig.bearerTokenSecretKey,
+                        "Wählen Sie das gespeicherte Geheimnis mit dem Bearer-Token aus.",
+                        "Der gespeicherte Bearer-Token konnte nicht gelesen werden."
+                );
+                if (bearerToken.isBlank()) {
+                    throw new ProcessNodeExecutionExceptionMissingValue("Das gespeicherte Geheimnis für den Bearer-Token ist leer.");
+                }
+                headers.withAuthorizationBearer(bearerToken.trim());
+            }
             default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                     "Die Authentifizierungsmethode %s wird nicht unterstützt.",
                     StringUtils.quote(authMethod)
@@ -618,11 +1072,17 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
     }
 
+    /**
+     * @param missingMessage    the complete message if no secret is selected
+     * @param unreadableMessage the complete message if the secret cannot be decrypted
+     */
     @Nonnull
-    private String readSecretValue(@Nullable String rawSecretKey) throws ProcessNodeExecutionException {
+    private String readSecretValue(@Nullable String rawSecretKey,
+                                   @Nonnull String missingMessage,
+                                   @Nonnull String unreadableMessage) throws ProcessNodeExecutionException {
         var secretKeyString = StringUtils.toNullableTrimmedString(rawSecretKey);
         if (secretKeyString == null) {
-            throw new ProcessNodeExecutionExceptionMissingValue("Wählen Sie das gespeicherte Geheimnis mit dem Passwort für die Basic-Authentifizierung aus.");
+            throw new ProcessNodeExecutionExceptionMissingValue("%s", missingMessage);
         }
 
         UUID secretKey;
@@ -646,10 +1106,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         try {
             return secretService.decrypt(secret);
         } catch (Exception e) {
-            throw new ProcessNodeExecutionExceptionUnknown(
-                    e,
-                    "Das gespeicherte Passwort für die Basic-Authentifizierung konnte nicht gelesen werden."
-            );
+            throw new ProcessNodeExecutionExceptionUnknown(e, "%s", unreadableMessage);
         }
     }
 
@@ -662,6 +1119,12 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
 
         var jsonSource = StringUtils.toNullableTrimmedString(jsonConfig.requestJsonSource);
+        if (Objects.equals(jsonSource, HttpActionNodeV1Config.RequestData.RequestContentTypeJsonConfig.REQUEST_JSON_SOURCE_OPT_ALLE_VORGANGSDATEN)) {
+            return JsonMapperFactory
+                    .getInstance()
+                    .writeValueAsString(context.getCurrentProcessExecutionData().getProcessData());
+        }
+
         if (Objects.equals(jsonSource, HttpActionNodeV1Config.RequestData.RequestContentTypeJsonConfig.REQUEST_JSON_SOURCE_OPT_LOWCODE)) {
             return JsonMapperFactory
                     .getInstance()
@@ -693,8 +1156,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             return context.getCurrentProcessExecutionData().getProcessData();
         }
 
+        Object value;
         try {
-            return ProcessDataValueUtils.resolveProcessDataValue(
+            value = ProcessDataValueUtils.resolveProcessDataValue(
                     context.getCurrentProcessExecutionData(),
                     processDataKey
             );
@@ -705,6 +1169,15 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                     StringUtils.quote(rawProcessDataKey)
             );
         }
+
+        // Sending null would hide a missing value from the target system and from the history.
+        if (value == null) {
+            throw new ProcessNodeExecutionExceptionMissingValue(
+                    "Unter dem Vorgangsdatenpfad %s ist kein Wert für den JSON-Anfrageinhalt vorhanden.",
+                    StringUtils.quote(rawProcessDataKey)
+            );
+        }
+        return value;
     }
 
     @Nonnull
@@ -726,37 +1199,77 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
     @Nonnull
     private MultipartUtils.MultipartBodyPublisher buildMultipartBody(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
-                                                                     @Nonnull HttpActionNodeV1Config.RequestData requestData) throws ProcessNodeExecutionException {
+                                                                     @Nonnull HttpActionNodeV1Config.RequestData requestData,
+                                                                     @Nonnull Map<String, String> formFields,
+                                                                     @Nonnull List<Map<String, Object>> sentAttachments) throws ProcessNodeExecutionException {
         var publisher = new MultipartUtils.MultipartBodyPublisher();
 
-        for (var entry : buildFormFields(context, requestData).entrySet()) {
+        for (var entry : formFields.entrySet()) {
             publisher.addPart(entry.getKey(), entry.getValue());
         }
 
         if (requestData.requestFormAttachmentSetDataKeys != null) {
-            for (var rawAttachmentSetDataKey : requestData.requestFormAttachmentSetDataKeys) {
-                for (var attachment : resolveProcessAttachmentsBySetDataKey(context, rawAttachmentSetDataKey)) {
-                    try (var attachmentContent = storageService.getDocumentContent(
-                            attachment.getStorageProviderId(),
-                            attachment.getStoragePathFromRoot()
-                    )) {
-                        publisher.addPart(
-                                MULTIPART_ATTACHMENT_FIELD_NAME,
-                                attachment.getFileName(),
-                                attachmentContent.readAllBytes()
-                        );
-                    } catch (IOException | ResponseException e) {
-                        throw new ProcessNodeExecutionExceptionUnknown(
-                                e,
-                                "Der Inhalt der Anlage %s konnte für die HTTP-Anfrage nicht geladen werden.",
-                                StringUtils.quote(attachment.getFileName())
-                        );
-                    }
+            for (var attachmentSetDataKey : requestData.requestFormAttachmentSetDataKeys) {
+                addAttachmentParts(context, publisher, MULTIPART_ATTACHMENT_FIELD_NAME, attachmentSetDataKey, sentAttachments);
+            }
+        }
+
+        if (requestData.requestFormAttachmentParts != null) {
+            for (var part : requestData.requestFormAttachmentParts) {
+                if (part == null) {
+                    continue;
+                }
+
+                var fieldName = StringUtils.toNullableTrimmedString(part.fieldName);
+                if (fieldName == null) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration("Geben Sie für jeden Eintrag unter „Anlagensätze mit eigenem Feldnamen“ einen Feldnamen an.");
+                }
+                if (part.attachmentSetDataKeys == null || part.attachmentSetDataKeys.isEmpty()) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                            "Wählen Sie für das Dateifeld %s mindestens einen Anlagensatz aus.",
+                            StringUtils.quote(fieldName)
+                    );
+                }
+
+                for (var attachmentSetDataKey : part.attachmentSetDataKeys) {
+                    addAttachmentParts(context, publisher, fieldName, attachmentSetDataKey, sentAttachments);
                 }
             }
         }
 
         return publisher;
+    }
+
+    private void addAttachmentParts(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context,
+                                    @Nonnull MultipartUtils.MultipartBodyPublisher publisher,
+                                    @Nonnull String fieldName,
+                                    @Nullable String attachmentSetDataKey,
+                                    @Nonnull List<Map<String, Object>> sentAttachments) throws ProcessNodeExecutionException {
+        if (attachmentSetDataKey == null) {
+            return;
+        }
+
+        for (var attachment : resolveProcessAttachmentsBySetDataKey(context, attachmentSetDataKey)) {
+            try (var attachmentContent = storageService.getDocumentContent(
+                    attachment.getStorageProviderId(),
+                    attachment.getStoragePathFromRoot()
+            )) {
+                var content = attachmentContent.readAllBytes();
+                publisher.addPart(fieldName, attachment.getFileName(), content);
+
+                var sentAttachment = new LinkedHashMap<String, Object>();
+                sentAttachment.put("fieldName", fieldName);
+                sentAttachment.put("fileName", attachment.getFileName());
+                sentAttachment.put("sizeBytes", content.length);
+                sentAttachments.add(sentAttachment);
+            } catch (IOException | ResponseException e) {
+                throw new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Der Inhalt der Anlage %s konnte für die HTTP-Anfrage nicht geladen werden.",
+                        StringUtils.quote(attachment.getFileName())
+                );
+            }
+        }
     }
 
     @Nonnull
@@ -836,7 +1349,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
     @Nullable
     private Object parseResponseBody(@Nonnull String responseType,
-                                     @Nullable String rawBody) throws JacksonException {
+                                     @Nullable String rawBody,
+                                     @Nonnull ResponseEntity<byte[]> response) throws JacksonException {
         if (HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_TEXT.equals(responseType)) {
             return rawBody;
         }
@@ -845,9 +1359,26 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             return null;
         }
 
+        if (HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML.equals(responseType)) {
+            // Without a charset in the Content-Type, the parser reads the encoding from the XML declaration.
+            var mediaType = response.getHeaders().getContentType();
+            return mediaType != null && mediaType.getCharset() != null
+                    ? XML_MAPPER.readValue(rawBody, Object.class)
+                    : XML_MAPPER.readValue(response.getBody(), Object.class);
+        }
+
         return JsonMapperFactory
                 .getInstance()
                 .readValue(rawBody, Object.class);
+    }
+
+    @Nonnull
+    private static String responseTypeLabel(@Nonnull String responseType) {
+        return switch (responseType) {
+            case HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_JSON -> "JSON";
+            case HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML -> "XML";
+            default -> "Text";
+        };
     }
 
     @Nullable
@@ -889,7 +1420,11 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     @Nonnull
     private Map<String, Object> copyHeaders(@Nonnull org.springframework.http.HttpHeaders headers) {
         var copied = new LinkedHashMap<String, Object>();
-        headers.forEach((key, value) -> copied.put(key, List.copyOf(value)));
+        headers.forEach((key, value) -> {
+            if (!UNSTORED_RESPONSE_HEADERS.contains(key.toLowerCase(Locale.ROOT))) {
+                copied.put(key, List.copyOf(value));
+            }
+        });
         return copied;
     }
 
