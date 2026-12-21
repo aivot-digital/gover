@@ -31,12 +31,6 @@ Nothing else. No views, no deadlines, no assignment context.
 4. **Previous runs of the same node** (counters, loops): look up the last *completed* task, as in `CounterActionNodeV1#getLastCounterValueFromPreviousInstantiation`. The current task is already saved as running.
 5. **Summary:** one sentence with the outcome and the most relevant values.
 
-## Optional progress during long calls
-
-The worker supplies the running entry automatically. If useful, call `context.reportStep(ProcessTaskExecutionStep.AwaitingResponse)` immediately before waiting for a synchronous response. Use `PreparingAttachments` only when processing attachments and `ProcessingResponse` after the response arrives. See `plugins/ai/v1/nodes/AiChatService.java`. Skip phases that do not apply. Use only predefined steps, without payloads, free text or estimated percentages.
-
-The hint can disappear and is independent of the result. Keep the usual completion and error paths. Never write intermediate data to a task or add a waiting state solely for the history.
-
 ## Pitfalls
 
 - External calls run inside the worker. Respect timeouts, and never log or store secrets in `nodeData` or the summary.
@@ -45,5 +39,3 @@ The hint can disappear and is independent of the result. Keep the usual completi
 ## Tests
 
 `init` with and without the optional destination, every conversion error, `nodeData` against `getOutputs()`, metadata hints against the actual writes, and export cleanup.
-
-For nodes reporting steps, pass a recording consumer such as `steps::add` to `ProcessNodeExecutionInitContext`. Check the order of reported steps, including skipped phases and a timeout before the response arrives. Mock the external call. Leave timing and cleanup checks to `ProcessTaskExecutionTrackerTest`.
