@@ -54,6 +54,7 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.ProcessInstanceAttachmentSetSelect]: 'Anlagensatz-Auswahl',
     [ElementType.ProcessIdentityIdInput]: 'Identitätsauswahl',
     [ElementType.SecretSelectInput]: 'Geheimnis-Auswahl',
+    [ElementType.IconSelectInput]: 'Symbolauswahl',
     [ElementType.AssetSelectInput]: 'Datei-Auswahl',
     [ElementType.DepartmentSelectInput]: 'Organisationseinheits-Auswahl',
     [ElementType.HtmlTemplateInput]: 'HTML-Vorlage',

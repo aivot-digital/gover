@@ -1,7 +1,7 @@
 import React, {useState} from 'react';
 import {type StepElement} from '../../models/elements/steps/step-element';
 import {Box, Button, FormControl, FormLabel, Grid, Tooltip, Typography} from '@mui/material';
-import {StepIconsMap} from '../../data/step-icons';
+import {getCatalogIcon} from '../../data/step-icons';
 import {type BaseEditorProps} from '../../editors/base-editor';
 import {TextFieldComponent} from '../text-field/text-field-component';
 import {IconPickerDialog} from '../../dialogs/icon-picker-dialog/icon-picker-dialog';
@@ -11,13 +11,10 @@ import ArrowCircleRightOutlinedIcon from '@aivot/mui-material-symbols-400-n25-ou
 export function StepComponentEditor(props: BaseEditorProps<StepElement>) {
     const [pickerOpen, setPickerOpen] = useState(false);
 
-    const IconComponent: SvgIconComponent =
-        props.element.icon && StepIconsMap[props.element.icon]?.def
-            ? StepIconsMap[props.element.icon].def
-            : ArrowCircleRightOutlinedIcon;
-    const iconLabel = props.element.icon && StepIconsMap[props.element.icon]?.label;
-
-    const hasCustomIcon = !!props.element.icon && !!StepIconsMap[props.element.icon];
+    const selectedIcon = getCatalogIcon(props.element.icon);
+    const IconComponent: SvgIconComponent = selectedIcon?.def ?? ArrowCircleRightOutlinedIcon;
+    const iconLabel = selectedIcon?.label;
+    const hasCustomIcon = selectedIcon != null;
 
     return (
         <>

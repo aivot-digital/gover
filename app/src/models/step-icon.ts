@@ -4,4 +4,5 @@ export interface StepIcon {
     id: string;
     def: SvgIconComponent,
     label: string;
+    keywords?: string[];
 }

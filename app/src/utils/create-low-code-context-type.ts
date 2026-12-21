@@ -124,6 +124,7 @@ export function elementToValueType(element: AnyElement): string {
         case ElementType.ProcessDataKeyInput:
         case ElementType.SecretSelectInput:
         case ElementType.AssetSelectInput:
+        case ElementType.IconSelectInput:
         case ElementType.RichTextInput:
             return 'string';
         case ElementType.DateRange:

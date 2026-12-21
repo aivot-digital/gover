@@ -15,6 +15,9 @@ import {ProcessNodeEditor} from './process-node-editor';
 import {useProcessNodeEditorContext} from './process-node-editor-context';
 import {ProcessDetailsPageProvider} from '../../process-details-page-context';
 import {ProcessNodeApiService} from '../../../../services/process-node-api-service';
+import {MANUAL_TRIGGER_PROVIDER, ManualTriggerApiService} from '../../../../services/manual-trigger-api-service';
+import {Permission} from '../../../../../../data/permissions/permission';
+import {selectPermissions} from '../../../../../../slices/user-slice';
 import {
     ProcessNodeProviderApiService,
     ProcessNodeType,
@@ -34,12 +37,15 @@ const testState = vi.hoisted(() => ({
     userId: 'user', dispatch: vi.fn(), save: vi.fn(), stored: vi.fn(), confirm: vi.fn(),
     remove: vi.fn(), replace: vi.fn(), loadDraft: vi.fn(), clearDraft: vi.fn(), trackDraft: vi.fn(), realDraft: false,
     showTestInstances: vi.fn(),
+    testProcessId: 0,
     beginManualSave: vi.fn(async () => ({signal: new AbortController().signal, generation: 'current', resumesDrafts: false})),
     confirmManualSave: vi.fn(), isDraftRecoveryCurrent: vi.fn().mockResolvedValue(true), backUpDraft: vi.fn(),
 }));
 
 vi.mock('../../../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => testState.dispatch}));
-vi.mock('../../../../../../hooks/use-app-selector', () => ({useAppSelector: () => ({id: testState.userId})}));
+vi.mock('../../../../../../hooks/use-app-selector', () => ({useAppSelector: (selector: unknown) => selector === selectPermissions
+    ? {processPermissions: [{processId: testState.testProcessId, permissions: [Permission.PROCESS_DEFINITION_PUBLISH_TEST]}]}
+    : {id: testState.userId}}));
 vi.mock('../../../../../../providers/confirm-provider', () => ({useConfirm: () => testState.confirm}));
 vi.mock('../../../../../../components/view-dispatcher/view-dispatcher.component', () => ({ViewDispatcherComponent: () => null}));
 vi.mock('../../../../../../hooks/use-editor-draft', async (importOriginal) => {
@@ -166,6 +172,7 @@ describe('ProcessNodeEditor metadata loading', () => {
 
     beforeEach(() => {
         testState.userId = 'user';
+        testState.testProcessId = 0;
         logError = vi.spyOn(console, 'error').mockImplementation(() => {});
         // jsdom does not implement element scrolling, which the editor uses on navigation.
         Object.defineProperty(HTMLElement.prototype, 'scrollTo', {value: vi.fn(), configurable: true, writable: true});
@@ -183,6 +190,29 @@ describe('ProcessNodeEditor metadata loading', () => {
 
     afterEach(() => {
         Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+    });
+
+    it.each([10, 11])('checks test permission for the active process when the grant is for process %i', async processId => {
+        testState.testProcessId = processId;
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue({...createNode(1), processNodeDefinitionKey: MANUAL_TRIGGER_PROVIDER});
+        const layout = generateElementWithDefaultValues(ElementType.GroupLayout);
+        layout.children = [generateElementWithDefaultValues(ElementType.RichText)];
+        vi.spyOn(ProcessNodeApiService.prototype, 'getTesting').mockResolvedValue(layout);
+        const view = vi.spyOn(ManualTriggerApiService.prototype, 'view').mockResolvedValue({
+            processName: 'Auskunft', processVersion: 5, name: 'Anruf', layout: null, description: null,
+        });
+        renderEditor({tab: 'testing', testing: true});
+        await screen.findByText('Prozesselement testen');
+        await waitFor(() => expect(ProcessNodeApiService.prototype.getTesting).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryByRole('status', {name: 'Testinformationen werden geladen'})).not.toBeInTheDocument());
+        if (processId === 11) {
+            expect(screen.queryByRole('button', {name: 'Testvorgang starten'})).not.toBeInTheDocument();
+            return;
+        }
+        await userEvent.click(await screen.findByRole('button', {name: 'Testvorgang starten'}));
+        expect(await screen.findByText('Möchten Sie einen neuen Testvorgang starten?')).toBeInTheDocument();
+        expect(screen.getByRole('group', {name: 'Anruf'})).toHaveTextContent('Prozess „Auskunft“ · Version 5');
+        expect(view).toHaveBeenCalledWith({nodeId: 1, testClaimId: 1}, expect.any(AbortSignal));
     });
 
     it('offers a retry after a failed testing request and opens the test instances for an empty layout', async () => {

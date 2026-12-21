@@ -11,7 +11,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationA
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
@@ -29,6 +29,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationCon
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
 import org.junit.jupiter.api.Test;
@@ -184,6 +185,7 @@ class ProcessNodeInputModePolicyTest {
                 "request_body_type",
                 "copy_to_process_data"
         );
+        assertLiteralOnlyFields(ManualTriggerConfigV1.class, "icon", "ui_definition");
         assertLiteralOnlyFields(FormTriggerConfigV1.class, "formSlug", "formLayout", "identities", "payment");
         assertLiteralOnlyFields(
                 DefaultTerminationNodeV1.DefaultTerminationNodeV1Config.class,
@@ -191,7 +193,7 @@ class ProcessNodeInputModePolicyTest {
                 "retention_unit"
         );
         assertLiteralOnlyFields(
-                DataChangeActionNodeV1.DataChangeActionNodeConfig.class,
+                DataChangeActionNodeV1Config.class,
                 "data_definition",
                 "assignment_context"
         );

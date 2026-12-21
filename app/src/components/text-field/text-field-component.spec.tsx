@@ -150,6 +150,7 @@ describe('TextFieldComponent', () => {
             />,
         );
 
+        act(() => screen.getByRole('textbox').focus());
         fireEvent.change(screen.getByRole('textbox', {name: 'API Key – optional'}), {
             target: {
                 value: 'draft-value',
@@ -215,6 +216,7 @@ describe('TextFieldComponent', () => {
                                    normalizeInput={value => value.toUpperCase()}
                                    onChange={onChange} onBlur={onBlur} validate={validate}/>);
         const input = screen.getByRole('textbox', {name: /^Text/});
+        act(() => screen.getByRole('textbox').focus());
         fireEvent.compositionStart(input);
         fireEvent.input(input, {target: {value: ' e'}, isComposing: true});
         fireEvent.compositionEnd(input, {target: {value: ' é '}});
@@ -408,6 +410,7 @@ describe('text field composition with normalization', () => {
         render(<TextFieldComponent label="Key" onChange={onChange} onBlur={onBlur}
                                    normalizeInput={normalizeDataKeyInput} debounce={1000}/>);
         const input = screen.getByRole('textbox', {name: /^Key/});
+        act(() => screen.getByRole('textbox').focus());
         fireEvent.change(input, {target: {value: 'caf'}});
         fireEvent.compositionStart(input);
         fireEvent.input(input, {target: {value: 'caf´'}, isComposing: true});

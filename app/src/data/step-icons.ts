@@ -58,6 +58,24 @@ import InsertDriveFileOutlinedIcon from '@aivot/mui-material-symbols-400-n25-out
 import QuestionAnswerOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Forum';
 import VerifiedUserOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/VerifiedUser';
 import HowToRegOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/HowToReg';
+import Call from '@aivot/mui-material-symbols-400-n25-outlined/Call';
+import MoveToInbox from '@aivot/mui-material-symbols-400-n25-outlined/MoveToInbox';
+import Handshake from '@aivot/mui-material-symbols-400-n25-outlined/Handshake';
+import RecordVoiceOver from '@aivot/mui-material-symbols-400-n25-outlined/RecordVoiceOver';
+import SupportAgent from '@aivot/mui-material-symbols-400-n25-outlined/SupportAgent';
+import Feedback from '@aivot/mui-material-symbols-400-n25-outlined/Feedback';
+import Campaign from '@aivot/mui-material-symbols-400-n25-outlined/Campaign';
+import DocumentScanner from '@aivot/mui-material-symbols-400-n25-outlined/DocumentScanner';
+import Print from '@aivot/mui-material-symbols-400-n25-outlined/Print';
+import FolderOpen from '@aivot/mui-material-symbols-400-n25-outlined/FolderOpen';
+import AssignmentAdd from '@aivot/mui-material-symbols-400-n25-outlined/AssignmentAdd';
+import Signature from '@aivot/mui-material-symbols-400-n25-outlined/Signature';
+import FactCheck from '@aivot/mui-material-symbols-400-n25-outlined/FactCheck';
+import EventAvailable from '@aivot/mui-material-symbols-400-n25-outlined/EventAvailable';
+import Alarm from '@aivot/mui-material-symbols-400-n25-outlined/Alarm';
+import PersonSearch from '@aivot/mui-material-symbols-400-n25-outlined/PersonSearch';
+import PersonAdd from '@aivot/mui-material-symbols-400-n25-outlined/PersonAdd';
+import Approval from '@aivot/mui-material-symbols-400-n25-outlined/Approval';
 
 export const StepIcons: StepIcon[] = [
     // Allgemein / Navigation
@@ -90,6 +108,26 @@ export const StepIcons: StepIcon[] = [
     {id: 'dialogue', def: QuestionAnswerOutlinedIcon, label: 'Rückfrage (Sprechblasen)'},
     {id: 'bookmark', def: BookmarkBorderOutlinedIcon, label: 'Lesezeichen (Marker)'},
     {id: 'openBook', def: AutoStoriesOutlinedIcon, label: 'Lesematerial (Offenes Buch)'},
+
+    // Kontakt und Vorgangsbearbeitung
+    {id: 'call', def: Call, label: 'Telefonanruf', keywords: ['Anruf', 'Telefon', 'Rückruf', 'Hotline']},
+    {id: 'inbox', def: MoveToInbox, label: 'Posteingang', keywords: ['Brief', 'Eingang', 'Post']},
+    {id: 'inPerson', def: Handshake, label: 'Persönliche Vorsprache', keywords: ['Besuch', 'Schalter', 'Vor Ort']},
+    {id: 'consultation', def: RecordVoiceOver, label: 'Beratungsgespräch', keywords: ['Auskunft', 'Gespräch']},
+    {id: 'support', def: SupportAgent, label: 'Support', keywords: ['Hilfe', 'Service']},
+    {id: 'complaint', def: Feedback, label: 'Beschwerde', keywords: ['Reklamation', 'Feedback']},
+    {id: 'report', def: Campaign, label: 'Meldung', keywords: ['Hinweis', 'Bekanntmachung']},
+    {id: 'scan', def: DocumentScanner, label: 'Dokument scannen', keywords: ['Scan', 'Digitalisierung']},
+    {id: 'print', def: Print, label: 'Drucken', keywords: ['Drucker', 'Ausdruck']},
+    {id: 'file', def: FolderOpen, label: 'Akte', keywords: ['Ordner', 'Aktenzeichen']},
+    {id: 'newCase', def: AssignmentAdd, label: 'Neuer Vorgang', keywords: ['Vorgang starten', 'Antrag', 'Erfassung']},
+    {id: 'signature', def: Signature, label: 'Unterschrift', keywords: ['Signatur', 'Unterzeichnen']},
+    {id: 'review', def: FactCheck, label: 'Prüfung', keywords: ['Kontrolle', 'Prüfen']},
+    {id: 'appointment', def: EventAvailable, label: 'Terminvereinbarung', keywords: ['Termin', 'Buchung']},
+    {id: 'reminder', def: Alarm, label: 'Wiedervorlage', keywords: ['Erinnerung', 'Frist']},
+    {id: 'personSearch', def: PersonSearch, label: 'Personensuche', keywords: ['Recherche', 'Person finden']},
+    {id: 'registration', def: PersonAdd, label: 'Anmeldung', keywords: ['Registrierung', 'Anmelden']},
+    {id: 'approvalStamp', def: Approval, label: 'Freigabe', keywords: ['Stempel', 'Bescheid']},
 
     // Verwaltung & Behörden
     {id: 'bank', def: AccountBalanceOutlinedIcon, label: 'Behörde (Säulenbau)'},
@@ -131,18 +169,16 @@ export const StepIcons: StepIcon[] = [
     {id: 'heart', def: FavoriteBorderOutlinedIcon, label: 'Merken (Herz)'},
 ];
 
-export const StepIconsMap = StepIcons.reduce<any>((acc, val) => ({
-    ...acc,
-    [val.id]: val,
-}), {});
+export const StepIconsMap: Partial<Record<string, StepIcon>> = Object.fromEntries(StepIcons.map(icon => [icon.id, icon]));
+
+export function getCatalogIcon(id?: string | null): StepIcon | undefined {
+    return id && Object.hasOwn(StepIconsMap, id) ? StepIconsMap[id] : undefined;
+}
 
 export function getStepIcon(step: StepElement | IntroductionStepElement | SummaryStepElement | SubmitStepElement | SubmittedStepElement): SvgIconComponent {
     switch (step.type) {
         case ElementType.Step:
-            if (step.icon != null && step.icon in StepIconsMap) {
-                return StepIconsMap[step.icon].def;
-            }
-            return ArrowCircleRightOutlinedIcon;
+            return getCatalogIcon(step.icon)?.def ?? ArrowCircleRightOutlinedIcon;
         case ElementType.IntroductionStep:
             return InfoOutlinedIcon;
         case ElementType.SummaryStep:

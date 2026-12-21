@@ -83,6 +83,28 @@ describe('AddElementDialog', () => {
         },
     );
 
+    it.each([ElementType.ConfigLayout, ElementType.GroupLayout, ElementType.ReplicatingContainer, ElementType.SummaryLayout])(
+        'adds the independent icon selection to staff-facing parent type %s', async parentType => {
+            const onAddElements = vi.fn();
+            render(<AddElementDialog show parentType={parentType} allParents={[]}
+                displayContext={ElementDisplayContext.StaffFacing}
+                limitElementTypes={[ElementType.IconSelectInput]}
+                onClose={vi.fn()} onAddElements={onAddElements}/>);
+            await userEvent.click(screen.getByRole('button', {name: 'Symbolauswahl: Hinzufügen'}));
+            expect(onAddElements).toHaveBeenCalledWith([expect.objectContaining({type: ElementType.IconSelectInput, label: 'Symbol'})]);
+        },
+    );
+
+    it.each([ElementDisplayContext.CustomerFacing, ElementDisplayContext.DataObjectSchema])(
+        'does not offer icon selection in %s', displayContext => {
+            render(<AddElementDialog show parentType={ElementType.GroupLayout} allParents={[]}
+                displayContext={displayContext} limitElementTypes={[ElementType.Text, ElementType.IconSelectInput]}
+                onClose={vi.fn()} onAddElements={vi.fn()}/>);
+            expect(screen.getByRole('button', {name: 'Texteingabe: Hinzufügen'})).toBeEnabled();
+            expect(screen.queryByRole('button', {name: 'Symbolauswahl: Hinzufügen'})).not.toBeInTheDocument();
+        },
+    );
+
     it('offers one single-choice element and creates it with radio presentation', async () => {
         const user = userEvent.setup();
         const onAddElements = vi.fn();
