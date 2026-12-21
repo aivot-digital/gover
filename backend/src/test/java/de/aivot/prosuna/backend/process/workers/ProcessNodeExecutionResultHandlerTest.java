@@ -150,10 +150,12 @@ class ProcessNodeExecutionResultHandlerTest {
         var exception = assertThrows(exceptionType, () -> handler.handleResult(
                 logger, null, new TestProcessNodeDefinition("Interner Anbieter"), new AuthoredElementValues(),
                 processNode("Prüfung"), processInstance(), processInstanceTask(previousAssignedUserId), null, result));
+        assertTrue(exception.getMessage().contains("test.task"), exception::getMessage);
+        assertFalse(exception.getMessage().contains("Prüfung"));
         if ("resultClass".equals(detailKey)) {
-            assertTrue(exception.getMessage().contains("test.task"));
             assertTrue(exception.getMessage().contains(detailValue));
-            assertFalse(exception.getMessage().contains("Prüfung"));
+        } else {
+            assertFalse(exception.getMessage().contains(detailValue));
         }
         verifyNoInteractions(repository);
         logger.logException(exception);

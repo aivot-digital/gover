@@ -338,7 +338,8 @@ public class ProcessNodeExecutionResultHandler {
         var previousAssignedUser = requireOptionalUser(context, previousAssignedUserId, assignmentFailureMessage)
                 .orElseThrow(() -> {
                     var exception = new ProcessNodeExecutionExceptionInvalidAssignment(
-                            "Die bisherige Aufgabenzuweisung verweist auf ein unbekanntes Konto."
+                            "Die bisherige Aufgabenzuweisung beim Prozesselementanbieter %s verweist auf ein unbekanntes Konto.",
+                            StringUtils.quote(context.provider.getKey())
                     );
                     exception.setHistoryMessage(assignmentFailureMessage).setHistoryDetails(Map.of(
                             "providerName", context.provider.getName(),
@@ -731,7 +732,8 @@ public class ProcessNodeExecutionResultHandler {
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
                     e,
-                    "Für die Aufgabenzuweisung wurde eine ungültige Konto-ID zurückgegeben."
+                    "Der Prozesselementanbieter %s hat für die Aufgabenzuweisung eine ungültige Konto-ID zurückgegeben.",
+                    StringUtils.quote(context.provider.getKey())
             ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
                     "providerName", context.provider.getName(),
                     "assignedUserId", assignedUserId
@@ -740,7 +742,8 @@ public class ProcessNodeExecutionResultHandler {
 
         if (assignedUser == null) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                    "Für die Aufgabenzuweisung wurde eine unbekannte Konto-ID zurückgegeben."
+                    "Der Prozesselementanbieter %s hat für die Aufgabenzuweisung eine unbekannte Konto-ID zurückgegeben.",
+                    StringUtils.quote(context.provider.getKey())
             ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
                     "providerName", context.provider.getName(),
                     "assignedUserId", assignedUserId
@@ -1067,7 +1070,11 @@ public class ProcessNodeExecutionResultHandler {
             try {
                 user = userService.retrieve(userId);
             } catch (ResponseException e) {
-                var exception = new ProcessNodeExecutionExceptionInvalidAssignment(e, "Ein Konto für die Zuweisung konnte nicht geladen werden.");
+                var exception = new ProcessNodeExecutionExceptionInvalidAssignment(
+                        e,
+                        "Ein Konto für die Zuweisung beim Prozesselementanbieter %s konnte nicht geladen werden.",
+                        StringUtils.quote(context.provider.getKey())
+                );
                 exception.setHistoryMessage(assignmentFailureMessage)
                         .setHistoryDetails(Map.of("providerName", context.provider.getName(), "userId", userId));
                 throw exception;
@@ -1110,7 +1117,8 @@ public class ProcessNodeExecutionResultHandler {
         var assignedCustomer = processIdentities == null ? null : processIdentities.get(identityId);
         if (assignedCustomer == null) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                    "Für die Aufgabenzuweisung wurde eine ungültige Identitäts-ID zurückgegeben."
+                    "Der Prozesselementanbieter %s hat für die Aufgabenzuweisung eine ungültige Identitäts-ID zurückgegeben.",
+                    StringUtils.quote(context.provider.getKey())
             ).setHistoryMessage(taskAssignmentFailureMessage(context)).setHistoryDetails(Map.of(
                     "providerName", context.provider.getName(),
                     "assignedIdentityId", identityId
@@ -1327,7 +1335,7 @@ public class ProcessNodeExecutionResultHandler {
         var error = new ProcessNodeExecutionExceptionBrokenImplementation(
                 "Die Ausgangsports und Fristen des Prozesselementanbieters %s konnten nicht ermittelt werden.",
                 StringUtils.quote(provider.getKey()));
-        error.setHistoryMessage("Die Ausgangsports und Fristen des Prozesselements %s konnten nicht ermittelt werden. %s"
+        error.setHistoryMessage("Der Vorgang kann am Prozesselement %s nicht fortgesetzt werden. %s"
                 .formatted(StringUtils.quote(node.resolveName(provider)), String.join(" ", problems)))
                 .setHistoryDetails(Map.of("problems", problems));
         return error;

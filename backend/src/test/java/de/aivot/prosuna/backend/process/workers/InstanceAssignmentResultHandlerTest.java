@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -150,6 +151,23 @@ class InstanceAssignmentResultHandlerTest {
         assertFalse(error.getMessage().contains("Individuelle Angabe"));
         assertTrue(error.getHistoryMessage().contains(problem));
         assertEquals(java.util.List.of(problem), error.getHistoryDetails().get("problems"));
+        verifyNoInteractions(instances, tasks, workRequests);
+    }
+
+    @Test
+    void failedPortResolutionExplainsWhyTheProcessCannotContinueWithoutRepeatingTheReason() {
+        var resolution = ProcessNodePortResolver.failed();
+        when(nodeService.resolvePorts(any(), any(), any())).thenReturn(resolution);
+        var node = node().setName("Prüfung");
+
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class,
+                () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(),
+                        node, instance(), task(), null, result("recipient")));
+
+        assertEquals("Der Vorgang kann am Prozesselement „Prüfung“ nicht fortgesetzt werden. "
+                + "Die Ausgangsports und Fristen konnten nicht ermittelt werden. Prüfen Sie die Konfiguration des Prozesselements.",
+                error.getHistoryMessage());
+        assertEquals(resolution.problems(), error.getHistoryDetails().get("problems"));
         verifyNoInteractions(instances, tasks, workRequests);
     }
 
