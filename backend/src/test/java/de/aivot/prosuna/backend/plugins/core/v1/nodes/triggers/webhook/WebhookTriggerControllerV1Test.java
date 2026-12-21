@@ -29,6 +29,8 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -1317,6 +1319,87 @@ class WebhookTriggerControllerV1Test {
         return detailsCaptor.getValue();
     }
 
+    // OP#1726
+    @Test
+    void handleWithoutBodyShouldCheckBasicCredentialsAgainstTheStoredSecret() throws Exception {
+        var fixture = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        fixture.config().authRequired = true;
+        fixture.config().authConfig = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC);
+        fixture.config().authConfig.authUsername = "viewer";
+        fixture.config().authConfig.authPasswordSecretKey = storedSecret(fixture, "stored-password");
+
+        var wrong = assertThrows(ResponseException.class, () -> fixture.controller().handleWithoutBody(
+                getRequest(), PROCESS_SLUG, "example-slug", null, null, "Basic " + basicCredentials("viewer", "wrong")
+        ));
+        assertEquals(HttpStatus.UNAUTHORIZED, wrong.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+
+        var response = fixture.controller().handleWithoutBody(
+                getRequest(), PROCESS_SLUG, "example-slug", null, null, "Basic " + basicCredentials("viewer", "stored-password")
+        );
+        assertEquals("Der Webhook-Aufruf wurde angenommen.", response.message());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER, WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM})
+    void handleWithoutBodyShouldPreferTheStoredSecretOverAPlainTextToken(String authMethod) throws Exception {
+        var fixture = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        fixture.config().authRequired = true;
+        fixture.config().authConfig = authConfig(authMethod);
+        fixture.config().authConfig.authToken = "plain-token";
+        fixture.config().authConfig.authTokenSecretKey = storedSecret(fixture, "stored-token");
+        var bearer = WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(authMethod);
+
+        var plain = assertThrows(ResponseException.class, () -> fixture.controller().handleWithoutBody(
+                getRequest(), PROCESS_SLUG, "example-slug", null, bearer ? null : "plain-token", bearer ? "Bearer plain-token" : null
+        ));
+        assertEquals(HttpStatus.UNAUTHORIZED, plain.getStatus());
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+
+        var response = fixture.controller().handleWithoutBody(
+                getRequest(), PROCESS_SLUG, "example-slug", null, bearer ? null : "stored-token", bearer ? "Bearer stored-token" : null
+        );
+        assertEquals("Der Webhook-Aufruf wurde angenommen.", response.message());
+    }
+
+    @Test
+    void handleWithoutBodyShouldRejectCallsWhenTheSelectedSecretIsMissingOrUnreadable() throws Exception {
+        var missing = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        missing.config().authRequired = true;
+        missing.config().authConfig = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM);
+        // A plain-text fallback must not apply once a secret is selected.
+        missing.config().authConfig.authToken = "plain-token";
+        missing.config().authConfig.authTokenSecretKey = UUID.randomUUID().toString();
+
+        var unreadable = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
+        unreadable.config().authRequired = true;
+        unreadable.config().authConfig = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM);
+        var key = UUID.randomUUID();
+        var secret = new SecretEntity();
+        secret.setKey(key);
+        when(unreadable.secretService().retrieve(key)).thenReturn(Optional.of(secret));
+        when(unreadable.secretService().decrypt(secret)).thenThrow(new IllegalStateException("bad key"));
+        unreadable.config().authConfig.authTokenSecretKey = key.toString();
+
+        for (var fixture : List.of(missing, unreadable)) {
+            var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleWithoutBody(
+                    getRequest(), PROCESS_SLUG, "example-slug", null, "plain-token", null
+            ));
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
+            assertEquals("Die Authentifizierung für diesen Webhook ist nicht vollständig eingerichtet.", exception.getTitle());
+            verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
+        }
+    }
+
+    private static String storedSecret(TestControllerFixture fixture, String value) throws Exception {
+        var key = UUID.randomUUID();
+        var secret = new SecretEntity();
+        secret.setKey(key);
+        when(fixture.secretService().retrieve(key)).thenReturn(Optional.of(secret));
+        when(fixture.secretService().decrypt(secret)).thenReturn(value);
+        return key.toString();
+    }
+
     private static TestControllerFixture createBasicAuthenticationFixture() throws ResponseException {
         var fixture = createControllerFixture(WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET, null);
         fixture.config().authRequired = true;
@@ -1457,6 +1540,7 @@ class WebhookTriggerControllerV1Test {
         when(processNodeExecutionLoggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
 
         var processTestClaimRepository = mock(ProcessTestClaimRepository.class);
+        var secretService = mock(SecretService.class);
         var controller = new WebhookTriggerControllerV1(
                 processInstanceService,
                 processTestClaimRepository,
@@ -1467,10 +1551,11 @@ class WebhookTriggerControllerV1Test {
                 processNodeRepository,
                 processNodeDefinitionService,
                 new JavascriptEngineFactoryService(List.of()),
-                processNodeExecutionLoggerFactory
+                processNodeExecutionLoggerFactory,
+                secretService
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, processTestClaimRepository, executionLogger, createdAttachments, createdAttachmentSets);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, processTestClaimRepository, executionLogger, createdAttachments, createdAttachmentSets, secretService);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
@@ -1480,7 +1565,8 @@ class WebhookTriggerControllerV1Test {
                                          ProcessTestClaimRepository processTestClaimRepository,
                                          ProcessNodeExecutionLogger executionLogger,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
-                                         List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets) {
+                                         List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets,
+                                         SecretService secretService) {
     }
 
     private static void useTokenAuthentication(WebhookTriggerConfigV1 config) {

@@ -175,7 +175,9 @@ class ProcessNodeInputModePolicyTest {
                 "auth_method",
                 "auth_username",
                 "auth_password",
+                "auth_password_secret_key",
                 "auth_token",
+                "auth_token_secret_key",
                 "request_body_type",
                 "copy_to_process_data"
         );

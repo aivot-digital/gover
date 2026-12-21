@@ -24,6 +24,7 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeAndOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeIsDefinedOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -46,6 +47,8 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinit
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.security.ApiKeyJwtDecoder;
 import de.aivot.prosuna.backend.utils.FormattedStringBuilder;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -60,6 +63,7 @@ import java.util.LinkedList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
@@ -87,17 +91,24 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
     private static final String OUTPUT_REQUEST_TYPE_DEFINITION =
             "{ method: string; headers: Record<string, Array<string>>; queryParameters: Record<string, Array<string>>; }";
 
+    // The testing view never shows the value of a stored secret.
+    private static final String PASSWORD_PLACEHOLDER = "<Passwort>";
+    private static final String TOKEN_PLACEHOLDER = "<Token>";
+
     private final PublicUrlService publicUrlService;
     private final ProcessNodeRepository processDefinitionNodeRepository;
     private final JavascriptEngineFactoryService javascriptEngineFactoryService;
+    private final SecretService secretService;
 
     @Autowired
     public WebhookTriggerNodeV1(PublicUrlService publicUrlService,
                                 ProcessNodeRepository processDefinitionNodeRepository,
-                                JavascriptEngineFactoryService javascriptEngineFactoryService) {
+                                JavascriptEngineFactoryService javascriptEngineFactoryService,
+                                SecretService secretService) {
         this.publicUrlService = publicUrlService;
         this.processDefinitionNodeRepository = processDefinitionNodeRepository;
         this.javascriptEngineFactoryService = javascriptEngineFactoryService;
+        this.secretService = secretService;
     }
 
     @Nonnull
@@ -180,7 +191,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Wählen Sie die HTTP-Methode und legen Sie ein URL-Segment für den Webhook fest. Bei POST, PUT oder PATCH wählen Sie außerdem unter „Datenformat“ JSON, XML oder Multipart für Felder und Dateien. Stimmen Sie diese Einstellungen mit dem aufrufenden System ab. Über das Kopiersymbol am URL-Segment erhalten Sie die vollständige passende Adresse.
 
-                Aktivieren Sie bei Bedarf „Authentifizierung erforderlich“ und legen Sie entweder Benutzername und Passwort oder ein Token fest. Das Token sendet das andere System als URL-Parameter oder als Bearer-Token im Authorization-Header mit. Ohne diese Option sind Aufrufe ohne Zugangsdaten möglich.
+                Aktivieren Sie bei Bedarf „Authentifizierung erforderlich“ und legen Sie entweder einen Benutzernamen und ein Passwort oder ein Token fest. Passwort und Token wählen Sie als gespeichertes Geheimnis aus. Das Token sendet das andere System als URL-Parameter oder als Bearer-Token im Authorization-Header mit. Ohne diese Option sind Aufrufe ohne Zugangsdaten möglich.
 
                 Für JSON und XML können Sie „Schema zur Prüfung verwenden“ aktivieren und ein JSON-Schema beziehungsweise XSD-Schema hinterlegen. Aufrufe, deren Daten nicht dazu passen, werden abgelehnt. Bei Multipart nennen Sie unter „Dateifelder“ die Felder, deren Dateien nachfolgende Prozesselemente als Anlagensätze verwenden sollen.
 
@@ -211,6 +222,8 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 Für JSON wird ein Objekt mit Feldnamen und Werten erwartet. Ohne hinterlegtes Schema prüft Prosuna keine fachlichen Vorgaben wie Pflichtfelder oder erlaubte Feldwerte. Für Multipart ist keine Schemaprüfung möglich; richten Sie benötigte Prüfungen dort in nachfolgenden Prozesselementen ein. Wird ein Multipart-Textfeld mehrfach übertragen, stehen seine Werte als Liste bereit.
 
                 Ein Token für den Authorization-Header darf nicht mit `prosuna_api_` beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.
+
+                Ältere Webhooks können Passwort oder Token noch im Klartext enthalten. Veröffentlichte Prozessversionen prüfen diese Werte weiter. Bevor Sie eine neue Prozessversion veröffentlichen, wählen Sie die Zugangsdaten als gespeichertes Geheimnis aus und leeren das Klartextfeld. Beim Export eines Prozesses werden Passwort, Token und die gewählten Geheimnisse nicht übernommen; wählen Sie sie nach dem Import neu aus.
 
                 Verwenden Sie zum Erproben die Testadresse aus dem Testmodus. Ihr Testschlüssel ordnet den Aufruf der Testsitzung zu; eine konfigurierte Webhook-Authentifizierung bleibt zusätzlich erforderlich. Jeder angenommene Aufruf kann einen neuen Vorgang erzeugen.
                 """;
@@ -420,36 +433,34 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                             .recalculateReferencedIds();
                     group
                             .findChild(WebhookTriggerConfigV1.AUTH_USERNAME_CONFIG_KEY)
-                            .ifPresent(username -> {
-                                username.setVisibility(basicAuthVisibility);
-                            });
+                            .ifPresent(username -> username.setVisibility(basicAuthVisibility));
                     group
-                            .findChild(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY)
-                            .ifPresent(password -> {
-                                password.setVisibility(basicAuthVisibility);
-                            });
+                            .findChild(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY)
+                            .ifPresent(password -> password.setVisibility(basicAuthVisibility));
 
+                    // Set visibility for token fields (bearer or query param)
+                    var keyAuthCondition = NoCodeExpression.of(
+                            NoCodeOrOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER),
+                            equalsExpression(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM)
+                    );
                     group
-                            .findChild(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY)
-                            .ifPresent(token -> {
-                                // Set visibility for token field (bearer or query param)
-                                var keyAuthVisibility = ElementVisibilityFunctions
-                                        .of(NoCodeExpression.of(
-                                                NoCodeOrOperator.OPERATOR_ID,
-                                                NoCodeExpression.of(
-                                                        NoCodeEqualsOperator.OPERATOR_ID,
-                                                        new NoCodeReference(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY),
-                                                        new NoCodeStaticValue(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER)
-                                                ),
-                                                NoCodeExpression.of(
-                                                        NoCodeEqualsOperator.OPERATOR_ID,
-                                                        new NoCodeReference(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY),
-                                                        new NoCodeStaticValue(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM)
-                                                )
-                                        ))
-                                        .recalculateReferencedIds();
-                                token.setVisibility(keyAuthVisibility);
-                            });
+                            .findChild(WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY)
+                            .ifPresent(token -> token.setVisibility(ElementVisibilityFunctions
+                                    .of(keyAuthCondition)
+                                    .recalculateReferencedIds()));
+
+                    // Plain-text credentials only stay visible until they are cleared, so new webhooks cannot add them.
+                    showWhen(group, WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            equalsExpression(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC),
+                            isDefinedExpression(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY)
+                    ));
+                    showWhen(group, WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY, NoCodeExpression.of(
+                            NoCodeAndOperator.OPERATOR_ID,
+                            keyAuthCondition,
+                            isDefinedExpression(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY)
+                    ));
                 });
 
         return configLayout;
@@ -470,6 +481,11 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 .ifPresent(field -> field.setVisibility(ElementVisibilityFunctions
                         .of(condition)
                         .recalculateReferencedIds()));
+    }
+
+    @Nonnull
+    private static NoCodeExpression isDefinedExpression(@Nonnull String referencedFieldId) {
+        return NoCodeExpression.of(new NoCodeIsDefinedOperator().getIdentifier(), new NoCodeReference(referencedFieldId));
     }
 
     @Nonnull
@@ -607,18 +623,8 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             }
         }
 
-        if (Boolean.TRUE.equals(configuration.authRequired)
-                && configuration.authConfig != null
-                && WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(configuration.authConfig.authMethod)
-                && configuration.authConfig.authToken != null
-                && configuration.authConfig.authToken.startsWith(ApiKeyJwtDecoder.API_KEY_PREFIX)) {
-            // The security configuration authenticates such bearer tokens as API keys and rejects the call before it
-            // reaches the webhook.
-            addValidationError(
-                    errors,
-                    WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY,
-                    "Das Token darf nicht mit „%s“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.".formatted(ApiKeyJwtDecoder.API_KEY_PREFIX)
-            );
+        if (Boolean.TRUE.equals(configuration.authRequired) && configuration.authConfig != null) {
+            validateAuthConfiguration(configuration.authConfig, errors);
         }
 
         var bodyConfig = configuration.requestBodyConfig;
@@ -627,6 +633,74 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         }
 
         return errors.isEmpty() ? null : errors;
+    }
+
+    private void validateAuthConfiguration(@Nonnull WebhookTriggerConfigV1.WebhookConfigAuth authConfig,
+                                           @Nonnull Map<String, List<String>> errors) {
+        var method = authConfig.authMethod;
+        // Published versions still accept plain-text credentials, but new versions must not store them again.
+        if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(method) && StringUtils.isNotNullOrEmpty(authConfig.authPassword)) {
+            addValidationError(
+                    errors,
+                    WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY,
+                    "Das Passwort ist noch im Klartext gespeichert. Wählen Sie es unter „Passwort“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."
+            );
+        }
+        if (usesToken(method) && StringUtils.isNotNullOrEmpty(authConfig.authToken)) {
+            addValidationError(
+                    errors,
+                    WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY,
+                    "Das Token ist noch im Klartext gespeichert. Wählen Sie es unter „Token“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."
+            );
+        }
+
+        if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(method)) {
+            var token = readSecretForValidation(authConfig.authTokenSecretKey);
+            if (token != null && token.startsWith(ApiKeyJwtDecoder.API_KEY_PREFIX)) {
+                // The security configuration authenticates such bearer tokens as API keys and rejects the call before
+                // it reaches the webhook.
+                addValidationError(
+                        errors,
+                        WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY,
+                        "Das Token darf nicht mit „%s“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.".formatted(ApiKeyJwtDecoder.API_KEY_PREFIX)
+                );
+            }
+        }
+    }
+
+    /**
+     * @return the value of the selected secret, or {@code null} if none is selected or it cannot be read; the call
+     * of the webhook reports such a secret
+     */
+    @Nullable
+    private String readSecretForValidation(@Nullable String secretKey) {
+        var secret = findSecret(secretKey);
+        if (secret == null) {
+            return null;
+        }
+        try {
+            return secretService.decrypt(secret);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private SecretEntity findSecret(@Nullable String secretKey) {
+        var normalizedKey = StringUtils.toNullableTrimmedString(secretKey);
+        if (normalizedKey == null) {
+            return null;
+        }
+        try {
+            return secretService.retrieve(UUID.fromString(normalizedKey)).orElse(null);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static boolean usesToken(@Nullable String authMethod) {
+        return WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(authMethod)
+                || WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM.equals(authMethod);
     }
 
     private void validateBodyConfiguration(@Nonnull WebhookTriggerConfigV1.WebhookRequestBodyConfig bodyConfig,
@@ -765,7 +839,10 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         );
 
         if (usesQueryParamAuthentication(config.authRequired, config.authConfig)) {
-            triggerUrl = appendQueryParameter(triggerUrl, WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM, config.authConfig.authToken);
+            var legacyToken = legacyCredential(config.authConfig.authToken, config.authConfig.authTokenSecretKey);
+            triggerUrl = legacyToken == null
+                    ? triggerUrl + (triggerUrl.contains("?") ? "&" : "?") + WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM + "=" + TOKEN_PLACEHOLDER
+                    : appendQueryParameter(triggerUrl, WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM, legacyToken);
         }
 
         var sb = new FormattedStringBuilder();
@@ -807,20 +884,46 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         }
 
         if (Boolean.TRUE.equals(config.authRequired) && config.authConfig != null) {
-            if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM.equals(config.authConfig.authMethod)) {
+            var auth = config.authConfig;
+            if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM.equals(auth.authMethod)) {
                 sb.appendLine("");
-                sb.appendLine(
-                        "Die Testadresse enthält bereits den für diesen Webhook eingerichteten Parameter `%s`.",
-                        WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM
-                );
-            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(config.authConfig.authMethod)) {
+                if (legacyCredential(auth.authToken, auth.authTokenSecretKey) == null) {
+                    sb.appendLine(
+                            "Die Testadresse enthält den Parameter `%s`. Ersetzen Sie dort `%s` durch den Wert %s.",
+                            WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM,
+                            TOKEN_PLACEHOLDER,
+                            describeSecret(auth.authTokenSecretKey)
+                    );
+                } else {
+                    sb.appendLine(
+                            "Die Testadresse enthält bereits den für diesen Webhook eingerichteten Parameter `%s`.",
+                            WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM
+                    );
+                }
+            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(auth.authMethod)) {
                 sb.appendLine("");
                 sb.appendLine("Senden Sie zusätzlich die für diesen Webhook eingerichteten Zugangsdaten als Basic Auth mit.");
-                sb.appendLine("Das folgende Beispiel enthält den passenden Authorization-Header.");
-            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
+                if (legacyCredential(auth.authPassword, auth.authPasswordSecretKey) == null) {
+                    sb.appendLine(
+                            "Ersetzen Sie im folgenden Beispiel `%s` durch den Wert %s; curl bildet daraus den Authorization-Header.",
+                            PASSWORD_PLACEHOLDER,
+                            describeSecret(auth.authPasswordSecretKey)
+                    );
+                } else {
+                    sb.appendLine("Das folgende Beispiel enthält den passenden Authorization-Header.");
+                }
+            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(auth.authMethod)) {
                 sb.appendLine("");
                 sb.appendLine("Senden Sie zusätzlich das für diesen Webhook eingerichtete Token im Header `Authorization: Bearer …` mit.");
-                sb.appendLine("Das folgende Beispiel enthält den passenden Header.");
+                if (legacyCredential(auth.authToken, auth.authTokenSecretKey) == null) {
+                    sb.appendLine(
+                            "Ersetzen Sie im folgenden Beispiel `%s` durch den Wert %s.",
+                            TOKEN_PLACEHOLDER,
+                            describeSecret(auth.authTokenSecretKey)
+                    );
+                } else {
+                    sb.appendLine("Das folgende Beispiel enthält den passenden Header.");
+                }
             }
         }
 
@@ -852,10 +955,15 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         }
 
         if (Boolean.TRUE.equals(config.authRequired) && config.authConfig != null) {
-            if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(config.authConfig.authMethod)) {
-                curlLines.add("--header 'Authorization: Basic " + StringUtils.encodeBase64String(config.authConfig.authUsername + ":" + config.authConfig.authPassword) + "'");
-            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(config.authConfig.authMethod)) {
-                curlLines.add("--header 'Authorization: Bearer " + config.authConfig.authToken + "'");
+            var auth = config.authConfig;
+            if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(auth.authMethod)) {
+                var legacyPassword = legacyCredential(auth.authPassword, auth.authPasswordSecretKey);
+                curlLines.add(legacyPassword == null
+                        ? "--user '" + (auth.authUsername + ":" + PASSWORD_PLACEHOLDER).replace("'", "'\\''") + "'"
+                        : "--header 'Authorization: Basic " + StringUtils.encodeBase64String(auth.authUsername + ":" + legacyPassword) + "'");
+            } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(auth.authMethod)) {
+                var legacyToken = legacyCredential(auth.authToken, auth.authTokenSecretKey);
+                curlLines.add("--header 'Authorization: Bearer " + (legacyToken == null ? TOKEN_PLACEHOLDER : legacyToken) + "'");
             }
         }
 
@@ -871,6 +979,17 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         sb.append("  %s", String.join(" \\\n  ", curlLines));
         sb.appendLine("");
         sb.append("```");
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
+        // Credentials belong to this installation; the importing one selects its own secrets.
+        configuration.remove(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY);
+        configuration.remove(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY);
+        configuration.remove(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY);
+        configuration.remove(WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY);
+        return configuration;
     }
 
     @Override
@@ -960,6 +1079,23 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 slug,
                 resolveRequestBodyPathSegment(requestMethod, requestBodyType)
         );
+    }
+
+    /**
+     * @return the plain-text credential of a webhook configured before stored secrets, or {@code null} if a secret is
+     * selected or no plain-text value exists
+     */
+    @Nullable
+    private static String legacyCredential(@Nullable String plainTextValue, @Nullable String secretKey) {
+        return StringUtils.isNullOrEmpty(StringUtils.toNullableTrimmedString(secretKey)) && StringUtils.isNotNullOrEmpty(plainTextValue)
+                ? plainTextValue
+                : null;
+    }
+
+    @Nonnull
+    private String describeSecret(@Nullable String secretKey) {
+        var secret = findSecret(secretKey);
+        return secret == null ? "des ausgewählten Geheimnisses" : "des Geheimnisses „%s“".formatted(secret.getName());
     }
 
     private boolean usesQueryParamAuthentication(@Nullable Boolean authRequired,

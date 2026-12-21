@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.SecretSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
@@ -35,6 +36,8 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinit
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,6 +45,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -68,7 +72,7 @@ class WebhookTriggerNodeV1Test {
     void validateConfiguration_ShouldCheckSlugSyntaxAndUniquenessDuringAuthoring() throws Exception {
         var repository = mock(ProcessNodeRepository.class);
         when(repository.exists(any(Specification.class))).thenReturn(true);
-        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), repository, new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), repository, new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
         var configuration = new WebhookTriggerConfigV1();
         configuration.slug = "Invalid Slug";
 
@@ -87,7 +91,7 @@ class WebhookTriggerNodeV1Test {
     @Test
     void validateConfiguration_ShouldSkipDefinitionChecksAtRuntime() throws Exception {
         var repository = mock(ProcessNodeRepository.class);
-        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), repository, new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), repository, new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
         var configuration = new WebhookTriggerConfigV1();
         configuration.slug = "Invalid Slug";
 
@@ -102,7 +106,7 @@ class WebhookTriggerNodeV1Test {
     @Test
     void getConfigurationLayout_ShouldExposeCopyableSlugUrlTemplateAndDynamicOverride() throws Exception {
         var publicUrlService = new PublicUrlService(prosunaConfig());
-        var node = new WebhookTriggerNodeV1(publicUrlService, mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(publicUrlService, mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
 
         var layout = node.getConfigurationLayout(configurationLayoutContext());
         var slugField = layout
@@ -216,7 +220,7 @@ class WebhookTriggerNodeV1Test {
 
     @Test
     void outputsNameTheReceivedDataAndReusableFileReferences() {
-        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
         var outputs = node.getOutputs().stream().collect(java.util.stream.Collectors.toMap(output -> output.key(), output -> output.label()));
 
         assertEquals("Empfangene Daten", outputs.get(WebhookTriggerNodeV1.INITIAL_DATA_KEY_PAYLOAD));
@@ -229,7 +233,7 @@ class WebhookTriggerNodeV1Test {
     @CsvSource({"GET,,", "POST,json,basic", "PUT,form,query_param", "PATCH,xml,"})
     void testingHelpKeepsTheConfiguredCallAndDistinguishesTestClaimFromAuthentication(
             String method, String bodyType, String authentication) throws Exception {
-        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
         var config = new WebhookTriggerConfigV1();
         config.requestMethod = method;
         config.slug = "eingang";
@@ -310,7 +314,7 @@ class WebhookTriggerNodeV1Test {
 
     @Test
     void invalidPayloadHasAReadableErrorAndRetainsItsCastCause() {
-        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()));
+        var node = new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), mock(SecretService.class));
         var config = new WebhookTriggerConfigV1();
         config.requestBodyConfig = new WebhookTriggerConfigV1.WebhookRequestBodyConfig();
         config.requestBodyConfig.copyToProcessData = true;
@@ -453,17 +457,109 @@ class WebhookTriggerNodeV1Test {
     // OP#1553
     @Test
     void validateConfiguration_ShouldRejectBearerTokensThatLookLikeApiKeys() throws Exception {
-        var config = new WebhookTriggerConfigV1();
+        var secretService = mock(SecretService.class);
+        var config = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER);
+        config.authConfig.authTokenSecretKey = storedSecret(secretService, "Webhook-Token", "prosuna_api_abc");
+
+        var errors = authoringErrors(node(secretService), config);
+
+        assertEquals(List.of("Das Token darf nicht mit „prosuna_api_“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet."),
+                errors.get(WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY));
+    }
+
+    // OP#1726
+    @Test
+    void validateConfiguration_ShouldRequireClearingPlainTextCredentialsBeforePublishing() throws Exception {
+        var basic = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC);
+        basic.authConfig.authUsername = "user";
+        basic.authConfig.authPassword = "password";
+        basic.authConfig.authPasswordSecretKey = UUID.randomUUID().toString();
+        var token = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM);
+        token.authConfig.authToken = "token";
+
+        assertEquals(List.of("Das Passwort ist noch im Klartext gespeichert. Wählen Sie es unter „Passwort“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."),
+                authoringErrors(basic).get(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY));
+        assertEquals(List.of("Das Token ist noch im Klartext gespeichert. Wählen Sie es unter „Token“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."),
+                authoringErrors(token).get(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY));
+    }
+
+    @Test
+    void validateConfiguration_ShouldAcceptCredentialsFromStoredSecrets() throws Exception {
+        var secretService = mock(SecretService.class);
+        var config = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER);
+        config.authConfig.authTokenSecretKey = storedSecret(secretService, "Webhook-Token", "hook-token");
+
+        assertNull(node(secretService).validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), config, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
+        )));
+    }
+
+    @Test
+    void getConfigurationLayout_ShouldOfferStoredSecretsAndShowPlainTextFieldsOnlyWhileTheyHaveAValue() throws Exception {
+        var layout = node().getConfigurationLayout(configurationLayoutContext());
+
+        for (var fieldId : List.of(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY)) {
+            var field = layout.findChild(fieldId, SecretSelectInputElement.class).orElseThrow();
+            assertTrue(Boolean.TRUE.equals(field.getRequired()), fieldId);
+            assertNotNull(field.getVisibility(), fieldId);
+        }
+        for (var fieldId : List.of(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY)) {
+            var field = layout.findChild(fieldId, TextInputElement.class).orElseThrow();
+            assertFalse(Boolean.TRUE.equals(field.getRequired()), fieldId);
+            // The field references itself, so it disappears once its plain-text value is cleared.
+            assertTrue(field.getVisibility().getReferencedIds().contains(fieldId), fieldId);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"basic", "bearer", "query_param"})
+    void testingHelpShowsPlaceholdersInsteadOfStoredSecrets(String authentication) throws Exception {
+        var secretService = mock(SecretService.class);
+        var config = bodyConfig(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON);
         config.slug = "eingang";
         config.authRequired = true;
         config.authConfig = new WebhookTriggerConfigV1.WebhookConfigAuth();
-        config.authConfig.authMethod = WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER;
-        config.authConfig.authToken = "prosuna_api_abc";
+        config.authConfig.authMethod = authentication;
+        config.authConfig.authUsername = "o'brien";
+        config.authConfig.authPasswordSecretKey = storedSecret(secretService, "Webhook-Passwort", "secret-password");
+        config.authConfig.authTokenSecretKey = storedSecret(secretService, "Webhook-Token", "secret-token");
 
-        var errors = authoringErrors(config);
+        var layout = node(secretService).getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
+                new UserEntity().setId("staff"), process(), processVersion(), processNode(),
+                new ProcessTestClaimEntity().setAccessKey("test-session"), config));
+        var content = layout.findChild("text", RichTextContentElement.class).orElseThrow().getContent();
 
-        assertEquals(List.of("Das Token darf nicht mit „prosuna_api_“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet."),
-                errors.get(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY));
+        switch (authentication) {
+            case "basic" -> {
+                assertTrue(content.contains("--user 'o'\\''brien:<Passwort>'"), content);
+                assertTrue(content.contains("Ersetzen Sie im folgenden Beispiel `<Passwort>` durch den Wert des Geheimnisses „Webhook-Passwort“"), content);
+            }
+            case "bearer" -> {
+                assertTrue(content.contains("--header 'Authorization: Bearer <Token>'"), content);
+                assertTrue(content.contains("Ersetzen Sie im folgenden Beispiel `<Token>` durch den Wert des Geheimnisses „Webhook-Token“."), content);
+            }
+            default -> {
+                assertTrue(content.contains("?test-claim=test-session&token=<Token>\n```"), content);
+                assertTrue(content.contains("Ersetzen Sie dort `<Token>` durch den Wert des Geheimnisses „Webhook-Token“."), content);
+            }
+        }
+        assertFalse(content.contains("secret-"), content);
+        verify(secretService, org.mockito.Mockito.never()).decrypt(any());
+    }
+
+    @Test
+    void cleanConfigurationForExport_ShouldRemoveCredentialsAndTheirSecrets() {
+        var configuration = new AuthoredElementValues()
+                .putLiteral(WebhookTriggerConfigV1.SLUG_CONFIG_KEY, "eingang")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_USERNAME_CONFIG_KEY, "user")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, "password")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, UUID.randomUUID().toString())
+                .putLiteral(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY, "token")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY, UUID.randomUUID().toString());
+
+        var cleaned = node().cleanConfigurationForExport(configuration);
+
+        assertEquals(Set.of(WebhookTriggerConfigV1.SLUG_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_USERNAME_CONFIG_KEY), cleaned.keySet());
     }
 
     @Test
@@ -505,7 +601,30 @@ class WebhookTriggerNodeV1Test {
     }
 
     private static WebhookTriggerNodeV1 node() {
-        return new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()));
+        return node(mock(SecretService.class));
+    }
+
+    private static WebhookTriggerNodeV1 node(SecretService secretService) {
+        return new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), secretService);
+    }
+
+    private static WebhookTriggerConfigV1 authConfig(String authMethod) {
+        var config = new WebhookTriggerConfigV1();
+        config.slug = "eingang";
+        config.authRequired = true;
+        config.authConfig = new WebhookTriggerConfigV1.WebhookConfigAuth();
+        config.authConfig.authMethod = authMethod;
+        return config;
+    }
+
+    private static String storedSecret(SecretService secretService, String name, String value) throws Exception {
+        var key = UUID.randomUUID();
+        var secret = new SecretEntity();
+        secret.setKey(key);
+        secret.setName(name);
+        when(secretService.retrieve(key)).thenReturn(Optional.of(secret));
+        when(secretService.decrypt(secret)).thenReturn(value);
+        return key.toString();
     }
 
     private static WebhookTriggerConfigV1 bodyConfig(String requestBodyType) {
@@ -519,7 +638,11 @@ class WebhookTriggerNodeV1Test {
     }
 
     private static Map<String, List<String>> authoringErrors(WebhookTriggerConfigV1 config) throws Exception {
-        var errors = node().validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+        return authoringErrors(node(), config);
+    }
+
+    private static Map<String, List<String>> authoringErrors(WebhookTriggerNodeV1 node, WebhookTriggerConfigV1 config) throws Exception {
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 processNode(), config, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring
         ));
         assertNotNull(errors);
