@@ -2,7 +2,7 @@ package de.aivot.prosuna.backend.javascript.providers;
 
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.HttpJavascriptV1;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
-import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,11 +19,11 @@ import static org.mockito.Mockito.when;
 
 class HttpJavascriptPluginTest {
 
-    private HttpService httpService;
+    private AuthoredTargetHttpService httpService;
 
     @BeforeEach
     void setUp() {
-        httpService = mock(HttpService.class);
+        httpService = mock(AuthoredTargetHttpService.class);
     }
 
     @Test

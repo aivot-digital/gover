@@ -2,7 +2,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
-import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import jakarta.annotation.Nonnull;
@@ -19,9 +19,10 @@ import java.net.http.HttpResponse;
  */
 @Service
 public class HttpJavascriptV1 implements JavascriptFunctionProvider {
-    private final HttpService httpService;
+    // Scripts call addresses that process authors choose, so internal addresses are blocked.
+    private final AuthoredTargetHttpService httpService;
 
-    public HttpJavascriptV1(HttpService httpService) {
+    public HttpJavascriptV1(AuthoredTargetHttpService httpService) {
         this.httpService = httpService;
     }
 

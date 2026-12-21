@@ -280,6 +280,13 @@ prosuna:
   http:
     connectionTimeoutSeconds: "${PROSUNA_HTTP_CONNECTION_TIMEOUT_SECONDS:2}"
     readTimeoutSeconds: "${PROSUNA_HTTP_READ_TIMEOUT_SECONDS:60}"
+    # The HTTP process element reads at most this much of a response that it does not store as a file.
+    maxResponseSize: "${PROSUNA_HTTP_MAX_RESPONSE_SIZE:10MB}"
+    # Targets of the HTTP process element and the Low-Code http helper, which process authors choose.
+    # Comma-separated IP addresses or CIDR ranges. Loopback, link-local and special-purpose addresses are blocked
+    # by default; private ranges stay reachable for specialist systems in the authority's network.
+    allowedAddresses: "${PROSUNA_HTTP_ALLOWED_ADDRESSES:}"
+    blockedAddresses: "${PROSUNA_HTTP_BLOCKED_ADDRESSES:}"
   ai:
     defaultMaxTokens: "${PROSUNA_AI_DEFAULT_MAX_TOKENS:1000}"
     completion:
