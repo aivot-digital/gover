@@ -40,6 +40,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceFilter;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceTaskFilter;
@@ -681,6 +682,9 @@ public class CustomerProcessInstanceTaskViewController {
             }
         } catch (ProcessNodeExecutionExceptionTaskInvalidated e) {
             afterRollback.set(() -> execution.failInvalidatedTask(taskViewData.task(), logger, e));
+            throw ResponseException.conflict(e.getMessage());
+        } catch (ProcessNodeExecutionExceptionTaskConflict e) {
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.conflict(e.getMessage());
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));

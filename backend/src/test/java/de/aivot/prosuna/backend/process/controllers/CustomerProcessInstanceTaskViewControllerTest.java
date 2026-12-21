@@ -55,6 +55,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -345,6 +346,27 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals(HttpStatus.CONFLICT, response.getStatus());
         assertEquals(failure.getMessage(), response.getTitle());
         verify(execution).failInvalidatedTask(same(fixture.task()), any(), same(failure));
+        verifyNoInteractions(handler);
+    }
+
+    @Test
+    void rejectedCustomerActionReportsOnlyThePublicMessageAndRetainsTheAssignment() {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        var failure = new ProcessNodeExecutionExceptionTaskConflict("Die Aktion konnte nicht ausgeführt werden.", "Die Versandkonfiguration ist fehlerhaft.");
+        provider.eventFailure = failure;
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var execution = passthrough();
+        var fixture = createFixture(provider, new AuthoredElementValues(), new EffectiveElementValues(), handler, execution);
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.procAccess(), fixture.taskAccess(), "{}", null, null, "inline-submit",
+                Map.of(), null, new MockHttpServletResponse()));
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatus());
+        assertEquals(failure.getMessage(), response.getTitle());
+        assertNull(response.getDetails());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, fixture.task().getStatus());
+        verify(execution, never()).failInvalidatedTask(any(), any(), any());
         verifyNoInteractions(handler);
     }
 

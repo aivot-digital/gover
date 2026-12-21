@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -22,6 +24,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidation
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
@@ -59,7 +62,8 @@ class SimpleSignatureRequestActionNodeV1Test {
 
     private final SimpleSignatureSupport signatures = mock(SimpleSignatureSupport.class);
     private final AssignmentContextAssigneeResolverService assigneeResolver = mock(AssignmentContextAssigneeResolverService.class);
-    private final SimpleSignatureRequestActionNodeV1 node = new SimpleSignatureRequestActionNodeV1(null, assigneeResolver, signatures);
+    private final VDepartmentShadowedService departments = mock(VDepartmentShadowedService.class);
+    private final SimpleSignatureRequestActionNodeV1 node = new SimpleSignatureRequestActionNodeV1(departments, assigneeResolver, signatures);
     private final ProcessInstanceEntity instance = new ProcessInstanceEntity().setId(3L).setAccessKey("case-access")
             .setAssignedUserId("owner").setIdentities(new IdentityDataMap());
     private final ProcessNodeEntity processNode = new ProcessNodeEntity().setId(4).setProcessId(1).setProcessVersion(2);
@@ -205,6 +209,25 @@ class SimpleSignatureRequestActionNodeV1Test {
         applyAssignment(first);
         var second = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, sign("Ada Beispiel"));
         assertEquals("Geänderter Betreff", second.getCommunicationRequest().message().subject());
+    }
+
+    @Test
+    void missingSignatureDepartmentBlocksTheNextHandoffWithAUserFacingMessage() throws Exception {
+        var department = new VDepartmentShadowedEntity().setId(42);
+        configuration.messageConfig.automaticContent.signatureDepartmentId = department.getId();
+        when(departments.retrieve(department.getId())).thenReturn(Optional.of(department)).thenReturn(Optional.empty());
+        var first = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, node.init(initContext()));
+        assertSame(department, first.getCommunicationRequest().message().signatureDepartment());
+        applyAssignment(first);
+
+        var failure = assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> sign("Ada Beispiel"));
+
+        assertEquals("Ihre Signatur konnte wegen fehlerhafter Einstellungen nicht gespeichert werden. Bitte wenden Sie sich an die zuständige Stelle.",
+                failure.getMessage());
+        assertEquals("Die Organisationseinheit 42 für die E-Mail-Signatur wurde nicht gefunden.", failure.getHistoryMessage());
+        assertEquals(PREPARED, task.getNodeData());
+        assertEquals("first", task.getAssignedCustomerIdentityId());
+        verifyNoInteractions(logger);
     }
 
     @Test

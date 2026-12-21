@@ -564,13 +564,19 @@ public class ProcessNodeExecutionResultHandler {
         var recipient = identities == null ? null : identities.get(invitation.recipientIdentityId());
         if (recipient == null) return HandoffInvitationFailure.RecipientMissing;
 
-        var sendingDepartment = departmentService.retrieve(invitation.sendingDepartmentId()).orElse(null);
-        if (sendingDepartment == null) return HandoffInvitationFailure.SendingDepartmentMissing;
+        // An explicitly selected signature department also serves as the sending department.
         var signatureDepartmentId = invitation.signatureDepartmentId();
         var signatureDepartment = signatureDepartmentId == null ? null
                 : shadowedDepartmentService.retrieve(signatureDepartmentId).orElse(null);
         if (signatureDepartmentId != null && signatureDepartment == null) {
-            return HandoffInvitationFailure.SendingDepartmentMissing;
+            return HandoffInvitationFailure.SignatureDepartmentMissing;
+        }
+
+        var sendingDepartment = departmentService.retrieve(invitation.sendingDepartmentId()).orElse(null);
+        if (sendingDepartment == null) {
+            return Objects.equals(signatureDepartmentId, invitation.sendingDepartmentId())
+                    ? HandoffInvitationFailure.SignatureDepartmentMissing
+                    : HandoffInvitationFailure.SendingDepartmentMissing;
         }
 
         var callToActions = new ArrayList<>(invitation.callToActions());

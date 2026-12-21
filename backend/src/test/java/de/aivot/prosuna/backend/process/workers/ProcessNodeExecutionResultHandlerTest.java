@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
@@ -498,6 +499,24 @@ class ProcessNodeExecutionResultHandlerTest {
 
         verifyNoInteractions(communication);
         assertTrue(logger.events.isEmpty());
+    }
+
+    @Test
+    void reportsMissingConfiguredSignatureDepartmentBeforeDispatch() {
+        var recipient = identity("next");
+        var communication = mock(CommunicationService.class);
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
+        var submittedData = Map.<String, Object>of("result", "signed");
+        var task = waitingCustomerTask().setAssignedCustomerIdentityId(recipient.identityId()).setNodeData(submittedData);
+        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), task.getAccessKey(), "Aufgabe öffnen",
+                "communicationResult", "Einladung", "Text", "Text", List.of(), Instant.EPOCH, List.of(),
+                null, 23, 23, null);
+
+        assertEquals(HandoffInvitationFailure.SignatureDepartmentMissing, handler.deliverHandoffInvitation(
+                new RecordingProcessNodeExecutionLogger(), processInstance(recipient), task, invitation));
+        assertEquals(submittedData, task.getNodeData());
+        assertEquals(recipient.identityId(), task.getAssignedCustomerIdentityId());
+        verifyNoInteractions(communication);
     }
 
     @Test
@@ -1796,7 +1815,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 attachmentService,
                 mock(UserDeputyService.class),
                 prosunaConfig,
-                null
+                mock(VDepartmentShadowedService.class)
         );
     }
 

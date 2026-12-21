@@ -24,6 +24,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerReceipt;
@@ -400,8 +401,17 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
             result = new ProcessNodeExecutionResultTaskCompleted().setViaPort(OUTPUT_PORT).setRuntimeData(Map.of());
         } else {
             var invitation = requireInvitation(task.getRuntimeData().get(SUBJECT_FIELD_ID), task.getRuntimeData().get(BODY_FIELD_ID));
+            final CommunicationMessage message;
+            try {
+                message = invitationMessage(configuration, invitation);
+            } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
+                throw new ProcessNodeExecutionExceptionTaskConflict(
+                        "Ihre Signatur konnte wegen fehlerhafter Einstellungen nicht gespeichert werden. Bitte wenden Sie sich an die zuständige Stelle.",
+                        e.getMessage()
+                );
+            }
             result = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
-                    recipients.get(signaturesSoFar + 1), invitationMessage(configuration, invitation), TASK_LINK_LABEL,
+                    recipients.get(signaturesSoFar + 1), message, TASK_LINK_LABEL,
                     signatureReceipt(configuration, true)).setRuntimeData(invitation.runtimeData());
         }
         context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null, currentIdentity,
