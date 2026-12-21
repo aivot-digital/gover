@@ -7,11 +7,9 @@ import {getTaskProcessData} from '../../utils/process-data-comparison';
 import {isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
 import {ProcessHistoryEventSection} from '../../components/process-history-event-section';
 import {ProcessHistoryPagination} from '../../components/process-history-pagination';
-import {RunningExecutionItem} from '../../components/running-execution-item';
-import {useRunningExecutionUpdates} from '../../hooks/use-running-execution-updates';
 import {ProcessHistoryEventScope} from '../../enums/process-history-event-scope';
 import {type Page} from '../../../../models/dtos/page';
-import {type RunningExecution} from '../../models/process-instance-history-tasks';
+import {type ProcessInstanceHistoryTasks} from '../../models/process-instance-history-tasks';
 import UnfoldMore from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldMore';
 import UnfoldLess from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldLess';
 import News from '@aivot/mui-material-symbols-400-n25-outlined/News';
@@ -177,7 +175,6 @@ function InstanceHistory(props: InstanceHistoryProps) {
     const [jumpNotice, setJumpNotice] = useState<string>();
     const [scrollTarget, setScrollTarget] = useState<string>();
     const pageNumber = useRef(0);
-    const followExecution = useRef<{taskId: string; focus: boolean} | undefined>(undefined);
     const [pageChangeCounter, setPageChangeCounter] = useState(0);
 
     const canRead = useHasProcessInstancePermission(processInstanceId, Permission.PROCESS_INSTANCE_READ);
@@ -194,17 +191,6 @@ function InstanceHistory(props: InstanceHistoryProps) {
         setRefreshCounter(counter => counter + 1);
     });
 
-    const checkFailed = useRunningExecutionUpdates({
-        instanceId: processInstanceId,
-        enabled: canRead && canViewProcess && !isProcessInstanceFinished(processInstance.status),
-        running: result?.running,
-        unavailable: result?.runningExecutionsUnavailable ?? false,
-        onRefresh: () => setRefreshCounter(counter => counter + 1),
-        onStepChange: current => setResult(previous => previous && previous.running === result?.running
-            ? {...previous, running: previous.running.map((entry, index) => ({...entry, step: current[index].step}))}
-            : previous),
-    });
-
     useEffect(() => {
         if (!canRead || !canViewProcess) {
             setResult(undefined);
@@ -217,19 +203,12 @@ function InstanceHistory(props: InstanceHistoryProps) {
 
         // Keep the displayed timeline mounted during refreshes to preserve expanded entries.
         fetchHistory(processDefinitionId, processInstanceId, processInstance.initialProcessVersion, pageNumber.current,
-            requestedTask != null && handledTaskTarget.current !== `${location.key}:${requestedTask}` ? requestedTask : followExecution.current?.taskId)
+            requestedTask != null && handledTaskTarget.current !== `${location.key}:${requestedTask}` ? requestedTask : undefined)
             .then(history => {
                 if (isActive) {
                     loadedTaskTarget.current = requestedTask == null ? null : `${location.key}:${requestedTask}`;
                     setResult(history);
                     pageNumber.current = history.page.number;
-                    if (followExecution.current?.focus) {
-                        setScrollTarget(`history-${processInstanceId}-task-${followExecution.current.taskId}`);
-                    }
-                    // A live row after a full page becomes the first persisted task of the next page on commit.
-                    followExecution.current = history.page.number + 1 === history.page.totalPages
-                        && history.tasks.length === history.page.size && history.running.length > 0
-                        ? {taskId: String(history.running[0].taskId), focus: false} : undefined;
                 }
             })
             .catch((error) => {
@@ -256,15 +235,6 @@ function InstanceHistory(props: InstanceHistoryProps) {
         if (handledTaskTarget.current === requestKey) return;
         // A new URL target must be resolved against its own response, not the still-visible previous page.
         if (loadedTaskTarget.current !== requestKey) return;
-        const live = requestedTask === 'latest' ? result.running.at(-1)
-            : ['current', 'active'].includes(requestedTask) ? result.running[0]
-            : result.running.find(entry => String(entry.taskId) === requestedTask);
-        if (live != null) {
-            handledTaskTarget.current = requestKey;
-            setJumpNotice(undefined);
-            setScrollTarget(`history-${processInstanceId}-task-${live.taskId}`);
-            return;
-        }
         const ids = resolveHistoryTaskTarget(result.tasks, requestedTask);
         if (ids.length === 0) {
             setJumpNotice('Das Sprungziel ist im angezeigten Verlauf nicht verfügbar.');
@@ -317,13 +287,6 @@ function InstanceHistory(props: InstanceHistoryProps) {
     }
 
     const dataTask = result.tasks.find(task => task.id === dataTarget?.taskId);
-    const lastPage = Math.max(0, result.page.totalPages - 1);
-    const showRunning = result.running.length > 0 && !checkFailed && !loadFailed && !isProcessInstanceFinished(processInstance.status);
-    const goToPage = (page: number, taskId?: number) => {
-        followExecution.current = taskId == null ? undefined : {taskId: String(taskId), focus: true};
-        pageNumber.current = page;
-        setPageChangeCounter(value => value + 1);
-    };
 
     return (
         <Stack spacing={3}>
@@ -370,15 +333,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
             {jumpNotice != null && <Alert severity="info">{jumpNotice}</Alert>}
             <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.InstanceErrors} refreshCounter={refreshCounter}/>
 
-            {checkFailed && !loadFailed && <Alert severity="warning">Der aktuelle Stand der automatischen Ausführung ist vorübergehend nicht verfügbar.</Alert>}
-            {showRunning && result.page.number < lastPage && (
-                <Alert severity="info" action={<Button color="inherit" disabled={isLoading} onClick={() => goToPage(lastPage, result.running[0].taskId)}>
-                    Zur letzten Seite
-                </Button>}>
-                    {result.running.length === 1 ? 'Eine Aufgabe wird automatisch ausgeführt.' : 'Mehrere Aufgaben werden automatisch ausgeführt.'}
-                </Alert>
-            )}
-            {result.tasks.length === 0 && !result.running.length && !checkFailed ? (
+            {result.tasks.length === 0 ? (
                 <Box sx={{border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 3, textAlign: 'center'}}>
                     <Typography color="text.secondary">
                         Derzeit sind keine Aufgaben im Verlauf sichtbar.
@@ -410,15 +365,11 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             })}
                         />
                     ))}
-                    {showRunning && result.page.number === lastPage && result.running.map((entry, index) => (
-                        <RunningExecutionItem key={entry.taskId} instanceId={processInstanceId} execution={entry}
-                                              name={entry.name} number={result.page.totalElements + index + 1}/>
-                    ))}
                 </Stack>
             )}
 
             <ProcessHistoryPagination page={result.page} label="Seiten des Vorgangsverlaufs" disabled={isLoading}
-                                      onChange={goToPage}/>
+                                      onChange={page => { pageNumber.current = page; setPageChangeCounter(value => value + 1); }}/>
 
             {!isProcessInstanceFinished(processInstance.status) && <Box>
                 <Typography variant="h5">
@@ -497,8 +448,6 @@ function InstanceHistory(props: InstanceHistoryProps) {
 
 interface HistoryData {
     tasks: TaskWithNodeAndEvents[];
-    running: (RunningExecution & {name: string})[];
-    runningExecutionsUnavailable: boolean;
     page: Page<unknown>['page'];
     preview: UpcomingStepsPreview;
 }
@@ -523,8 +472,8 @@ type TaskWithNodeAndEvents = ProcessInstanceTaskEntity & {
 async function fetchHistory(processId: number, processInstanceId: number, initialProcessVersion: number,
                             pageNumber: number, target?: string): Promise<HistoryData> {
     const history = await new ProcessInstanceTaskApiService().getHistory(processInstanceId, pageNumber, 20, target);
-    const {tasks, predecessors, activeTasks, runningExecutions = []} = history;
-    const versions = [...new Set([initialProcessVersion, ...[...tasks.content, ...activeTasks, ...runningExecutions].map(task => task.processVersion)])];
+    const {tasks, predecessors, activeTasks} = history;
+    const versions = [...new Set([initialProcessVersion, ...tasks.content.map(task => task.processVersion), ...activeTasks.map(task => task.processVersion)])];
     const [nodeResults, providerResult, edgeResults] = await Promise.all([
         Promise.allSettled(versions.map(processVersion => new ProcessNodeApiService().listAll({processId, processVersion}))),
         new ProcessNodeProviderApiService().getNodeProviders().then(value => ({value})).catch(() => ({value: null})),
@@ -532,18 +481,11 @@ async function fetchHistory(processId: number, processInstanceId: number, initia
     ]);
     const nodes = [...new Map(nodeResults.flatMap(result => result.status === 'fulfilled' ? result.value.content : []).map(node => [node.id, node])).values()];
     const definitions = providerResult.value ?? [];
-    const running = runningExecutions.map(entry => {
-        const node = nodes.find(node => node.id === entry.processNodeId) ?? null;
-        const provider = definitions.find(definition => definition.key === node?.processNodeDefinitionKey && definition.majorVersion === node?.processNodeDefinitionVersion) ?? null;
-        return {...entry, name: getTimelineNodeName(node, provider)};
-    });
     const edges = [...new Map(edgeResults.flatMap(result => result.status === 'fulfilled' ? result.value.content : []).map(edge => [edge.id, edge])).values()];
     let preview: UpcomingStepsPreview = {nodes: [], emptyReason: 'unavailable'};
     if (providerResult.value != null && nodeResults.every(result => result.status === 'fulfilled') && edgeResults.every(result => result.status === 'fulfilled')) {
         try {
-            preview = getUpcomingNodes(buildProcessFlowGraph(nodes, edges, definitions), [
-                ...activeTasks.filter(task => activeHistoryTaskStatuses.has(task.status)), ...running,
-            ]);
+            preview = getUpcomingNodes(buildProcessFlowGraph(nodes, edges, definitions), activeTasks);
         } catch {
             // Missing model metadata must not hide the tasks, their data or their execution summaries.
         }
@@ -589,15 +531,19 @@ async function fetchHistory(processId: number, processInstanceId: number, initia
             previousProcessData: task.previousProcessInstanceTaskId == null ? {} : getTaskProcessData(tasksById.get(task.previousProcessInstanceTaskId)),
         };
     }));
-    return {tasks: tasksWithNodes, running, runningExecutionsUnavailable: history.runningExecutionsUnavailable, page: tasks.page, preview};
+    return {tasks: tasksWithNodes, page: tasks.page, preview};
 }
 
-function getUpcomingNodes(graph: ProcessFlowGraph, tasks: {processNodeId: number}[]): UpcomingStepsPreview {
+function getUpcomingNodes(graph: ProcessFlowGraph, tasks: ProcessInstanceHistoryTasks['activeTasks']): UpcomingStepsPreview {
     const nodesById = new Map(graph.nodes.map((node) => [node.node.id, node]));
     const upcoming = new Map<number, ProcessFlowGraphNode>();
     let hasOpenBranch = false;
 
     for (const task of tasks) {
+        if (!activeHistoryTaskStatuses.has(task.status)) {
+            continue;
+        }
+
         const visited = new Set([task.processNodeId]);
         let current = nodesById.get(task.processNodeId);
 
