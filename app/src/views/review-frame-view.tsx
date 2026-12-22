@@ -20,6 +20,10 @@ import ErrorIcon from '@aivot/mui-material-symbols-400-n25-outlined/Error';
 import HistoryIcon from '@aivot/mui-material-symbols-400-n25-outlined/History';
 import RadioButtonUncheckedIcon from '@aivot/mui-material-symbols-400-n25-outlined/RadioButtonUnchecked';
 import ReplyIcon from '@aivot/mui-material-symbols-400-n25-outlined/Reply';
+import {resolveDisabled} from '../utils/element-data-utils';
+import {ReviewFrameHistory} from './review-frame-history';
+import {ReviewNotice} from './review-notice';
+import {useReviewChoice} from './review-navigation';
 import {type BaseViewProps} from './base-view';
 import {
     ReviewFrameIcon,
@@ -68,6 +72,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
     const [isDetailsOpen, setIsDetailsOpen] = useState(false);
     const menuId = useId();
     const errorId = useId();
+    const requestId = useId();
 
     const options = element.options ?? [];
     const pending = element.pending ?? fallbackStatus;
@@ -78,6 +83,10 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
     const tone = error != null ? 'error' : status.tone;
     const StatusIcon = icons[status.icon] ?? RadioButtonUncheckedIcon;
     const fieldLabel = element.label ?? '';
+    const needsChoice = element.required === true && options.length > 0 && !element.disabled && !resolveDisabled(element, props.derivedData);
+    const {choiceRef, frameRef} = useReviewChoice(needsChoice, status === pending);
+    const hasHistory = (element.history?.length ?? 0) > 0;
+    const describedBy = [element.request ? requestId : null, error ? errorId : null].filter(Boolean).join(' ');
 
     const children = element.children ?? [];
     const renderChild = (child: NonNullable<ReviewFrameLayout['children']>[number]) => (
@@ -90,8 +99,20 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
 
     return (
         <Box
+            ref={frameRef}
+            data-review-frame
+            tabIndex={needsChoice ? -1 : undefined}
+            role={needsChoice ? 'group' : undefined}
+            aria-label={needsChoice ? fieldLabel : undefined}
             sx={(theme) => ({
                 p: 2,
+                outline: '2px solid transparent',
+                outlineOffset: 3,
+                '&[data-review-highlight], &:focus-visible': {outlineColor: 'primary.main'},
+                '@media (prefers-reduced-motion: no-preference)': {
+                    transition: 'outline-color 180ms ease, box-shadow 180ms ease',
+                    '&[data-review-highlight]': {boxShadow: `0 0 0 6px ${alpha(theme.palette.primary.main, 0.12)}`},
+                },
                 border: '1px solid',
                 borderColor: 'divider',
                 // The status color runs along the top, so the frame takes no width from the field.
@@ -111,6 +132,11 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                 <RemovableFileUploadAttachmentsProvider value="all">
                     {children.slice(0, 1).map(renderChild)}
                 </RemovableFileUploadAttachmentsProvider>
+                {element.request && (
+                    <Grid size={12}>
+                        <ReviewNotice id={requestId} text={element.request}/>
+                    </Grid>
+                )}
 
                 <Grid size={12}>
                     <Box
@@ -125,7 +151,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                             element.instruction != null && element.instruction.trim().length > 0 &&
                             <Typography
                                 variant="body2"
-                                sx={{flex: 1, minWidth: 0, py: 0.5, whiteSpace: 'pre-line'}}
+                                sx={{flex: 1, minWidth: 0, py: 0.5, whiteSpace: 'pre-line', overflowWrap: 'anywhere'}}
                             >
                                 {element.instruction}
                             </Typography>
@@ -136,16 +162,16 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: 0.5,
-                                flexShrink: 0,
+                                maxWidth: '100%',
                                 ml: 'auto',
                             }}
                         >
                             {
-                                element.details != null && element.details.trim().length > 0 &&
+                                (hasHistory || element.details?.trim()) &&
                                 <Tooltip title={element.detailsTitle ?? 'Hinweise'}>
                                     <IconButton
                                         size="small"
-                                        aria-label={`${element.detailsTitle ?? 'Hinweise'}: ${fieldLabel}`}
+                                        aria-label={hasHistory ? element.detailsTitle ?? 'Prüfverlauf' : `${element.detailsTitle ?? 'Hinweise'}: ${fieldLabel}`}
                                         aria-haspopup="dialog"
                                         onClick={() => setIsDetailsOpen(true)}
                                     >
@@ -172,7 +198,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
 
                             {
                                 options.length > 0 &&
-                                <Tooltip title={status.label}>
+                                <Tooltip title={element.showStatusLabel ? '' : status.label}>
                                     <span>
                                         <Button
                                             size="small"
@@ -183,7 +209,8 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                                             aria-haspopup="menu"
                                             aria-controls={menuAnchor != null ? menuId : undefined}
                                             aria-expanded={menuAnchor != null}
-                                            aria-describedby={error != null ? errorId : undefined}
+                                            ref={choiceRef}
+                                            aria-describedby={describedBy || undefined}
                                             onClick={(event) => setMenuAnchor(event.currentTarget)}
                                             startIcon={
                                                 <StatusIcon
@@ -195,6 +222,7 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                                             endIcon={<ArrowDropDownIcon/>}
                                             sx={{
                                                 minWidth: 0,
+                                                overflowWrap: 'anywhere',
                                                 textTransform: 'none',
                                                 '& .MuiButton-startIcon': element.showStatusLabel === true ? undefined : {mr: 0},
                                             }}
@@ -262,13 +290,15 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                 open={isDetailsOpen}
                 onClose={() => setIsDetailsOpen(false)}
                 fullWidth
-                maxWidth="sm"
+                maxWidth={hasHistory ? 'md' : 'sm'}
             >
                 <DialogTitleWithClose onClose={() => setIsDetailsOpen(false)}>
-                    {element.detailsTitle ?? 'Hinweise'}
+                    <Box component="span" sx={{overflowWrap: 'anywhere'}}>{element.detailsTitle ?? 'Hinweise'}</Box>
                 </DialogTitleWithClose>
                 <DialogContent>
-                    <MarkdownContent markdown={element.details}/>
+                    {hasHistory
+                        ? <ReviewFrameHistory entries={element.history!}/>
+                        : <MarkdownContent markdown={element.details}/>}
                 </DialogContent>
             </Dialog>
         </Box>

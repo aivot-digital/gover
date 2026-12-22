@@ -26,6 +26,19 @@ export interface ReviewFrameStatus {
     icon: ReviewFrameIcon;
 }
 
+export interface ReviewFrameHistoryEntry {
+    round: number;
+    actor: string;
+    timestamp: string;
+    action: string;
+    comment?: string | null;
+    changes: Array<{
+        label?: string | null;
+        before?: string | null;
+        after?: string | null;
+    }>;
+}
+
 /**
  * Frames reviewed elements and takes the review status as its value. Only process nodes create it.
  */
@@ -34,6 +47,8 @@ export interface ReviewFrameLayout extends BaseInputElement<ElementType.ReviewFr
     pending: ReviewFrameStatus | null | undefined;
     showStatusLabel: boolean | null | undefined;
     instruction: string | null | undefined;
+    request?: string | null;
+    history?: ReviewFrameHistoryEntry[] | null;
     details: string | null | undefined;
     detailsTitle: string | null | undefined;
     children: AnyFormElement[] | null | undefined;

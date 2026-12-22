@@ -976,7 +976,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 pt: 1,
             }}
         >
-            <Typography variant="h5">Aufgabe bearbeiten</Typography>
+            <Typography variant="h5" component="h2">Aufgabe bearbeiten</Typography>
 
             <StatusTable
                 sx={{mt: 2}}

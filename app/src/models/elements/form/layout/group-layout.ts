@@ -5,6 +5,13 @@ import {type AnyFormElement} from '../any-form-element';
 export interface GroupLayout extends BaseFormElement<ElementType.GroupLayout> {
     children: AnyFormElement[];
     marketplaceLink: GroupLayoutMarketplaceLink | null;
+    reviewInstructions?: ReviewInstructions | null;
+}
+
+export interface ReviewInstructions {
+    round: number;
+    text: string;
+    notice?: string | null;
 }
 
 export interface GroupLayoutMarketplaceLink {

@@ -151,6 +151,11 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         vi.useRealTimers();
     });
 
+    it('places the editable task below the page title', async () => {
+        await renderPage({});
+        expect(screen.getByRole('heading', {name: 'Aufgabe bearbeiten', level: 2})).toBeInTheDocument();
+    });
+
     it('does not load an editable view for an already expired task', async () => {
         testState.item.task.status = ProcessTaskStatus.DeadlineExceeded;
         const getTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getStaffTaskView');

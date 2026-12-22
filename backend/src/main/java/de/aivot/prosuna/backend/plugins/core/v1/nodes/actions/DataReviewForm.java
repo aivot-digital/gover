@@ -19,6 +19,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHistoryEntry;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
@@ -261,8 +262,8 @@ final class DataReviewForm {
                 .setPending(pending)
                 // The choice has its own row below the field, so the status reads as text without a tooltip.
                 .setShowStatusLabel(true)
-                .setDetails(key == null ? null : details(key, state, forStaff))
-                .setDetailsTitle("Bisheriger Austausch");
+                .setHistory(key == null ? null : history(field, key, state, forStaff))
+                .setDetailsTitle("Prüfverlauf – " + label(field));
         frame.setId(choiceId(field));
         frame.setLabel(label + ": " + label(field));
         frame.setRequired(required);
@@ -303,33 +304,68 @@ final class DataReviewForm {
 
     /** Null if nobody has changed or commented on the field yet. */
     @Nullable
-    private static String details(@Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
+    private static List<ReviewFrameHistoryEntry> history(@Nonnull BaseFormElement field, @Nonnull String key,
+                                                         @Nonnull DataReviewState state, boolean forStaff) {
         var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
-        if (entries.stream().noneMatch(DataReviewForm::isNoteworthy)) {
+        if (entries.stream().allMatch(entry -> entry.action() == Action.Correct && entry.changes().isEmpty())) {
             return null;
         }
-        return entries.stream().map(entry -> "- " + describe(entry, forStaff)).collect(Collectors.joining("\n"));
+        return entries.reversed().stream().map(entry -> {
+            // Participants must not learn which staff member acted.
+            var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
+            var actor = forStaff ? (entry.staff() ? name : "Beteiligte " + StringUtils.quote(name))
+                    : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
+            var changes = new ArrayList<ReviewFrameHistoryEntry.Change>();
+            for (var change : entry.changes()) {
+                if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list && change.elementId().equals(key)) {
+                    describeRows(list, change, changes);
+                } else {
+                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(key) ? null : change.label(),
+                            change.oldText(), change.newText()));
+                }
+            }
+            var action = Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label();
+            return new ReviewFrameHistoryEntry(entry.round(), actor, timestamp(entry.at()), action, entry.note(), changes);
+        }).toList();
     }
 
-    static boolean isNoteworthy(@Nonnull Entry entry) {
-        return entry.action() != Action.Correct || !entry.changes().isEmpty();
-    }
-
-    /** Describes an entry in Markdown. Participants must not learn which staff member acted. */
+    /** Names a row like the form does. */
     @Nonnull
-    static String describe(@Nonnull Entry entry, boolean forStaff) {
-        var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
-        var actor = forStaff
-                ? (entry.staff() ? "" : "Beteiligte ") + plainText(StringUtils.quote(name))
-                : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
-        var description = "Runde " + entry.round() + ", " + actor + ", " + timestamp(entry.at()) + ": **" + entry.action().label() + "**";
-        if (!entry.changes().isEmpty()) {
-            description += " (" + entry.changes().stream()
-                    .map(change -> (change.elementId().equals(entry.elementId()) ? "" : plainText(change.label()) + ": ")
-                            + plainText(StringUtils.quote(change.oldText())) + " → " + plainText(StringUtils.quote(change.newText())))
-                    .collect(Collectors.joining("; ")) + ")";
+    static String rowLabel(@Nonnull ReplicatingContainerLayoutElement container, int index) {
+        var template = StringUtils.isNullOrEmpty(container.getHeadlineTemplate()) ? "Datensatz #" : container.getHeadlineTemplate();
+        return template.replaceFirst("#", String.valueOf(index + 1));
+    }
+
+    /** Compare surviving rows separately so removing the first row does not report all following rows as moved. */
+    private static void describeRows(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Change change,
+                                     @Nonnull List<ReviewFrameHistoryEntry.Change> changes) {
+        var before = rows(change.oldValue());
+        var after = rows(change.newValue());
+        var oldIds = before.stream().map(EffectiveReplicatingContainerLayoutElementValue::getId).collect(Collectors.toSet());
+        var newIds = after.stream().map(EffectiveReplicatingContainerLayoutElementValue::getId).collect(Collectors.toSet());
+        var retained = new ArrayList<String>();
+        var reordered = new ArrayList<String>();
+        for (int i = 0; i < before.size(); i++) {
+            var row = before.get(i);
+            if (newIds.contains(row.getId())) {
+                retained.add(row.getId());
+            } else {
+                changes.add(new ReviewFrameHistoryEntry.Change(rowLabel(list, i) + " entfernt",
+                        displayRow(list, row.getValues()), null));
+            }
         }
-        return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
+        for (int i = 0; i < after.size(); i++) {
+            var row = after.get(i);
+            if (oldIds.contains(row.getId())) {
+                reordered.add(row.getId());
+            } else {
+                changes.add(new ReviewFrameHistoryEntry.Change(rowLabel(list, i) + " hinzugefügt",
+                        null, displayRow(list, row.getValues())));
+            }
+        }
+        if (!retained.equals(reordered)) {
+            changes.add(new ReviewFrameHistoryEntry.Change("Reihenfolge der Datensätze geändert", change.oldText(), change.newText()));
+        }
     }
 
     /** Links changed files for staff only, because participants cannot open these links. */
@@ -563,6 +599,10 @@ final class DataReviewForm {
     @Nonnull
     private static Stream<BaseInputElement<?>> inputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
         var current = current(element, states);
+        // In a task view each row field is already wrapped with its choice and comment.
+        if (current instanceof ReviewFrameLayoutElement frame && !frame.getChildren().isEmpty()) {
+            return inputs(frame.getChildren().getFirst(), states);
+        }
         if (current instanceof BaseInputElement<?> input) {
             return Boolean.TRUE.equals(input.getTechnical()) ? Stream.empty() : Stream.of(input);
         }

@@ -578,26 +578,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         layout.addChild(headline("goal-headline", "Prüfziel"));
         layout.addChild(richText("goal", configuration.reviewGoal));
         layout.addChild(headline("data-headline", "Zu prüfende Daten"));
-        layout.addChild(richText("staff-introduction",
-                "Wählen Sie zu jedem Feld zuerst eine Bewertung. Mit „Selbst korrigieren“ geben Sie das Feld für Ihre Änderung frei."
-                        + (configuration.requiresAgreement()
-                        ? " Ihre Korrekturen legen Sie Beteiligten mit „Korrektur anfordern“ vor. Erst wenn diese zustimmen, sind die Angaben geeint und Sie können sie akzeptieren."
-                        : "")));
-        if (state.round() > 1) {
-            var hint = new AlertContentElement()
-                    .setTitle("Runde " + state.round())
-                    .setText("Beteiligte haben ihre Rückmeldung übermittelt."
-                            + (state.fields().stream().anyMatch(field -> field.rating() == Action.NotRated)
-                            ? " Bewerten Sie die geänderten und kommentierten Felder erneut."
-                            : " Kein Feld muss neu bewertet werden.")
-                            + (state.history().stream().anyMatch(entry -> entry.round() == state.round() - 1 && entry.action() == Action.Agreed)
-                            ? " Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt."
-                            : ""))
-                    .setAlertType(AlertType.Info);
-            hint.setId(DataReviewForm.id("round"));
-            layout.addChild(hint);
+        var instructions = state.round() == 1
+                ? "Bewerten Sie jedes Feld. Mit „Selbst korrigieren“ können Sie eine Angabe ändern."
+                : state.fields().stream().anyMatch(field -> field.rating() == Action.NotRated)
+                ? "Beteiligte haben ihre Rückmeldung übermittelt. Bewerten Sie die geänderten und kommentierten Felder erneut."
+                : "Beteiligte haben ihre Rückmeldung übermittelt. Kein Feld muss neu bewertet werden.";
+        if (state.history().stream().anyMatch(entry -> entry.round() == state.round() - 1 && entry.action() == Action.Agreed)) {
+            instructions += " Felder mit Zustimmung der Beteiligten sind als „Geeint“ vorbelegt.";
         }
-        layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
+        if (configuration.requiresAgreement()) {
+            instructions += "\nLegen Sie eigene Korrekturen mit „Korrektur anfordern“ den Beteiligten zur Zustimmung vor.";
+        }
+        var section = reviewSection(state.round(), instructions, null);
+        layout.addChild(section);
+        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
             // The derivation replaces these frames in the rows that the review knows.
             DataReviewForm.frameRows(field, rowField -> staffFrame(context, state, rowField, null));
             return staffFrame(context, state, field, field.getId());
@@ -1329,25 +1323,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var requested = requestsCorrection(configuration, state);
         var proposed = state.fields().stream().anyMatch(field -> needsAgreement(configuration, state, field.elementId()));
         layout.addChild(headline("participant-headline", requested ? "Angaben korrigieren" : "Korrekturen prüfen"));
-        layout.addChild(richText("participant-introduction",
-                (requested ? "Einige Ihrer Angaben müssen korrigiert werden. " : "Die Prüfung hat einige Ihrer Angaben korrigiert. ")
-                        + (proposed
-                        ? "Wählen Sie bei jedem Feld, das Sie bearbeiten können, Ihre Rückmeldung. "
-                        : "Wählen Sie bei jedem Feld, das Sie bearbeiten können, ob Sie die Angabe ändern oder beibehalten. ")
-                        + "Mit „Angabe ändern“ geben Sie das Feld für Ihre Änderung frei."
-                        + (requested ? " Wenn Sie eine Angabe mit dem Hinweis „Korrektur nötig“ beibehalten, erläutern Sie dies im Kommentar." : "")
-                        + (proposed
-                        ? " Angaben, die die Prüfung korrigiert hat, sind erst geeint, wenn Sie der Korrektur zustimmen. Wenn Sie widersprechen, begründen Sie dies im Kommentar."
-                        : "")));
-        if (state.notice() != null) {
-            var notice = new AlertContentElement()
-                    .setTitle("Hinweis der Prüfung")
-                    .setText(noticeMarkdown(state.notice()))
-                    .setAlertType(AlertType.Info);
-            notice.setId(DataReviewForm.id("participant-notice"));
-            layout.addChild(notice);
+        var instructions = "Geben Sie für jedes offene Feld eine Rückmeldung. Mit „Angabe ändern“ können Sie das Feld bearbeiten.";
+        if (requested) {
+            instructions += "\nWenn Sie eine Angabe mit dem Hinweis „Korrektur nötig“ beibehalten, begründen Sie dies im Kommentar.";
         }
-        layout.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
+        if (proposed) {
+            instructions += "\nBei Korrekturen der Prüfung können Sie zustimmen, die Angabe ändern oder widersprechen. Begründen Sie einen Widerspruch im Kommentar.";
+        }
+        var section = reviewSection(state.round(), instructions, state.notice());
+        layout.addChild(section);
+        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
             // The derivation replaces these frames in the rows that the review knows.
             DataReviewForm.frameRows(field, rowField -> participantFrame(configuration, state, rowField, null, true));
             return participantFrame(configuration, state, field, field.getId(), false);
@@ -1412,10 +1397,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return DataReviewForm.frame(field, key, "Ihre Rückmeldung", Action.Changed, isProposed ? AGREEMENT_CHOICES : PARTICIPANT_CHOICES,
                         pending, true, state, false)
                 // The request is the work instruction, so it stays in view instead of only in the history.
+                .setRequest(request)
                 .setInstruction(Stream.of(
-                                request != null ? "Hinweis der Prüfung: " + request
-                                        : confirmation != null ? confirmation.label() + "."
-                                        : "",
+                                confirmation != null ? confirmation.label() + "." : "",
                                 DataReviewForm.rowContainer(field) != null
                                         ? "Mit „Angabe ändern“ können Sie Datensätze hinzufügen, entfernen oder gegebenenfalls ihre Reihenfolge ändern. "
                                         + "Die Angaben innerhalb jedes Datensatzes bearbeiten Sie einzeln."
@@ -1779,7 +1763,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         fields,
                         rowFields,
                         new Row(row, container.getId(), rowId, rowKey(reviewed.id(), rowId, index),
-                                reviewed.label() + " › " + rowLabel(container, index) + " › "),
+                                reviewed.label() + " › " + DataReviewForm.rowLabel(container, index) + " › "),
                         state,
                         DataReviewForm.rowValues(before.get(container.getId()), rowId),
                         new DerivedRuntimeElementData(
@@ -1866,13 +1850,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nonnull
     private static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {
         return listKey + "/" + (rowId == null ? "#" + index : rowId) + "/";
-    }
-
-    /** Names a row like the form does. */
-    @Nonnull
-    private static String rowLabel(@Nonnull ReplicatingContainerLayoutElement container, int index) {
-        var template = StringUtils.isNullOrEmpty(container.getHeadlineTemplate()) ? "Datensatz #" : container.getHeadlineTemplate();
-        return template.replaceFirst("#", String.valueOf(index + 1));
     }
 
     /**
@@ -2027,6 +2004,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return number + " " + (number == 1 ? singular : plural);
     }
 
+    @Nonnull
+    private static GroupLayoutElement reviewSection(int round, @Nonnull String instructions, @Nullable String notice) {
+        var section = new GroupLayoutElement();
+        section.setId(DataReviewForm.id("round"));
+        return section.setReviewInstructions(new GroupLayoutElement.ReviewInstructions(round, instructions, notice));
+    }
+
     @Nullable
     private static String trimmed(@Nullable Object value) {
         return value instanceof String text ? StringUtils.toNullableTrimmedString(text) : null;
@@ -2040,7 +2024,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     @Nonnull
     private static HeadlineContentElement headline(@Nonnull String id, @Nonnull String content) {
-        var headline = new HeadlineContentElement().setContent(content);
+        var headline = new HeadlineContentElement().setOrigin(HeadlineContentElement.Origin.ReviewArea).setContent(content);
         headline.setId(DataReviewForm.id(id));
         return headline;
     }
