@@ -9,10 +9,16 @@ import {Permission} from '../../../../data/permissions/permission';
 import {setPermissions, setUser, userReducer} from '../../../../slices/user-slice';
 import {PermissionApiService} from '../../../permissions/permission-api-service';
 import type {PermissionSet} from '../../../permissions/models/permission-set';
+import {ProcessInstanceApiService} from '../../services/process-instance-api-service';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 
+const staff = vi.hoisted(() => ({refresh: () => {}}));
+vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
+    useStaffEvent: ({onEvent}: {onEvent: () => void}) => { staff.refresh = onEvent; },
+}));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
 }));
@@ -78,7 +84,7 @@ async function renderPage(status: ProcessTaskStatus) {
         await getDetails.mock.results[0]?.value;
     });
 
-    return {router};
+    return {router, details, getDetails};
 }
 
 // A disabled tab takes its accessible name from the tooltip, so locate it by its visible label.
@@ -91,6 +97,17 @@ function getEditTab(): HTMLElement {
 describe('Task edit tab availability', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('updates the edit tab when the instance is locked and unlocked while open', async () => {
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff);
+        const instance = new ProcessInstanceApiService().initialize();
+        getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Locked}});
+        await act(async () => staff.refresh());
+        expect(getEditTab()).toHaveAttribute('aria-disabled', 'true');
+        getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Running}});
+        await act(async () => staff.refresh());
+        expect(getEditTab()).toHaveAttribute('aria-disabled', 'false');
     });
 
     it.each([

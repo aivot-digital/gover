@@ -46,6 +46,8 @@ import {ProcessInstanceAttachmentSetApiService} from '../../services/process-ins
 import {ProcessTaskViewAttachmentProvider} from './process-task-view-attachment-context';
 import {BaseApiService} from '../../../../services/base-api-service';
 import {TaskViewEventButtons} from '../../components/task-view-event-buttons';
+import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {isTaskDeadlineExceededError} from '../../utils/task-deadline-error';
 import {
     collectStoredTaskViewFileUploadItems,
@@ -154,7 +156,13 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         ),
     );
 
-    const handleDeadlineExceeded = useCallback((error: unknown): boolean => {
+    const handleBlockedTask = useCallback((error: unknown): boolean => {
+        if (isApiError(error) && error.details?.reason === 'instance_blocked') {
+            pendingOfflineRetryRef.current = false;
+            skipChangeBlockerRef.current = true;
+            refresh();
+            return true;
+        }
         if (!isTaskDeadlineExceededError(error)) return false;
         deadlineExceededRef.current = true;
         setDeadlineExceeded(true);
@@ -341,7 +349,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                         return false;
                     }
 
-                    if (handleDeadlineExceeded(err)) return false;
+                    if (handleBlockedTask(err)) return false;
 
                     if (isOfflineApiError(err)) {
                         pendingOfflineRetryRef.current = true;
@@ -367,7 +375,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
             return await savePromise;
         },
-        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, handleDeadlineExceeded, item, manualAssignment, refresh],
+        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, handleBlockedTask, item, manualAssignment, refresh],
     );
 
     const flushCurrentTaskInputData = useCallback(async (): Promise<boolean> => {
@@ -472,7 +480,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         lastPersistedTaskInputDataRef.current = {};
 
         // The route remains reachable by URL, but the backend rejects staff task views outside staff statuses.
-        if (!isProcessTaskEditableByStaff(item.task.status)) {
+        if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
             skipChangeBlockerRef.current = true;
             return () => {
                 cancelled = true;
@@ -518,7 +526,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             cancelled = true;
         };
     }, [clearUnavailableRecipient, dispatch, manualAssignment, item?.task.id, item?.task.processInstanceId, item?.task.status === ProcessTaskStatus.DeadlineExceeded,
-        isProcessTaskEditableByStaff(item?.task.status)]);
+        isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status)]);
 
     useEffect(() => {
         const handleOnline = () => {
@@ -780,7 +788,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 }, 1);
             })
             .catch((err) => {
-                if (session !== taskSessionRef.current || handleDeadlineExceeded(err)) {
+                if (session !== taskSessionRef.current || handleBlockedTask(err)) {
                     return;
                 }
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
@@ -884,8 +892,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
             dispatch(clearLoadingMessage());
 
-            // After a deadline expiry only the expiry notice is rendered, so the confirmation dialog could never resolve it.
-            if (deadlineExceededRef.current || !hasUnsavedUserInput()) {
+            // A blocked task only renders a notice, so the confirmation dialog could never resolve a navigation.
+            if (skipChangeBlockerRef.current || deadlineExceededRef.current || !hasUnsavedUserInput()) {
                 blockedNavigation.proceed?.();
                 return;
             }
@@ -949,11 +957,19 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         return <GenericDetailsSkeleton />;
     }
 
+    if (item.instance?.status === ProcessInstanceStatus.Aborted) {
+        return <Alert severity="info">Der Vorgang wurde manuell beendet. Sie können diese Aufgabe nicht mehr bearbeiten.</Alert>;
+    }
+
+    if (item.instance?.status === ProcessInstanceStatus.Locked) {
+        return <ProcessInstanceLockAlert lock={item.currentLock} task />;
+    }
+
     if (deadlineExceeded || item.task.status === ProcessTaskStatus.DeadlineExceeded) {
         return <Alert severity="error">Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen. Eine Bearbeitung ist nicht mehr möglich.</Alert>;
     }
 
-    if (!isProcessTaskEditableByStaff(item.task.status)) {
+    if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
         return <Alert severity="info">{PROCESS_TASK_NOT_EDITABLE_MESSAGE}</Alert>;
     }
 

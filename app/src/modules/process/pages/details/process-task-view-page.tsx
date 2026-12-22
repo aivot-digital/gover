@@ -23,6 +23,10 @@ import {type SvgIconComponent} from '../../../../types/svg-icon-component';
 import {useParams} from 'react-router-dom';
 import {useRefreshPermissionSet} from '../../../permissions/hooks/use-permissions';
 import {Permission} from '../../../../data/permissions/permission';
+import {type GenericDetailsPageControlRef} from '../../../../components/generic-details-page/generic-details-page-props';
+import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
+import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 
 export type ProcessTaskDetailsPageItem = ProcessTaskDetails;
 
@@ -135,6 +139,13 @@ function buildProcessTaskHeaderBadges(item?: ProcessTaskDetailsPageItem): ReactN
         />,
     ];
 
+    if (item.instance?.status === ProcessInstanceStatus.Locked || item.instance?.status === ProcessInstanceStatus.Aborted) {
+        badges.push(
+            <Chip key="instance-status" color="warning" mode="soft" size="small"
+                label={item.instance.status === ProcessInstanceStatus.Locked ? 'Vorgang gesperrt' : 'Vorgang manuell beendet'} />,
+        );
+    }
+
     if (item.instance?.createdForTestClaimId != null) {
         badges.push(
             <Chip
@@ -151,7 +162,14 @@ function buildProcessTaskHeaderBadges(item?: ProcessTaskDetailsPageItem): ReactN
 }
 
 export function ProcessTaskViewPage() {
-    const {taskId} = useParams();
+    const {instanceId, taskId} = useParams();
+    const controlRef = React.useRef<GenericDetailsPageControlRef>(null);
+    useStaffEvent({
+        type: PROCESS_INSTANCE_STAFF_EVENT_TYPE,
+        scope: instanceId,
+        enabled: instanceId != null,
+        onEvent: () => controlRef.current?.refresh(),
+    });
     const refreshPermissionSet = useRefreshPermissionSet();
     return (
         <PageWrapper
@@ -161,6 +179,7 @@ export function ProcessTaskViewPage() {
         >
             <GenericDetailsPage<ProcessTaskDetailsPageItem, string, undefined>
                 key={taskId}
+                controlRef={controlRef}
                 header={(item) => {
                     return {
                         icon: <Task />,
@@ -228,9 +247,9 @@ export function ProcessTaskViewPage() {
                         requiredPermission: {
                             permission: Permission.PROCESS_INSTANCE_EDIT_TASK,
                         },
-                        isDisabled: (item) => !isProcessTaskEditableByStaff(item?.task.status),
+                        isDisabled: (item) => !isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status),
                         // Without a loaded item, the missing-permission tooltip remains the relevant explanation.
-                        disabledTooltip: (item) => item != null && !isProcessTaskEditableByStaff(item.task.status)
+                        disabledTooltip: (item) => item != null && !isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)
                             ? PROCESS_TASK_NOT_EDITABLE_MESSAGE
                             : undefined,
                     },

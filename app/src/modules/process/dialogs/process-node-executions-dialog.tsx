@@ -24,6 +24,7 @@ import News from '@aivot/mui-material-symbols-400-n25-outlined/News';
 import DataObject from '@aivot/mui-material-symbols-400-n25-outlined/DataObject';
 import {ProcessInstanceTaskStatusIcon} from '../components/process-instance-task-status-icon';
 import {formatDateTimeWithRelative} from '../components/process-detail-values';
+import {isProcessInstanceBlocked, isProcessInstanceFinished} from '../enums/process-instance-status';
 import {isProcessTaskEditableByStaff, ProcessTaskStatus, ProcessTaskStatusColors} from '../enums/process-task-status';
 import {useDeadlineNow} from '../hooks/use-deadline-now';
 import {type ProcessRuntimeData} from '../hooks/use-process-runtime-data';
@@ -59,7 +60,8 @@ export function ProcessNodeExecutionsDialog({
         tasks,
     } = runtimeData;
     const canRead = useHasProcessInstancePermission(instance.id, Permission.PROCESS_INSTANCE_READ);
-    const canRestart = useHasProcessInstancePermission(instance.id, Permission.PROCESS_INSTANCE_RESTART_FAILED);
+    const canRestart = useHasProcessInstancePermission(instance.id, Permission.PROCESS_INSTANCE_RESTART_FAILED)
+        && !isProcessInstanceBlocked(instance.status) && !isProcessInstanceFinished(instance.status);
     const canViewProcess = useHasProcessPermission(instance.processId, Permission.PROCESS_DEFINITION_READ);
     const [eventTaskId, setEventTaskId] = useState<number | null>(null);
     const [dataTarget, setDataTarget] = useState<{ taskId: number; kind: ProcessInstanceTaskDataKind } | null>(null);
@@ -245,7 +247,7 @@ export function ProcessNodeExecutionsDialog({
                                                                                    to={`/process-instances/${instance.id}/history?taskId=${task.id}`}>Im
                                                                                                                                                       Vorgangsverlauf
                                                                                                                                                       ansehen</Button>}
-                                                        {isProcessTaskEditableByStaff(task.status) &&
+                                                        {isProcessTaskEditableByStaff(task.status, instance.status) &&
                                                             <Button size="small"
                                                                     variant="contained"
                                                                     component={Link}
