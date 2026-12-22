@@ -7,6 +7,7 @@ import Replay from '@aivot/mui-material-symbols-400-n25-outlined/Replay';
 import TimerOff from '@aivot/mui-material-symbols-400-n25-outlined/TimerOff';
 import {PageWrapper} from '../../../../components/page-wrapper/page-wrapper';
 import {GenericDetailsPage} from '../../../../components/generic-details-page/generic-details-page';
+import {isRetryableReadError} from '../../../../models/api-error';
 import {Chip} from '../../../../components/chip/chip';
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
@@ -161,6 +162,12 @@ function buildProcessTaskHeaderBadges(item?: ProcessTaskDetailsPageItem): ReactN
     return badges;
 }
 
+// A transient failure must not mask a concurrent access denial or a missing task.
+function deferRetryableError(error: unknown) {
+    if (!isRetryableReadError(error)) throw error;
+    return {error};
+}
+
 export function ProcessTaskViewPage() {
     const {instanceId, taskId} = useParams();
     const controlRef = React.useRef<GenericDetailsPageControlRef>(null);
@@ -168,7 +175,7 @@ export function ProcessTaskViewPage() {
         type: PROCESS_INSTANCE_STAFF_EVENT_TYPE,
         scope: instanceId,
         enabled: instanceId != null,
-        onEvent: () => controlRef.current?.refresh(),
+        onEvent: () => controlRef.current?.refresh({background: true}),
     });
     const refreshPermissionSet = useRefreshPermissionSet();
     return (
@@ -263,10 +270,12 @@ export function ProcessTaskViewPage() {
                 initializeItem={() => createEmptyProcessTaskDetailsPageItem()}
                 fetchData={async (_, taskId) => {
                     // Task actions depend on instance permissions, which may have changed since list loading.
-                    const [details] = await Promise.all([
-                        new ProcessInstanceTaskApiService().retrieveDetails(Number(taskId)),
-                        refreshPermissionSet(),
+                    const [details, permissions] = await Promise.all([
+                        new ProcessInstanceTaskApiService().retrieveDetails(Number(taskId)).catch(deferRetryableError),
+                        refreshPermissionSet().catch(deferRetryableError),
                     ]);
+                    if ('error' in details) throw details.error;
+                    if (permissions != null && 'error' in permissions) throw permissions.error;
                     return details;
                 }}
                 getTabTitle={(item) => getProcessTaskName(item)}
