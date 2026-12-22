@@ -2,6 +2,8 @@ import {render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {Box, ThemeProvider} from '@mui/material';
 import AttachFileAdd from '@aivot/mui-material-symbols-400-n25-outlined/AttachFileAdd';
+import Signature from '@aivot/mui-material-symbols-400-n25-outlined/Signature';
+import ContractEdit from '@aivot/mui-material-symbols-400-n25-outlined/ContractEdit';
 import {BaseTheme} from '../../../theming/base-theme';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {Permission} from '../../../data/permissions/permission';
@@ -35,6 +37,13 @@ describe('ProcessNodeProviderDetails', () => {
         vi.restoreAllMocks();
         mocks.useHasSystemPermission.mockReset();
         mocks.useHasSystemPermission.mockReturnValue(false);
+    });
+
+    it.each([
+        ['simple_signature', Signature],
+        ['simple_signature_request', ContractEdit],
+    ] as const)('resolves the icon for %s', (componentKey, icon) => {
+        expect(getProcessNodeProviderIcon(createProvider({componentKey}))).toBe(icon);
     });
 
     it('uses the attachment-add icon for the media attachment action', () => {

@@ -30,7 +30,9 @@ export interface BlockedCustomerTaskView extends CustomerTaskIdentityRequirement
     removableAttachmentKeys: null;
 }
 
-export type CustomerTaskViewResponse = ReadyCustomerTaskView | BlockedCustomerTaskView;
+export type CustomerTaskViewResponse = (ReadyCustomerTaskView | BlockedCustomerTaskView) & {
+    handoffReceipt?: boolean;
+};
 
 export function hasCustomerTaskViewContent(view: CustomerTaskViewResponse): view is ReadyCustomerTaskView {
     return view.layout != null && view.data != null && view.events != null;
