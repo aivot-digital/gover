@@ -24,6 +24,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -156,8 +157,11 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
         deleteWithAttachments(entity);
     }
 
-    /** Only ending the owning test session may discard a locked or retained test instance. */
-    @Transactional(rollbackFor = Exception.class)
+    /**
+     * Only ending the owning test session may discard a locked or retained test instance.
+     * After waiting for the worker's row lock, cleanup must see the rows it committed while we waited.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public void deleteForTestClaim(@Nonnull Long id, @Nonnull Integer claimId) throws ResponseException {
         processInstanceRepository.lockAccessById(id).orElseThrow(ResponseException::notFound);
         var instance = processInstanceRepository.findById(id).orElseThrow(ResponseException::notFound);
