@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
@@ -261,7 +262,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         ConfigLayoutElement layout;
         try {
             layout = ElementPOJOMapper
-                    .createFromPOJO(NodeConfig.class);
+                    .createFromPOJO(NodeConfig.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
@@ -290,11 +291,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
 
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
-                    SemiAutomaticMessageConfig.initConfigurationLayout(
-                            group,
-                            context.thisNode().getProcessId(),
-                            context.thisNode().getProcessVersion()
-                    );
+                    SemiAutomaticMessageConfig.initConfigurationLayout(group);
                     group.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
                             .ifPresent(field -> field.setHint("Beschreiben Sie, welche Angaben benötigt werden. Der Link zum Formular wird automatisch ergänzt."));
                     group.findChild(SemiAutomaticMessageConfig.ManualContent.CONTENT_FIELD_ID, RichTextInputElement.class)
@@ -916,7 +913,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         configuration.remove(NodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID);
         configuration.remove(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID);
         configuration.remove(NodeConfig.NEW_IDENTITIES_FIELD_ID);
-        configuration.remove(SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;

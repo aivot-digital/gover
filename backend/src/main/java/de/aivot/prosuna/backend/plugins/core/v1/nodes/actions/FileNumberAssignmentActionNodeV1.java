@@ -10,9 +10,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
@@ -22,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.ElementType;
@@ -266,7 +265,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(FileNumberAssignmentActionNodeV1Config.class);
+            layout = ElementPOJOMapper.createFromPOJO(FileNumberAssignmentActionNodeV1Config.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für „Aktenzeichen vergeben“ konnten nicht geladen werden.");
         }
@@ -293,18 +292,6 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
                     field.setElementType(ElementType.GroupLayout);
                     field.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
-        layout.findChild(FileNumberAssignmentActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(field -> {
-                    field.setAllowedTypes(List.of(
-                            AssignmentContextInputElement.ALLOWED_TYPE_ORG_UNIT,
-                            AssignmentContextInputElement.ALLOWED_TYPE_TEAM,
-                            AssignmentContextInputElement.ALLOWED_TYPE_USER
-                    ));
-                    field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
-                });
 
         var automatic = selected(FileNumberAssignmentActionNodeV1Config.MODE_FIELD_ID, MODE_AUTOMATIC);
         var manual = selected(FileNumberAssignmentActionNodeV1Config.MODE_FIELD_ID, MODE_MANUAL);
@@ -326,7 +313,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(FileNumberAssignmentActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, FileNumberAssignmentActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 

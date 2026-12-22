@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessTaskAssignmentOptionDTO;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -37,6 +39,7 @@ class ProcessTaskAssignmentOptionServiceTest {
     private ProcessNodeService processNodeService;
     private ProcessNodeDefinition<Object> definition;
     private ProcessNodeEntity node;
+    private ProcessInstanceTaskEntity task;
     private Object configuration;
     private ProcessTaskAssignmentOptionService service;
 
@@ -51,7 +54,7 @@ class ProcessTaskAssignmentOptionServiceTest {
 
         var taskRepository = mock(ProcessInstanceTaskRepository.class);
         var definitionService = mock(ProcessNodeDefinitionService.class);
-        var task = new ProcessInstanceTaskEntity().setId(TASK_ID).setProcessInstanceId(INSTANCE_ID).setProcessNodeId(NODE_ID);
+        task = new ProcessInstanceTaskEntity().setId(TASK_ID).setProcessInstanceId(INSTANCE_ID).setProcessNodeId(NODE_ID);
         node = new ProcessNodeEntity().setId(NODE_ID).setProcessId(42).setProcessVersion(3);
 
         when(assignmentService.taskOptions("actor", TASK_ID)).thenReturn(List.of(
@@ -82,7 +85,26 @@ class ProcessTaskAssignmentOptionServiceTest {
                 new ProcessTaskAssignmentOptionDTO("bernd", "Bernd Beispiel", null, false)
         ), service.taskOptions("actor", TASK_ID));
         // The runtime derivation would run the code of every field, which may call external systems.
-        verify(processNodeService, never()).deriveRuntimeConfiguration(any(), any(), any(), any(), any());
+        verify(processNodeService, never()).deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void taskOptions_UsesSavedReferencesAndCurrentMembershipWithoutRunningNodeConfiguration() throws ResponseException {
+        task.setRuntimeData(Map.of("resolvedAssignmentSelection", Map.of(
+                "fieldId", "assignment_context_selection",
+                "selection", List.of(Map.of("type", "team", "id", "12")))));
+        var context = new AssignmentContextInputElementValue()
+                .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("team", "12")));
+        when(resolver.filterToAssignmentContext(42, 3, context, List.of(PROCESS_INSTANCE_EDIT_TASK),
+                Set.of("anna", "bernd", "clara"))).thenReturn(Set.of("clara"));
+
+        assertEquals(List.of(
+                new ProcessTaskAssignmentOptionDTO("clara", "Clara Muster", null, true),
+                new ProcessTaskAssignmentOptionDTO("anna", "Anna Muster", null, false),
+                new ProcessTaskAssignmentOptionDTO("bernd", "Bernd Beispiel", null, false)
+        ), service.taskOptions("actor", TASK_ID));
+        verify(processNodeService, never()).deriveConfiguration(any(), any(), any(), any());
+        verify(processNodeService, never()).deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any());
     }
 
     @Test

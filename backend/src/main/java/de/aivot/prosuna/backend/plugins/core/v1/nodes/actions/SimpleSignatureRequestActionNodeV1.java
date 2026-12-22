@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInpu
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -183,10 +184,9 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
     @JsonIgnore
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         try {
-            ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass());
-            layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class).ifPresent(group ->
-                    SemiAutomaticMessageConfig.initConfigurationLayout(group, context.thisNode().getProcessId(),
-                            context.thisNode().getProcessVersion()));
+            ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass(), context);
+            layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
+                    .ifPresent(SemiAutomaticMessageConfig::initConfigurationLayout);
             return layout;
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für die Signaturanforderung konnten nicht geladen werden.");
@@ -439,7 +439,7 @@ public class SimpleSignatureRequestActionNodeV1 implements ProcessNodeDefinition
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
         configuration.remove(RECIPIENTS_FIELD_ID);
-        configuration.remove(SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;

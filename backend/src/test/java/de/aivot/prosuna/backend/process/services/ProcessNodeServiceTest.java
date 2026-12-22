@@ -1194,7 +1194,7 @@ class ProcessNodeServiceTest {
     void runtimeConfigurationRejectsInvalidDeadlineDurationsBeforeNodeExecution() {
         var node = createNode(1, "a").setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(0, true)));
         assertThrows(ResponseException.class, () -> service.deriveRuntimeConfiguration(
-                node, new HintingTestNodeDefinition(), null, false, new ProcessExecutionData()));
+                node, new HintingTestNodeDefinition(), null, false, new ProcessExecutionData(), null));
     }
 
     @Test
@@ -1207,7 +1207,7 @@ class ProcessNodeServiceTest {
                 new ContextValidationTestNodeDefinition(),
                 null,
                 false,
-                new ProcessExecutionData()
+                new ProcessExecutionData(), null
         );
 
         assertEquals(
@@ -1226,7 +1226,7 @@ class ProcessNodeServiceTest {
                 new FieldValidationTestNodeDefinition(),
                 null,
                 false,
-                new ProcessExecutionData()
+                new ProcessExecutionData(), null
         );
 
         assertTrue(result.derivedRuntimeElementData().getElementStates().isEmpty());

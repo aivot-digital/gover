@@ -21,6 +21,8 @@ import {formatNoCodeValue, formatNoCodeWhitespaceText} from '../utils/format-no-
 import {resolveNoCodeExpressionPresentation} from '../utils/no-code-parameter-presentation';
 import {useNoCodePresentationContext} from '../hooks/use-no-code-presentation-context';
 import {NoCodePresentationContext} from '../utils/humanize-no-code';
+import {withAssignmentIdConstraints} from '../utils/assignment-selection';
+import {useAssignmentSuggestions} from '../hooks/use-assignment-suggestions';
 import {useNoCodeParameterSuggestions} from '../hooks/use-no-code-parameter-suggestions';
 import {withFormElementSuggestions} from '../utils/no-code-options';
 import {
@@ -1655,18 +1657,20 @@ function NoCodeEditorExpressionView(props: SlotProps & {
         operandCount: node.operands.length,
     });
     const operands = useMemo(() => node.operands.map(toNoCodeOperand), [node.operands]);
+    const declaredParameters = withAssignmentIdConstraints(node.operatorIdentifier, operands[0], signature?.parameters ?? []);
     // Malformed or older expressions remain fully visible even when their operator no longer accepts these operands.
     const {parameters, useSentence} = resolveNoCodeExpressionPresentation(
-        Array.from({length: Math.max(signature?.parameters.length ?? 0, node.operands.length)}, (_, i) =>
-            signature?.parameters[i] ?? {
+        Array.from({length: Math.max(declaredParameters.length, node.operands.length)}, (_, i) =>
+            declaredParameters[i] ?? {
                 type: NoCodeDataType.Runtime,
                 label: `Parameter ${i + 1}`,
                 description: null,
                 options: [],
             }), operands);
     const parameterSuggestions = useNoCodeParameterSuggestions(operands, parameters, ctx.allElements);
-    const suggestions = useMemo(() => withFormElementSuggestions(node.operatorIdentifier, parameterSuggestions, ctx.allElements),
-        [node.operatorIdentifier, parameterSuggestions, ctx.allElements]);
+    const assignmentSuggestions = useAssignmentSuggestions(node.operatorIdentifier, operands[0]);
+    const suggestions = useMemo(() => assignmentSuggestions ?? withFormElementSuggestions(node.operatorIdentifier, parameterSuggestions, ctx.allElements),
+        [assignmentSuggestions, node.operatorIdentifier, parameterSuggestions, ctx.allElements]);
     const parameterCountError = operator != null && findMatchingNoCodeSignature(operator, node.operands.length) == null
         ? 'Die Anzahl der Parameter passt nicht zur Funktion. Wählen Sie die Funktion erneut aus, um sie anzupassen.'
         : null;

@@ -10,15 +10,14 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.SpacerContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -203,7 +202,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass());
+            layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass(), context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerErrorWithDetails(
                     e, "Die Einstellungen für die Datenbearbeitung konnten nicht geladen werden.", null
@@ -217,26 +216,13 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
 
-        layout
-                .findChild(DataChangeActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(element -> {
-                    element.setHeadline("Verantwortlicher Personenkreis");
-                    element.setText("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.");
-                    element.setPlaceholder("Organisationseinheit, Team oder Mitarbeiter:in suchen");
-                    element.setAllowedTypes(List.of("orgUnit", "team", "user"));
-                    element.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
-                });
-
         return layout;
     }
 
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(DataChangeActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, DataChangeActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 

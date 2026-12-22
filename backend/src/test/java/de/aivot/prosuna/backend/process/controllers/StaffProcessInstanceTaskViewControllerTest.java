@@ -797,7 +797,8 @@ class StaffProcessInstanceTaskViewControllerTest {
                 @Nonnull ProcessNodeDefinition<NodeConfig> provider,
                 UserEntity user,
                 @Nonnull Boolean skipErrors,
-                @Nonnull ProcessExecutionData processExecutionData
+                @Nonnull ProcessExecutionData processExecutionData,
+                ProcessInstanceTaskEntity task
         ) {
             assertFalse(skipErrors, "Task views must validate their resolved runtime configuration.");
             return new ProcessConfigurationDetails<>(

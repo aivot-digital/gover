@@ -14,17 +14,25 @@ public record NoCodeOperandError(
         List<NoCodeOperandError> subErrors
 ) {
     public boolean isValid() {
+        return firstError() == null;
+    }
+
+    @Nullable
+    public String firstError() {
         if (StringUtils.isNotNullOrEmpty(error)) {
-            return false;
+            return error;
         }
 
-        if (subErrors != null && !subErrors.isEmpty()) {
-            return subErrors
-                    .stream()
-                    .allMatch(NoCodeOperandError::isValid);
+        if (subErrors != null) {
+            for (var child : subErrors) {
+                var message = child.firstError();
+                if (message != null) {
+                    return message;
+                }
+            }
         }
 
-        return true;
+        return null;
     }
 
     public static NoCodeOperandError NO_ERROR(NoCodeOperand operand) {

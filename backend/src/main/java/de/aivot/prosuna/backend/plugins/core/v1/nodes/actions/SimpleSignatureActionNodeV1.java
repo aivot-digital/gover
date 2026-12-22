@@ -4,10 +4,9 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
@@ -143,17 +142,7 @@ public class SimpleSignatureActionNodeV1 implements ProcessNodeDefinition<Simple
     @JsonIgnore
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         try {
-            ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass());
-            layout.findChild(ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class).ifPresent(field -> {
-                field.setHeadline("Verantwortlicher Personenkreis");
-                field.setPlaceholder("Organisationseinheit, Team oder Mitarbeiter:in suchen");
-                field.setAllowedTypes(List.of("orgUnit", "team", "user"));
-                field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                        .setProcessId(context.processDefinition().getId())
-                        .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                        .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
-            });
-            return layout;
+            return ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass(), context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für die interne Signatur konnten nicht geladen werden.");
         }
@@ -180,7 +169,7 @@ public class SimpleSignatureActionNodeV1 implements ProcessNodeDefinition<Simple
     @Nonnull
     @Override
     public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull SimpleSignatureActionNodeV1Config configuration) {
-        return Optional.ofNullable(AssignmentContextInputElement._formatValue(configuration.assignmentContext));
+        return Optional.ofNullable(configuration.assignmentContext).filter(assignment -> !assignment.isEmpty());
     }
 
     @Override
@@ -244,7 +233,7 @@ public class SimpleSignatureActionNodeV1 implements ProcessNodeDefinition<Simple
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 }

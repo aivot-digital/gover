@@ -5,6 +5,8 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
+import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.enums.TableColumnDataType;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -18,10 +20,13 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunction
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateRangeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
@@ -30,6 +35,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TimeInputEle
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -37,12 +43,16 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayou
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
+import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
@@ -83,6 +93,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
+import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
@@ -202,10 +213,14 @@ class DataReviewActionNodeV1Test {
         configuration.messageConfig.automaticContent.subject = "Bitte korrigieren";
         configuration.messageConfig.automaticContent.content = "<p>Bitte prüfen Sie Ihre Angaben.</p>";
         configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"));
+        configuration.assignmentContext = new AssignmentContextInputElementValue()
+                .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("team", "7")));
 
         when(prosunaConfig.createUrl(anyString(), any(Object[].class))).thenReturn("https://prosuna.example/task");
         resolveAssignee("staff-2");
         when(assignmentService.canReceiveTaskAssignment(eq("staff-1"), anyLong(), any())).thenReturn(true);
+        when(assigneeResolver.filterToAssignmentContext(eq(2), eq(3), eq(configuration.assignmentContext), any(), eq(Set.of("staff-1"))))
+                .thenReturn(Set.of("staff-1"));
     }
 
     @AfterEach
@@ -239,14 +254,18 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void configuresBothUiDefinitionsForTheirAudienceAndPrefillsTheEditableFields() throws Exception {
-        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
-                reviewer, new ProcessEntity().setId(2), new ProcessVersionEntity().setProcessId(2).setProcessVersion(3), nodeEntity));
+        var layout = configurationLayout();
 
         assertEquals(ElementDisplayContext.CustomerFacing, layout.findChild("dataDefinition", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
         assertEquals(ElementDisplayContext.StaffFacing, layout.findChild("internalInformation", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
         assertEquals(List.of("reviewGoal", "dataDefinition", "internalInformation", "participantIdentityId", "staffCorrections", "editableFields"),
                 layout.getChildren().stream().map(BaseElement::getId).limit(6).toList());
-        assertEquals("assignmentContext", layout.getChildren().getLast().getId());
+        var assignment = assertInstanceOf(AssignmentContextPreset.class, layout.getChildren().getLast());
+        assertEquals("assignmentContext", assignment.getId());
+        var selection = assignment.findChild("assignmentContext_selection", DomainAndUserSelectInputElement.class).orElseThrow();
+        assertEquals(List.of("process_instance.edit_task", "process_instance.read"), selection.getProcessAccessConstraint().getRequiredPermissions());
+        assertTrue(layout.findChild("manual_assignment").isEmpty());
+        assertTrue(layout.findChild("manual_assignment_selection").isEmpty());
         assertEquals(2, layout.findChild("editableFields", SelectInputElement.class).orElseThrow().getOptions().size());
         assertEquals("marked", node.getInitialConfiguration().getLiteral("editableFields"));
         assertEquals(2, layout.findChild("staffCorrections", SelectInputElement.class).orElseThrow().getOptions().size());
@@ -259,6 +278,9 @@ class DataReviewActionNodeV1Test {
         var exported = node.cleanConfigurationForExport(new AuthoredElementValues()
                 .putLiteral("reviewGoal", "Ziel")
                 .putLiteral("assignmentContext", "context")
+                .putLiteral("assignmentContext_selection", List.of(Map.of("type", "team", "id", "7")))
+                .putLiteral("assignmentContext_general_preference", "uninvolvedUser")
+                .putLiteral("assignmentContext_repeat_preference", "previousIterationAssignee")
                 .putLiteral("participantIdentityId", IDENTITY_ID)
                 .putLiteral("signature_department_id_1", 7));
 
@@ -292,6 +314,41 @@ class DataReviewActionNodeV1Test {
         assertEquals("dataReview", result.getNewDeadlineKey());
         assertEquals(task.getProcessData(), result.getProcessData());
         assertEquals(Map.of(), result.getNodeData());
+    }
+
+    @Test
+    void readsThePreviousAssignmentFieldWithItsPreferences() throws Exception {
+        var values = new AuthoredElementValues().putLiteral("assignmentContext", Map.of(
+                "domainAndUserSelection", List.of(Map.of("type", "team", "id", "7")),
+                "generalAssigneePreference", "uninvolvedUser", "repeatExecutionAssigneePreference", "previousIterationAssignee"));
+
+        var assignment = deriveAssignment(values);
+
+        assertEquals(List.of(new DomainAndUserSelectInputElementValue("team", "7")), assignment.getDomainAndUserSelection());
+        assertTrue(assignment.prefersUninvolvedUser());
+        assertTrue(assignment.prefersPreviousIterationAssignee());
+    }
+
+    @Test
+    void keepsTheTeamResolvedFromProcessDataAcrossBothHandovers() throws Exception {
+        var values = new AuthoredElementValues().putLiteral("assignmentContext_general_preference", "uninvolvedUser");
+        values.put("assignmentContext_selection", new VariableAuthoredInputValue(
+                new InputVariableReference(InputVariableSource.ProcessData, "reviewTeam", null)));
+        nodeEntity.setConfiguration(values);
+        instance.setStatus(ProcessInstanceStatus.Running);
+        task.getProcessData().put("reviewTeam", List.of(Map.of("type", "team", "id", "7")));
+        configuration.assignmentContext = deriveAssignment(values);
+        assertTrue(configuration.assignmentContext.prefersUninvolvedUser());
+
+        handle(node.init(initContext()));
+        var team = List.of(new DomainAndUserSelectInputElementValue("team", "7"));
+        assertEquals(team, TaskAssignmentSelection.read(task).orElseThrow().getDomainAndUserSelection());
+        handle(staffEventResult(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"))));
+        assertEquals(team, TaskAssignmentSelection.read(task).orElseThrow().getDomainAndUserSelection());
+        var view = participantView();
+        handle(participantEventResult(view, changeCity(view)));
+        assertEquals(team, TaskAssignmentSelection.read(task).orElseThrow().getDomainAndUserSelection());
     }
 
     @Test
@@ -461,6 +518,19 @@ class DataReviewActionNodeV1Test {
         var result = participantEvent(view, changeCity(view));
 
         assertEquals("staff-2", ((ProcessNodeExecutionResultTaskAssigned) result).getAssignedUserId());
+    }
+
+    @Test
+    void assignsAnotherReviewerWhenThePreviousReviewerLeftTheSelectedTeam() throws Exception {
+        requestCityCorrection();
+        when(assigneeResolver.filterToAssignmentContext(eq(2), eq(3), eq(configuration.assignmentContext), any(), eq(Set.of("staff-1"))))
+                .thenReturn(Set.of());
+
+        var view = participantView();
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, participantEvent(view, changeCity(view)));
+
+        assertEquals("staff-2", result.getAssignedUserId());
+        verify(assigneeResolver).resolveAssignee(eq(2), eq(3), eq(17L), eq(1), eq(5L), any(), any(), eq(configuration.assignmentContext), any());
     }
 
     @Test
@@ -2376,6 +2446,19 @@ class DataReviewActionNodeV1Test {
     private Map<String, List<String>> validateConfiguration() {
         return node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 nodeEntity, configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring));
+    }
+
+    private ConfigLayoutElement configurationLayout() throws ResponseException {
+        return node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                reviewer, new ProcessEntity().setId(2), new ProcessVersionEntity().setProcessId(2).setProcessVersion(3), nodeEntity));
+    }
+
+    private AssignmentContextInputElementValue deriveAssignment(AuthoredElementValues values) throws Exception {
+        var assignment = configurationLayout().findChild("assignmentContext", AssignmentContextPreset.class).orElseThrow();
+        var derived = derivationService.derive(new ElementDerivationRequest(group("root", assignment), values,
+                new ElementDerivationOptions(), executionData()), InputModeEvaluationContext.Runtime);
+        assertFalse(derived.hasAnyError());
+        return ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), DataReviewActionNodeV1Config.class).assignmentContext;
     }
 
     private void resolveAssignee(String userId) {

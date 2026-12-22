@@ -31,7 +31,10 @@ import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
@@ -383,7 +386,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 getConfigLayoutElement(entity, provider, user),
                 skipErrors,
                 new ProcessExecutionData(),
-                InputModeEvaluationContext.Authoring
+                InputModeEvaluationContext.Authoring, null
         );
     }
 
@@ -393,7 +396,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
             @Nullable UserEntity user,
             @Nonnull Boolean skipErrors,
-            @Nonnull ProcessExecutionData processExecutionData
+            @Nonnull ProcessExecutionData processExecutionData,
+            @Nullable ProcessInstanceTaskEntity task
     ) throws ResponseException {
         return deriveConfiguration(
                 entity,
@@ -401,7 +405,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 getConfigLayoutElement(entity, provider, user),
                 skipErrors,
                 processExecutionData,
-                InputModeEvaluationContext.Runtime
+                InputModeEvaluationContext.Runtime, task
         );
     }
 
@@ -610,7 +614,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             @Nonnull ConfigLayoutElement layout,
             @Nonnull Boolean skipErrors,
             @Nonnull ProcessExecutionData processExecutionData,
-            @Nonnull InputModeEvaluationContext inputModeContext
+            @Nonnull InputModeEvaluationContext inputModeContext,
+            @Nullable ProcessInstanceTaskEntity task
     ) throws ResponseException {
         var edo = new ElementDerivationOptions();
 
@@ -618,9 +623,18 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             edo.setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
         }
 
+        var values = new AuthoredElementValues();
+        values.putAll(entity.getConfiguration());
+        if (task != null) {
+            ElementStreamUtils.applyAction(layout, element -> {
+                if (element instanceof AssignmentContextPreset group) {
+                    TaskAssignmentSelection.apply(task, group, values);
+                }
+            });
+        }
         var edr = new ElementDerivationRequest(
                 layout,
-                entity.getConfiguration(),
+                values,
                 edo,
                 processExecutionData
         );
@@ -738,6 +752,12 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             @Nonnull ConfigLayoutElement layout,
             @Nullable AuthoredElementValues existingConfiguration
     ) throws ResponseException {
+        // Migrate old single-field configurations on write, including restored drafts and imports.
+        ElementStreamUtils.applyAction(layout, element -> {
+            if (element instanceof AssignmentContextPreset group) {
+                group.expandLegacyValue(node.getConfiguration());
+            }
+        });
         var configuration = new AuthoredElementValues();
         configuration.putAll(provider.getInitialConfiguration());
         configuration.putAll(node.getConfiguration());
@@ -1148,7 +1168,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 layout,
                 true,
                 new ProcessExecutionData(),
-                InputModeEvaluationContext.Authoring
+                InputModeEvaluationContext.Authoring, null
         );
         // The returned metadata belongs to the provider. Add the service hints to a copy that is always mutable.
         var currentMetadata = ProcessNodeDefinitionMetadata.reuse(provider.getMetadata(
@@ -1348,7 +1368,7 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         ProcessConfigurationDetails<NodeConfig> derivedConfiguration;
         try {
             derivedConfiguration = this
-                    .deriveConfiguration(node, provider, layout, false, new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
+                    .deriveConfiguration(node, provider, layout, false, new ProcessExecutionData(), InputModeEvaluationContext.Authoring, null);
         } catch (ResponseException e) {
             elementProblems.add(e.getMessage());
             derivedConfiguration = null;

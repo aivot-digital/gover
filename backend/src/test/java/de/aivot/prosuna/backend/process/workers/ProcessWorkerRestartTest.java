@@ -128,7 +128,7 @@ class ProcessWorkerRestartTest {
             var dataService = mock(ProcessDataService.class);
             when(dataService.foldProcessInstanceData(any(), any(), any())).thenReturn(data);
             var nodeService = mock(ProcessNodeService.class);
-            when(nodeService.deriveRuntimeConfiguration(node, definition, null, false, data))
+            when(nodeService.deriveRuntimeConfiguration(same(node), same(definition), isNull(), eq(false), same(data), any(ProcessInstanceTaskEntity.class)))
                     .thenReturn(new ProcessNodeService.ProcessConfigurationDetails<>(new AuthoredElementValues(), new DerivedRuntimeElementData()));
             when(definition.init(any())).thenReturn(new ProcessNodeExecutionResultInstanceCompleted());
             when(definition.resume(any())).thenReturn(new ProcessNodeExecutionResultInstanceCompleted());

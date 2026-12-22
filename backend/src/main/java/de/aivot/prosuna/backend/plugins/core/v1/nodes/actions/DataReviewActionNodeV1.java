@@ -17,9 +17,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectProcessAccessConstraint;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
@@ -32,6 +30,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -90,7 +89,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
-import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
@@ -106,6 +104,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     private static final String PORT_ACCEPTED = "accepted";
     private static final String PORT_REJECTED = "rejected";
+    private static final List<String> REVIEW_PERMISSIONS = List.of(PROCESS_INSTANCE_EDIT_TASK);
 
     private static final ProcessNodeDeadlineDefinition REVIEW_DEADLINE = new ProcessNodeDeadlineDefinition(
             "dataReview", "Prüfung durch Mitarbeiter:innen",
@@ -319,23 +318,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(DataReviewActionNodeV1Config.class);
+            layout = ElementPOJOMapper.createFromPOJO(DataReviewActionNodeV1Config.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
 
-        layout.findChild(DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(field -> {
-                    field.setAllowedTypes(List.of(
-                            AssignmentContextInputElement.ALLOWED_TYPE_ORG_UNIT,
-                            AssignmentContextInputElement.ALLOWED_TYPE_TEAM,
-                            AssignmentContextInputElement.ALLOWED_TYPE_USER
-                    ));
-                    field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(List.of(PROCESS_INSTANCE_EDIT_TASK, PROCESS_INSTANCE_READ)));
-                });
         layout.findChild(DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
                 .ifPresent(field -> {
                     field.setElementType(ElementType.GroupLayout);
@@ -358,8 +345,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 )));
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
-                    SemiAutomaticMessageConfig.initConfigurationLayout(group, context.processDefinition().getId(),
-                            context.processDefinitionVersion().getProcessVersion());
+                    SemiAutomaticMessageConfig.initConfigurationLayout(group);
                     removeChild(group, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
                     group.findChild(SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_FIELD_ID, SelectInputElement.class)
                             .ifPresent(field -> field.setHint("Legen Sie fest, ob die vorbereitete Nachricht bei jeder Korrekturanforderung automatisch versendet wird "
@@ -394,7 +380,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         configuration.remove(DataReviewActionNodeV1Config.PARTICIPANT_IDENTITY_ID_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
@@ -534,10 +520,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var node = context.getThisNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
-        var requiredPermissions = List.of(PROCESS_INSTANCE_EDIT_TASK);
-
         var reviewerId = preferredReviewerId != null
-                && processAssignmentService.canReceiveTaskAssignment(preferredReviewerId, instance.getId(), requiredPermissions)
+                && canReturnToReviewer(context, configuration, preferredReviewerId)
                 ? preferredReviewerId
                 : assigneeResolverService
                 .resolveAssignee(
@@ -549,7 +533,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         task.getPreviousProcessInstanceTaskId(),
                         instance.getAssignedUserId(),
                         configuration.assignmentContext,
-                        requiredPermissions
+                        REVIEW_PERMISSIONS
                 )
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
                         "Für %s konnte keine zuständige Person ermittelt werden. Prüfen Sie, ob Personen im Personenkreis den Vorgang anzeigen und die Aufgabe bearbeiten dürfen.",
@@ -561,6 +545,22 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setNewDeadlineKey(REVIEW_DEADLINE.key())
                 // Drafts of the previous round must not replace the current values.
                 .setRuntimeData(Map.of());
+    }
+
+    private boolean canReturnToReviewer(@Nonnull ProcessNodeExecutionContextBase context,
+                                        @Nonnull DataReviewActionNodeV1Config configuration,
+                                        @Nonnull String reviewerId) {
+        if (!processAssignmentService.canReceiveTaskAssignment(reviewerId, context.getThisProcessInstance().getId(), REVIEW_PERMISSIONS)) {
+            return false;
+        }
+        // An explicit reassignment while waiting takes precedence. A previous reviewer must still belong to the selection.
+        if (reviewerId.equals(context.getThisTask().getAssignedUserId())) {
+            return true;
+        }
+        var node = context.getThisNode();
+        return configuration.assignmentContext != null && assigneeResolverService.filterToAssignmentContext(
+                node.getProcessId(), node.getProcessVersion(), configuration.assignmentContext, REVIEW_PERMISSIONS, Set.of(reviewerId)
+        ).contains(reviewerId);
     }
 
     @Nonnull
