@@ -115,6 +115,38 @@ Backend errors are mailed to the addresses in `PROSUNA_REPORT_MAIL`. Set the opt
 Any other value stops the start. The mails contain exception types, stack frames and the
 route template, but no log or exception messages. Look those up in the API log.
 
+### HTTP calls from processes
+
+Process authors choose the targets of the HTTP process element and of the Low-Code `http`
+helper. For these calls, the API blocks loopback, link-local (including cloud metadata) and
+other special-purpose addresses, also as redirect targets. Private networks stay reachable,
+because specialist systems often run there. Set these optional variables on the API container
+to adjust this:
+
+- `PROSUNA_HTTP_BLOCKED_ADDRESSES`: comma-separated IP addresses or CIDR ranges to block as well
+- `PROSUNA_HTTP_ALLOWED_ADDRESSES`: addresses or ranges to allow although they are blocked by default
+- `PROSUNA_HTTP_MAX_RESPONSE_SIZE` (default `10MB`): largest response the process element reads
+  unless it stores the response as a file
+
+Blocked addresses win over allowed ones. Calls that Prosuna makes itself, for example to
+Keycloak or Gotenberg, are not affected.
+
+In this example, the Prosuna database, Redis, RabbitMQ, ClamAV, Gotenberg, Keycloak and Caddy
+share Docker networks with the API container. Docker assigns these networks private addresses,
+so processes can reach the services. Add the subnets, shown by `docker network inspect`, to
+`PROSUNA_HTTP_BLOCKED_ADDRESSES`.
+
+Treat the filter as an additional safeguard, not as a network boundary. It resolves the host
+name separately from the connection, so a DNS server that changes its answer in between can
+still lead to a blocked address. Therefore also enforce these restrictions at the network layer:
+
+- Limit outbound connections of the API container to the systems it needs.
+- Deny cloud metadata services, management networks and internal systems that processes must
+  not reach.
+
+Internal systems that stay reachable must require authentication instead of trusting the
+network the request comes from.
+
 ### Optional CSP reporting
 
 Use API and web images that include CSP reporting. Set `PROSUNA_CSP_REPORTING_ENABLED=true`
