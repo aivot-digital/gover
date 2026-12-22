@@ -61,6 +61,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -78,6 +79,7 @@ class DataTypeValidationControlNodeV1Test {
         var rules = layout.findChild("rules", ReplicatingContainerLayoutElement.class).orElseThrow();
         var key = layout.findChild("path", ProcessDataKeyInputElement.class).orElseThrow();
         var type = layout.findChild("expectedType", SelectInputElement.class).orElseThrow();
+        assertEquals(true, rules.getSortable());
         assertNull(rules.getInputModePolicy());
         assertNull(key.getInputModePolicy());
         assertNull(type.getInputModePolicy());
@@ -105,6 +107,31 @@ class DataTypeValidationControlNodeV1Test {
         var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), node.getNodeConfigurationClass());
         var data = new ProcessExecutionData().addProcessData("people", List.of(Map.of("name", "Ada")));
         assertEquals("valid", execute(data, config).getViaPort());
+    }
+
+    @Test
+    void evaluatesReorderedRulesInTheirSavedOrder() throws Exception {
+        var nameRule = new ReplicatingContainerLayoutElementValue().setId("name-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string"));
+        var ageRule = new ReplicatingContainerLayoutElementValue().setId("age-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.age").putLiteral("expectedType", "number"));
+        var original = new AuthoredElementValues().putLiteral("rules", List.of(nameRule, ageRule));
+        var reordered = new AuthoredElementValues().putLiteral("rules", List.of(ageRule, nameRule));
+        var stored = new ProcessNodeEntity().setConfiguration(reordered);
+        node.requireConfigurationForSave(stored, original);
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity(), new ProcessVersionEntity(), stored));
+        var derived = derivationService().derive(layout, stored.getConfiguration());
+        assertFalse(derived.hasAnyError());
+        var config = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), node.getNodeConfigurationClass());
+
+        var result = execute(stored, new ProcessExecutionData().addProcessData("person", Map.of("age", "42")), config);
+
+        assertEquals("invalid", result.getViaPort());
+        assertEquals(2, result.getNodeData().get("validatedRuleCount"));
+        assertEquals(List.of(1, 2), errors(result).stream().map(error -> error.get("rowIndex")).toList());
+        assertEquals(List.of("$.person.age", "$.person.name"),
+                errors(result).stream().map(error -> error.get("resolvedPath")).toList());
     }
 
     @ParameterizedTest
@@ -286,7 +313,29 @@ class DataTypeValidationControlNodeV1Test {
                         "error", "Der Wert fehlt."),
                 Map.of("rowIndex", 1, "path", "people[*].name", "resolvedPath", "$.people[2].name",
                         "error", "Erwartet wurde „Text“. Vorhanden ist „Ja/Nein“.")), errors(result));
-        assertTrue(summary(result).contains("Regel 1 · $\\.people\\[1\\]\\.name\n:   Der Wert fehlt\\."));
+        var summary = summary(result);
+        assertTrue(summary.contains("Gewählter Ausgang\n:   Prüfregeln nicht erfüllt"));
+        assertTrue(summary.contains("Geprüfte vorhandene Werte\n:   2"));
+        assertTrue(summary.contains("Festgestellte Abweichungen\n:   3"));
+        assertTrue(summary.contains("Regel 1 · $\\.people\\[1\\]\\.name\n:   Der Wert fehlt\\."));
+        assertFalse(summary.contains("Weitere Abweichungen"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {5, 6})
+    void summaryShowsAtMostFiveDeviationsAndKeepsTheFullListInElementData(int deviationCount) throws Exception {
+        var data = new ProcessExecutionData().addProcessData("people", Collections.nCopies(deviationCount, Map.of()));
+        var result = execute(data, "people[*].name");
+
+        var summary = summary(result);
+        assertTrue(summary.contains("Geprüfte vorhandene Werte\n:   0"));
+        assertTrue(summary.contains("Festgestellte Abweichungen\n:   " + deviationCount));
+        assertEquals(5, summary.lines().filter(line -> line.startsWith("Regel 1 · $\\.people")).count());
+        assertTrue(summary.contains("$\\.people\\[4\\]\\.name"));
+        assertFalse(summary.contains("$\\.people\\[5\\]\\.name"));
+        assertEquals(deviationCount > 5, summary.contains("Die vollständige Liste finden Sie unter „Elementdaten“\\."));
+        assertEquals(deviationCount, errors(result).size());
+        assertEquals("$.people[" + (deviationCount - 1) + "].name", errors(result).getLast().get("resolvedPath"));
     }
 
     @Test
@@ -345,8 +394,10 @@ class DataTypeValidationControlNodeV1Test {
         assertEquals(List.of(), result.getNodeData().get("errors"));
         assertEquals(
                 "Die Prüfung hat keine Abweichungen von den festgelegten Regeln ergeben."
+                        + "\n\nGewählter Ausgang\n:   Prüfregeln erfüllt"
                         + "\n\nAusgewertete Regeln\n:   1"
-                        + "\n\nGeprüfte Werte\n:   0",
+                        + "\n\nGeprüfte vorhandene Werte\n:   0"
+                        + "\n\nFestgestellte Abweichungen\n:   0",
                 summary(result)
         );
     }

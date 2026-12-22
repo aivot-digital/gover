@@ -75,6 +75,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
 
     private static final String PORT_NAME_VALID = "valid";
     private static final String PORT_NAME_INVALID = "invalid";
+    private static final String PORT_LABEL_VALID = "Prüfregeln erfüllt";
+    private static final String PORT_LABEL_INVALID = "Prüfregeln nicht erfüllt";
 
     private static final String RULES_FIELD_ID = "rules";
     private static final String RULE_PATH_FIELD_ID = "path";
@@ -86,6 +88,9 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
     private static final String OUTPUT_NAME_VALIDATED_VALUE_COUNT = "validatedValueCount";
     private static final String OUTPUT_NAME_IS_VALID = "isValid";
     private static final String OUTPUT_NAME_ERRORS = "errors";
+    private static final String VALIDATED_VALUE_COUNT_LABEL = "Geprüfte vorhandene Werte";
+    private static final String ERRORS_LABEL = "Festgestellte Abweichungen";
+    private static final int SUMMARY_DEVIATION_LIMIT = 5;
     // Earlier V1 executions did not provide a resolved path for missing values.
     private static final String OUTPUT_ERRORS_TYPE_DEFINITION =
             "Array<{ rowIndex: number; path: string; resolvedPath?: string; error: string; }>";
@@ -96,14 +101,27 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         var summary = new ExecutionSummaryMarkdown(context);
         var valid = Boolean.TRUE.equals(summary.data(OUTPUT_NAME_IS_VALID));
         var markdown = new StringBuilder(valid ? "Die Prüfung hat keine Abweichungen von den festgelegten Regeln ergeben." : "Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben.");
-        markdown.append(detail("Ausgewertete Regeln", summary.data(OUTPUT_NAME_VALIDATED_RULE_COUNT)))
-                .append(detail("Geprüfte Werte", summary.data(OUTPUT_NAME_VALIDATED_VALUE_COUNT)));
-        for (var entry : list(summary.data(OUTPUT_NAME_ERRORS))) {
+        var portLabel = switch (context.viaPort()) {
+            case PORT_NAME_VALID -> PORT_LABEL_VALID;
+            case PORT_NAME_INVALID -> PORT_LABEL_INVALID;
+            case null, default -> null;
+        };
+        var deviations = list(summary.data(OUTPUT_NAME_ERRORS));
+        markdown.append(detail("Gewählter Ausgang", portLabel))
+                .append(detail("Ausgewertete Regeln", summary.data(OUTPUT_NAME_VALIDATED_RULE_COUNT)))
+                .append(detail(VALIDATED_VALUE_COUNT_LABEL, summary.data(OUTPUT_NAME_VALIDATED_VALUE_COUNT)))
+                .append(detail(ERRORS_LABEL, deviations.size()));
+
+        var shownCount = Math.min(deviations.size(), SUMMARY_DEVIATION_LIMIT);
+        for (var entry : deviations.subList(0, shownCount)) {
             var error = map(entry);
             var path = error.get("resolvedPath") != null ? error.get("resolvedPath") : error.get("path");
             var rowIndex = error.get("rowIndex");
             var label = rowIndex == null ? String.valueOf(path) : "Regel %s · %s".formatted(rowIndex, path);
             markdown.append(detail(label, error.get("error")));
+        }
+        if (shownCount < deviations.size()) {
+            markdown.append(detail("Weitere Abweichungen", "Die vollständige Liste finden Sie unter „Elementdaten“."));
         }
         return markdown.append(detail("Kurzbeschreibung", context.thisNode().getDescription())).toString();
     }
@@ -172,7 +190,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
 
                 # Welches Ergebnis steht danach bereit?
 
-                Die Elementdaten enthalten das Prüfergebnis, die Anzahl ausgewerteter Regeln und geprüfter Werte sowie die Abweichungen mit Regelnummer und konkreter Position. Der Vorgangsverlauf zeigt ebenfalls das Ergebnis. Über die Ausgangsdatenzuordnung können Sie die Ergebnisse für weitere Schritte in die Vorgangsdaten übernehmen.
+                Die Elementdaten enthalten das Prüfergebnis, die Anzahl ausgewerteter Regeln und geprüfter vorhandener Werte sowie alle Abweichungen mit Regelnummer und konkreter Position. Die Zusammenfassung im Vorgangsverlauf nennt den gewählten Ausgang, die Gesamtzahl der Abweichungen und bis zu fünf Details. Über die Ausgangsdatenzuordnung können Sie die Ergebnisse für weitere Schritte in die Vorgangsdaten übernehmen.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -370,12 +388,12 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
         return List.of(
                 new ProcessNodePort(
                         PORT_NAME_VALID,
-                        "Prüfregeln erfüllt",
+                        PORT_LABEL_VALID,
                         "Der Vorgang wird hier fortgesetzt, wenn keine Abweichungen von den festgelegten Prüfregeln festgestellt wurden."
                 ),
                 new ProcessNodePort(
                         PORT_NAME_INVALID,
-                        "Prüfregeln nicht erfüllt",
+                        PORT_LABEL_INVALID,
                         "Der Vorgang wird hier fortgesetzt, wenn mindestens eine Abweichung von den festgelegten Prüfregeln festgestellt wurde."
                 )
         );
@@ -393,8 +411,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_VALIDATED_VALUE_COUNT,
-                        "Geprüfte Werte",
-                        "Anzahl der erreichten Werte, einschließlich Nullwerten und Werten mit abweichendem Typ. Ein Wert kann durch mehrere Regeln mehrfach gezählt werden.",
+                        VALIDATED_VALUE_COUNT_LABEL,
+                        "Anzahl der vorhandenen Werte, die die Regeln prüfen. Nullwerte und Werte mit abweichendem Datentyp zählen mit. Mehrere Regeln können denselben Wert mehrfach zählen.",
                         "number"
                 ),
                 new ProcessNodeOutput(
@@ -405,7 +423,7 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
                 ),
                 new ProcessNodeOutput(
                         OUTPUT_NAME_ERRORS,
-                        "Festgestellte Abweichungen",
+                        ERRORS_LABEL,
                         "Jede Abweichung enthält die Regelnummer ab 1, den konfigurierten Datenschlüssel, die konkrete Position und eine Meldung.",
                         OUTPUT_ERRORS_TYPE_DEFINITION
                 )
@@ -898,7 +916,8 @@ public class DataTypeValidationControlNodeV1 implements ProcessNodeDefinition<Da
             @ElementPOJOBindingProperty(key = "required", boolValue = true),
             @ElementPOJOBindingProperty(key = "headlineTemplate", strValue = "#. Regel"),
             @ElementPOJOBindingProperty(key = "addLabel", strValue = "Regel hinzufügen"),
-            @ElementPOJOBindingProperty(key = "removeLabel", strValue = "Regel entfernen")
+            @ElementPOJOBindingProperty(key = "removeLabel", strValue = "Regel entfernen"),
+            @ElementPOJOBindingProperty(key = "sortable", boolValue = true)
     })
     public static class DataTypeValidationRuleConfig {
         /** Key relative to the process data root. A missing key marks the rule as incomplete. */
