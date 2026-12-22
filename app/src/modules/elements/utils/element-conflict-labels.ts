@@ -15,6 +15,7 @@ const ElementPropertyLabels = {
     allowedMimeTypes: 'Erlaubte MIME-Typen',
     allowedStorageProviderTypes: 'Auswählbare Speicheranbieter-Typen',
     allowedTypes: 'Auswählbare Typen',
+    assignmentPurpose: 'Zweck der Zuweisung',
     alt: 'Alternativtext (Alt-Text)',
     assetVisibility: 'Sichtbarkeit',
     attachmentSetKey: 'Schlüssel des Anlagensatzes',
