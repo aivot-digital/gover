@@ -187,10 +187,34 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     @Nonnull
     @Override
     public ProcessNodeEntity create(@Nonnull ProcessNodeEntity entity) throws ResponseException {
-        // No element derivation and configuration check needs to be done here.
-        // The initial create of a process node can be done without configuration checking.
-        // This allows us to create nodes without needing to provide a default, fully valid configuration.
-        // The validity of the configuration will be checked at least before the publishing of the process version.
+        return create(entity, false);
+    }
+
+    /** Copies a node loaded by the backend while creating a draft from an existing process version. */
+    @Nonnull
+    public ProcessNodeEntity copyToProcessVersion(@Nonnull ProcessNodeEntity source,
+                                                  @Nonnull Integer targetVersion) throws ResponseException {
+        return create(new ProcessNodeEntity(
+                null,
+                source.getProcessId(),
+                targetVersion,
+                source.getName(),
+                source.getDescription(),
+                source.getDataKey(),
+                source.getProcessNodeDefinitionKey(),
+                source.getProcessNodeDefinitionVersion(),
+                source.getConfiguration().clone(),
+                new HashMap<>(source.getOutputMappings()),
+                source.getDeadlines(),
+                source.getRequirements(),
+                source.getNotes(),
+                source.getSavedWithErrors()
+        ), true);
+    }
+
+    @Nonnull
+    private ProcessNodeEntity create(@Nonnull ProcessNodeEntity entity, boolean fromExistingVersion) throws ResponseException {
+        // Full configuration validation happens before publication, so incomplete drafts can be created.
 
         processVersionDraftGuard.requireStructureEditable(entity.getProcessId(), entity.getProcessVersion());
 
@@ -221,6 +245,9 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         initialConfiguration.putAll(provider.getInitialConfiguration());
         initialConfiguration.putAll(entity.getConfiguration());
         entity.setConfiguration(initialConfiguration);
+        if (!fromExistingVersion) {
+            provider.requireConfigurationForSave(entity, null);
+        }
 
         try {
             return processNodeRepository.saveAndFlush(entity);
@@ -277,7 +304,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         // Both the current and the requested process version must be drafts, so a node can neither be changed in nor
         // moved into a version that is executed by the workflow engine. Replacing the node type or moving the node
         // changes the structure of the flow like removing and adding a node, which a test claim does not permit.
-        if (changesStructure(existingEntity, entity)) {
+        var structureChanged = changesStructure(existingEntity, entity);
+        if (structureChanged) {
             processVersionDraftGuard.requireStructureEditable(existingEntity.getProcessId(), existingEntity.getProcessVersion());
             processVersionDraftGuard.requireStructureEditable(entity.getProcessId(), entity.getProcessVersion());
         } else {
@@ -285,6 +313,12 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         }
 
         requireValidDataKey(entity);
+
+        var provider = processNodeProviderService
+                .getProcessNodeDefinition(entity)
+                .orElseThrow(ResponseException::badRequest);
+        provider.requireConfigurationForSave(entity,
+                structureChanged ? null : existingEntity.getConfiguration());
 
         // Update fields
         existingEntity.setProcessId(entity.getProcessId());
@@ -299,10 +333,6 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         existingEntity.setNotes(entity.getNotes());
         existingEntity.setRequirements(entity.getRequirements());
         existingEntity.setConfiguration(entity.getConfiguration());
-
-        var provider = processNodeProviderService
-                .getProcessNodeDefinition(existingEntity)
-                .orElseThrow(ResponseException::badRequest);
 
         validateProcessNodeDefinitionUsable(provider);
         validateProcessNodeTypeCapacity(existingEntity, provider, existingEntity.getId());

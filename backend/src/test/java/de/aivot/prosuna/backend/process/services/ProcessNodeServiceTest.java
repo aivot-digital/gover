@@ -30,9 +30,10 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfi
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -46,6 +47,7 @@ import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.plugins.form.FormPlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -1281,6 +1283,100 @@ class ProcessNodeServiceTest {
 
         verify(processNodeRepository, never()).saveAndFlush(any(ProcessNodeEntity.class));
         verify(processNodeRepository, never()).delete(any(ProcessNodeEntity.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rules", "path", "expectedType"})
+    void updateRejectsNewDynamicValidationFieldsBeforeSaving(String dynamicField) {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules(null, null));
+        var submitted = createNode(2, "changed").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules(dynamicField, "$.selection"));
+        when(processNodeRepository.findById(2)).thenReturn(Optional.of(stored));
+        var previousConfiguration = stored.getConfiguration();
+
+        var error = assertThrows(ResponseException.class, () -> nodes.update(2, submitted));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertTrue(error.getMessage().contains("feste Werte"));
+        assertSame(previousConfiguration, stored.getConfiguration());
+        assertEquals("existing", stored.getDataKey());
+        verifyNoInteractions(elementDerivationService);
+        verify(processNodeRepository, never()).save(any(ProcessNodeEntity.class));
+    }
+
+    @Test
+    void updateKeepsSavedDynamicValidationFieldsEditable() throws Exception {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules("path", "$.oldPath"));
+        var edited = validationRules("path", "$.editedPath");
+        var submitted = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey()).setConfiguration(edited);
+        when(processNodeRepository.findById(2)).thenReturn(Optional.of(stored));
+        when(processNodeRepository.save(stored)).thenReturn(stored);
+
+        assertSame(edited, nodes.update(2, submitted).getConfiguration());
+        verify(processNodeRepository).save(stored);
+
+        var fixed = validationRules(null, null);
+        nodes.update(2, submitted.setConfiguration(fixed));
+        assertThrows(ResponseException.class, () -> nodes.update(2, submitted.setConfiguration(edited)));
+        assertSame(fixed, stored.getConfiguration());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"path, einen dynamischen Datenschlüssel", "expectedType, einen dynamischen Datentyp"})
+    void createIdentifiesTheElementAndRuleWhenRejectingADynamicValidationField(String field, String description) {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var fixed = new ReplicatingContainerLayoutElementValue().setId("fixed-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string"));
+        var dynamic = new ReplicatingContainerLayoutElementValue().setId("dynamic-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.age").putLiteral("expectedType", "number"));
+        dynamic.getValues().put(field, new LowCodeAuthoredInputValue("$.selection"));
+        var submitted = createNode(2, "personenpruefung").setName("Personendaten prüfen")
+                .setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(fixed, dynamic)));
+
+        var error = assertThrows(ResponseException.class, () -> nodes.create(submitted));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("Regel 2 im Prozesselement „Personendaten prüfen“ (Datenschlüssel „personenpruefung“) verwendet "
+                + description + ". Verwenden Sie für neue Einstellungen feste Werte.", error.getMessage());
+        verify(processNodeRepository, never()).saveAndFlush(any(ProcessNodeEntity.class));
+    }
+
+    @Test
+    void copyingAStoredNodeToADraftPreservesItsDynamicRulesAndDeadlines() throws Exception {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setProcessVersion(PROCESS_VERSION - 1).setConfiguration(validationRules("path", "$.savedPath"))
+                .setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
+        when(processNodeRepository.saveAndFlush(any(ProcessNodeEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var copy = nodes.copyToProcessVersion(stored, PROCESS_VERSION);
+
+        assertEquals(PROCESS_VERSION, copy.getProcessVersion());
+        assertEquals(PROCESS_VERSION - 1, stored.getProcessVersion());
+        var mapper = JsonMapperFactory.getInstance();
+        assertEquals(mapper.valueToTree(stored.getConfiguration()), mapper.valueToTree(copy.getConfiguration()));
+        assertEquals(stored.getDeadlines(), copy.getDeadlines());
+    }
+
+    private static AuthoredElementValues validationRules(String dynamicField, String code) {
+        var row = new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string");
+        var configuration = new AuthoredElementValues().putLiteral("rules", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("stored-row").setValues(row)));
+        if ("rules".equals(dynamicField)) {
+            configuration.put("rules", new LowCodeAuthoredInputValue(code));
+        } else if (dynamicField != null) {
+            row.put(dynamicField, new LowCodeAuthoredInputValue(code));
+        }
+        return configuration;
     }
 
     @Test

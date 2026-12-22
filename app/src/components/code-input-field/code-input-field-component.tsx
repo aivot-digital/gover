@@ -1,9 +1,9 @@
 import {Dialog, DialogContent, IconButton, Stack, type SxProps, type Theme, Tooltip} from '@mui/material';
 import {useState} from 'react';
 import OpenInFull from '@aivot/mui-material-symbols-400-n25-outlined/OpenInFull';
-import {type Action} from '../actions/actions-props';
 import {CodeEditor} from '../code-editor/code-editor';
 import {type CodeEditorProps} from '../code-editor/code-editor-props';
+import {type EndAction} from '../text-field/text-field-component-props';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
 import {DialogTitleWithClose} from '../dialog-title-with-close/dialog-title-with-close';
 import {FormField, type FormFieldLayoutProps} from '../form-field';
@@ -23,10 +23,11 @@ export interface CodeInputFieldComponentProps extends FormFieldLayoutProps {
     readOnly?: boolean | null | undefined;
     busy?: boolean | null | undefined;
     wordWrap?: boolean | null | undefined;
+    preserveWhitespace?: boolean;
     language?: string | null | undefined;
     height?: string | null | undefined;
     controlSx?: SxProps<Theme> | null | undefined;
-    editorActions?: Action[];
+    editorAction?: EndAction;
     onEditorMount?: CodeEditorProps['onEditorMount'];
     typeHints?: CodeEditorProps['typeHints'];
 }
@@ -44,26 +45,45 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
         readOnly,
         busy,
         wordWrap,
+        preserveWhitespace = false,
         language,
         height,
         controlSx,
+        editorAction,
         typeHints,
     } = props;
 
     const generatedId = useNormalizedReactId();
     const controlId = props.id ?? `code-input-${generatedId}`;
     const dialogId = `${controlId}-dialog`;
+    const dialogTitleId = `${dialogId}-title`;
     const isReadOnly = Boolean(disabled) || Boolean(readOnly) || Boolean(busy);
     const expandActionLabel = isReadOnly ? 'In großer Ansicht öffnen' : 'In großem Editor öffnen';
     const hasError = error != null && error.length > 0;
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
+    const actionButton = editorAction != null ? (
+        <Tooltip title={editorAction.tooltip} arrow>
+            <span>
+                <IconButton
+                    size="small"
+                    aria-label={editorAction.ariaLabel ?? editorAction.tooltip}
+                    color={editorAction.color}
+                    disabled={isReadOnly || editorAction.disabled}
+                    onClick={editorAction.onClick}
+                >
+                    {editorAction.icon}
+                </IconButton>
+            </span>
+        </Tooltip>
+    ) : undefined;
+
     const handleChange = (nextValue: string) => {
-        onChange(normalizeCodeInputValue(nextValue));
+        onChange(normalizeCodeInputValue(nextValue, preserveWhitespace));
     };
 
     const handleBlur = onBlur != null ? (nextValue: string) => {
-        onBlur(normalizeCodeInputValue(nextValue));
+        onBlur(normalizeCodeInputValue(nextValue, preserveWhitespace));
     } : undefined;
 
     const renderEditor = (
@@ -89,7 +109,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
             error={hasError}
             language={language ?? undefined}
             height={editorHeight ?? DEFAULT_EDITOR_HEIGHT}
-            actions={props.editorActions ?? []}
+            actions={[]}
             onEditorMount={props.onEditorMount}
             sx={controlSx ?? undefined}
             typeHints={typeHints}
@@ -120,6 +140,7 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
                 return (
                     <Stack direction="row" spacing={0.5} sx={{alignItems: 'center'}}>
                         {suppliedLabelAction}
+                        {!isDialogOpen && actionButton}
                         <Tooltip title={expandActionLabel} arrow>
                             <span>
                                 <IconButton
@@ -155,10 +176,13 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
                             onClose={() => setIsDialogOpen(false)}
                             fullWidth
                             maxWidth="xl"
-                            slotProps={{paper: {id: dialogId}}}
+                            slotProps={{paper: {id: dialogId, 'aria-labelledby': dialogTitleId}}}
                         >
-                            <DialogTitleWithClose onClose={() => setIsDialogOpen(false)}>
-                                {label}
+                            <DialogTitleWithClose
+                                onClose={() => setIsDialogOpen(false)}
+                                endAdornment={actionButton}
+                            >
+                                <span id={dialogTitleId}>{label}</span>
                             </DialogTitleWithClose>
 
                             <DialogContent>
@@ -179,8 +203,8 @@ export function CodeInputFieldComponent(props: CodeInputFieldComponentProps) {
     );
 }
 
-function normalizeCodeInputValue(value: string): string | null {
-    if (isStringNullOrEmpty(value)) {
+function normalizeCodeInputValue(value: string, preserveWhitespace: boolean): string | null {
+    if (preserveWhitespace ? value.length === 0 : isStringNullOrEmpty(value)) {
         return null;
     }
 

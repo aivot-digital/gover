@@ -28,7 +28,7 @@ public class AiPlugin implements Plugin {
     @Override
     public @Nonnull String getDescription() {
         return """
-                Diese Erweiterung stellt Prozesselemente für KI-Anfragen und die Transformation von Vorgangsdaten mit KI bereit.
+                Die Prozesselemente dieser Erweiterung erstellen Texte und ermitteln strukturierte Angaben aus ausgewählten Daten und Anlagen.
                 """;
     }
 

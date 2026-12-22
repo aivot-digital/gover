@@ -34,6 +34,7 @@ import {getExecutionsForNode} from '../utils/process-task-executions';
 import {getLatestTaskForNode} from '../pages/details/components/process-flow-editor/utils/runtime-task-utils';
 import {ProcessInstanceEventDialog} from './process-instance-event-dialog';
 import {ProcessInstanceTaskDataDialog, type ProcessInstanceTaskDataKind} from './process-instance-task-data-dialog';
+import {getTaskProcessData} from '../utils/process-data-comparison';
 
 interface ProcessNodeExecutionsDialogProps {
     nodeId: number;
@@ -69,7 +70,8 @@ export function ProcessNodeExecutionsDialog({
     const now = useDeadlineNow(canRead && executions.some(task => task.finished == null && activeHistoryTaskStatuses.has(task.status)));
     const dataTask = tasks.find(task => task.id === dataTarget?.taskId);
     const dataExecutionIndex = executions.findIndex(task => task.id === dataTask?.id);
-    const previousData = dataTask?.previousProcessInstanceTaskId == null ? {} : tasks.find(task => task.id === dataTask.previousProcessInstanceTaskId)?.processData ?? null;
+    const previousData = dataTask?.previousProcessInstanceTaskId == null ? {}
+        : getTaskProcessData(tasks.find(task => task.id === dataTask.previousProcessInstanceTaskId));
 
     const restart = async (taskId: number) => {
         if (restartingId != null) return;

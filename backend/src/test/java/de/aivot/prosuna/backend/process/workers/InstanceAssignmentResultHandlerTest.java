@@ -27,6 +27,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -89,7 +90,12 @@ class InstanceAssignmentResultHandlerTest {
         clearInvocations(tasks, workRequests);
         when(nodeService.resolvePorts(any(), any(), any())).thenReturn(new de.aivot.prosuna.backend.process.models.ProcessNodePortResolution(java.util.List.of(), java.util.List.of()));
         var newTask = task();
-        assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(), node(), instance(), newTask, null, completion));
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(
+                logger, null, provider, new InstanceAssignmentActionNodeV1.Config(), node(), instance(), newTask, null, completion));
+        assertTrue(error.getMessage().contains(provider.getKey()));
+        assertFalse(error.getMessage().contains(node().getName()));
+        assertTrue(error.getHistoryMessage().contains(node().getName()));
+        assertEquals("configured", error.getHistoryDetails().get("portKey"));
         verify(tasks, never()).save(any());
         verifyNoInteractions(workRequests);
     }
@@ -120,11 +126,51 @@ class InstanceAssignmentResultHandlerTest {
         when(edges.findByFromNodeIdAndViaPort(12, "success")).thenReturn(Optional.empty());
         var instance = instance();
 
-        assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class,
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class,
                 () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(), node(), instance, task(), null, result("recipient")));
 
+        assertTrue(error.getMessage().contains(provider.getKey()));
+        assertFalse(error.getMessage().contains(node().getName()));
+        assertFalse(error.getMessage().contains("Erfolg"));
+        assertTrue(error.getHistoryMessage().contains(node().getName()));
+        assertTrue(error.getHistoryMessage().contains("Erfolg"));
+        assertEquals("success", error.getHistoryDetails().get("portKey"));
         assertEquals("previous", instance.getAssignedUserId());
         verifyNoInteractions(instances, tasks, workRequests, instanceMail);
+    }
+
+    @Test
+    void portResolutionProblemsAreRecordedInHistory() {
+        var problem = "Der Schlüssel des Ausgangsports „Individuelle Angabe“ wird mehrfach verwendet.";
+        when(nodeService.resolvePorts(any(), any(), any())).thenReturn(
+                new de.aivot.prosuna.backend.process.models.ProcessNodePortResolution(java.util.List.of(), java.util.List.of(problem)));
+
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class,
+                () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(),
+                        node(), instance(), task(), null, result("recipient")));
+
+        assertTrue(error.getMessage().contains(provider.getKey()));
+        assertFalse(error.getMessage().contains("Individuelle Angabe"));
+        assertTrue(error.getHistoryMessage().contains(problem));
+        assertEquals(java.util.List.of(problem), error.getHistoryDetails().get("problems"));
+        verifyNoInteractions(instances, tasks, workRequests);
+    }
+
+    @Test
+    void failedPortResolutionExplainsWhyTheProcessCannotContinueWithoutRepeatingTheReason() {
+        var resolution = ProcessNodePortResolver.failed();
+        when(nodeService.resolvePorts(any(), any(), any())).thenReturn(resolution);
+        var node = node().setName("Prüfung");
+
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class,
+                () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(),
+                        node, instance(), task(), null, result("recipient")));
+
+        assertEquals("Der Vorgang kann am Prozesselement „Prüfung“ nicht fortgesetzt werden. "
+                + "Die Ausgangsports und Fristen konnten nicht ermittelt werden. Prüfen Sie die Konfiguration des Prozesselements.",
+                error.getHistoryMessage());
+        assertEquals(resolution.problems(), error.getHistoryDetails().get("problems"));
+        verifyNoInteractions(instances, tasks, workRequests);
     }
 
     @Test

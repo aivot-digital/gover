@@ -6,8 +6,8 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
-import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureAct
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureRequestActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.SwitchFlowControlNodeV1Config;
@@ -55,9 +56,29 @@ class ProcessNodeInputModePolicyTest {
     };
 
     @Test
+    void aiInputsRestrictVariableSourcesAndKeepTheRecipientAndStructureFixed() throws Exception {
+        var sources = List.of(InputVariableSource.ProcessData, InputVariableSource.ElementData);
+        for (var type : List.of(AiCompletionActionNodeV1Config.class, AiProcessDataTransformationActionNodeV1Config.class)) {
+            var layout = configurationLayout(type);
+            assertLiteralOnlyFields(type, "endpointUrl", "apiKeySecret", "systemPrompt", "contextMode", "contextName",
+                    "attachmentSetDataKeys", "attachmentMode", "maxTokens", "reasoningEffort", "temperature", "topP");
+            for (var field : List.of("model", "prompt", "contextValue")) {
+                var input = assertInstanceOf(BaseInputElement.class, layout.findChild(field).orElseThrow());
+                assertEquals(ALL_INPUT_MODES, input.getInputModePolicy().allowedModes());
+                assertEquals(field.equals("contextValue") ? InputMode.Variable : InputMode.Literal,
+                        input.getInputModePolicy().effectiveDefaultMode());
+                assertEquals(sources, input.getInputModePolicy().allowedVariableSources());
+                if (!field.equals("model")) {
+                    var dynamic = assertInstanceOf(DynamicTextElement.class, input);
+                    assertEquals(sources, dynamic.getDynamicTextPolicy().variableSuggestionSources());
+                }
+            }
+        }
+        assertLiteralOnlyFields(AiProcessDataTransformationActionNodeV1Config.class, "resultKey", "resultType", "resultDescription", "resultOptions");
+    }
+
+    @Test
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
-        assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
-        assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
@@ -69,22 +90,19 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(CounterActionNodeV1Config.class, "increment");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
         assertDynamicFields(
-                WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
-                "file_name"
+                CreateTextFileActionNodeV1Config.class,
+                CreateTextFileActionNodeV1Config.FILE_NAME_FIELD_ID,
+                CreateTextFileActionNodeV1Config.TEXT_TEMPLATE_FIELD_ID
         );
         assertDynamicFields(
-                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
-                "rules",
-                "path",
-                "expectedType"
+                WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
+                "file_name"
         );
     }
 
     @Test
     void structuralAndSecurityFields_ShouldRemainLiteralOnly() throws Exception {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
-        // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
-        assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
         assertLiteralOnlyFields(
                 AttachMediaFilesActionNodeV1Config.class,
@@ -122,6 +140,15 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
+                CreateTextFileActionNodeV1Config.class,
+                CreateTextFileActionNodeV1Config.MODE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.TEXT_ENCODING_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_SOURCE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_PATH_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_LOW_CODE_FIELD_ID,
+                CreateTextFileActionNodeV1Config.JSON_MINIFY_FIELD_ID
+        );
+        assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",
                 "attachment_set_data_keys",
@@ -136,6 +163,12 @@ class ProcessNodeInputModePolicyTest {
         );
 
         // Data destinations and rule definitions describe the process data shape available to later nodes.
+        assertLiteralOnlyFields(
+                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
+                "rules",
+                "path",
+                "expectedType"
+        );
         assertLiteralOnlyFields(
                 DataMappingActionNodeV1Config.class,
                 DataMappingActionNodeV1Config.CLEANUP_EMPTY_CONTAINERS_FIELD_ID,
@@ -201,8 +234,6 @@ class ProcessNodeInputModePolicyTest {
 
     @Test
     void textTemplates_ShouldExposeDynamicTextIndependentlyFromInputModes() throws Exception {
-        assertDynamicTextFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "prompt");
-        assertDynamicTextFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "prompt");
         assertDynamicTextFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
