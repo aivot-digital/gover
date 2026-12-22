@@ -16,6 +16,10 @@ import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -1289,6 +1293,32 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
+    void staffAssignmentKeepsTheResolvedSelectionAcrossSubsequentResults() throws Exception {
+        var assigned = user("user-2", "Assigned User");
+        var savedTasks = new ArrayList<ProcessInstanceTaskEntity>();
+        var handler = createHandler(savedTasks, Map.of(assigned.getId(), assigned), new RecordingProcessTaskMailService());
+        var task = processInstanceTask(null);
+        var instance = processInstance();
+        var currentNode = processNode("Prüfung");
+        var configuration = new AuthoredElementValues();
+        currentNode.getConfiguration().put("group_selection", new LowCodeAuthoredInputValue("$.selection"));
+        var provider = new TestProcessNodeDefinition("Prüfung");
+        var selection = List.of(new DomainAndUserSelectInputElementValue("team", "3"));
+        var assignment = new AssignmentContextInputElementValue()
+                .setSelectionFieldId("group_selection")
+                .setDomainAndUserSelection(selection);
+        configuration.putLiteral("taskAssignment", assignment);
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null, provider, configuration, currentNode,
+                instance, task, null, ProcessNodeExecutionResultTaskAssigned.of(assigned.getId()));
+        assertEquals(selection, TaskAssignmentSelection.read(savedTasks.getFirst()).orElseThrow().getDomainAndUserSelection());
+
+        configuration.remove("taskAssignment");
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null, provider, configuration, currentNode,
+                instance, task, null, ProcessNodeExecutionResultTaskAssigned.of(assigned.getId()));
+        assertEquals(selection, TaskAssignmentSelection.read(task).orElseThrow().getDomainAndUserSelection());
+    }
+
+    @Test
     void handleResult_SendsAssignmentMail_ForNewAssignmentToOtherUser() throws ProcessNodeExecutionException {
         var triggeringUser = user("user-1", "Trigger User");
         var assignedUser = user("user-2", "Assigned User");
@@ -2104,6 +2134,12 @@ class ProcessNodeExecutionResultHandlerTest {
         @Override
         public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<AuthoredElementValues> context) {
             throw new UnsupportedOperationException("Not used in this test");
+        }
+
+        @Nonnull
+        @Override
+        public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull AuthoredElementValues configuration) {
+            return Optional.ofNullable((AssignmentContextInputElementValue) configuration.getLiteral("taskAssignment"));
         }
 
         @Nonnull

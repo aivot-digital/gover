@@ -720,7 +720,7 @@ public class ProcessNodeExecutionResultHandler {
                 .formatted(StringUtils.quote(context.currentNode.resolveName(context.provider)));
     }
 
-    private void handleAssigned(@Nonnull HandlerContext<?, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
+    private <NodeConfig> void handleAssigned(@Nonnull HandlerContext<NodeConfig, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
         var assignedUserId = context.result.getAssignedUserId();
 
@@ -750,6 +750,8 @@ public class ProcessNodeExecutionResultHandler {
             ));
         }
 
+        context.provider.getTaskAssignmentContext(context.configurationOfExecutingNode)
+                .ifPresent(assignment -> TaskAssignmentSelection.capture(context.currentNode.getConfiguration(), assignment, context.result));
         applyDataLayersAndStatusOverride(context, false);
         try {
             assignmentService.saveRuntimeAssignment(context.processInstanceTask, context.result.getAssignedUserId());
@@ -1448,6 +1450,7 @@ public class ProcessNodeExecutionResultHandler {
     private void applyDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context, boolean applyOutputMappings) {
         var newRuntimeData = ExecutionSummaryMarkdown.preserveMetadata(
                 context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData());
+        TaskAssignmentSelection.preserve(context.processInstanceTask.getRuntimeData(), newRuntimeData);
         context.processInstanceTask.setRuntimeData(newRuntimeData);
 
         var newNodeData = context.result.getNodeData();

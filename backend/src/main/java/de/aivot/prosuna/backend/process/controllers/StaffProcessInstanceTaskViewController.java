@@ -455,7 +455,7 @@ public class StaffProcessInstanceTaskViewController {
                 provider,
                 null,
                 false, // Task views consume runtime values and must enforce the same validation as the worker.
-                processExecutionData
+                processExecutionData, task
         );
         if (cfgRes.derivedRuntimeElementData().hasAnyError()) {
             throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden.");

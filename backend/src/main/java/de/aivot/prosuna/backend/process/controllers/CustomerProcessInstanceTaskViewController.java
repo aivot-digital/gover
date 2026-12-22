@@ -1058,7 +1058,7 @@ public class CustomerProcessInstanceTaskViewController {
         }
         // Task views require the same resolved configuration and validation as node execution.
         var cfgRes = processDefinitionNodeService.deriveRuntimeConfiguration(
-                node, provider, null, false, processExecutionData
+                node, provider, null, false, processExecutionData, task
         );
         if (cfgRes.derivedRuntimeElementData().hasAnyError()) {
             throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden.");
