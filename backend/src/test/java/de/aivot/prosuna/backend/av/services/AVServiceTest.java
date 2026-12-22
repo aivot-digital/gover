@@ -10,7 +10,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -232,6 +236,26 @@ class AVServiceTest {
 
         assertEquals(HttpStatus.NOT_ACCEPTABLE, exception.getStatus());
         assertEquals("Die Dateiendung der Anlage \"report.exe\" ist nicht erlaubt.", exception.getTitle());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "folien.ppt, application/vnd.ms-powerpoint",
+            "folien.ppt, application/mspowerpoint",
+            "brief.fodt, application/vnd.oasis.opendocument.text-flat-xml",
+            "tabelle.fods, application/vnd.oasis.opendocument.spreadsheet-flat-xml",
+            "folien.fodp, application/vnd.oasis.opendocument.presentation-flat-xml",
+            "skizze.fodg, application/vnd.oasis.opendocument.graphics-flat-xml"
+    })
+    void applicationDefaultsShouldAcceptTheContentTypesOfAllowedOfficeFiles(String filename, String contentType) throws IOException {
+        var environment = new MockEnvironment();
+        new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yml"))
+                .forEach(environment.getPropertySources()::addLast);
+        var prosunaConfig = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
+        var service = new AVService(prosunaConfig, new ClamConfig(), new SimpleMeterRegistry());
+
+        assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", filename, contentType, new byte[]{1})));
     }
 
     private static AVService createService(ServerSocket scanner) {
