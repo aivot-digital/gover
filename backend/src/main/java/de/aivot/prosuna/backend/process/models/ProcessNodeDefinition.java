@@ -139,6 +139,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
+     * Checks the submitted node configuration, including when saving an incomplete draft. The previous
+     * configuration comes from the stored node before an update and is absent for new, imported, or replaced nodes.
+     */
+    default void requireConfigurationForSave(@Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
+    }
+
+    /**
      * Checks permissions for saving authored values. Existing values come from the same stored element and
      * provider version. Creation, import and provider replacement have no existing values.
      */

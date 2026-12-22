@@ -416,10 +416,10 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void validationAndMappingExplainNegativeAndDestructiveOutcomes() throws Exception {
         task.getNodeData().put("isValid", false);
-        task.getNodeData().put("errors", List.of(Map.of("path", "name", "error", "Wert fehlt")));
+        task.getNodeData().put("errors", List.of(Map.of("rowIndex", 1, "path", "name", "error", "Wert fehlt")));
         var validation = summary(new DataTypeValidationControlNodeV1(), new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig());
         assertTrue(validation.startsWith("Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben."));
-        assertTrue(validation.contains("name: Wert fehlt"));
+        assertTrue(validation.contains("Regel 1 · name\n:   Wert fehlt"));
         task.getNodeData().put("mappedRuleCount", 3);
         task.getNodeData().put("ruleResults", List.of(
                 Map.of("ruleNumber", 1, "operation", "copy", "source", "a", "target", "b", "status", "skipped"),
