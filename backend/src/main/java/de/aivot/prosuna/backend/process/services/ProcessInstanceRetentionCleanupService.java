@@ -14,12 +14,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 @EnableScheduling
 public class ProcessInstanceRetentionCleanupService {
     private static final Logger logger = LoggerFactory.getLogger(ProcessInstanceRetentionCleanupService.class);
+    private static final List<ProcessInstanceStatus> ENDED = List.of(ProcessInstanceStatus.Completed, ProcessInstanceStatus.Aborted);
     private static final int DEFAULT_CLEANUP_BATCH_SIZE = 500;
 
     private final ProcessInstanceRepository processInstanceRepository;
@@ -56,8 +58,8 @@ public class ProcessInstanceRetentionCleanupService {
         try {
             var now = Instant.now();
             var dueProcessInstanceCount = processInstanceRepository
-                    .countByStatusAndKeepUntilLessThanEqual(
-                            ProcessInstanceStatus.Completed,
+                    .countByStatusInAndKeepUntilLessThanEqual(
+                            ENDED,
                             now
                     );
 
@@ -67,8 +69,8 @@ public class ProcessInstanceRetentionCleanupService {
             }
 
             var dueProcessInstances = processInstanceRepository
-                    .findAllByStatusAndKeepUntilLessThanEqual(
-                            ProcessInstanceStatus.Completed,
+                    .findAllByStatusInAndKeepUntilLessThanEqual(
+                            ENDED,
                             now,
                             PageRequest.of(
                                     0,
