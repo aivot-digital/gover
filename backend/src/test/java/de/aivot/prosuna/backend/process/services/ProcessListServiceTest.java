@@ -233,12 +233,12 @@ public class ProcessListServiceTest {
 
     @Test
     void filtersProcessesAndVersionsAndChecksExplicitInstanceScope() throws Exception {
-        var filter = new ProcessListFilter(null, "all", 10, 2, null, "all", null);
+        var filter = new ProcessListFilter(null, "all", 10, 2, null, "all", null, null);
         assertEquals(1, service.instances("me", PageRequest.of(0, 12), filter).getTotalElements());
         assertEquals(1, service.tasks("me", PageRequest.of(0, 12), filter).getTotalElements());
         var forbidden = ResponseException.forbidden("Kein Zugriff");
         doThrow(forbidden).when(permissions).requireProcessInstancePermission("me", 3L, PROCESS_INSTANCE_READ);
-        assertThrows(ResponseException.class, () -> service.tasks("me", PageRequest.of(0, 12), new ProcessListFilter(null, "all", null, null, 3L, "all", null)));
+        assertThrows(ResponseException.class, () -> service.tasks("me", PageRequest.of(0, 12), new ProcessListFilter(null, "all", null, null, 3L, "all", null, null)));
         assertThrows(ResponseException.class, () -> service.options("me", true, 3L));
     }
 
@@ -301,7 +301,7 @@ public class ProcessListServiceTest {
             for (var tasks : List.of(false, true)) {
                 var counts = service.counts("me", instanceId, null, tasks);
                 for (var entry : counts.entrySet()) {
-                    var filter = new ProcessListFilter(null, entry.getKey(), null, null, instanceId, "all", null);
+                    var filter = new ProcessListFilter(null, entry.getKey(), null, null, instanceId, "all", null, null);
                     var rows = tasks ? service.tasks("me", PageRequest.of(0, 1), filter)
                             : service.instances("me", PageRequest.of(0, 1), filter);
                     assertEquals(rows.getTotalElements(), entry.getValue(), entry.getKey());
@@ -346,8 +346,8 @@ public class ProcessListServiceTest {
     void excludesTestInstancesBeforePaginationWithoutRestrictingTabCounts() throws Exception {
         sql("update process_instances set status = 1 where id = 2");
         var page = PageRequest.of(0, 1, Sort.by(Sort.Direction.DESC, "id"));
-        var included = new ProcessListFilter(null, "active", null, null, null, "all", true);
-        var excluded = new ProcessListFilter(null, "active", null, null, null, "all", false);
+        var included = new ProcessListFilter(null, "active", null, null, null, "all", true, null);
+        var excluded = new ProcessListFilter(null, "active", null, null, null, "all", false, null);
         assertEquals(2, service.instances("me", page, filter("active", "all", null)).getTotalElements());
         var all = service.instances("me", page, included);
         assertEquals(2, all.getTotalElements());
@@ -363,7 +363,7 @@ public class ProcessListServiceTest {
 
     @Test
     void testExclusionPreservesAccessScopeAndUsesTheParentInstanceForTasks() throws Exception {
-        var filter = new ProcessListFilter(null, "all", null, null, null, "all", false);
+        var filter = new ProcessListFilter(null, "all", null, null, null, "all", false, null);
         var page = PageRequest.of(0, 12, Sort.by("id"));
         assertEquals(List.of(1L), service.instances("me", page, filter).getContent().stream().map(row -> row.id()).toList());
         assertEquals(List.of(11L, 12L, 15L, 16L), service.tasks("me", page, filter).getContent().stream().map(row -> row.id()).toList());
@@ -376,6 +376,43 @@ public class ProcessListServiceTest {
         assertEquals(5, service.tasks("me", page, filter).getTotalElements());
     }
 
+    @Test
+    void excludesLockedInstancesAndTheirTasksBeforePaginationIndependentlyOfTestVisibility() throws Exception {
+        sql("update process_instances set status = " + ProcessInstanceStatus.Locked.ordinal() + " where id = 1");
+        sql("update process_instances set status = " + ProcessInstanceStatus.Running.ordinal() + " where id = 2");
+        sql("update process_instance_tasks set status = 0, finished = null where id = 13");
+        var page = PageRequest.of(0, 1, Sort.by("id"));
+        var active = new ProcessListFilter(null, "active", null, null, null, "all", true, false);
+        var open = new ProcessListFilter(null, "open", null, null, null, "all", true, false);
+
+        assertEquals(2, service.instances("me", page, filter("active", "all", null)).getTotalElements());
+        assertEquals(5, service.tasks("me", page, filter("open", "all", null)).getTotalElements());
+        var instances = service.instances("me", page, active);
+        assertEquals(1, instances.getTotalElements());
+        assertEquals(2L, instances.getContent().getFirst().id());
+        var tasks = service.tasks("me", page, open);
+        assertEquals(1, tasks.getTotalElements());
+        assertEquals(13L, tasks.getContent().getFirst().id());
+        assertEquals(2L, service.counts("me", null, null, false).get("active"));
+        assertEquals(5L, service.counts("me", null, null, true).get("open"));
+
+        var neither = new ProcessListFilter(null, "all", null, null, null, "all", false, false);
+        assertTrue(service.instances("me", page, neither).isEmpty());
+        assertTrue(service.tasks("me", page, neither).isEmpty());
+        var scoped = new ProcessListFilter(null, "all", null, null, 1L, "all", null, false);
+        assertTrue(service.tasks("me", page, scoped).isEmpty());
+    }
+
+    @Test
+    void lockFilterDoesNotHideTechnicallyPausedInstancesOrPausedTasks() throws Exception {
+        sql("update process_instances set status = " + ProcessInstanceStatus.Paused.ordinal() + " where id = 1");
+        sql("update process_instances set status = " + ProcessInstanceStatus.Locked.ordinal() + " where id = 2");
+        var page = PageRequest.of(0, 12, Sort.by("id"));
+        var filter = new ProcessListFilter(null, "all", null, null, null, "all", null, false);
+        assertEquals(List.of(1L), service.instances("me", page, filter).stream().map(row -> row.id()).toList());
+        assertEquals(List.of(11L, 12L, 15L, 16L), service.tasks("me", page, filter).stream().map(row -> row.id()).toList());
+    }
+
     public static String compactKey(String value) {
         return value != null && value.matches("[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}") ? value.replace("-", "") : null;
     }
@@ -385,7 +422,7 @@ public class ProcessListServiceTest {
     }
 
     private ProcessListFilter filter(String view, String assignee, String search) {
-        return new ProcessListFilter(search, view, null, null, null, assignee, null);
+        return new ProcessListFilter(search, view, null, null, null, assignee, null, null);
     }
 
     private void sql(String sql) {

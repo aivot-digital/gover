@@ -19,8 +19,6 @@ import {useProcessListFilters} from '../../components/use-process-list-filters';
 import {StorageKey} from '../../../../data/storage-key';
 import {ProcessInstanceStatusIcon} from '../../components/process-instance-status-icon';
 import {processListColumns} from '../../components/process-list-columns';
-import {useListFilter} from '../../../../components/generic-list/use-list-filter';
-import {ProcessListFilterMenu} from '../../components/process-list-filter-menu';
 import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
 import {KnownProviderIcons} from '../../data/known-provider-icons';
@@ -59,9 +57,7 @@ export function ProcessInstanceListPage() {
     const canStartInTeam = useHasAnyTeamPermission(Permission.PROCESS_INSTANCE_TRIGGER);
     const canStart = canStartInDepartment || canStartInTeam;
     const listRef = useRef<ListControlRef | null>(null);
-    const {assignee, processId, processVersion, refreshOptions, ...filterProps} = useProcessListFilters(false);
-    const {value: includeTestsValue, setValue: setIncludeTests} = useListFilter('includeTests');
-    const includeTests = includeTestsValue !== 'false';
+    const {assignee, processId, processVersion, includeTests, includeLocked, refreshOptions, ...filterProps} = useProcessListFilters(false);
     const [loadFailed, setLoadFailed] = useState(false);
     const refresh = useCallback(() => {
         listRef.current?.refresh();
@@ -89,6 +85,7 @@ export function ProcessInstanceListPage() {
                         processId,
                         processVersion,
                         includeTests,
+                        includeLocked,
                         search: options.search,
                         view: options.filter,
                     },
@@ -100,7 +97,7 @@ export function ProcessInstanceListPage() {
                 throw error;
             }
         },
-        [assignee, processId, processVersion, includeTests],
+        [assignee, processId, processVersion, includeTests, includeLocked],
     );
 
     return (
@@ -111,13 +108,6 @@ export function ProcessInstanceListPage() {
         >
             <GenericListPage<ProcessInstanceListEntry>
                 {...filterProps}
-                hasActiveAdditionalFilters={filterProps.hasActiveAdditionalFilters || !includeTests}
-                filterActions={
-                    <ProcessListFilterMenu
-                        includeTests={includeTests}
-                        onChange={(value) => setIncludeTests(value ? null : 'false')}
-                    />
-                }
                 controlRef={listRef}
                 header={{
                     icon: ModuleIcons.submissions,
