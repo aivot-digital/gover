@@ -13,6 +13,8 @@ import {type ProcessInstanceHistoryTasks} from '../../models/process-instance-hi
 import UnfoldMore from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldMore';
 import UnfoldLess from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldLess';
 import News from '@aivot/mui-material-symbols-400-n25-outlined/News';
+import Download from '@aivot/mui-material-symbols-400-n25-outlined/Download';
+import {ProcessInstanceExportDialog} from '../../dialogs/process-instance-export-dialog';
 import DataObject from '@aivot/mui-material-symbols-400-n25-outlined/DataObject';
 import Replay from '@aivot/mui-material-symbols-400-n25-outlined/Replay';
 import AccountTree from '@aivot/mui-material-symbols-400-n25-outlined/AccountTree';
@@ -178,6 +180,8 @@ function InstanceHistory(props: InstanceHistoryProps) {
     const [pageChangeCounter, setPageChangeCounter] = useState(0);
 
     const canRead = useHasProcessInstancePermission(processInstanceId, Permission.PROCESS_INSTANCE_READ);
+    const canExport = useHasProcessInstancePermission(processInstanceId, Permission.PROCESS_INSTANCE_EXPORT);
+    const [exportOpen, setExportOpen] = useState(false);
     const canViewProcess = useHasProcessPermission(processDefinitionId, Permission.PROCESS_DEFINITION_READ);
 
     const [result, setResult] = useState<HistoryData>();
@@ -296,6 +300,11 @@ function InstanceHistory(props: InstanceHistoryProps) {
                         Verlauf des Vorgangs
                     </Typography>
                     <Stack direction="row" spacing={2} sx={{alignItems: 'center'}}>
+                        {canRead && canExport && <Button startIcon={<Download/>} onClick={() => setExportOpen(true)}>
+                            Vorgang exportieren
+                        </Button>}
+                        {canRead && canExport && exportOpen && <ProcessInstanceExportDialog key={processInstanceId}
+                            instanceId={processInstanceId} onClose={() => setExportOpen(false)}/>}
                         <Button startIcon={<News/>} onClick={() => setEventTarget({taskId: null})}>
                             Ereignisprotokoll öffnen
                         </Button>

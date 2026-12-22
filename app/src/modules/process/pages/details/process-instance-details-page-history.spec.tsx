@@ -228,6 +228,17 @@ describe('Process instance history preview', () => {
         ]);
     });
 
+    it.each(['instance', 'system', 'other', 'read only'])('gates export on instance read and export grants (%s)', async grant => {
+        if (grant === 'system') mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'instance' || grant === 'other') mocks.permissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'other') {
+            mocks.instanceGrantId = 99;
+            mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_READ);
+        }
+        await renderHistory([node(1, 'Prüfung')], [], [task(1, 1)]);
+        expect(Boolean(screen.queryByRole('button', {name: 'Vorgang exportieren'}))).toBe(grant === 'system' || grant === 'instance');
+    });
+
     describe('loading and model failures', () => {
         it('replaces the initial skeleton with a retryable error and recovers', async () => {
             vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getHistory').mockRejectedValueOnce(new Error('Offline'));
