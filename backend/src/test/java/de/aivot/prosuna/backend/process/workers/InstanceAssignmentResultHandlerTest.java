@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -60,7 +61,8 @@ class InstanceAssignmentResultHandlerTest {
             mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class),
             mock(ProcessNodeDefinitionService.class), mock(ProcessService.class),
             mock(DepartmentService.class), instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class),
-            mock(UserDeputyService.class));
+            mock(UserDeputyService.class),
+            new ProsunaConfig(), null);
 
     @BeforeEach
     void setUp() throws Exception {

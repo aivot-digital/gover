@@ -1,6 +1,10 @@
 package de.aivot.prosuna.backend.process.entities;
 
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.staffEvents.models.StaffEvent;
 import de.aivot.prosuna.backend.staffEvents.services.StaffEventService;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -15,6 +19,7 @@ import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -83,6 +88,43 @@ class ProcessInstanceStaffEventListenerTest {
         // A detached entity, as services save it without open-in-view. Its update is flushed during the commit.
         transaction.executeWithoutResult(status -> em.merge(created.setName("Belege")));
         verify(rabbitTemplate, times(2)).convertAndSend(eq("prosuna.staff-events"), eq(""), eq(INSTANCE_7_CHANGED));
+    }
+
+    @Test
+    void refreshesTheTerminatedInstanceOnlyAfterThePaymentWarningCommits() {
+        transaction.executeWithoutResult(status -> {
+            sql("create sequence process_instance_events_id_seq");
+            sql("""
+                    create table process_instance_events (
+                        id bigint primary key, process_instance_id bigint, process_instance_task_id bigint,
+                        event_type varchar(32), level smallint, is_technical boolean, is_audit boolean,
+                        is_history_relevant boolean, title varchar(96), message varchar(4096),
+                        details text, timestamp timestamp with time zone, triggering_user_id varchar(36),
+                        concerned_user_id varchar(36), concerned_identity_id varchar(255), concerned_identity_title varchar(255)
+                    )
+                    """);
+        });
+        var events = new JpaRepositoryFactory(em).getRepository(ProcessInstanceHistoryEventRepository.class);
+        var logger = new ProcessNodeExecutionLogger(7L, 42L, null, null, events);
+        var task = new ProcessInstanceTaskEntity().setProcessInstanceId(7L).setId(42L).setStatus(ProcessTaskStatus.Aborted);
+        transaction.executeWithoutResult(status -> logger.logf(ProcessNodeExecutionLogLevel.Info, false, false,
+                "Verarbeitung", "Verarbeitung abgeschlossen"));
+        verifyNoInteractions(rabbitTemplate);
+
+        transaction.executeWithoutResult(status -> {
+            logger.recordPaymentAfterTermination(task, "tx");
+            em.flush();
+            status.setRollbackOnly();
+        });
+        verifyNoInteractions(rabbitTemplate);
+
+        transaction.executeWithoutResult(status -> {
+            logger.recordPaymentAfterTermination(task, "tx");
+            em.flush();
+            verifyNoInteractions(rabbitTemplate);
+        });
+        verify(rabbitTemplate).convertAndSend(eq("prosuna.staff-events"), eq(""), eq(INSTANCE_7_CHANGED));
+        verifyNoMoreInteractions(rabbitTemplate);
     }
 
     @Test

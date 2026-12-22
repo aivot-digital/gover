@@ -40,6 +40,16 @@ class PermissionProviderTest {
     }
 
     @Test
+    void shouldExposeInstanceExportForDomainRoles() {
+        var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
+        assertTrue(json.get("supportsDomainRoleAssignment").asBoolean());
+        assertTrue(StreamSupport.stream(json.get("permissions").spliterator(), false)
+                .anyMatch(node -> ProcessInstancePermissionProvider.PROCESS_INSTANCE_EXPORT.equals(node.get("permission").asText())));
+        assertTrue(StreamSupport.stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
+                .noneMatch(node -> ProcessInstancePermissionProvider.PROCESS_INSTANCE_EXPORT.equals(node.asText())));
+    }
+
+    @Test
     void shouldAllowDomainRoleAssignmentOfFailedProcessInstanceRestarts() {
         var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
 
@@ -50,6 +60,19 @@ class PermissionProviderTest {
         assertTrue(StreamSupport
                 .stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
                 .noneMatch(node -> ProcessInstancePermissionProvider.PROCESS_INSTANCE_RESTART_FAILED.equals(node.asText())));
+    }
+
+    @Test
+    void allowsDomainRolesToGrantPauseAndTerminationIndependently() {
+        var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
+        assertTrue(json.get("supportsDomainRoleAssignment").asBoolean());
+        for (var key : java.util.List.of(ProcessInstancePermissionProvider.PROCESS_INSTANCE_PAUSE_RESUME,
+                ProcessInstancePermissionProvider.PROCESS_INSTANCE_TERMINATE)) {
+            assertTrue(StreamSupport.stream(json.get("permissions").spliterator(), false)
+                    .anyMatch(node -> key.equals(node.get("permission").asText())));
+            assertTrue(StreamSupport.stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
+                    .noneMatch(node -> key.equals(node.asText())));
+        }
     }
 
     @Test

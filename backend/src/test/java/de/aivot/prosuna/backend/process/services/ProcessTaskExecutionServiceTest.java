@@ -5,13 +5,17 @@ import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.process.workers.ProcessTaskDeadlineResultHandler;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -108,6 +112,42 @@ class ProcessTaskExecutionServiceTest {
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, new DataSourceTransactionManager(source));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void anAdmittedActionFinishesButLaterSubmissionsAndExpiryAreBlocked(ProcessInstanceStatus target) throws Exception {
+        now.set(DEADLINE.minusSeconds(1));
+        jdbc.execute("alter table instances add column status varchar(40) default 'Running'");
+        when(instances.findById(1L)).thenAnswer(call -> Optional.of(new ProcessInstanceEntity().setId(1L)
+                .setStatus(ProcessInstanceStatus.valueOf(jdbc.queryForObject("select status from instances where id = 1", String.class)))));
+        var admitted = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var action = pool.submit(() -> execution.execute(1L, 2L, () -> {}, () -> {
+                admitted.countDown();
+                try { assertTrue(finish.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException exception) { throw new IllegalStateException(exception); }
+                return jdbc.update("update tasks set status = 'AwaitingStaff' where id = 2");
+            }));
+            assertTrue(admitted.await(5, TimeUnit.SECONDS));
+            var intervention = pool.submit(() -> execution.inInstance(1L, () -> {
+                assertEquals("AwaitingStaff", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+                return jdbc.update("update instances set status = ? where id = 1", target.name());
+            }));
+            awaitBlockedSession();
+            finish.countDown();
+            assertEquals(1, action.get(10, TimeUnit.SECONDS));
+            assertEquals(1, intervention.get(10, TimeUnit.SECONDS));
+        } finally {
+            finish.countDown();
+        }
+        now.set(DEADLINE.plusSeconds(1));
+        var exception = assertThrows(ResponseException.class, () -> execution.execute(1L, 2L, () -> {}, () -> fail("blocked")));
+        assertTrue(ProcessTaskExecutionService.isInstanceBlocked(exception));
+        assertFalse(execution.executeBackground(1L, 2L, () -> fail("blocked")));
+        assertEquals("AwaitingStaff", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        verifyNoInteractions(workRequests, rabbit, logger);
+    }
+
     @Test
     void rejectsLateActionAfterCommittingExpiryAndContinuation() {
         var calls = new AtomicInteger();
@@ -160,6 +200,43 @@ class ProcessTaskExecutionServiceTest {
         assertEquals(1, jdbc.queryForObject("select count(*) from work_requests", Integer.class));
         verify(workRequests).save(any());
         verify(rabbit).convertAndSend(ProcessWorkRequestService.QUEUE, 1L);
+    }
+
+    @Test
+    void recordsInvalidationAfterRollingBackTheFailedAction() {
+        now.set(DEADLINE.minusNanos(1));
+        var invalidatedTask = tasks.findById(2L).orElseThrow();
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+
+        assertThrows(ResponseException.class, () -> execution.execute(1L, 2L, () -> {}, () -> {
+            jdbc.update("insert into work_requests (task_id) values (2)");
+            throw ResponseException.conflict(failure.getMessage());
+        }));
+        assertEquals("AwaitingCustomer", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+
+        execution.failInvalidatedTask(invalidatedTask, logger, failure);
+        execution.failInvalidatedTask(invalidatedTask, logger, failure);
+
+        assertEquals("Failed", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        assertEquals(0, jdbc.queryForObject("select count(*) from work_requests", Integer.class));
+        verify(tasks).save(argThat(task -> task.getFinished() != null && task.getNodeData().equals(invalidatedTask.getNodeData())));
+        verify(instances).save(argThat(instance -> instance.getStatus() == ProcessInstanceStatus.Failed));
+        verify(logger).logf(ProcessNodeExecutionLogLevel.Error, false, true, true, null, null, null,
+                "Aufgabe fehlgeschlagen", Map.of(), "%s", failure.getHistoryMessage());
+    }
+
+    @Test
+    void doesNotFailAnAssignmentThatChangedAfterTheActionRolledBack() {
+        now.set(DEADLINE.minusNanos(1));
+        var previousAssignment = tasks.findById(2L).orElseThrow().setAccessKey("replaced-link");
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+
+        execution.failInvalidatedTask(previousAssignment, logger, failure);
+
+        assertEquals("AwaitingCustomer", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        verify(tasks, never()).save(any());
+        verify(instances, never()).save(any());
+        verifyNoInteractions(logger);
     }
 
     @Test

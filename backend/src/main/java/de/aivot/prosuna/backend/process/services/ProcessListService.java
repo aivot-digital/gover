@@ -37,7 +37,7 @@ public class ProcessListService {
     public static final List<ProcessTaskStatus> OPEN_TASK_STATUSES = List.of(ProcessTaskStatus.Running, ProcessTaskStatus.InProgress,
             ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
     public static final List<ProcessInstanceStatus> ACTIVE_INSTANCE_STATUSES = List.of(ProcessInstanceStatus.Created,
-            ProcessInstanceStatus.Running, ProcessInstanceStatus.Paused);
+            ProcessInstanceStatus.Running, ProcessInstanceStatus.Paused, ProcessInstanceStatus.Locked);
     private final EntityManager em;
     private final PermissionService permissions;
     private final UserRepository users;
@@ -81,7 +81,7 @@ public class ProcessListService {
             var name = nonBlank(row.get("taskName", String.class), nonBlank(type, "Unbenannte Aufgabe"));
             var description = nonBlank(row.get("description", String.class), definition.map(value -> value.getAbstract()).orElse(null));
             return new ProcessListDTO.Task(row.get("id", Long.class), row.get("instanceId", Long.class),
-                    row.get("caseNumber", String.class), fileNumbers(row), row.get("processId", Integer.class),
+                    row.get("instanceStatus", ProcessInstanceStatus.class), row.get("caseNumber", String.class), fileNumbers(row), row.get("processId", Integer.class),
                     row.get("processVersion", Integer.class), row.get("processName", String.class), name, type, description,
                     row.get("assignedUserId", String.class), row.get("assignedUserId") == null ? null : names.get(row.get("assignedUserId")),
                     OPEN_TASK_STATUSES.contains(row.get("status", ProcessTaskStatus.class))
@@ -95,7 +95,7 @@ public class ProcessListService {
 
     @Nonnull
     public ProcessListDTO.Options options(@Nonnull String userId, boolean tasks, @Nullable Long instanceId) throws ResponseException {
-        var filter = new ProcessListFilter(null, "all", null, null, instanceId, "all", null);
+        var filter = new ProcessListFilter(null, "all", null, null, instanceId, "all", null, null);
         var access = access(userId, instanceId);
         var cb = em.getCriteriaBuilder();
         var query = cb.createTupleQuery();
@@ -136,7 +136,7 @@ public class ProcessListService {
         // Tab counts describe the readable list scope, independently of search and secondary filters. They follow the
         // assignment filter, because the task list shows only the user's own tasks by default and would otherwise
         // count tasks it does not list, such as failed tasks that never got an assignee.
-        var scope = new ProcessListFilter(null, "all", null, null, instanceId, assignee, null);
+        var scope = new ProcessListFilter(null, "all", null, null, instanceId, assignee, null, null);
         var conditions = new ArrayList<>(Arrays.asList(predicates(cb, roots, scope, userId, access, now)));
         // Historical rows need no counters. Limit aggregation to the categories actually displayed.
         conditions.add(cb.or(categories.toArray(Predicate[]::new)));
@@ -152,7 +152,7 @@ public class ProcessListService {
         var query = cb.createQuery(Long.class);
         var roots = roots(query, true);
         query.select(cb.count(roots.task)).where(predicates(cb, roots,
-                new ProcessListFilter(null, "open", null, null, null, "mine", null), userId, access(userId, null), Instant.now()));
+                new ProcessListFilter(null, "open", null, null, null, "mine", null, null), userId, access(userId, null), Instant.now()));
         return em.createQuery(query).getSingleResult();
     }
 
@@ -166,7 +166,10 @@ public class ProcessListService {
         var owner = r.owner();
         var columns = new ArrayList<Selection<?>>();
         columns.add(owner.get("id").alias("id"));
-        if (tasks) columns.add(r.instance.get("id").alias("instanceId"));
+        if (tasks) {
+            columns.add(r.instance.get("id").alias("instanceId"));
+            columns.add(r.instance.get("status").alias("instanceStatus"));
+        }
         columns.add(r.instance.get("caseNumber").alias("caseNumber"));
         columns.add(r.instance.get("assignedFileNumbers").alias("fileNumbers"));
         columns.add(r.process.get("id").alias("processId"));
@@ -243,6 +246,7 @@ public class ProcessListService {
         if (filter.processId() != null) result.add(cb.equal(r.process.get("id"), filter.processId()));
         if (filter.processVersion() != null) result.add(cb.equal(r.owner().get(r.task == null ? "initialProcessVersion" : "processVersion"), filter.processVersion()));
         if (Boolean.FALSE.equals(filter.includeTests())) result.add(cb.isNull(r.instance.get("createdForTestClaimId")));
+        if (Boolean.FALSE.equals(filter.includeLocked())) result.add(cb.notEqual(r.instance.get("status"), ProcessInstanceStatus.Locked));
         var assignee = nonBlank(filter.assignee(), "all");
         if (assignee.equals("unassigned")) result.add(cb.isNull(r.owner().get("assignedUserId")));
         // Deputies take over the tasks of the people they represent, while the assignment stays unchanged. Cases are

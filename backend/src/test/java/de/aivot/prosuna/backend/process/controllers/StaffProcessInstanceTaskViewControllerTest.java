@@ -36,6 +36,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ManualAssignmentRecipientUnavailableException;
@@ -478,6 +479,27 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void invalidatedStaffActionReportsTheConflictAndRecordsTheFailedAttempt() {
+        var provider = new InlineStaffTaskProcessNodeDefinition(null);
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+        provider.eventFailure = failure;
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var execution = passthrough();
+        var logger = mock(ProcessNodeExecutionLogger.class);
+        var loggers = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(loggers.createForStaffTask(any(), any(), any())).thenReturn(logger);
+        var fixture = createFixture(provider, new TestElementDerivationService(), handler, execution, loggers);
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(),
+                fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "inline-complete", null));
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatus());
+        assertEquals(failure.getMessage(), response.getTitle());
+        verify(execution).failInvalidatedTask(same(fixture.task()), same(logger), same(failure));
+        verifyNoInteractions(handler);
+    }
+
+    @Test
     void update_RecordsHandlerFailureAfterTheExecutionTransactionRolledBack() throws Exception {
         var provider = new InlineStaffTaskProcessNodeDefinition(null, new ProcessNodeExecutionResultInstanceCompleted());
         var handler = mock(ProcessNodeExecutionResultHandler.class);
@@ -736,7 +758,7 @@ class StaffProcessInstanceTaskViewControllerTest {
 
     private static final class ApplyingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private ApplyingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override
@@ -1003,6 +1025,7 @@ class StaffProcessInstanceTaskViewControllerTest {
     private static final class InlineStaffTaskProcessNodeDefinition implements ProcessNodeDefinition<AuthoredElementValues> {
         private final String href;
         private final ProcessNodeExecutionResult eventResult;
+        private ProcessNodeExecutionException eventFailure;
         private String eventInvokedWith;
         private AuthoredElementValues configurationUsedForEvent;
 
@@ -1099,9 +1122,12 @@ class StaffProcessInstanceTaskViewControllerTest {
         @Override
         public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
                                                                              @Nonnull AuthoredElementValues update,
-                                                                             @Nonnull String event) {
+                                                                             @Nonnull String event) throws ProcessNodeExecutionException {
             eventInvokedWith = event;
             configurationUsedForEvent = context.getConfigurationOfExecutingNode();
+            if (eventFailure != null) {
+                throw eventFailure;
+            }
             if (eventResult != null) {
                 return eventResult.asOptional();
             }

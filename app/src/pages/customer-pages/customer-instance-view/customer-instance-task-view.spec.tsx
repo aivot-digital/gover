@@ -1,6 +1,7 @@
+import {setErrorMessage} from '../../../slices/shell-slice';
 import {literalAuthoredValue} from '../../../models/element-data';
 import React from 'react';
-import {act, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {createDerivedRuntimeElementData} from '../../../models/element-data';
@@ -17,10 +18,12 @@ import {CustomerInstanceTaskView} from './customer-instance-task-view';
 import {CustomerTaskViewApiService, type TaskViewResponse} from './customer-task-view-api-service';
 
 const mocks = vi.hoisted(() => ({
+    beginTaskSubmission: vi.fn(),
+    finishSubmission: vi.fn(),
     dispatch: vi.fn(),
     elementDerivationProps: undefined as any,
     removableAttachmentKeys: undefined as ReadonlySet<string> | undefined,
-    downloadAttachment: undefined as ((attachmentKey: string) => Promise<Blob>) | undefined,
+    downloadAttachment: undefined as ((attachmentKey: string, download?: boolean) => Promise<Blob>) | undefined,
     invalidateInstanceTasks: vi.fn(),
     navigate: vi.fn(),
     refreshInstanceStatus: vi.fn(),
@@ -31,6 +34,7 @@ vi.mock('react-router-dom', async (importOriginal) => ({
     ...await importOriginal<typeof import('react-router-dom')>(),
     useNavigate: () => mocks.navigate,
     useOutletContext: () => ({
+        beginTaskSubmission: mocks.beginTaskSubmission,
         invalidateInstanceTasks: mocks.invalidateInstanceTasks,
         refreshInstanceStatus: mocks.refreshInstanceStatus,
         taskIsActive: mocks.taskIsActive,
@@ -96,6 +100,8 @@ describe('CustomerInstanceTaskView', () => {
         vi.restoreAllMocks();
         window.history.replaceState({}, '', '/process/instance-key/tasks/task-key');
         mocks.dispatch.mockReset();
+        mocks.finishSubmission.mockReset();
+        mocks.beginTaskSubmission.mockReset().mockReturnValue(mocks.finishSubmission);
         mocks.elementDerivationProps = undefined;
         mocks.removableAttachmentKeys = undefined;
         mocks.downloadAttachment = undefined;
@@ -111,6 +117,27 @@ describe('CustomerInstanceTaskView', () => {
                 data: {field: literalAuthoredValue('saved')},
                 events: [createEvent('continue', 'Weiter')],
             }));
+    });
+
+    it.each([true, false])('keeps status polling after an intervention during task loading (refresh succeeds: %s)', async succeeds => {
+        vi.mocked(CustomerTaskViewApiService.prototype.getTaskView).mockRejectedValueOnce({
+            status: 409, message: 'Der Vorgang ist vorübergehend gesperrt.', displayableToUser: true,
+            details: {reason: 'instance_blocked'},
+        });
+        if (!succeeds) mocks.refreshInstanceStatus.mockRejectedValueOnce(new Error('offline'));
+        render(<CustomerInstanceTaskView/>);
+        await waitFor(() => expect(mocks.refreshInstanceStatus).toHaveBeenCalledOnce());
+        expect(mocks.invalidateInstanceTasks).toHaveBeenCalledOnce();
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({type: setErrorMessage.type}));
+    });
+
+    it('still reports unrelated conflicts when loading the task', async () => {
+        vi.mocked(CustomerTaskViewApiService.prototype.getTaskView).mockRejectedValueOnce({
+            status: 409, message: 'Konflikt', displayableToUser: true, details: null,
+        });
+        render(<CustomerInstanceTaskView/>);
+        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(setErrorMessage({status: 409, message: 'Konflikt'})));
+        expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
     });
 
     it('shows the configured provider login for an existing identity', async () => {
@@ -482,16 +509,16 @@ describe('CustomerInstanceTaskView', () => {
         await waitFor(() => expect(mocks.removableAttachmentKeys).toEqual(new Set(['own'])));
     });
 
-    it('downloads the stored attachments of the upload fields through the public task endpoint', async () => {
+    it.each([undefined, false])('opens stored attachments through the public task endpoint with download=%s', async (download) => {
         const blob = new Blob(['content']);
         const getBlob = vi.spyOn(CustomerTaskViewApiService.prototype, 'getBlob').mockResolvedValue(blob);
 
         render(<CustomerInstanceTaskView/>);
         await waitFor(() => expect(mocks.downloadAttachment).toBeDefined());
 
-        await expect(mocks.downloadAttachment!('stored/key')).resolves.toBe(blob);
+        await expect(mocks.downloadAttachment!('stored/key', download)).resolves.toBe(blob);
         expect(getBlob).toHaveBeenCalledWith(
-            '/api/public/processes/instance-key/tasks/task-key/attachments/stored%2Fkey/file/?download=true',
+            `/api/public/processes/instance-key/tasks/task-key/attachments/stored%2Fkey/file/?download=${download ?? true}`,
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     });
@@ -662,6 +689,30 @@ describe('CustomerInstanceTaskView', () => {
         expect(mocks.elementDerivationProps.readOnly).toBe(true);
         expect(mocks.elementDerivationProps.onEvent).toBeUndefined();
         expect(screen.queryByRole('button', {name: 'Daten einreichen'})).not.toBeInTheDocument();
+    });
+
+    it('keeps the hand-off receipt when the previous task link is retired', async () => {
+        const receiptLayout = {id: 'customer-task-receipt'} as GroupLayout;
+        vi.mocked(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).mockResolvedValue({
+            ...createTaskView({layout: receiptLayout, events: []}),
+            handoffReceipt: true,
+        });
+        const rendered = render(<CustomerInstanceTaskView/>);
+
+        const submit = await screen.findByRole('button', {name: 'Daten einreichen'});
+        fireEvent.click(submit);
+        fireEvent.click(submit);
+
+        await waitFor(() => expect(mocks.finishSubmission).toHaveBeenCalledWith(true));
+        expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).toHaveBeenCalledOnce();
+        expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
+        mocks.taskIsActive = false;
+        rendered.rerender(<CustomerInstanceTaskView/>);
+        expect(mocks.elementDerivationProps.element).toBe(receiptLayout);
+        expect(mocks.elementDerivationProps.readOnly).toBe(true);
+        expect(mocks.elementDerivationProps.onDerive).toBeUndefined();
+        expect(CustomerTaskViewApiService.prototype.getTaskView).toHaveBeenCalledTimes(1);
+        expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
     it('reloads the task view when polling reports that the active task has finished', async () => {

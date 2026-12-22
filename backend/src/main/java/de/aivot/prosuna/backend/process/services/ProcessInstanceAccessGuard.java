@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.projections.ProcessTaskAssignmentProjection;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -43,6 +44,9 @@ public class ProcessInstanceAccessGuard {
 
     public void lock(@Nonnull Long instanceId) throws ResponseException {
         instances.lockAccessById(instanceId).orElseThrow(ResponseException::notFound);
+        if (instances.existsByIdAndStatus(instanceId, ProcessInstanceStatus.Locked)) {
+            throw ResponseException.conflict("Die Berechtigungen eines gesperrten Vorgangs können nicht geändert werden.");
+        }
     }
 
     @Nonnull

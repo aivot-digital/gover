@@ -11,6 +11,7 @@ public record ProcessListFilter(
         @Nullable @Positive(message = "Die Prozessversion muss größer als 0 sein.") Integer processVersion,
         @Nullable @Positive(message = "Die Vorgangs-ID muss größer als 0 sein.") Long instanceId,
         @Nullable @Size(max = 36, message = "Die Konto-ID der zuständigen Person darf höchstens 36 Zeichen enthalten.") String assignee,
-        @Nullable Boolean includeTests
+        @Nullable Boolean includeTests,
+        @Nullable Boolean includeLocked
 ) {
 }

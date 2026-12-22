@@ -36,8 +36,8 @@ export type GenericDetailsPageHeaderConfig<ItemType> =
     | ((item: ItemType | undefined, isNewItem: boolean, notFound: boolean) => Omit<GenericPageHeaderProps, 'isBusy'>);
 
 export type GenericDetailsPageControlRef<Events extends object = {}> = {
-    /** Reloads page data and emits refresh after the successful context update. */
-    refresh: () => void;
+    /** Background refreshes keep the loaded page mounted and retry temporary failures. */
+    refresh: (options?: {background?: boolean}) => void;
     /** Delivers an event to current subscribers without reloading page data. */
     emitEvent: GenericDetailsPageEmitEvent<Events>;
 };

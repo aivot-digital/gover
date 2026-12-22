@@ -14,14 +14,17 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
-import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureRequestActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1Config;
@@ -89,12 +92,16 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, "manual_assignment_selection");
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(SimpleSignatureActionNodeV1Config.class, "assignmentContext_selection");
+        assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
+        assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, "manual_assignment_selection");
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection");
         assertDynamicFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_selection", "manualAssignmentContext_selection");
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description", "assignment_context_selection");
         assertDynamicFields(DataChangeActionNodeV1Config.class, "assignment_context_selection");
         assertDynamicFields(CounterActionNodeV1Config.class, "increment");
+        assertDynamicFields(ExportProcessInstanceActionNodeV1Config.class, "fileName");
         assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber", "assignmentContext_selection");
         assertDynamicFields(
                 CreateTextFileActionNodeV1Config.class,
@@ -104,12 +111,6 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
-        );
-        assertDynamicFields(
-                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
-                "rules",
-                "path",
-                "expectedType"
         );
     }
 
@@ -146,8 +147,13 @@ class ProcessNodeInputModePolicyTest {
         );
         assertLiteralOnlyFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_general_preference", "manualAssignmentContext_general_preference");
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context_general_preference", "assignment_context_repeat_preference");
+        assertLiteralOnlyFields(SimpleSignatureActionNodeV1Config.class, "attachmentSetDataKeys",
+                "assignmentContext_general_preference", "assignmentContext_repeat_preference");
+        assertLiteralOnlyFields(SimpleSignatureRequestActionNodeV1Config.class, "attachmentSetDataKeys", "identityId",
+                "successHint", "execution_type", "manual_assignment_general_preference", "manual_assignment_repeat_preference");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
+        assertLiteralOnlyFields(ExportProcessInstanceActionNodeV1Config.class, "scope", "firstDataKey");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
                 "assignmentContext_general_preference", "assignmentContext_repeat_preference", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
@@ -175,6 +181,12 @@ class ProcessNodeInputModePolicyTest {
 
         // Data destinations and rule definitions describe the process data shape available to later nodes.
         assertLiteralOnlyFields(
+                DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig.class,
+                "rules",
+                "path",
+                "expectedType"
+        );
+        assertLiteralOnlyFields(
                 DataMappingActionNodeV1Config.class,
                 DataMappingActionNodeV1Config.CLEANUP_EMPTY_CONTAINERS_FIELD_ID,
                 DataMappingActionNodeV1Config.RULES_FIELD_ID,
@@ -185,8 +197,9 @@ class ProcessNodeInputModePolicyTest {
                 DataMappingActionNodeV1Config.TARGET_FIELD_ID
         );
         assertLiteralOnlyFields(
-                NoCodeActionNodeV1.NoCodeActionNodeConfiguration.class,
+                NoCodeActionNodeV1Config.class,
                 "variables",
+                "resultName",
                 "name",
                 "targetType",
                 "expression"
@@ -244,9 +257,11 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
+        assertDynamicTextFields(SimpleSignatureRequestActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(ManualActionNodeV1Config.class, "task_description");
         assertDynamicTextFields(PdfActionNodeV1Config.class, "file_name");
+        assertDynamicTextFields(ExportProcessInstanceActionNodeV1Config.class, "fileName");
         assertDynamicTextFields(WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class, "file_name");
     }
 
