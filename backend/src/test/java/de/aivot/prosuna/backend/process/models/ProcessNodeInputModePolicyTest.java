@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionN
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1;
@@ -30,6 +31,10 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTermina
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -56,15 +61,20 @@ class ProcessNodeInputModePolicyTest {
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
         assertDynamicFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "model", "prompt");
         assertDynamicFields(AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig.class, "model", "prompt");
-        assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
-        assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
+        assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent", "assignmentContext_selection");
+        assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc", "manual_assignment_selection");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
+        assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, "manual_assignment_selection");
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
+        assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection");
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(ManualActionNodeV1Config.class, "task_description");
+        assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_selection", "manualAssignmentContext_selection");
+        assertDynamicFields(ManualActionNodeV1Config.class, "task_description", "assignment_context_selection");
+        assertDynamicFields(DataChangeActionNodeV1Config.class, "assignment_context_selection");
         assertDynamicFields(CounterActionNodeV1Config.class, "increment");
-        assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber");
+        assertDynamicFields(FileNumberAssignmentActionNodeV1Config.class, "existingFileNumber", "assignmentContext_selection");
         assertDynamicFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "file_name"
@@ -82,7 +92,7 @@ class ProcessNodeInputModePolicyTest {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
         // In particular, the AI endpoint and secret are needed during authoring to load the literal model options.
         assertLiteralOnlyFields(AiCompletionActionNodeV1.AiCompletionActionNodeConfig.class, "endpointUrl", "apiKeySecret");
-        assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext", "previousNodes");
+        assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext_general_preference", "assignmentContext_repeat_preference", "previousNodes");
         assertLiteralOnlyFields(
                 AttachMediaFilesActionNodeV1Config.class,
                 AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
@@ -93,28 +103,29 @@ class ProcessNodeInputModePolicyTest {
                 EMailActionNodeV1.EMailActionNodeConfig.class,
                 "attachment_file_names",
                 "execution_type",
-                "manual_assignment"
+                "manual_assignment_general_preference", "manual_assignment_repeat_preference"
         );
         assertLiteralOnlyFields(
                 CommunicationMessageActionNodeV1.Configuration.class,
                 "execution_type",
-                "manual_assignment"
+                "manual_assignment_general_preference", "manual_assignment_repeat_preference"
         );
         assertLiteralOnlyFields(
                 FormRequestActionNodeV1.NodeConfig.class,
                 "execution_type",
-                "manual_assignment"
+                "manual_assignment_general_preference", "manual_assignment_repeat_preference"
         );
         assertLiteralOnlyFields(
                 PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class,
                 "execution_type",
-                "manual_assignment"
+                "manual_assignment_general_preference", "manual_assignment_repeat_preference"
         );
-        assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context");
+        assertLiteralOnlyFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_general_preference", "manualAssignmentContext_general_preference");
+        assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context_general_preference", "assignment_context_repeat_preference");
         assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
-                "assignmentContext", "taskView", "uiDefinition", "fileNumberDataKey");
+                "assignmentContext_general_preference", "assignmentContext_repeat_preference", "taskView", "uiDefinition", "fileNumberDataKey");
         assertLiteralOnlyFields(
                 WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig.class,
                 "attachment_sets",
@@ -189,7 +200,7 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(
                 DataChangeActionNodeV1Config.class,
                 "data_definition",
-                "assignment_context"
+                "assignment_context_general_preference", "assignment_context_repeat_preference"
         );
     }
 
@@ -220,7 +231,9 @@ class ProcessNodeInputModePolicyTest {
     }
 
     private static de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement configurationLayout(Class<?> configurationClass) throws Exception {
-        return ElementPOJOMapper.createFromPOJO(configurationClass);
+        return ElementPOJOMapper.createFromPOJO(configurationClass, new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(42), new ProcessVersionEntity().setProcessVersion(3),
+                new ProcessNodeEntity().setProcessId(42).setProcessVersion(3)));
     }
 
     private static void assertDynamicFields(Class<?> configurationClass, String... fieldIds) throws Exception {

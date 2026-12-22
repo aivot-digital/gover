@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
+import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
@@ -15,6 +17,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextCo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
@@ -45,7 +48,6 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
-import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
@@ -86,15 +88,8 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
     private static final String TASK_DESCRIPTION_CONTENT_ID = "instance-assignment-description-content";
     private static final String TASK_ASSIGNEE_FIELD_ID = ManualAssignmentRecipientUnavailableException.FIELD_ID;
 
-    private static final List<String> INSTANCE_RECIPIENT_PERMISSIONS = List.of(
-            ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ
-    );
-    private static final List<String> MANUAL_TASK_PERMISSIONS = List.of(
-            ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ,
-            ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK,
-            ProcessInstancePermissionProvider.PROCESS_INSTANCE_REASSIGN
-    );
-
+    private static final List<String> INSTANCE_RECIPIENT_PERMISSIONS = AssignmentPurpose.ProcessInstance.requiredPermissions();
+    private static final List<String> MANUAL_TASK_PERMISSIONS = AssignmentPurpose.ProcessInstanceAssignmentTask.requiredPermissions();
     private static final List<String> ASSIGNMENT_CONTEXT_TYPES = List.of(
             AssignmentContextInputElement.ALLOWED_TYPE_ORG_UNIT,
             AssignmentContextInputElement.ALLOWED_TYPE_TEAM,
@@ -243,7 +238,7 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(Config.class);
+            layout = ElementPOJOMapper.createFromPOJO(Config.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Einstellungen für „Vorgang zuweisen“ konnten nicht geladen werden.");
         }
@@ -261,43 +256,18 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
                         new NoCodeStaticValue(MODE_MANUAL)
                 )).recalculateReferencedIds()));
 
-        layout
-                .findChild(Config.AUTOMATIC_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(field -> {
-                    field.setAllowedTypes(ASSIGNMENT_CONTEXT_TYPES);
-                    field.setDisableProcessInstanceAssigneeOption(true);
-                    field.setDisableAssignmentContextRepeatExecutionAssigneePreferenceOptions(true);
-
-                    field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(INSTANCE_RECIPIENT_PERMISSIONS));
-
-                    field.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of(
-                            NoCodeEqualsOperator.OPERATOR_ID,
-                            new NoCodeReference(Config.MODE_FIELD_ID),
-                            new NoCodeStaticValue(MODE_AUTOMATIC)
-                    )).recalculateReferencedIds());
-                });
-
-        layout
-                .findChild(Config.MANUAL_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(field -> {
-                    field.setAllowedTypes(ASSIGNMENT_CONTEXT_TYPES);
-                    field.setDisableProcessInstanceAssigneeOption(true);
-                    field.setDisableAssignmentContextRepeatExecutionAssigneePreferenceOptions(true);
-
-                    field.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(MANUAL_TASK_PERMISSIONS));
-
-                    field.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of(
-                            NoCodeEqualsOperator.OPERATOR_ID,
-                            new NoCodeReference(Config.MODE_FIELD_ID),
-                            new NoCodeStaticValue(MODE_MANUAL)
-                    )).recalculateReferencedIds());
-                });
+        layout.findChild(Config.AUTOMATIC_CONTEXT_FIELD_ID)
+                .ifPresent(group -> group.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of(
+                        NoCodeEqualsOperator.OPERATOR_ID,
+                        new NoCodeReference(Config.MODE_FIELD_ID),
+                        new NoCodeStaticValue(MODE_AUTOMATIC)
+                )).recalculateReferencedIds()));
+        layout.findChild(Config.MANUAL_CONTEXT_FIELD_ID)
+                .ifPresent(group -> group.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of(
+                        NoCodeEqualsOperator.OPERATOR_ID,
+                        new NoCodeReference(Config.MODE_FIELD_ID),
+                        new NoCodeStaticValue(MODE_MANUAL)
+                )).recalculateReferencedIds()));
 
         return layout;
     }
@@ -305,8 +275,8 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(Config.AUTOMATIC_CONTEXT_FIELD_ID);
-        configuration.remove(Config.MANUAL_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, Config.AUTOMATIC_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, Config.MANUAL_CONTEXT_FIELD_ID);
         return configuration;
     }
 
@@ -321,17 +291,28 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
 
         var fieldId = MODE_AUTOMATIC.equals(mode)
                 ? Config.AUTOMATIC_CONTEXT_FIELD_ID : Config.MANUAL_CONTEXT_FIELD_ID;
+        var selectionId = AssignmentContextPreset.selectionId(fieldId);
+        var generalId = AssignmentContextPreset.generalId(fieldId);
+        var states = context.derivedRuntimeElementData().getElementStates();
+        var selectionState = states.get(selectionId);
+        var generalState = states.get(generalId);
+        if (context.isDeferred(selectionId) || (selectionState != null && selectionState.getError() != null)
+                || (generalState != null && generalState.getError() != null)) {
+            return null;
+        }
         var rawContext = MODE_AUTOMATIC.equals(mode)
                 ? config.automaticAssignmentContext : config.manualAssignmentContext;
         var assignmentContext = AssignmentContextInputElement._formatValue(rawContext);
         if (assignmentContext == null || assignmentContext.getDomainAndUserSelection() == null
                 || assignmentContext.getDomainAndUserSelection().isEmpty()) {
-            return Map.of(fieldId, List.of("Wählen Sie einen Personenkreis für die ausgewählte Art der Zuweisung aus."));
+            return Map.of(selectionId, List.of("Wählen Sie einen Personenkreis für die ausgewählte Art der Zuweisung aus."));
         }
         try {
             restrictedAssignmentContextElement().performValidation(assignmentContext);
         } catch (ValidationException e) {
-            return Map.of(fieldId, List.of(e.getMessage()));
+            var preferenceError = assignmentContext.prefersProcessInstanceAssignee()
+                    || assignmentContext.getRepeatExecutionAssigneePreference() != null;
+            return Map.of(preferenceError ? generalId : selectionId, List.of(e.getMessage()));
         }
         return null;
     }
@@ -625,11 +606,7 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
          * Candidate circle used only in automatic mode. An empty circle prevents execution.
          */
         @Nullable
-        @InputElementPOJOBinding(id = AUTOMATIC_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Personenkreis für die Vorgangszuweisung"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist den Vorgang einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
+        @AssignmentContextPOJOBinding(id = AUTOMATIC_CONTEXT_FIELD_ID, purpose = AssignmentPurpose.ProcessInstance)
         public AssignmentContextInputElementValue automaticAssignmentContext;
 
         /**
@@ -649,11 +626,7 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
          * Candidate circle for assigning the manual task; recipients are selected separately in the task view.
          */
         @Nullable
-        @InputElementPOJOBinding(id = MANUAL_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Personenkreis für die Zuweisungsaufgabe"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
+        @AssignmentContextPOJOBinding(id = MANUAL_CONTEXT_FIELD_ID, purpose = AssignmentPurpose.ProcessInstanceAssignmentTask)
         public AssignmentContextInputElementValue manualAssignmentContext;
     }
 }

@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
@@ -9,7 +11,6 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
@@ -203,10 +204,12 @@ class PaymentRequestActionNodeV1Test {
             assertTrue(message.getHint().contains("Der Link zur Zahlung wird automatisch ergänzt."));
         }
 
-        var assignment = layout.findChild(
+        var group = layout.findChild(
                 SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID,
-                AssignmentContextInputElement.class
+                AssignmentContextPreset.class
         ).orElseThrow();
+        var assignment = group.findChild(AssignmentContextPreset.selectionId(group.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals(List.of("orgUnit", "team", "user"), assignment.getAllowedTypes());
         assertEquals(PROCESS_ID, assignment.getProcessAccessConstraint().getProcessId());
         assertEquals(PROCESS_VERSION, assignment.getProcessAccessConstraint().getProcessVersion());

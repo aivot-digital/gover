@@ -1,11 +1,12 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
@@ -276,18 +277,18 @@ class InstanceAssignmentActionNodeV1Test {
         var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
                 null, new ProcessEntity().setId(42), new ProcessVersionEntity().setProcessVersion(3), processNode()));
         assertTrue(layout.findChild(InstanceAssignmentActionNodeV1.Config.MODE_FIELD_ID).isPresent());
-        var automaticField = layout.findChild(InstanceAssignmentActionNodeV1.Config.AUTOMATIC_CONTEXT_FIELD_ID,
-                AssignmentContextInputElement.class).orElseThrow();
-        var manualField = layout.findChild(InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID,
-                AssignmentContextInputElement.class).orElseThrow();
+        var automaticGroup = layout.findChild(InstanceAssignmentActionNodeV1.Config.AUTOMATIC_CONTEXT_FIELD_ID,
+                AssignmentContextPreset.class).orElseThrow();
+        var manualGroup = layout.findChild(InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID,
+                AssignmentContextPreset.class).orElseThrow();
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist den Vorgang einer berechtigten Person aus diesem Personenkreis zu.",
-                automaticField.getText());
+                automaticGroup.getText());
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
-                manualField.getText());
+                manualGroup.getText());
         var descriptionField = layout.findChild(InstanceAssignmentActionNodeV1.Config.TASK_DESCRIPTION_FIELD_ID,
                 RichTextInputElement.class).orElseThrow();
-        assertNotNull(automaticField.getVisibility());
-        assertNotNull(manualField.getVisibility());
+        assertNotNull(automaticGroup.getVisibility());
+        assertNotNull(manualGroup.getVisibility());
         var descriptionVisibility = assertInstanceOf(NoCodeExpression.class,
                 descriptionField.getVisibility().getNoCode());
         var descriptionVisibilityOperands = descriptionVisibility.getOperands().stream().toList();
@@ -295,10 +296,16 @@ class InstanceAssignmentActionNodeV1Test {
                 assertInstanceOf(NoCodeReference.class, descriptionVisibilityOperands.getFirst()).getElementId());
         assertEquals("manual", assertInstanceOf(NoCodeStaticValue.class,
                 descriptionVisibilityOperands.get(1)).getValue());
-        assertTrue(automaticField.getDisableProcessInstanceAssigneeOption());
-        assertTrue(automaticField.getDisableAssignmentContextRepeatExecutionAssigneePreferenceOptions());
-        assertTrue(manualField.getDisableProcessInstanceAssigneeOption());
-        assertTrue(manualField.getDisableAssignmentContextRepeatExecutionAssigneePreferenceOptions());
+        assertTrue(automaticGroup.findChild(AssignmentContextPreset.repeatId(automaticGroup.getId())).isEmpty());
+        assertFalse(automaticGroup.findChild(AssignmentContextPreset.generalId(automaticGroup.getId()), SelectInputElement.class)
+                .orElseThrow().containsOptionValue("processInstanceAssignee"));
+        var automaticField = automaticGroup.findChild(AssignmentContextPreset.selectionId(automaticGroup.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
+        assertTrue(manualGroup.findChild(AssignmentContextPreset.repeatId(manualGroup.getId())).isEmpty());
+        assertFalse(manualGroup.findChild(AssignmentContextPreset.generalId(manualGroup.getId()), SelectInputElement.class)
+                .orElseThrow().containsOptionValue("processInstanceAssignee"));
+        var manualField = manualGroup.findChild(AssignmentContextPreset.selectionId(manualGroup.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals(List.of("orgUnit", "team", "user"), automaticField.getAllowedTypes());
         assertEquals(List.of("orgUnit", "team", "user"), manualField.getAllowedTypes());
         assertEquals(List.of("process_instance.read"),
@@ -310,12 +317,15 @@ class InstanceAssignmentActionNodeV1Test {
         var automatic = config("automatic");
         automatic.automaticAssignmentContext = null;
         var automaticErrors = node.validateConfiguration(validationContext(automatic));
-        assertTrue(automaticErrors.containsKey(InstanceAssignmentActionNodeV1.Config.AUTOMATIC_CONTEXT_FIELD_ID));
+        assertEquals(Set.of(automaticField.getId()), automaticErrors.keySet());
 
         var manual = config("manual");
         manual.manualAssignmentContext = null;
         var manualErrors = node.validateConfiguration(validationContext(manual));
-        assertTrue(manualErrors.containsKey(InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID));
+        assertEquals(Set.of(manualField.getId()), manualErrors.keySet());
+        var invalid = validationContext(manual);
+        invalid.derivedRuntimeElementData().putError(manualField.getId(), "Bitte prüfen Sie die ID.");
+        assertNull(node.validateConfiguration(invalid));
 
         var valid = config("manual");
         valid.automaticAssignmentContext = null;
@@ -335,7 +345,7 @@ class InstanceAssignmentActionNodeV1Test {
                 AssignmentContextInputElementValue.GENERAL_ASSIGNEE_PREFERENCE_PROCESS_INSTANCE_ASSIGNEE);
         assertEquals(List.of("Die Bevorzugung der dem Vorgang zugewiesenen Person ist hier nicht zulässig."),
                 node.validateConfiguration(validationContext(automatic))
-                        .get(InstanceAssignmentActionNodeV1.Config.AUTOMATIC_CONTEXT_FIELD_ID));
+                        .get(AssignmentContextPreset.generalId(InstanceAssignmentActionNodeV1.Config.AUTOMATIC_CONTEXT_FIELD_ID)));
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> node.init(initContext(automatic)));
 
@@ -344,7 +354,7 @@ class InstanceAssignmentActionNodeV1Test {
                 AssignmentContextInputElementValue.REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_PREVIOUS_ITERATION_ASSIGNEE);
         assertEquals(List.of("Eine Bevorzugung bei erneuter Ausführung ist hier nicht zulässig."),
                 node.validateConfiguration(validationContext(manual))
-                        .get(InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID));
+                        .get(AssignmentContextPreset.generalId(InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID)));
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> node.init(initContext(manual)));
 

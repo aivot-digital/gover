@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
@@ -8,7 +10,6 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.EmailInputElement;
@@ -223,10 +224,12 @@ class EMailActionNodeV1Test {
         assertNotNull(automaticGroup.getVisibility());
         assertNotNull(manualGroup.getVisibility());
 
-        var assignment = layout.findChild(
+        var group = layout.findChild(
                 SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID,
-                AssignmentContextInputElement.class
+                AssignmentContextPreset.class
         ).orElseThrow();
+        var assignment = group.findChild(AssignmentContextPreset.selectionId(group.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals(List.of("orgUnit", "team", "user"), assignment.getAllowedTypes());
         assertEquals(PROCESS_ID, assignment.getProcessAccessConstraint().getProcessId());
         assertEquals(PROCESS_VERSION, assignment.getProcessAccessConstraint().getProcessVersion());
@@ -248,7 +251,7 @@ class EMailActionNodeV1Test {
         assertFalse(manualSignatureDepartment.getRequired());
         assertEquals(
                 "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
-                assignment.getText()
+                group.getText()
         );
         var recipients = layout.findChild(EMailActionNodeV1.EMailActionNodeConfig.RECIPIENT_FIELD_ID, TextInputElement.class)
                 .orElseThrow();
