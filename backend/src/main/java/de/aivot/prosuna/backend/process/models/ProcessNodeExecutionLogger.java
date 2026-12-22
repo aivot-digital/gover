@@ -146,11 +146,14 @@ public class ProcessNodeExecutionLogger {
     }
 
     private void saveExceptionEvent(@Nonnull Exception exception) {
-        var message = exception instanceof ProcessNodeExecutionException processNodeExecutionException
-                && processNodeExecutionException.getHistoryMessage() != null
-                ? processNodeExecutionException.getHistoryMessage()
-                : exception.getMessage();
+        var message = exception.getMessage();
         var details = new HashMap<String, Object>();
+        if (exception instanceof ProcessNodeExecutionException processException) {
+            details.putAll(processException.getHistoryDetails());
+            if (processException.getHistoryMessage() != null) {
+                message = processException.getHistoryMessage();
+            }
+        }
         details.put("exceptionType", exception.getClass().getName());
         details.put("message", message == null ? "N/A" : message);
         if (identityId != null) {

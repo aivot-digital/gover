@@ -3,10 +3,14 @@ package de.aivot.prosuna.backend.process.exceptions;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.util.Map;
+
 public abstract class ProcessNodeExecutionException extends Exception {
     private boolean alreadyLogged = false;
     @Nullable
     private String historyMessage = null;
+    @Nonnull
+    private Map<String, Object> historyDetails = Map.of();
 
     public ProcessNodeExecutionException(@Nonnull String message) {
         super(message);
@@ -39,7 +43,8 @@ public abstract class ProcessNodeExecutionException extends Exception {
 
     /**
      * The message the process history shows instead of {@link #getMessage()}. Set it when the history needs details
-     * such as names or email addresses: the exception message reaches the application log and Sentry.
+     * such as names or email addresses. The exception message is written to the application log.
+     * Sentry strips exception messages before sending events.
      */
     @Nullable
     public String getHistoryMessage() {
@@ -48,6 +53,18 @@ public abstract class ProcessNodeExecutionException extends Exception {
 
     public ProcessNodeExecutionException setHistoryMessage(@Nullable String historyMessage) {
         this.historyMessage = historyMessage;
+        return this;
+    }
+
+    @Nonnull
+    public Map<String, Object> getHistoryDetails() {
+        return historyDetails;
+    }
+
+    /** Adds diagnostic fields to the stored event without including them in the exception message. */
+    @Nonnull
+    public ProcessNodeExecutionException setHistoryDetails(@Nonnull Map<String, Object> historyDetails) {
+        this.historyDetails = Map.copyOf(historyDetails);
         return this;
     }
 }
