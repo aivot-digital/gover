@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
@@ -381,6 +382,33 @@ class ProcessInstanceExportServiceTest {
         assertFalse(body.getValue().contains("provider.example"));
         assertEquals(redirect, payment.getTransactionRedirectUrl());
         assertEquals(status, payment.getTransactionUrl());
+    }
+
+    @Test
+    void filtersPaymentKeysFromExistingEventsWithoutHidingProviderReferences() throws Exception {
+        var key = "internal-payment-key";
+        first.setRuntimeData(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, key))
+                .setNodeData(Map.of("paymentDetails", Map.of("status", "PAYED", "transactionReference", "K-42")));
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(1, 1L, "Zahlung bestätigt").setMessage("Die Zahlung wurde bestätigt. Zahlungsreferenz: „" + key + "“."),
+                event(2, 1L, "Zahlung bestätigt").setMessage("Die Zahlung mit der Referenz „K-42“ wurde bestätigt."))));
+
+        var entries = unzip(service.download(actor, 17, new ExportRequest(ExportScope.History, null, null, null)).bytes());
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        for (var path : List.of("history.json", "events.json", "tasks/001-1/task.json")) {
+            var content = new String(entries.get(path), StandardCharsets.UTF_8);
+            assertTrue(content.contains("[entfernt]") && content.contains("K-42"), path);
+        }
+        entries.forEach((name, bytes) -> assertFalse(new String(bytes, StandardCharsets.UTF_8).contains(key), name));
+        var details = json.readTree(entries.get("tasks/001-1/node-data.json")).get("paymentDetails");
+        assertEquals("PAYED", details.get("status").asText());
+        assertEquals("K-42", details.get("transactionReference").asText());
+        var html = ArgumentCaptor.forClass(String.class);
+        verify(pdf, times(2)).generatePdfFromHtml(html.capture(), anyString(), anyString());
+        for (var body : html.getAllValues()) {
+            assertFalse(body.contains(key));
+            assertTrue(body.contains("[entfernt]") && body.contains("K-42"));
+        }
     }
 
     @Test

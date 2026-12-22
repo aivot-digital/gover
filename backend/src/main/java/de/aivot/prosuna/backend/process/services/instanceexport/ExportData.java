@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -44,6 +45,11 @@ final class ExportData {
         for (var task : tasks) {
             collectMappings(nodes.get(task.getProcessNodeId()), task.getNodeData());
             secrets.add(task.getAccessKey());
+            // Form submissions keep the callback key in runtime data. Older events may quote it.
+            if (task.getRuntimeData() != null
+                    && task.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY) instanceof String key) {
+                secrets.add(key);
+            }
             collectReferences(task.getNodeData(), secrets, true);
             collectReferences(task.getProcessData(), secrets, false);
         }

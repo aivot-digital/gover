@@ -818,7 +818,7 @@ class PaymentRequestActionNodeV1Test {
         assertEquals(
                 transactionKey.isEmpty()
                         ? "Für diese Zahlungsaufforderung ist keine Zahlung hinterlegt."
-                        : "Die hinterlegte Zahlung konnte nicht gefunden werden. Transaktionsschlüssel: „tx-missing“.",
+                        : "Die hinterlegte Zahlung konnte nicht gefunden werden.",
                 exception.getMessage()
         );
     }
@@ -959,7 +959,7 @@ class PaymentRequestActionNodeV1Test {
                 nodeConfiguration(paymentConfig(transaction.getPaymentProviderKey()), "automatic"), new ProcessExecutionData(),
                 processInstance(recipientIdentity()),
                 task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"), Map.of(), Map.of()))));
-        assertEquals(message + " Transaktionsschlüssel: „tx-1“.", exception.getMessage());
+        assertEquals(message, exception.getMessage());
 
         var history = mock(ProcessInstanceHistoryEventRepository.class);
         new ProcessNodeExecutionLogger(42L, 9L, null, null, history).logException(exception);
