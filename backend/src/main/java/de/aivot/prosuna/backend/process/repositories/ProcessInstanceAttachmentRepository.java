@@ -49,4 +49,6 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     Optional<ProcessInstanceAttachmentEntity> findByKeyAndDeletionDueAtIsNotNull(UUID key);
 
     boolean existsByAttachmentSetId(Integer attachmentSetId);
+
+    boolean existsByProcessInstanceTaskId(@Nonnull Long processInstanceTaskId);
 }

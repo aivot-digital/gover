@@ -4,6 +4,8 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineConfiguration;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
@@ -77,6 +80,37 @@ class ProcessControllerTest {
 
         assertEquals(rejection, assertThrows(ResponseException.class, () -> controller.importProc(null, export)));
         verify(processService, never()).create(any());
+    }
+
+    @Test
+    void rejectsDynamicValidationRulesBeforeCreatingAnImportedProcess() throws Exception {
+        var userService = mock(UserService.class);
+        when(userService.fromJWT(null)).thenReturn(Optional.of(new UserEntity().setId("user-1")));
+        var departmentService = mock(DepartmentService.class);
+        when(departmentService.retrieve(10)).thenReturn(Optional.of(new DepartmentEntity().setId(10)));
+        var processService = mock(ProcessService.class);
+        var nodeService = mock(ProcessNodeService.class);
+        var definition = new DataTypeValidationControlNodeV1();
+        var controller = new ProcessController(
+                mock(AuditService.class), userService, processService, departmentService, mock(PermissionService.class),
+                mock(ProcessExportService.class), mock(ProcessVersionRepository.class), mock(ProcessVersionService.class),
+                nodeService, mock(ProcessEdgeService.class), mock(ProcessInstanceAccessControlPresetService.class),
+                new ProcessNodeDefinitionService(List.of(definition)), new JsonMapper(), mock(ProcessDefinitionCountService.class)
+        );
+        var configuration = new AuthoredElementValues();
+        configuration.put("rules", new LowCodeAuthoredInputValue("$.rules"));
+        var node = new ProcessNodeEntity().setId(5).setName("Personendaten prüfen").setDataKey("personenpruefung")
+                .setProcessNodeDefinitionKey(definition.getKey()).setProcessNodeDefinitionVersion(1).setConfiguration(configuration);
+        var export = new ProcessExportService.ProcessExport("5.0.0", "1", Instant.EPOCH, "Test",
+                new ProcessEntity().setDepartmentId(10), new ProcessVersionEntity(), List.of(node), List.of());
+
+        var error = assertThrows(ResponseException.class, () -> controller.importProc(null, export));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("Die Liste der Prüfregeln im Prozesselement „Personendaten prüfen“ (Datenschlüssel „personenpruefung“) "
+                + "wird dynamisch erzeugt. Verwenden Sie für neue Einstellungen feste Werte.", error.getMessage());
+        verify(processService, never()).create(any());
+        verify(nodeService, never()).create(any());
     }
 
     @Test
@@ -178,8 +212,8 @@ class ProcessControllerTest {
                 .setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
         when(processDefinitionNodeService.findAllByProcessIdAndProcessVersion(42, 2))
                 .thenReturn(List.of(originalNode));
-        when(processDefinitionNodeService.create(any(ProcessNodeEntity.class)))
-                .thenAnswer(invocation -> ((ProcessNodeEntity) invocation.getArgument(0)).setId(6));
+        when(processDefinitionNodeService.copyToProcessVersion(originalNode, 3))
+                .thenReturn(new ProcessNodeEntity().setId(6));
         when(processDefinitionVersionService.create(any(ProcessVersionEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         when(processInstanceAccessControlPresetService.performList(any(Pageable.class), any(), any()))
@@ -197,11 +231,7 @@ class ProcessControllerTest {
         assertEquals(6, result.getRetentionTimeValue());
         assertEquals(ProcessRetentionTimeUnit.Months, result.getRetentionTimeUnit());
         assertEquals(21, result.getInstanceDeadlineDays());
-        var nodeCaptor = ArgumentCaptor.forClass(ProcessNodeEntity.class);
-        verify(processDefinitionNodeService).create(nodeCaptor.capture());
-        assertEquals(true, nodeCaptor.getValue().getDeadlines().get("processing").strict());
-        assertEquals(3, nodeCaptor.getValue().getDeadlines().get("processing").days());
-        assertEquals(3, nodeCaptor.getValue().getProcessVersion());
+        verify(processDefinitionNodeService).copyToProcessVersion(originalNode, 3);
         verify(permissionService)
                 .requireProcessPermission("user-1", 42, ProcessPermissionProvider.PROCESS_DEFINITION_UPDATE);
         var edgeCaptor = ArgumentCaptor.forClass(ProcessEdgeEntity.class);

@@ -7,13 +7,19 @@ import {ProcessInstanceListPage} from './process-instance-page';
 import {ProcessListApiService} from '../../services/process-list-api-service';
 import {ProcessListPage} from './process-list-page';
 import {ProcessDefinitionApiService} from '../../services/process-definition-api-service';
+import {ManualTriggerApiService} from '../../services/manual-trigger-api-service';
+import {Permission} from '../../../../data/permissions/permission';
+import {selectPermissions} from '../../../../slices/user-slice';
 
 const mocks = vi.hoisted(() => ({
     api: {},
     dispatch: vi.fn(),
+    permissions: {} as Record<string, {permissions: Permission[]}[]>,
 }));
 vi.mock('../../../../hooks/use-api', () => ({useApi: () => mocks.api}));
-vi.mock('../../../../hooks/use-app-selector', () => ({useAppSelector: () => undefined}));
+vi.mock('@aivot/mui-material-symbols-400-n25-outlined/AdsClick', () => ({default: () => <svg data-testid="ads-click" aria-hidden/>}));
+vi.mock('../../../../hooks/use-app-selector', () => ({useAppSelector: (selector: unknown) =>
+    selector === selectPermissions ? mocks.permissions : undefined}));
 vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => mocks.dispatch}));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: {children: React.ReactNode}) => children,
@@ -21,7 +27,6 @@ vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
 vi.mock('../../../../utils/with-async-wrapper', () => ({
     withAsyncWrapper: ({main}: {main: () => Promise<unknown>}) => main(),
 }));
-vi.mock('../../../../components/generic-page-header/generic-page-header', () => ({GenericPageHeader: () => null}));
 vi.mock('../../components/process-list-actions', () => ({ProcessListActions: () => null}));
 vi.mock('../../dialogs/new-process-dialog', () => ({NewProcessDialog: () => null}));
 vi.mock('../../hooks/use-delete-process', () => ({useDeleteProcess: () => vi.fn()}));
@@ -48,6 +53,7 @@ function Navigation() {
 describe('Process lists', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        mocks.permissions = {};
         vi.spyOn(ProcessListApiService.prototype, 'instancesCounts').mockResolvedValue({active: 6, failed: 2});
         vi.spyOn(ProcessListApiService.prototype, 'tasksCounts').mockResolvedValue({open: 4, overdue: 1, failed: 1});
         vi.spyOn(ProcessDefinitionApiService.prototype, 'counts').mockResolvedValue({drafted: 2, published: 3});
@@ -65,6 +71,26 @@ describe('Process lists', () => {
                 },
             ],
         });
+    });
+
+    it.each(['teamPermissions', 'departmentPermissions', 'systemPermissions'])('opens the start dialog with a grant in %s', async scope => {
+        mocks.permissions = {[scope]: [{permissions: [Permission.PROCESS_INSTANCE_TRIGGER]}]};
+        vi.spyOn(ProcessListApiService.prototype, 'instances').mockResolvedValue(page);
+        const list = vi.spyOn(ManualTriggerApiService.prototype, 'list').mockResolvedValue(page);
+        render(<MemoryRouter><ProcessInstanceListPage/></MemoryRouter>);
+        const start = screen.getByRole('button', {name: 'Vorgang starten'});
+        expect(start).toContainElement(screen.getByTestId('ads-click'));
+        await waitFor(() => expect(start).toBeEnabled());
+        await userEvent.click(start);
+        expect(await screen.findByRole('dialog', {name: /Vorgang starten/})).toBeInTheDocument();
+        expect(list).toHaveBeenCalledOnce();
+    });
+
+    it('does not offer manual starts with read access alone', () => {
+        mocks.permissions = {systemPermissions: [{permissions: [Permission.PROCESS_INSTANCE_READ]}]};
+        vi.spyOn(ProcessListApiService.prototype, 'instances').mockResolvedValue(page);
+        render(<MemoryRouter><ProcessInstanceListPage/></MemoryRouter>);
+        expect(screen.queryByRole('button', {name: 'Vorgang starten'})).not.toBeInTheDocument();
     });
 
     it('offers all departments explicitly and removes the API restriction when selected', async () => {
@@ -327,6 +353,64 @@ describe('Process lists', () => {
         ));
         expect(screen.getByRole('button', {name: activeButtonLabel})).toBeInTheDocument();
         expect(counts).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('toggles locked instances independently of test visibility and resets the page (tasks=%s)', async tasks => {
+        const fetch = vi.spyOn(ProcessListApiService.prototype, tasks ? 'tasks' : 'instances').mockResolvedValue(page);
+        const counts = tasks ? ProcessListApiService.prototype.tasksCounts : ProcessListApiService.prototype.instancesCounts;
+        const locked = tasks ? 'Aufgaben gesperrter Vorgänge' : 'Gesperrte Vorgänge';
+        const tests = tasks ? 'Testaufgaben' : 'Testvorgänge';
+        const sort = tasks ? 'deadline' : 'started';
+        const order = tasks ? 'ASC' : 'DESC';
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/?page=3&includeTests=false&search=AZ-100']}>
+                {tasks ? <ProcessTaskList /> : <ProcessInstanceListPage />}
+                <Navigation />
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+            2, 12, sort, order, expect.objectContaining({includeTests: false, includeLocked: true}),
+        ));
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${tests} ausgeblendet`}));
+        const toggle = screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: true});
+        await user.click(toggle);
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({
+                includeTests: false, includeLocked: false, search: 'AZ-100', view: tasks ? 'open' : 'active',
+            }),
+        ));
+        expect(screen.getByLabelText('URL')).toHaveTextContent('includeLocked=false');
+        expect(screen.getByLabelText('URL')).toHaveTextContent('includeTests=false');
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${tests} ausgeblendet · ${locked} ausgeblendet`}));
+        expect(screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: false})).toBeInTheDocument();
+        await user.click(screen.getByRole('menuitemcheckbox', {name: `${tests} anzeigen`, checked: false}));
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({includeTests: true, includeLocked: false}),
+        ));
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${locked} ausgeblendet`}));
+        await user.click(screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: false}));
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({includeTests: true, includeLocked: true}),
+        ));
+        expect(screen.getByLabelText('URL')).not.toHaveTextContent('includeLocked');
+        expect(screen.getByRole('button', {name: 'Weitere Filter'})).toBeInTheDocument();
+        expect(counts).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('restores lock exclusion from the URL and shows the filtered empty state (tasks=%s)', async tasks => {
+        const fetch = vi.spyOn(ProcessListApiService.prototype, tasks ? 'tasks' : 'instances').mockResolvedValue(page);
+        render(
+            <MemoryRouter initialEntries={['/?includeLocked=false']}>
+                {tasks ? <ProcessTaskList instanceId={17} /> : <ProcessInstanceListPage />}
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+            0, 12, 'started', 'DESC', expect.objectContaining({
+                includeTests: true, includeLocked: false, ...(tasks && {instanceId: 17}),
+            }),
+        ));
+        expect(await screen.findByText(tasks ? 'Keine passenden Aufgaben gefunden.' : 'Keine passenden Vorgänge gefunden.')).toBeInTheDocument();
     });
 
     it.each([false, true])('restores test exclusion from the URL and displays the filtered empty state (tasks=%s)', async (tasks) => {

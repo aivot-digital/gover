@@ -235,7 +235,8 @@ public class ProcessController {
                             .badRequest("Eine Prozesselementdefinition mit dem Schlüssel „%s“ und der Version „%d“ ist nicht verfügbar."
                                     .formatted(node.getProcessNodeDefinitionKey(), node.getProcessNodeDefinitionVersion())));
             node.setConfiguration(provider.prefillConfigurationOnImport(node.getConfiguration()));
-            processDefinitionNodeService.requireReadableDepartmentSelections(
+            provider.requireConfigurationForSave(node, null);
+            processDefinitionNodeService.requireWritableConfiguration(
                     execUser,
                     node,
                     provider,
@@ -511,7 +512,7 @@ public class ProcessController {
         );
 
         var deleted = processDefinitionService
-                .delete(id);
+                .delete(id, user);
 
         auditService.create()
                 .withUser(user)
@@ -697,22 +698,7 @@ public class ProcessController {
         var nodesIdMap = new HashMap<Integer, Integer>();
         for (var originalNode : originalNodes) {
             var createdNode = processDefinitionNodeService
-                    .create(new ProcessNodeEntity(
-                            null,
-                            process.getId(),
-                            createdProcessVersion.getProcessVersion(),
-                            originalNode.getName(),
-                            originalNode.getDescription(),
-                            originalNode.getDataKey(),
-                            originalNode.getProcessNodeDefinitionKey(),
-                            originalNode.getProcessNodeDefinitionVersion(),
-                            originalNode.getConfiguration().clone(),
-                            new HashMap<>(originalNode.getOutputMappings()),
-                            originalNode.getDeadlines(),
-                            originalNode.getRequirements(),
-                            originalNode.getNotes(),
-                            originalNode.getSavedWithErrors()
-                    ));
+                    .copyToProcessVersion(originalNode, createdProcessVersion.getProcessVersion());
             nodesIdMap.put(originalNode.getId(), createdNode.getId());
         }
 

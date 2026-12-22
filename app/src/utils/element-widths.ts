@@ -68,6 +68,7 @@ const compactDefaultElementTypes = new Set<ElementType>([
     ElementType.Number,
     ElementType.Duration,
     ElementType.Select,
+    ElementType.IconSelectInput,
     ElementType.Checkbox,
     ElementType.MultiCheckbox,
     ElementType.Text,

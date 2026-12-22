@@ -58,4 +58,5 @@ export enum ElementType {
     PhoneNumber = 56,
     Email = 57,
     ProcessExecutionSummary = 58,
+    IconSelectInput = 59,
 }

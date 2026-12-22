@@ -201,7 +201,7 @@ describe('Submitted', () => {
     });
 
     it.each([ProcessTaskStatus.Completed, ProcessTaskStatus.Failed])(
-        'preserves confirmation and the PDF download when first task is %s and processing fails',
+        'shows no processing error but keeps the PDF download when first task is %s and processing fails',
         async (taskStatus) => {
             vi.useFakeTimers();
 
@@ -238,18 +238,13 @@ describe('Submitted', () => {
             });
 
             expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
-            if (taskStatus === ProcessTaskStatus.Completed) {
-                expect(screen.getByText('Fehler im weiteren Ablauf')).toBeVisible();
-                expect(screen.queryByText('Fehler bei der Weiterverarbeitung')).not.toBeInTheDocument();
-                expect(screen.queryByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).not.toBeInTheDocument();
-                expect(screen.getByText('Für diese Übermittlung ist keine weitere Zahlung erforderlich.')).toBeVisible();
-                expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
-            } else {
-                expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
-                expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle.');
-                expect(screen.getByText(/Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite\./)).toBeVisible();
-                expect(screen.getByRole('status')).toHaveTextContent('Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.');
-            }
+            // The case number proves a successful submission, so failures in the process stay internal.
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(screen.queryByText(/Fehler/)).not.toBeInTheDocument();
+            expect(screen.getByRole('status')).toHaveTextContent(taskStatus === ProcessTaskStatus.Completed
+                ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
+                : 'Die Zahlung steht derzeit nicht zur Verfügung.');
+            expect(screen.queryByText('Zahlung abgeschlossen')).not.toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'}));
             expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
 
@@ -292,13 +287,46 @@ describe('Submitted', () => {
             await Promise.resolve();
         });
 
-        expect(screen.getByRole('alert')).toHaveTextContent('Fehler bei der Weiterverarbeitung');
-        expect(screen.getByRole('alert')).toHaveTextContent('Ihre Angaben wurden übermittelt.');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         const pdfCard = screen.getByRole('group', {name: 'Angaben als PDF'});
         expect(within(pdfCard).getByRole('status')).toHaveTextContent('Eine PDF-Kopie steht derzeit nicht zur Verfügung.');
         expect(within(pdfCard).queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
+    it('offers the receipt but no payment action after termination', async () => {
+        const status = createStatusResponse(ProcessInstanceStatus.Aborted, ProcessTaskStatus.Aborted);
+        status.tasks![0]!.paymentConfirmationAvailable = true;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByRole('button', {name: 'Zahlungsbestätigung als PDF herunterladen'})).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+    });
+
+    it.each([ProcessTaskStatus.DeadlineExceeded, ProcessTaskStatus.Restarted, ProcessTaskStatus.AwaitingPayment,
+        ProcessTaskStatus.Completed])('offers the receipt for a verified payment when the task is %s', async taskStatus => {
+        const status = createStatusResponse(ProcessInstanceStatus.Running, taskStatus);
+        status.tasks![0]!.paymentConfirmationAvailable = true;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+        expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+    });
+
+    it('holds back the payment link until the lock has been lifted', async () => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Locked, ProcessTaskStatus.AwaitingPayment))
+            .mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment));
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByText('Der Vorgang ist vorübergehend gesperrt')).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Status erneut prüfen'}));
+        expect(await screen.findByRole('link', {name: 'Zur Zahlung'})).toBeVisible();
+    });
+
     it('shows a status error and retries without resubmitting the form', async () => {
         const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockRejectedValueOnce(new Error('offline'))

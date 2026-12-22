@@ -277,7 +277,6 @@ describe('FormNodeEditorPage', () => {
         vi.spyOn(ProcessTestClaimApiService.prototype, 'create').mockResolvedValue(createTestClaim());
         vi.spyOn(IdentityProvidersApiService.prototype, 'listAll').mockResolvedValue(createPage([]));
         vi.spyOn(SearchItemService.prototype, 'recordRecentSearchItem').mockResolvedValue(undefined);
-        vi.spyOn(FormTriggerApiService.prototype, 'getFormTheme').mockResolvedValue(createTheme());
         vi.spyOn(FormTriggerApiService.prototype, 'calculateCosts').mockResolvedValue({
             hasTaxes: false,
             paymentItems: [],
@@ -1539,20 +1538,6 @@ function createTestClaim(): any {
         id: 1,
         processId: 10,
         processVersion: 1,
-    };
-}
-
-function createTheme(): any {
-    return {
-        faviconKey: null,
-        id: 1,
-        logoKey: null,
-        logoKeyDark: null,
-        name: 'Test theme',
-        primaryColor: '#005ea8',
-        primaryColorDark: null,
-        secondaryColor: '#1f2937',
-        secondaryColorDark: null,
     };
 }
 

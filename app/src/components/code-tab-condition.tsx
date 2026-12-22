@@ -19,6 +19,7 @@ import {ElementWithParents, generateElementNameWithParent} from '../utils/flatte
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
 import {OptionsSourceType} from '../models/elements/form/input/options-source-type';
 import {useCodeListElementOptions} from '../modules/code-lists/hooks/use-code-list-element-options';
+import {getReferencedElementOptions} from '../modules/nocode/utils/no-code-options';
 
 interface CodeTabConditionProps {
     allElements: ElementWithParents[];
@@ -52,6 +53,9 @@ export function CodeTabCondition({
     let availableValueOptions = null;
     if (referencedElement != null && cond.value != null) {
         switch (referencedElement.element.type) {
+            case ElementType.IconSelectInput:
+                availableValueOptions = getReferencedElementOptions(referencedElement.element, codeListOptions);
+                break;
             case ElementType.Select:
             case ElementType.MultiCheckbox:
                 if ((referencedElement.element.optionsSource ?? OptionsSourceType.Manual) === OptionsSourceType.Manual) {

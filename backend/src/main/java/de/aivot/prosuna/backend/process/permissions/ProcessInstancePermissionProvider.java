@@ -11,8 +11,10 @@ import java.util.Optional;
 public class ProcessInstancePermissionProvider implements PermissionProvider {
     public static final String PROCESS_INSTANCE_TRIGGER = "process_instance.trigger";
     public static final String PROCESS_INSTANCE_READ = "process_instance.read";
+    public static final String PROCESS_INSTANCE_EXPORT = "process_instance.export";
     public static final String PROCESS_INSTANCE_UPDATE = "process_instance.update";
     public static final String PROCESS_INSTANCE_DELETE = "process_instance.delete";
+    public static final String PROCESS_INSTANCE_TERMINATE = "process_instance.terminate";
     public static final String PROCESS_INSTANCE_PAUSE_RESUME = "process_instance.pause_resume";
     public static final String PROCESS_INSTANCE_EDIT_DATA = "process_instance.edit_data";
     public static final String PROCESS_INSTANCE_REASSIGN = "process_instance.reassign";
@@ -32,9 +34,11 @@ public class ProcessInstancePermissionProvider implements PermissionProvider {
         return new PermissionEntry[]{
                 PermissionEntry.of(PROCESS_INSTANCE_TRIGGER, "Vorgang starten", "Erlaubt das Starten neuer Vorgänge."),
                 PermissionEntry.of(PROCESS_INSTANCE_READ, "Vorgang anzeigen", "Erlaubt das Anzeigen von Vorgängen."),
+                PermissionEntry.of(PROCESS_INSTANCE_EXPORT, "Vorgang exportieren", "Erlaubt den Download des Vorgangsverlaufs und der Exportpakete für einsehbare Vorgänge."),
                 PermissionEntry.of(PROCESS_INSTANCE_UPDATE, "Vorgang bearbeiten", "Erlaubt das Bearbeiten von Vorgängen."),
                 PermissionEntry.of(PROCESS_INSTANCE_DELETE, "Vorgang löschen", "Erlaubt das Löschen von Vorgängen."),
-                PermissionEntry.of(PROCESS_INSTANCE_PAUSE_RESUME, "Vorgang pausieren/fortsetzen", "Erlaubt das Pausieren und Fortsetzen von Vorgängen."),
+                PermissionEntry.of(PROCESS_INSTANCE_PAUSE_RESUME, "Vorgang sperren und entsperren", "Erlaubt das Sperren und Entsperren von Vorgängen sowie das Anpassen bestehender Fristen beim Entsperren."),
+                PermissionEntry.of(PROCESS_INSTANCE_TERMINATE, "Vorgang manuell beenden", "Erlaubt das endgültige Beenden eines Vorgangs einschließlich aller offenen Aufgaben."),
                 PermissionEntry.of(PROCESS_INSTANCE_EDIT_DATA, "Vorgangsdaten bearbeiten", "Erlaubt das manuelle Bearbeiten von Daten innerhalb eines Vorgangs."),
                 PermissionEntry.of(PROCESS_INSTANCE_REASSIGN, "Vorgang neu zuweisen", "Erlaubt das Zuweisen eines Vorgangs an andere Mitarbeiter:innen."),
                 PermissionEntry.of(PROCESS_INSTANCE_COMMUNICATION_INTERNAL, "Interne Kommunikation", "Erlaubt die interne Kommunikation innerhalb eines Vorgangs."),

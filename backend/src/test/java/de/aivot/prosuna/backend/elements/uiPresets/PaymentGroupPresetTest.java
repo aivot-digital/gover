@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.uiPresets;
 
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
@@ -29,8 +30,9 @@ class PaymentGroupPresetTest {
     @Test
     void shouldUseConfiguredPaymentResultMessages() throws Exception {
         var paidPreset = createPreset(XBezahldienstStatus.PAYED, "# Bezahlt\n**Danke.**", "# Nicht bezahlt.");
-        var paidMessage = renderMessage(paidPreset);
-        assertTrue(paidMessage.contains("# Zahlung bestätigt\n# Bezahlt\n**Danke.**"));
+        var heading = paidPreset.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        assertEquals("# Bezahlt\n**Danke.**", renderMessage(paidPreset));
         assertEquals(
                 "https://example.test/payment-confirmation/",
                 paidPreset.findChild("download", LinkButtonContentElement.class).orElseThrow().getHref()
@@ -50,8 +52,10 @@ class PaymentGroupPresetTest {
 
     @Test
     void shouldKeepDefaultPaymentResultMessagesWhenConfiguredMessagesAreBlank() throws Exception {
-        assertTrue(renderMessage(XBezahldienstStatus.PAYED, " ", null)
-                .contains("# Zahlung bestätigt\nDie Zahlung wurde bestätigt."));
+        var paidPreset = createPreset(XBezahldienstStatus.PAYED, " ", null);
+        var heading = paidPreset.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        assertEquals("Die Zahlung wurde bestätigt.", renderMessage(paidPreset));
         assertTrue(renderMessage(XBezahldienstStatus.FAILED, null, " ")
                 .contains("# Zahlung fehlgeschlagen\nDie Zahlung ist fehlgeschlagen. Bitte wenden Sie sich an die verantwortliche Stelle. "
                         + "Öffnen Sie „Hilfe“ am Ende der Seite. Dort finden Sie die Kontaktinformationen."));

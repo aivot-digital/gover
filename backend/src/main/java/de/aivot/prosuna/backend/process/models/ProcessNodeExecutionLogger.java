@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.models;
 
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
@@ -117,6 +119,31 @@ public class ProcessNodeExecutionLogger {
                 concernedIdentityTitle);
     }
 
+    /** A terminated instance has no worker left to report this payment. Persist the notice with the confirmation. */
+    public void recordPaymentAfterTermination(@Nonnull ProcessInstanceTaskEntity task, @Nonnull String transactionKey) {
+        repository.save(new ProcessInstanceEventEntity().setProcessInstanceId(processInstanceId)
+                .setProcessInstanceTaskId(processInstanceTaskId).setEventType(ProcessInstanceEventType.PaymentReviewRequired)
+                .setLevel(ProcessNodeExecutionLogLevel.Warn).setAudit(true).setHistoryRelevant(true)
+                .setConcernedUserId(task.getAssignedUserId()).setConcernedIdentityId(task.getAssignedCustomerIdentityId())
+                .setConcernedIdentityTitle(task.getAssignedCustomerIdentityId())
+                .setTitle("Zahlung für beendete Aufgabe eingegangen")
+                .setMessage(("Die Zahlung „%s“ wurde nach der manuellen Beendigung des Vorgangs bestätigt. " +
+                        "Der Vorgang bleibt beendet. Prüfen Sie, ob eine Erstattung erforderlich ist.").formatted(transactionKey))
+                .setDetails(Map.of("transactionKey", transactionKey, "taskStatus", task.getStatus().name()))
+                .setTimestamp(Instant.now()));
+    }
+
+    /** This event must commit together with the task failure to prevent an automatic retry on unlock. */
+    public void recordFailureWhileLocked() {
+        repository.save(new ProcessInstanceEventEntity().setProcessInstanceId(processInstanceId)
+                .setProcessInstanceTaskId(processInstanceTaskId).setEventType(ProcessInstanceEventType.ExecutionFailedWhileLocked)
+                .setLevel(ProcessNodeExecutionLogLevel.Error).setAudit(true).setHistoryRelevant(true)
+                .setTitle("Verarbeitungsschritt fehlgeschlagen")
+                .setMessage("Ein vor der Sperre begonnener Verarbeitungsschritt ist fehlgeschlagen. " +
+                        "Nach dem Entsperren muss der Vorgang manuell neu gestartet werden.")
+                .setDetails(Map.of()).setTimestamp(Instant.now()));
+    }
+
     public void logException(@Nonnull ProcessNodeExecutionException exception) {
         if (exception.isAlreadyLogged()) {
             return;
@@ -146,11 +173,14 @@ public class ProcessNodeExecutionLogger {
     }
 
     private void saveExceptionEvent(@Nonnull Exception exception) {
-        var message = exception instanceof ProcessNodeExecutionException processNodeExecutionException
-                && processNodeExecutionException.getHistoryMessage() != null
-                ? processNodeExecutionException.getHistoryMessage()
-                : exception.getMessage();
+        var message = exception.getMessage();
         var details = new HashMap<String, Object>();
+        if (exception instanceof ProcessNodeExecutionException processException) {
+            details.putAll(processException.getHistoryDetails());
+            if (processException.getHistoryMessage() != null) {
+                message = processException.getHistoryMessage();
+            }
+        }
         details.put("exceptionType", exception.getClass().getName());
         details.put("message", message == null ? "N/A" : message);
         if (identityId != null) {

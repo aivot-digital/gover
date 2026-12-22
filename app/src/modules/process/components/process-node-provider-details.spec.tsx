@@ -1,6 +1,10 @@
 import {render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {Box, ThemeProvider} from '@mui/material';
+import AttachFileAdd from '@aivot/mui-material-symbols-400-n25-outlined/AttachFileAdd';
+import FileExport from '@aivot/mui-material-symbols-400-n25-outlined/FileExport';
+import Signature from '@aivot/mui-material-symbols-400-n25-outlined/Signature';
+import ContractEdit from '@aivot/mui-material-symbols-400-n25-outlined/ContractEdit';
 import {BaseTheme} from '../../../theming/base-theme';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {Permission} from '../../../data/permissions/permission';
@@ -11,6 +15,7 @@ import {
     ProcessNodeType,
 } from '../services/process-node-provider-api-service';
 import {
+    getProcessNodeProviderIcon,
     ProcessNodeProviderDetailsContent,
     ProcessNodeProviderDetailsHeader,
 } from './process-node-provider-details';
@@ -33,6 +38,27 @@ describe('ProcessNodeProviderDetails', () => {
         vi.restoreAllMocks();
         mocks.useHasSystemPermission.mockReset();
         mocks.useHasSystemPermission.mockReturnValue(false);
+    });
+
+    it('identifies the process instance export by its component key', () => {
+        const provider = createProvider({key: 'de.aivot.core.export_process_instance', componentKey: 'export_process_instance'});
+        expect(getProcessNodeProviderIcon(provider)).toBe(FileExport);
+    });
+
+    it.each([
+        ['simple_signature', Signature],
+        ['simple_signature_request', ContractEdit],
+    ] as const)('resolves the icon for %s', (componentKey, icon) => {
+        expect(getProcessNodeProviderIcon(createProvider({componentKey}))).toBe(icon);
+    });
+
+    it('uses the attachment-add icon for the media attachment action', () => {
+        const provider = createProvider({
+            componentKey: 'attach_media_files',
+            key: 'de.aivot.core.attach_media_files',
+        });
+
+        expect(getProcessNodeProviderIcon(provider)).toBe(AttachFileAdd);
     });
 
     it('shows configuration-dependent guidance without a node and concrete ports for a saved node', () => {

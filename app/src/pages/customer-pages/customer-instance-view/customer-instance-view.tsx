@@ -1,5 +1,6 @@
 import {getCustomerPageSurfaceColor} from '../../../theming/customer-page-surface';
 import {Typography, Box, ThemeProvider, useTheme} from '@mui/material';
+import {AlertComponent} from '../../../components/alert/alert-component';
 import {Outlet, useNavigate, useParams} from 'react-router-dom';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
@@ -15,6 +16,7 @@ import {LoadingPlaceholder} from '../../../components/loading-placeholder/loadin
 import {setErrorMessage} from '../../../slices/shell-slice';
 import {isApiError} from '../../../models/api-error';
 import {PageWrapper} from '../../../components/page-wrapper/page-wrapper';
+import {PaymentConfirmationDownload} from './payment-confirmation-download';
 import {CustomerInstanceViewHeader} from "./customer-instance-view-header";
 import {SnackbarTheme} from '../../../providers/snackbar-provider';
 import {useAppSelector} from "../../../hooks/use-app-selector";
@@ -27,9 +29,13 @@ import {ImprintDialog, ImprintDialogId} from "../../../dialogs/imprint-dialog/im
 import {AccessibilityDialog, AccessibilityDialogId} from "../../../dialogs/accessibility-dialog/accessibility-dialog";
 import {HelpDialog, HelpDialogId} from "../../../dialogs/help-dialog/help.dialog";
 
+import {isProcessInstanceBlocked, ProcessInstanceStatus} from '../../../modules/process/enums/process-instance-status';
+import {ProcessTaskStatus} from '../../../modules/process/enums/process-task-status';
+
 const INSTANCE_POLL_INTERVAL_MS = 2000;
 
 export interface CustomerInstanceViewOutletContext {
+    beginTaskSubmission: () => (keepHandoffReceipt: boolean) => void;
     refreshInstanceStatus: () => Promise<void>;
     invalidateInstanceTasks: () => void;
     taskIsActive: boolean;
@@ -38,6 +44,12 @@ export interface CustomerInstanceViewOutletContext {
 interface LoadedInstanceStatus {
     status: ProcessInstanceStatusResponse;
     taskAccessKey: string | undefined;
+}
+
+interface TaskSubmission {
+    instanceAccessKey: string;
+    taskAccessKey: string | undefined;
+    showingReceipt: boolean;
 }
 
 export function CustomerInstanceView() {
@@ -54,6 +66,7 @@ export function CustomerInstanceView() {
     const baseTheme = useTheme();
 
     const [loadedInstanceStatus, setLoadedInstanceStatus] = useState<LoadedInstanceStatus | null | 'failed'>(null);
+    const [taskSubmission, setTaskSubmission] = useState<TaskSubmission | null>(null);
     const statusRequestGenerationRef = useRef(0);
 
     const metaDialog = useAppSelector((state) => state.app.showDialog);
@@ -84,17 +97,25 @@ export function CustomerInstanceView() {
         return createAppTheme(instanceStatus.theme, BaseTheme, baseTheme.palette.mode);
     }, [baseTheme, instanceStatus]);
 
-    const refreshInstanceStatus = useCallback(async (): Promise<void> => {
+    const refreshInstanceStatus = useCallback(async (scope: 'task' | 'instance' = 'task'): Promise<void> => {
         const requestGeneration = ++statusRequestGenerationRef.current;
         try {
             const status = await new CustomerTaskViewApiService()
-                .getInstanceStatus(instanceAccessKey, taskAccessKey);
+                .getInstanceStatus(instanceAccessKey, scope === 'instance' ? undefined : taskAccessKey);
 
             if (requestGeneration === statusRequestGenerationRef.current) {
-                setLoadedInstanceStatus({
-                    status,
-                    taskAccessKey,
-                });
+                if (scope === 'instance') {
+                    // The hand-off receipt outlives its task link. Refresh the header without replacing the task list.
+                    setLoadedInstanceStatus(current => current == null || current === 'failed' ? current : {
+                        ...current,
+                        status: {...current.status, status: status.status},
+                    });
+                } else {
+                    setLoadedInstanceStatus({
+                        status,
+                        taskAccessKey,
+                    });
+                }
             }
         } catch (error) {
             if (requestGeneration === statusRequestGenerationRef.current) {
@@ -140,6 +161,17 @@ export function CustomerInstanceView() {
         });
     }, []);
 
+    const beginTaskSubmission = useCallback(() => {
+        // The task link can be replaced before the response reaches this browser. Keep its outlet mounted in the meantime.
+        statusRequestGenerationRef.current += 1;
+        const submission = {instanceAccessKey, taskAccessKey, showingReceipt: false};
+        setTaskSubmission(submission);
+        return (keepHandoffReceipt: boolean) => setTaskSubmission(current => {
+            if (current !== submission) return current;
+            return keepHandoffReceipt ? {...submission, showingReceipt: true} : null;
+        });
+    }, [instanceAccessKey, taskAccessKey]);
+
     const customerTasks = instanceStatus == null || instanceStatus === 'failed'
         ? []
         : getCustomerTasks(instanceStatus.tasks);
@@ -147,32 +179,47 @@ export function CustomerInstanceView() {
     const selectedTask = taskAccessKey == null
         ? undefined
         : customerTasks.find((task) => task.accessKey === taskAccessKey);
-    const taskIsActive = selectedTask != null && activeCustomerTasks.includes(selectedTask);
+    const currentSubmission = taskSubmission?.instanceAccessKey === instanceAccessKey && taskSubmission.taskAccessKey === taskAccessKey
+        ? taskSubmission : null;
+    const keepTaskView = currentSubmission != null;
+    const showingHandoffReceipt = currentSubmission?.showingReceipt === true;
+    const taskIsActive = currentSubmission != null
+        ? !currentSubmission.showingReceipt
+        : selectedTask != null && activeCustomerTasks.includes(selectedTask);
 
     const outletContext = useMemo<CustomerInstanceViewOutletContext>(() => ({
+        beginTaskSubmission,
         refreshInstanceStatus,
         invalidateInstanceTasks,
         taskIsActive,
-    }), [invalidateInstanceTasks, refreshInstanceStatus, taskIsActive]);
+    }), [beginTaskSubmission, invalidateInstanceTasks, refreshInstanceStatus, taskIsActive]);
 
     useEffect(() => {
-        fetchInstanceStatus();
+        setTaskSubmission(current => current?.instanceAccessKey === instanceAccessKey && current.taskAccessKey === taskAccessKey
+            ? current : null);
+    }, [instanceAccessKey, taskAccessKey]);
 
-        const intervalId = setInterval(() => {
-            fetchInstanceStatus();
-        }, INSTANCE_POLL_INTERVAL_MS);
+    useEffect(() => {
+        if (keepTaskView && !showingHandoffReceipt) return;
+        const pollStatus = showingHandoffReceipt
+            ? () => { void refreshInstanceStatus('instance').catch(() => undefined); }
+            : fetchInstanceStatus;
+        pollStatus();
+
+        const intervalId = setInterval(pollStatus, INSTANCE_POLL_INTERVAL_MS);
 
         return () => {
             clearInterval(intervalId);
         };
-    }, [fetchInstanceStatus]);
+    }, [fetchInstanceStatus, keepTaskView, refreshInstanceStatus, showingHandoffReceipt]);
 
     useEffect(() => {
-        if (instanceStatus == null || instanceStatus === 'failed' || instanceStatus.tasks == null) {
+        if (keepTaskView || instanceStatus == null || instanceStatus === 'failed' || instanceStatus.tasks == null) {
             return;
         }
 
         const customerTasks = getCustomerTasks(instanceStatus.tasks);
+        if (isProcessInstanceBlocked(instanceStatus.status)) return;
         if (taskAccessKey != null && customerTasks.some((task) => task.accessKey === taskAccessKey)) {
             return;
         }
@@ -184,7 +231,7 @@ export function CustomerInstanceView() {
         } else if (taskAccessKey != null) {
             navigate(buildCustomerInstancePath(instanceAccessKey), {replace: true});
         }
-    }, [instanceAccessKey, instanceStatus, navigate, taskAccessKey]);
+    }, [instanceAccessKey, instanceStatus, keepTaskView, navigate, taskAccessKey]);
 
     if (instanceStatus == null) {
         return (
@@ -196,7 +243,13 @@ export function CustomerInstanceView() {
         return null;
     }
 
-    const selectedTaskExists = selectedTask != null;
+    const receiptTask = taskAccessKey == null ? customerTasks[0] : selectedTask;
+    const blocked = isProcessInstanceBlocked(instanceStatus.status);
+    const locked = instanceStatus.status === ProcessInstanceStatus.Locked;
+    const showTaskView = showingHandoffReceipt || selectedTask?.status === ProcessTaskStatus.Completed
+        || (!blocked && (selectedTask != null || keepTaskView));
+    // The ordinary payment view includes its own download. An expired task only renders the deadline notice.
+    const separateReceipt = !showTaskView || selectedTask?.status === ProcessTaskStatus.DeadlineExceeded;
 
     return (
         <ThemeProvider theme={resolvedTheme}>
@@ -221,24 +274,44 @@ export function CustomerInstanceView() {
                         >
                             {/* PageWrapper owns the horizontal gutters; keep all task states aligned with the header. */}
                             <Box sx={{py: {xs: 3, md: 5}}}>
+                                {blocked && (
+                                    <AlertComponent
+                                        color="info"
+                                        title={locked ? 'Der Vorgang ist vorübergehend gesperrt' : 'Der Vorgang wurde manuell beendet'}
+                                        text={locked
+                                            ? 'Sie können derzeit keine Angaben übermitteln oder Aufgaben zu diesem Vorgang bearbeiten.'
+                                            : 'Sie können keine weiteren Angaben übermitteln oder Aufgaben zu diesem Vorgang bearbeiten.'}
+                                        sx={{mb: 2, textWrap: 'balance'}}
+                                    >
+                                        {locked && <Typography>Rufen Sie diesen Link nach der Entsperrung erneut auf.</Typography>}
+                                        <Typography sx={{mt: 1}}>
+                                            Bei Fragen wenden Sie sich bitte an die zuständige Stelle.
+                                            {instanceStatus.legalSupportDepartmentId != null && instanceStatus.technicalSupportDepartmentId != null &&
+                                                ' Hinweise zur fachlichen Unterstützung finden Sie unter „Hilfe & FAQs“.'}
+                                        </Typography>
+                                    </AlertComponent>
+                                )}
+                                {separateReceipt && receiptTask?.paymentConfirmationAvailable && (
+                                    <PaymentConfirmationDownload instanceAccessKey={instanceAccessKey} taskAccessKey={receiptTask.accessKey}/>
+                                )}
                                 {
-                                    instanceStatus.tasks == null &&
+                                    !blocked && instanceStatus.tasks == null && !showTaskView &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && !selectedTaskExists && activeCustomerTasks.length === 0 &&
+                                    !blocked && instanceStatus.tasks != null && !showTaskView && activeCustomerTasks.length === 0 &&
                                     <NoTaskToDoPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !selectedTaskExists &&
+                                    !blocked && instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !showTaskView &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && selectedTaskExists &&
-                                    <Outlet context={outletContext}/>
+                                    showTaskView &&
+                                    <Outlet key={selectedTask?.paymentConfirmationAvailable ? 'paid' : 'task'} context={outletContext}/>
                                 }
                             </Box>
                         </PageWrapper>

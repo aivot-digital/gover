@@ -7,6 +7,9 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
@@ -21,6 +24,7 @@ import org.springframework.data.jpa.domain.Specification;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -34,8 +38,9 @@ class FormPaymentTransactionChangeListenerTest {
     private final ProcessWorkRequestService workRequests = mock(ProcessWorkRequestService.class);
     private final ProcessInstanceHistoryEventRepository events = mock(ProcessInstanceHistoryEventRepository.class);
     private final ProcessNodeExecutionLoggerFactory loggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
+    private final ProcessInstanceRepository instances = mock(ProcessInstanceRepository.class);
     private final FormPaymentTransactionChangeListener listener =
-            new FormPaymentTransactionChangeListener(repository, workRequests, loggerFactory);
+            new FormPaymentTransactionChangeListener(repository, workRequests, loggerFactory, instances);
 
     @Test
     void onChange_RequestsResumingMatchingTasks() throws Exception {
@@ -57,9 +62,9 @@ class FormPaymentTransactionChangeListenerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "Restarted"})
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "Restarted", "Aborted"})
     void onChange_RecordsAPaymentThatCompletesAfterTheTaskEnded(ProcessTaskStatus status) throws Exception {
-        whenTasksAre(task(status).setAssignedUserId("staff"));
+        whenTasksAre(task(status).setAssignedUserId("staff").setAssignedCustomerIdentityId("applicant"));
         when(loggerFactory.create(99L, 456L, null, null)).thenReturn(new ProcessNodeExecutionLogger(99L, 456L, null, null, events));
 
         listener.onChange(transaction(XBezahldienstStatus.PAYED));
@@ -70,8 +75,14 @@ class FormPaymentTransactionChangeListenerTest {
         assertEquals(ProcessNodeExecutionLogLevel.Warn, event.getValue().getLevel());
         assertTrue(event.getValue().getHistoryRelevant());
         assertEquals("staff", event.getValue().getConcernedUserId());
+        assertEquals("applicant", event.getValue().getConcernedIdentityId());
+        assertEquals("applicant", event.getValue().getConcernedIdentityTitle());
         assertTrue(event.getValue().getMessage().contains("„tx-1“"));
         assertEquals(status.name(), event.getValue().getDetails().get("taskStatus"));
+        if (status == ProcessTaskStatus.Restarted) {
+            assertTrue(event.getValue().getMessage().contains("kann die Zahlung übernehmen"));
+            assertFalse(event.getValue().getMessage().contains("nicht mehr verarbeitet"));
+        }
         verifyNoInteractions(workRequests);
     }
 
@@ -97,6 +108,7 @@ class FormPaymentTransactionChangeListenerTest {
 
     @SuppressWarnings("unchecked")
     private void whenTasksAre(ProcessInstanceTaskEntity... tasks) {
+        when(instances.lockAccessById(99L)).thenReturn(java.util.Optional.of(99L));
         when(repository.findAll(any(Specification.class))).thenReturn(List.of(tasks));
     }
 
@@ -112,5 +124,25 @@ class FormPaymentTransactionChangeListenerTest {
         var information = new XBezahldienstePaymentInformation();
         information.setStatus(status);
         return new PaymentTransactionEntity().setKey("tx-1").setPaymentInformation(information);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "AwaitingPayment", "Aborted", "Restarted"})
+    void manualTerminationTakesPrecedenceOverTaskStatusForLatePayments(ProcessTaskStatus status) throws Exception {
+        whenTasksAre(task(status));
+        when(instances.existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted)).thenReturn(true);
+        when(loggerFactory.create(99L, 456L, null, null)).thenReturn(new ProcessNodeExecutionLogger(99L, 456L, null, null, events));
+
+        listener.onChange(transaction(XBezahldienstStatus.PAYED));
+
+        var order = org.mockito.Mockito.inOrder(instances, events);
+        order.verify(instances).lockAccessById(99L);
+        order.verify(instances).existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted);
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        order.verify(events).save(event.capture());
+        assertEquals(ProcessInstanceEventType.PaymentReviewRequired, event.getValue().getEventType());
+        assertTrue(event.getValue().getMessage().contains("Erstattung"));
+        assertFalse(event.getValue().getMessage().contains("erneut ausführen"));
+        verifyNoInteractions(workRequests);
     }
 }

@@ -1,16 +1,21 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ApprovalActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessageActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FitConnectSendJsonActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerConfigV1;
@@ -30,10 +35,16 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureRequestActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1Config;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
@@ -81,6 +92,8 @@ class ProcessNodeDefinitionSummariesTest {
         var data = new HashMap<String, Object>();
         data.put("processedAt", "2026-10-01T08:00:00Z");
         data.put("started", "2026-10-01T09:00:00Z");
+        data.put("startedByUserId", "ada");
+        data.put("startedByName", "Ada Beispiel");
         data.put("increment", 3);
         data.put("previousValue", 2);
         data.put("value", 5);
@@ -121,7 +134,10 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
+                Arguments.of(SimpleSignatureActionNodeV1.class, "Die Dokumente wurden am 01.10.2026 um 12:00:00 Uhr durch „Ada Beispiel“ einfach elektronisch unterzeichnet."),
+                Arguments.of(SimpleSignatureRequestActionNodeV1.class, "Die Dokumente wurden von den angefragten Beteiligten einfach elektronisch unterzeichnet."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),
+                Arguments.of(ExportProcessInstanceActionNodeV1.class, "Der Vorgangsverlauf wurde am 01.10.2026 um 12:00:00 Uhr exportiert."),
                 Arguments.of(CommunicationMessageActionNodeV1.class, "Die Nachricht wurde am 01.10.2026 um 09:00:00 Uhr versendet."),
                 Arguments.of(EMailActionNodeV1.class, "Die E-Mail wurde am 01.10.2026 um 12:00:00 Uhr versendet."),
                 Arguments.of(FormRequestActionNodeV1.class, "Die Nachricht mit dem Formularlink wurde am 01.10.2026 um 09:00:00 Uhr über E\\-Mail versendet. Die angeforderten Angaben wurden am 01.10.2026 um 11:00:00 Uhr durch die Identität „customer“ übermittelt."),
@@ -130,21 +146,24 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(FileNumberAssignmentActionNodeV1.class, "Dem Vorgang wurde das Aktenzeichen „AZ\\-2026\\-0001“ durch „Ada Beispiel“ zugewiesen."),
                 Arguments.of(InstanceUnassignmentActionNodeV1.class, "Die Zuweisung des Vorgangs an „Ida Beispiel“ wurde automatisch aufgehoben."),
                 Arguments.of(PdfActionNodeV1.class, "Das PDF-Dokument „Bescheid\\.pdf“ wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
+                Arguments.of(AttachMediaFilesActionNodeV1.class, "2 Dateien wurden am 01.10.2026 um 12:00:00 Uhr als Anlagen hinzugefügt."),
                 Arguments.of(WriteExternalStorageActionNodeV1.class, "Die Ablage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
+                Arguments.of(CreateTextFileActionNodeV1.class, "Die Datei wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
                 Arguments.of(HttpActionNodeV1.class, "Die HTTP-Schnittstelle wurde am 01.10.2026 um 12:00:00 Uhr aufgerufen."),
                 Arguments.of(FitConnectSendJsonActionNodeV1.class, "Der JSON-Datensatz wurde am 01.10.2026 um 12:00:00 Uhr über FIT-Connect eingereicht."),
                 Arguments.of(NoCodeActionNodeV1.class, "Die No-Code-Verarbeitung wurde abgeschlossen."),
                 Arguments.of(LowCodeActionNodeV1.class, "Die Low-Code-Verarbeitung wurde abgeschlossen."),
-                Arguments.of(DataMappingActionNodeV1.class, "Es wurde 1 Regel zur Bearbeitung der Vorgangsdaten ausgeführt."),
+                Arguments.of(DataMappingActionNodeV1.class, "Es wurde eine Regel zur Umstrukturierung der Vorgangsdaten verarbeitet."),
                 Arguments.of(DataTypeValidationControlNodeV1.class, "Die Prüfung hat keine Abweichungen von den festgelegten Regeln ergeben."),
                 Arguments.of(IfFlowControlNodeV1.class, "Für die Fortsetzung wurde der Ausgang „Bedingung erfüllt“ gewählt."
                         + "\n\nBedingung erfüllt\n:   Ja"),
                 Arguments.of(DefaultTerminationNodeV1.class, "Die Aufbewahrungsfrist endet am 01.10.2027 um 12:00:00 Uhr."),
                 Arguments.of(WebhookTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch einen Aufruf über einen Webhook ausgelöst (angegebene Herkunft: https://example\\.org/form)."),
+                Arguments.of(ManualTriggerNodeV1.class, "„Ada Beispiel“ hat den Vorgang am 01.10.2026 um 11:00:00 Uhr manuell gestartet."),
                 Arguments.of(FitConnectTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch eine über FIT-Connect empfangene Einreichung ausgelöst."),
                 Arguments.of(FormTriggerNodeV1.class, "Der Vorgang wurde am 01.10.2026 um 11:00:00 Uhr durch die Übermittlung des Formulars „Testformular“ ausgelöst. Die Zahlung wurde bestätigt."),
-                Arguments.of(AiCompletionActionNodeV1.class, "Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."),
-                Arguments.of(AiProcessDataTransformationActionNodeV1.class, "Die Umwandlung der Vorgangsdaten mit KI wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen.")
+                Arguments.of(AiCompletionActionNodeV1.class, "Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt."),
+                Arguments.of(AiProcessDataTransformationActionNodeV1.class, "Das strukturierte KI-Ergebnis wurde am 01.10.2026 um 12:00:00 Uhr erstellt.")
         );
     }
 
@@ -156,6 +175,10 @@ class ProcessNodeDefinitionSummariesTest {
         if (config instanceof HttpActionNodeV1Config http) {
             http.url = "https://user:secret@example.org/call?token=secret#secret";
         }
+        if (config instanceof AttachMediaFilesActionNodeV1Config media) {
+            media.attachmentSetName = "Informationen";
+            task.getNodeData().put("files", List.of(Map.of("name", "Merkblatt.pdf"), Map.of("name", "Checkliste.pdf")));
+        }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";
         }
@@ -164,6 +187,20 @@ class ProcessNodeDefinitionSummariesTest {
         assertTrue(markdown.contains(expected), markdown);
         assertFalse(markdown.contains("secret"), markdown);
         assertFalse(markdown.contains("[TIMESTAMP]"), markdown);
+    }
+
+    @Test
+    void attachmentSummaryUsesSavedFileNamesAndEscapesMarkdown() throws Exception {
+        var config = new AttachMediaFilesActionNodeV1Config();
+        config.attachmentSetName = " Unterlagen ";
+        task.setNodeData(Map.of("files", List.of(Map.of("name", "Hinweise [neu].pdf"))));
+        node.setDescription("Unterlagen bereitstellen");
+
+        assertEquals("Eine Datei wurde am 01.10.2026 um 12:00:00 Uhr als Anlage hinzugefügt."
+                        + "\n\nAnlagensatz\n:   Unterlagen"
+                        + "\n\nDateien\n:   Hinweise \\[neu\\]\\.pdf"
+                        + "\n\nKurzbeschreibung\n:   Unterlagen bereitstellen",
+                summary(instantiate(AttachMediaFilesActionNodeV1.class), config));
     }
 
     @Test
@@ -250,7 +287,7 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void counterDescribesDecreaseAndNoChange() throws Exception {
         var definition = new CounterActionNodeV1(null);
-        var config = new CounterActionNodeV1.CounterActionNodeV1Configuration();
+        var config = new CounterActionNodeV1Config();
         task.getNodeData().put("increment", -2);
         assertTrue(summary(definition, config).contains("um 2 verringert"));
         task.getNodeData().put("increment", 0);
@@ -264,7 +301,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("**Wiederholungen** [zählen]");
         task.getNodeData().put("storageTarget", storageTarget);
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertEquals(
                 "Der Zähler „\\*\\*Wiederholungen\\*\\* \\[zählen\\]“ wurde um 3 erhöht."
@@ -281,7 +318,7 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName(nodeName);
         task.getNodeData().put("storageTarget", "");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „Zähler“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains("„counter“"), markdown);
@@ -292,10 +329,19 @@ class ProcessNodeDefinitionSummariesTest {
         node.setName("Wiederholungen zählen");
         task.getNodeData().put("storageTarget", "schleife.anzahl");
 
-        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1.CounterActionNodeV1Configuration());
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
 
         assertTrue(markdown.startsWith("Der Zähler „schleife\\.anzahl“ wurde um 3 erhöht."), markdown);
         assertFalse(markdown.contains(node.getName()), markdown);
+    }
+
+    @Test
+    void counterIncludesTheConfiguredShortDescription() throws Exception {
+        node.setDescription("Durchläufe im [Teilprozess] zählen");
+
+        var markdown = summary(new CounterActionNodeV1(null), new CounterActionNodeV1Config());
+
+        assertTrue(markdown.endsWith("\n\nKurzbeschreibung\n:   Durchläufe im \\[Teilprozess\\] zählen"), markdown);
     }
 
     @Test
@@ -376,18 +422,19 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void validationAndMappingExplainNegativeAndDestructiveOutcomes() throws Exception {
         task.getNodeData().put("isValid", false);
-        task.getNodeData().put("errors", List.of(Map.of("path", "name", "error", "Wert fehlt")));
+        task.getNodeData().put("errors", List.of(Map.of("rowIndex", 1, "path", "name", "error", "Wert fehlt")));
         var validation = summary(new DataTypeValidationControlNodeV1(), new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig());
         assertTrue(validation.startsWith("Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben."));
-        assertTrue(validation.contains("name: Wert fehlt"));
-        task.getNodeData().put("mappedValues", List.of(
-                Map.of("originalPath", "a", "newPath", "b"),
-                Map.of("originalPath", "c", "newPath", "d", "cleanupSource", true),
-                Map.of("originalPath", "e", "deleteOnly", true)));
-        var mapping = summary(new DataMappingActionNodeV1(), new DataMappingActionNodeV1.DataMappingActionNodeV1Config());
-        assertTrue(mapping.contains("Kopierregel: a → b"));
-        assertTrue(mapping.contains("Verschieberegel: c → d"));
-        assertTrue(mapping.contains("Löschregel: e"));
+        assertTrue(validation.contains("Regel 1 · name\n:   Wert fehlt"));
+        task.getNodeData().put("mappedRuleCount", 3);
+        task.getNodeData().put("ruleResults", List.of(
+                Map.of("ruleNumber", 1, "operation", "copy", "source", "a", "target", "b", "status", "skipped"),
+                Map.of("ruleNumber", 2, "operation", "move", "source", "c", "target", "d", "status", "applied", "affectedCount", 2),
+                Map.of("ruleNumber", 3, "operation", "delete", "source", "e", "status", "applied", "affectedCount", 1)));
+        var mapping = summary(instantiate(DataMappingActionNodeV1.class), new DataMappingActionNodeV1Config());
+        assertTrue(mapping.contains("Regel 1 · Kopieren\n:   a → b · Übersprungen"));
+        assertTrue(mapping.contains("Regel 2 · Verschieben\n:   c → d · 2 Werte verarbeitet"));
+        assertTrue(mapping.contains("Regel 3 · Löschen\n:   e · 1 Wert verarbeitet"));
     }
 
     @Test
@@ -1050,18 +1097,20 @@ class ProcessNodeDefinitionSummariesTest {
         task.getNodeData().put("finishReason", "length");
         task.getNodeData().put("usage", Map.of("prompt_tokens", 11, "completion_tokens", 7, "total_tokens", 18));
         node.setDescription("Antwort *weiterverwenden*\nund <prüfen>.");
-        var config = new AiCompletionActionNodeV1.AiCompletionActionNodeConfig();
-        config.model = "later-model";
-        config.prompt = "Spätere Anfrage";
+        var config = new AiCompletionActionNodeV1Config();
+        config.request.model = "later-model";
+        config.request.prompt = "Spätere Anfrage";
 
-        var markdown = summary(new AiCompletionActionNodeV1(null, null, null), config);
+        var markdown = summary(new AiCompletionActionNodeV1(null), config);
 
-        assertEquals("Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."
+        assertEquals("Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                 + "\n\nVerwendetes Modell\n:   test\\-model \\[Alt\\] \\<api\\>"
+                + "\n\nAbschlussgrund\n:   Tokenlimit erreicht \\(length\\)"
+                + "\n\nTokens insgesamt\n:   18"
                 + "\n\nKurzbeschreibung\n:   Antwort \\*weiterverwenden\\* und \\<prüfen\\>\\.", markdown);
         assertFalse(markdown.contains("Weiterer Absatz"));
         assertFalse(markdown.contains("Nicht Teil der Antwort"));
-        assertFalse(markdown.contains(config.model));
+        assertFalse(markdown.contains(config.request.model));
     }
 
     @Test
@@ -1071,23 +1120,23 @@ class ProcessNodeDefinitionSummariesTest {
         task.setFinished(null);
         task.setStarted(Instant.parse("2026-10-01T05:00:00Z"));
         node.setDescription(" \n\t");
-        var config = new AiCompletionActionNodeV1.AiCompletionActionNodeConfig();
-        config.model = "current-model";
-        config.prompt = "Aktuelle Anfrage";
+        var config = new AiCompletionActionNodeV1Config();
+        config.request.model = "current-model";
+        config.request.prompt = "Aktuelle Anfrage";
 
-        assertEquals("Die KI-Anfrage wurde abgeschlossen.",
-                summary(new AiCompletionActionNodeV1(null, null, null), config));
+        assertEquals("Der KI-Text wurde erstellt.",
+                summary(new AiCompletionActionNodeV1(null), config));
     }
 
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {" \n\t"})
     void aiSummaryOmitsEmptyModelAndDescription(String missingValue) throws Exception {
-        task.getNodeData().put("completion", "Die Antwort wird ausschließlich in den Elementdaten angezeigt.");
+        task.getNodeData().put("completion", "Ein kurzer Text.");
         task.getNodeData().put("responseModel", missingValue);
         node.setDescription(missingValue);
-        var markdown = summary(new AiCompletionActionNodeV1(null, null, null), new AiCompletionActionNodeV1.AiCompletionActionNodeConfig());
-        assertEquals("Die KI-Anfrage wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen.", markdown);
+        var markdown = summary(new AiCompletionActionNodeV1(null), new AiCompletionActionNodeV1Config());
+        assertEquals("Der KI-Text wurde am 01.10.2026 um 12:00:00 Uhr erstellt.\n\nTextauszug\n:   Ein kurzer Text\\.", markdown);
     }
 
     @Test
@@ -1103,19 +1152,21 @@ class ProcessNodeDefinitionSummariesTest {
         task.getNodeData().put("usage", Map.of("prompt_tokens", 42, "completion_tokens", 17, "total_tokens", 59));
         task.setProcessData(Map.of("ergebnis", "Langer Ergebnisabschnitt. ".repeat(500)));
         node.setDescription("Vorgangsdaten *umwandeln*\nund <übernehmen>.");
-        var config = new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig();
-        config.model = "later-model";
-        config.prompt = "Späterer Auftrag";
+        var config = new AiProcessDataTransformationActionNodeV1Config();
+        config.request.model = "later-model";
+        config.request.prompt = "Späterer Auftrag";
 
-        var markdown = summary(new AiProcessDataTransformationActionNodeV1(null, null, null), config);
+        var markdown = summary(new AiProcessDataTransformationActionNodeV1(null), config);
 
-        assertEquals("Die Umwandlung der Vorgangsdaten mit KI wurde am 01.10.2026 um 12:00:00 Uhr abgeschlossen."
+        assertEquals("Das strukturierte KI-Ergebnis wurde am 01.10.2026 um 12:00:00 Uhr erstellt."
                 + "\n\nVerwendetes Modell\n:   gespeichert \\[Alt\\] \\*Modell\\* \\<api\\>"
+                + "\n\nAbschlussgrund\n:   Tokenlimit erreicht \\(length\\)"
+                + "\n\nTokens insgesamt\n:   59"
                 + "\n\nKurzbeschreibung\n:   Vorgangsdaten \\*umwandeln\\* und \\<übernehmen\\>\\.", markdown);
         assertFalse(markdown.contains("ergebnisfeld"));
         assertFalse(markdown.contains("Langer Ergebnisabschnitt"));
         assertFalse(markdown.contains("vertraulichen Angaben"));
-        assertFalse(markdown.contains(config.model));
+        assertFalse(markdown.contains(config.request.model));
     }
 
     @ParameterizedTest
@@ -1131,12 +1182,12 @@ class ProcessNodeDefinitionSummariesTest {
         task.setFinished(null);
         task.setStarted(Instant.parse("2026-10-01T05:00:00Z"));
         node.setDescription(missingValue);
-        var config = new AiProcessDataTransformationActionNodeV1.AiProcessDataTransformationActionNodeConfig();
-        config.model = "current-model";
-        config.prompt = "Aktueller Auftrag";
+        var config = new AiProcessDataTransformationActionNodeV1Config();
+        config.request.model = "current-model";
+        config.request.prompt = "Aktueller Auftrag";
 
-        assertEquals("Die Umwandlung der Vorgangsdaten mit KI wurde abgeschlossen.",
-                summary(new AiProcessDataTransformationActionNodeV1(null, null, null), config));
+        assertEquals("Das strukturierte KI-Ergebnis wurde erstellt.",
+                summary(new AiProcessDataTransformationActionNodeV1(null), config));
     }
 
     private static ProcessNodeDefinition<?> instantiate(Class<? extends ProcessNodeDefinition<?>> type) throws Exception {

@@ -12,7 +12,9 @@ import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.InputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
@@ -354,13 +356,21 @@ public class ElementDerivationService {
                                 "Der dynamische Eingabewert kann nicht in den Typ des Feldes konvertiert werden."
                         );
                     }
-                    if (effectiveValue instanceof String s) {
+                    if (effectiveValue instanceof String s
+                            && !(inputElement instanceof CodeInputElement code && Boolean.TRUE.equals(code.getPreserveWhitespace()))) {
                         effectiveValue = s.trim();
                     }
                 }
                 effectiveElementValues.put(currentElement.getId(), effectiveValue);
 
-                if (!resolvedValue.skipValueValidation()) {
+                // A required expression may resolve to empty text. Missing inputs and blank literals
+                // still need the ordinary required check, even when deriving an existing configuration.
+                boolean emptyResolvedText = inputModeContext == InputModeEvaluationContext.Runtime
+                        && currentElement instanceof TextInputElement text && text.allowsEmptyResolvedValue()
+                        && (effectiveValue == null || "".equals(effectiveValue))
+                        && (resolvedValue.dynamic() || text.getDynamicTextPolicy() != null
+                                && authoredValue instanceof LiteralAuthoredInputValue(_, String template) && !template.isBlank());
+                if (!resolvedValue.skipValueValidation() && !emptyResolvedText) {
                     var validatedValue = effectiveValue;
                     Runnable validation = () -> {
                         var err = deriveError(
@@ -405,6 +415,18 @@ public class ElementDerivationService {
 
                 // Test if the child data is a list of child data sets.
                 if (rawEffectiveChildDataSetList instanceof List<?> effectiveChildDataSetList) {
+                    // Expressions in rows only see the row's values, so "$" carries the values outside the rows, as it does outside
+                    // the container. The container's own value still holds the authored rows until they are derived, so it stays out.
+                    var valuesOutsideRows = new EffectiveElementValues();
+                    valuesOutsideRows.putAll(effectiveElementValues);
+                    valuesOutsideRows.remove(replicatingContainer.getId());
+                    var rowProcessExecutionData = processExecutionData.patchWithElementData(
+                            elementDataTransformService,
+                            rootElement,
+                            valuesOutsideRows,
+                            computedElementStates
+                    );
+
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
                     // Iterate through the list of all child data sets.
@@ -443,7 +465,7 @@ public class ElementDerivationService {
                                         new ValueScope(scope, replicatingContainer.getId(), childEffectiveElementValues,
                                                 childItemElementStates),
                                         selectDependencies,
-                                        processExecutionData,
+                                        rowProcessExecutionData,
                                         childAuthoredElementValues,
                                         childEffectiveElementValues,
                                         childItemElementStates,

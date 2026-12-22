@@ -21,6 +21,7 @@ describe('ElementInfoTab description pilots', () => {
         [ElementType.Number, 'Zahl'],
         [ElementType.PhoneNumber, 'Telefonnummer'],
         [ElementType.Email, 'E-Mail-Adresse'],
+        [ElementType.IconSelectInput, 'Symbolauswahl'],
     ] as const)('shows ordered sections below the element title for %s', (type, title) => {
         render(<ElementInfoTab type={type} onAddElement={vi.fn()}
                                primaryActionLabel="Hinzufügen" primaryActionIcon={null} onClose={vi.fn()}/>);

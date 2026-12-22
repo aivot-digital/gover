@@ -18,6 +18,7 @@ import {resolveSubmittedSummaryPdfFilename} from '../../modules/forms/utils/prin
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
 import {buildCustomerTaskPath, CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
+import {PaymentConfirmationDownload} from '../../pages/customer-pages/customer-instance-view/payment-confirmation-download';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {downloadBlobFile} from '../../utils/download-utils';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
@@ -34,8 +35,8 @@ interface SubmittedProps {
 
 type Preparation =
     | {phase: 'preparing' | 'delayed' | 'unavailable'}
-    | {phase: 'awaiting-payment' | 'completed'; taskAccessKey: string}
-    | {phase: 'failed'; taskAccessKey?: string; formTaskCompleted: boolean};
+    | {phase: 'awaiting-payment' | 'completed' | 'paid'; taskAccessKey: string}
+    | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string; paymentConfirmationAvailable?: boolean};
 
 const cardTextRowMinHeight = '1.875rem';
 
@@ -45,12 +46,12 @@ function getPaymentPreparationMessage(preparation: Preparation): string | undefi
             return 'Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.';
         case 'awaiting-payment':
             return 'Für diesen Vorgang ist eine Zahlung erforderlich.';
+        case 'paid':
+            return 'Die Zahlung wurde bestätigt.';
         case 'completed':
             return 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.';
         case 'failed':
-            return preparation.formTaskCompleted
-                ? 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.'
-                : 'Die Zahlung steht wegen des Verarbeitungsfehlers derzeit nicht zur Verfügung.';
+            return 'Die Zahlung steht derzeit nicht zur Verfügung.';
     }
 }
 
@@ -96,15 +97,29 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 }
 
                 const task = response.tasks?.[0];
+                if (response.status === ProcessInstanceStatus.Locked || response.status === ProcessInstanceStatus.Aborted) {
+                    clearTimeout(preparationTimer);
+                    setPreparation({
+                        phase: response.status === ProcessInstanceStatus.Locked ? 'locked' : 'terminated',
+                        taskAccessKey: task?.accessKey,
+                        paymentConfirmationAvailable: task?.paymentConfirmationAvailable,
+                    });
+                    return;
+                }
+                if (task?.paymentConfirmationAvailable) {
+                    clearTimeout(preparationTimer);
+                    setPreparation({phase: 'paid', taskAccessKey: task.accessKey});
+                    return;
+                }
                 const failed = response.status === ProcessInstanceStatus.Failed ||
-                    response.status === ProcessInstanceStatus.Aborted ||
                     task?.status === ProcessTaskStatus.Failed ||
                     task?.status === ProcessTaskStatus.Aborted ||
                     task?.status === ProcessTaskStatus.DeadlineExceeded;
-                if (failed) {
+                // A completed form task means the submission was processed; later failures are internal to the process.
+                if (failed && task?.status !== ProcessTaskStatus.Completed) {
                     clearTimeout(preparationTimer);
                     // The PDF of the submitted values can still be available after a processing failure.
-                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey, formTaskCompleted: task?.status === ProcessTaskStatus.Completed});
+                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey});
                     return;
                 }
                 if (task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed) {
@@ -149,7 +164,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const statusMessage = statusUnavailable
         ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
         : 'Die Vorbereitung ist noch nicht abgeschlossen.';
-    const paymentMessage = paymentRequired || awaitingPayment ? getPaymentPreparationMessage(preparation) : undefined;
+    const paymentMessage = paymentRequired || awaitingPayment || preparation.phase === 'paid' ? getPaymentPreparationMessage(preparation) : undefined;
 
     const downloadSubmittedPrint = (): void => {
         if (!pdfFormSlug || !taskAccessKey) {
@@ -205,17 +220,18 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     )}
                 </Stack>
 
-                {preparation.phase === 'failed' && (
-                    <AlertComponent
-                        color="error"
-                        title={preparation.formTaskCompleted ? 'Fehler im weiteren Ablauf' : 'Fehler bei der Weiterverarbeitung'}
-                    >
-                        {preparation.formTaskCompleted
-                            ? 'Wenden Sie sich bei Rückfragen an die verantwortliche Stelle.'
-                            : 'Ihre Angaben wurden übermittelt. Bitte wenden Sie sich mit Ihrer Vorgangskennung an die verantwortliche Stelle. Kontaktinformationen finden Sie gegebenenfalls unter „Hilfe“ am Ende der Seite.'}
+                {(preparation.phase === 'locked' || preparation.phase === 'terminated') && (
+                    <AlertComponent color="info">
+                        <AlertTitle>{preparation.phase === 'locked' ? 'Der Vorgang ist vorübergehend gesperrt' : 'Der Vorgang wurde manuell beendet'}</AlertTitle>
+                        Bei Fragen wenden Sie sich bitte an die zuständige Stelle.
+                        {preparation.paymentConfirmationAvailable && taskAccessKey && <Box sx={{mt: 1}}>
+                            <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={taskAccessKey}/>
+                        </Box>}
+                        {preparation.phase === 'locked' && <Box>
+                            <Button onClick={() => setPreparationAttempt(attempt => attempt + 1)}>Status erneut prüfen</Button>
+                        </Box>}
                     </AlertComponent>
                 )}
-
                 {(preparationDelayed || statusUnavailable) && (
                     <AlertComponent
                         color="info"
@@ -259,6 +275,9 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                         {paymentMessage}
                     </Typography>
                 )}
+                {preparation.phase === 'paid' && <Box>
+                    <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.taskAccessKey}/>
+                </Box>}
 
                 <Box sx={{
                     display: 'grid',

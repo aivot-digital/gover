@@ -13,14 +13,19 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -182,10 +187,34 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     @Nonnull
     @Override
     public ProcessNodeEntity create(@Nonnull ProcessNodeEntity entity) throws ResponseException {
-        // No element derivation and configuration check needs to be done here.
-        // The initial create of a process node can be done without configuration checking.
-        // This allows us to create nodes without needing to provide a default, fully valid configuration.
-        // The validity of the configuration will be checked at least before the publishing of the process version.
+        return create(entity, false);
+    }
+
+    /** Copies a node loaded by the backend while creating a draft from an existing process version. */
+    @Nonnull
+    public ProcessNodeEntity copyToProcessVersion(@Nonnull ProcessNodeEntity source,
+                                                  @Nonnull Integer targetVersion) throws ResponseException {
+        return create(new ProcessNodeEntity(
+                null,
+                source.getProcessId(),
+                targetVersion,
+                source.getName(),
+                source.getDescription(),
+                source.getDataKey(),
+                source.getProcessNodeDefinitionKey(),
+                source.getProcessNodeDefinitionVersion(),
+                source.getConfiguration().clone(),
+                new HashMap<>(source.getOutputMappings()),
+                source.getDeadlines(),
+                source.getRequirements(),
+                source.getNotes(),
+                source.getSavedWithErrors()
+        ), true);
+    }
+
+    @Nonnull
+    private ProcessNodeEntity create(@Nonnull ProcessNodeEntity entity, boolean fromExistingVersion) throws ResponseException {
+        // Full configuration validation happens before publication, so incomplete drafts can be created.
 
         processVersionDraftGuard.requireStructureEditable(entity.getProcessId(), entity.getProcessVersion());
 
@@ -216,6 +245,9 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         initialConfiguration.putAll(provider.getInitialConfiguration());
         initialConfiguration.putAll(entity.getConfiguration());
         entity.setConfiguration(initialConfiguration);
+        if (!fromExistingVersion) {
+            provider.requireConfigurationForSave(entity, null);
+        }
 
         try {
             return processNodeRepository.saveAndFlush(entity);
@@ -272,7 +304,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         // Both the current and the requested process version must be drafts, so a node can neither be changed in nor
         // moved into a version that is executed by the workflow engine. Replacing the node type or moving the node
         // changes the structure of the flow like removing and adding a node, which a test claim does not permit.
-        if (changesStructure(existingEntity, entity)) {
+        var structureChanged = changesStructure(existingEntity, entity);
+        if (structureChanged) {
             processVersionDraftGuard.requireStructureEditable(existingEntity.getProcessId(), existingEntity.getProcessVersion());
             processVersionDraftGuard.requireStructureEditable(entity.getProcessId(), entity.getProcessVersion());
         } else {
@@ -280,6 +313,12 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         }
 
         requireValidDataKey(entity);
+
+        var provider = processNodeProviderService
+                .getProcessNodeDefinition(entity)
+                .orElseThrow(ResponseException::badRequest);
+        provider.requireConfigurationForSave(entity,
+                structureChanged ? null : existingEntity.getConfiguration());
 
         // Update fields
         existingEntity.setProcessId(entity.getProcessId());
@@ -294,10 +333,6 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         existingEntity.setNotes(entity.getNotes());
         existingEntity.setRequirements(entity.getRequirements());
         existingEntity.setConfiguration(entity.getConfiguration());
-
-        var provider = processNodeProviderService
-                .getProcessNodeDefinition(existingEntity)
-                .orElseThrow(ResponseException::badRequest);
 
         validateProcessNodeDefinitionUsable(provider);
         validateProcessNodeTypeCapacity(existingEntity, provider, existingEntity.getId());
@@ -550,16 +585,22 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 .getConfigurationLayout(context);
     }
 
-    public void requireReadableDepartmentSelections(@Nonnull UserEntity user,
-                                                    @Nonnull ProcessNodeEntity node) throws ResponseException {
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node) throws ResponseException {
+        requireWritableConfiguration(user, node, null);
+    }
+
+    public void requireWritableConfiguration(@Nonnull UserEntity user,
+                                             @Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues existingConfiguration) throws ResponseException {
         var provider = processNodeProviderService
                 .getProcessNodeDefinition(node)
                 .orElseThrow(ResponseException::badRequest);
         var layout = getConfigLayoutElement(node, provider, user);
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, existingConfiguration);
     }
 
-    public <NodeConfig> void requireReadableDepartmentSelections(
+    public <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
@@ -572,18 +613,20 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                 processVersion,
                 node
         ));
-        requireReadableDepartmentSelections(user, node, provider, layout);
+        requireWritableConfiguration(user, node, provider, layout, null);
     }
 
-    private <NodeConfig> void requireReadableDepartmentSelections(
+    private <NodeConfig> void requireWritableConfiguration(
             @Nonnull UserEntity user,
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> provider,
-            @Nonnull ConfigLayoutElement layout
+            @Nonnull ConfigLayoutElement layout,
+            @Nullable AuthoredElementValues existingConfiguration
     ) throws ResponseException {
         var configuration = new AuthoredElementValues();
         configuration.putAll(provider.getInitialConfiguration());
         configuration.putAll(node.getConfiguration());
+        provider.requireConfigurationWritePermission(user, configuration, existingConfiguration);
 
         var departmentInputs = new LinkedList<DepartmentSelectInputElement>();
         ElementStreamUtils.applyAction(layout, element -> {
@@ -1252,21 +1295,11 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
     private void validateProcessIdentityIdInputs(@Nonnull ProcessNodeEntity node,
                                                  @Nonnull ConfigLayoutElement layout,
                                                  @Nonnull DerivedRuntimeElementData derivedRuntimeElementData) {
-        var selectionsByElement = new LinkedHashMap<ProcessIdentityIdInputElement, String>();
-        ElementStreamUtils.applyAction(layout, element -> {
-            if (element instanceof ProcessIdentityIdInputElement processIdentityIdInputElement) {
-                var selectedIdentityId = processIdentityIdInputElement.formatValue(
-                        derivedRuntimeElementData
-                                .getEffectiveValues()
-                                .get(processIdentityIdInputElement.getId())
-                );
-                if (selectedIdentityId != null) {
-                    selectionsByElement.put(processIdentityIdInputElement, selectedIdentityId);
-                }
-            }
-        });
+        var selections = new ArrayList<ProcessIdentitySelection>();
+        collectProcessIdentitySelections(layout, derivedRuntimeElementData.getEffectiveValues(),
+                derivedRuntimeElementData.getElementStates(), selections);
 
-        if (selectionsByElement.isEmpty()) {
+        if (selections.isEmpty()) {
             return;
         }
 
@@ -1275,12 +1308,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             incomingMetadata = calculateIncomingProcessNodeDefinitionMetadata(node);
         } catch (ResponseException | RuntimeException exception) {
             logger.warn("Could not determine the incoming metadata of process node {}.", node.getId(), exception);
-            for (var processIdentityIdInputElement : selectionsByElement.keySet()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        processIdentityIdInputElement,
-                        UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE
-                );
+            for (var selection : selections) {
+                selection.addError(UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE);
             }
             return;
         }
@@ -1296,21 +1325,18 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                         Collectors.toList()
                 ));
 
-        for (var selection : selectionsByElement.entrySet()) {
-            var forwardedIdentities = forwardedIdentitiesById.get(selection.getValue());
+        for (var selection : selections) {
+            var forwardedIdentities = forwardedIdentitiesById.get(selection.identityId());
             if (forwardedIdentities == null) {
                 // A skipped upstream node may be the source of the selected identity, so its absence proves nothing.
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        incomingMetadata.complete()
-                                ? "Die ausgewählte Identität " + StringUtils.quote(selection.getValue()) + " ist nicht mehr verfügbar."
+                selection.addError(incomingMetadata.complete()
+                                ? "Die ausgewählte Identität " + StringUtils.quote(selection.identityId()) + " ist nicht mehr verfügbar."
                                 : UNRESOLVABLE_PROCESS_IDENTITIES_MESSAGE
                 );
                 continue;
             }
 
-            if (!Boolean.TRUE.equals(selection.getKey().getRequiresCommunication())) {
+            if (!selection.requiresCommunication()) {
                 continue;
             }
 
@@ -1325,21 +1351,36 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
                     .toList();
             var communicationValidation = identityCommunicationAvailabilityService.validate(providerUsages);
             if (!communicationValidation.successful()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        "Die Kommunikationsanbindungen konnten nicht überprüft werden."
-                );
+                selection.addError("Die Kommunikationsanbindungen konnten nicht überprüft werden.");
                 continue;
             }
 
-            for (var validationError : communicationValidation.errors()) {
-                putProcessIdentityValidationError(
-                        derivedRuntimeElementData,
-                        selection.getKey(),
-                        validationError
-                );
+            communicationValidation.errors().forEach(selection::addError);
+        }
+    }
+
+    private static void collectProcessIdentitySelections(@Nonnull BaseElement element, @Nonnull EffectiveElementValues values,
+                                                         @Nonnull ComputedElementStates states, @Nonnull List<ProcessIdentitySelection> selections) {
+        if (element instanceof ProcessIdentityIdInputElement input) {
+            var identityId = input.formatValue(values.get(input.getId()));
+            if (identityId != null) {
+                var state = states.computeIfAbsent(input.getId(), ignored -> new ComputedElementState());
+                selections.add(new ProcessIdentitySelection(identityId, Boolean.TRUE.equals(input.getRequiresCommunication()), state));
             }
+        } else if (element instanceof ReplicatingContainerLayoutElement container) {
+            var state = states.get(container.getId());
+            if (state == null || state.getSubStates() == null || !(values.get(container.getId()) instanceof List<?> rows)) {
+                return;
+            }
+            // The derivation produces a value and a state for every row in the same order.
+            for (var index = 0; index < Math.min(rows.size(), state.getSubStates().size()); index++) {
+                if (rows.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                    var rowStates = state.getSubStates().get(index).getStates();
+                    container.getChildren().forEach(child -> collectProcessIdentitySelections(child, row.getValues(), rowStates, selections));
+                }
+            }
+        } else if (element instanceof LayoutElement<?> layout) {
+            layout.getChildren().forEach(child -> collectProcessIdentitySelections(child, values, states, selections));
         }
     }
 
@@ -1351,16 +1392,10 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
         return label == null ? identity.identityId().trim() : label;
     }
 
-    private static void putProcessIdentityValidationError(@Nonnull DerivedRuntimeElementData derivedRuntimeElementData,
-                                                          @Nonnull ProcessIdentityIdInputElement processIdentityIdInputElement,
-                                                          @Nonnull String validationError) {
-        var existingState = derivedRuntimeElementData
-                .getElementStates()
-                .get(processIdentityIdInputElement.getId());
-        var existingError = existingState == null ? null : existingState.getError();
-        var combinedError = combineValidationErrors(Arrays.asList(existingError, validationError));
-
-        derivedRuntimeElementData.putError(processIdentityIdInputElement.getId(), combinedError);
+    private record ProcessIdentitySelection(@Nonnull String identityId, boolean requiresCommunication, @Nonnull ComputedElementState state) {
+        private void addError(@Nonnull String error) {
+            state.setError(combineValidationErrors(Arrays.asList(state.getError(), error)));
+        }
     }
 
     @Nonnull

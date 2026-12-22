@@ -138,7 +138,7 @@ class NoCodeActionNodeV1Test {
             assertEquals(validationLabels.get(expected.getKey()), conversionLabels.get(expected.getKey()));
         }
         assertEquals("Unverändert", conversionLabels.get("any"));
-        assertEquals("Beliebig (nur Vorhandensein)", validationLabels.get("any"));
+        assertEquals("Nur Vorhandensein", validationLabels.get("any"));
     }
 
     @AfterEach

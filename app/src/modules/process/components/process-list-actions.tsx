@@ -39,18 +39,18 @@ export function ProcessListActions({
     );
     const canRestart = useHasProcessInstancePermission(instanceId, Permission.PROCESS_INSTANCE_RESTART_FAILED);
     const canReadModel = useHasProcessPermission(item.processId, Permission.PROCESS_DEFINITION_READ);
-    const active =
-        task == null
-            ? item.status !== ProcessInstanceStatus.Completed && item.status !== ProcessInstanceStatus.Aborted
-            : [
-                  ProcessTaskStatus.Running,
-                  ProcessTaskStatus.InProgress,
-                  ProcessTaskStatus.AwaitingStaff,
-                  ProcessTaskStatus.Paused,
-                  ProcessTaskStatus.AwaitingCustomer,
-                  ProcessTaskStatus.AwaitingPayment,
-              ].includes(task.status);
-    const failed = item.status === (task ? ProcessTaskStatus.Failed : ProcessInstanceStatus.Failed);
+    const instanceStatus = 'processInstanceId' in item ? item.instanceStatus : item.status;
+    const blocked = instanceStatus === ProcessInstanceStatus.Locked || instanceStatus === ProcessInstanceStatus.Aborted ||
+        instanceStatus === ProcessInstanceStatus.Completed;
+    const active = !blocked && (task == null || [
+        ProcessTaskStatus.Running,
+        ProcessTaskStatus.InProgress,
+        ProcessTaskStatus.AwaitingStaff,
+        ProcessTaskStatus.Paused,
+        ProcessTaskStatus.AwaitingCustomer,
+        ProcessTaskStatus.AwaitingPayment,
+    ].includes(task.status));
+    const failed = !blocked && item.status === (task ? ProcessTaskStatus.Failed : ProcessInstanceStatus.Failed);
     const detailPath = task ? `/tasks/${instanceId}/${task.id}` : `/process-instances/${instanceId}`;
     const restartLabel = task ? 'Aufgabe erneut ausführen' : 'Fehlgeschlagenen Vorgang fortsetzen';
 

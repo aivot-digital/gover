@@ -520,7 +520,7 @@ class FormTriggerControllerV1Test {
                 XBezahldienstStatus.PAYED,
                 "https://gover.example/process/instance-access-key/tasks/task-access-key"
         );
-        var fixture = createPrintFixture(false, transaction, true);
+        var fixture = createPrintFixture(false, transaction, true, baseFormLayout().setManagingDepartmentId(23));
         when(fixture.pdfService().generatePaymentConfirmation(
                 any(PaymentTransactionEntity.class),
                 anyString(),
@@ -538,6 +538,9 @@ class FormTriggerControllerV1Test {
                 new MockHttpServletResponse()
         );
 
+        verify(fixture.pdfService()).generatePaymentConfirmation(same(transaction), eq("CASE-1"), any(),
+                argThat(department -> department.getId() == 23));
+        verify(fixture.themeService()).resolveFormTheme(any(), argThat(form -> form.getRelevantDepartmentId() == 23), eq(10));
         verify(fixture.paymentTransactionService()).retrieve(transaction.getKey());
         verify(fixture.paymentTransactionService(), never()).retrieveByRedirectUrl(anyString());
     }
@@ -571,6 +574,13 @@ class FormTriggerControllerV1Test {
     private PrintFixture createPrintFixture(boolean withSummaryAttachment,
                                             PaymentTransactionEntity paymentTransaction,
                                             boolean runtimeDataContainsTransaction) throws ResponseException {
+        return createPrintFixture(withSummaryAttachment, paymentTransaction, runtimeDataContainsTransaction, baseFormLayout());
+    }
+
+    private PrintFixture createPrintFixture(boolean withSummaryAttachment,
+                                            PaymentTransactionEntity paymentTransaction,
+                                            boolean runtimeDataContainsTransaction,
+                                            FormLayoutElement formLayout) throws ResponseException {
         var processSlug = "example-process";
         var formSlug = "example-form";
         var instanceAccessKey = "instance-access-key";
@@ -631,7 +641,7 @@ class FormTriggerControllerV1Test {
 
         var triggerConfig = new FormTriggerConfigV1();
         triggerConfig.formSlug = formSlug;
-        triggerConfig.formLayout = baseFormLayout();
+        triggerConfig.formLayout = formLayout;
         when(processNodeService.deriveConfiguration(eq(node), eq(provider), nullable(UserEntity.class), eq(true)))
                 .thenReturn(new ProcessNodeService.ProcessConfigurationDetails<>(
                         triggerConfig,
@@ -697,6 +707,7 @@ class FormTriggerControllerV1Test {
         when(assetService.createUrl(any(UUID.class))).thenAnswer(invocation -> "https://assets.example/" + invocation.getArgument(0, UUID.class));
 
         var departmentService = mock(VDepartmentShadowedService.class);
+        when(departmentService.retrieve(23)).thenReturn(Optional.of(new VDepartmentShadowedEntity().setId(23)));
         when(departmentService.retrieve(process.getDepartmentId()))
                 .thenReturn(Optional.of(new VDepartmentShadowedEntity()
                         .setId(process.getDepartmentId())

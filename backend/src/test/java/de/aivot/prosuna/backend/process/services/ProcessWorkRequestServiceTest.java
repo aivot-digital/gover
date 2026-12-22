@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessWorkRequestKind;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,30 @@ class ProcessWorkRequestServiceTest {
 
         verify(requests).save(any());
         verifyNoInteractions(rabbit);
+    }
+
+    @Test
+    void handoffInvitationIsOnlyPublishedAfterTheOuterCommit() {
+        var invitation = new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+                "Betreff", "Text", "Text", List.of(), now, List.of(), null, 3, null, null);
+        transaction.executeWithoutResult(outer -> {
+            transaction.executeWithoutResult(inner -> service.enqueueHandoffInvitation(1L, 3L, invitation));
+            verifyNoInteractions(rabbit);
+            outer.setRollbackOnly();
+        });
+        verifyNoInteractions(rabbit);
+
+        transaction.executeWithoutResult(status -> {
+            service.enqueueHandoffInvitation(1L, 3L, invitation);
+            verifyNoInteractions(rabbit);
+        });
+
+        verify(rabbit).convertAndSend(ProcessWorkRequestService.QUEUE, 11L);
+        var request = ArgumentCaptor.forClass(ProcessWorkRequestEntity.class);
+        verify(requests, times(2)).save(request.capture());
+        assertEquals(ProcessWorkRequestKind.HandoffInvitation, request.getValue().getKind());
+        assertEquals(3L, request.getValue().getTaskId());
+        assertSame(invitation, request.getValue().getHandoffInvitation());
     }
 
     @Test

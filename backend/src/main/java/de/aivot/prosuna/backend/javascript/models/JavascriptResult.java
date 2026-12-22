@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.javascript.models;
 
+import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 
 import jakarta.annotation.Nonnull;
@@ -26,6 +28,21 @@ public class JavascriptResult {
 
     public boolean isNull() {
         return value == null || value.isNull();
+    }
+
+    public boolean hasArrayElements() {
+        return !isNull() && value.hasArrayElements();
+    }
+
+    /** Passes the original guest value to a function from the same engine without converting it through Java. */
+    @Nullable
+    public String applyAsString(@Nonnull JavascriptResult argument, int option) throws JavascriptException {
+        try {
+            var result = value.execute(argument.value, option);
+            return result.isNull() ? null : result.asString();
+        } catch (PolyglotException e) {
+            throw new JavascriptException(e);
+        }
     }
 
     /**
