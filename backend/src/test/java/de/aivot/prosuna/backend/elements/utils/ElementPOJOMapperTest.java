@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.elements.utils;
 
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ReplicatingContainerLayoutElementElementPOJOBinding;
@@ -46,6 +48,23 @@ class ElementPOJOMapperTest {
         testElementData.put("replicating_container", List.of(
                 new EffectiveReplicatingContainerLayoutElementValue().setId("row-1").setValues(replicatingChildData)
         ));
+    }
+
+    @LayoutElementPOJOBinding(id = "config", type = ElementType.ConfigLayout)
+    public static class AssignmentConfig {
+        @AssignmentContextPOJOBinding(id = "context")
+        public AssignmentContextInputElementValue assignment;
+    }
+
+    public static class InvalidAssignmentConfig {
+        @AssignmentContextPOJOBinding(id = "context")
+        public String assignment;
+    }
+
+    @Test
+    void assignmentBindingRequiresProcessScopeAndTheTypedField() {
+        assertThrows(ElementDataConversionException.class, () -> ElementPOJOMapper.createFromPOJO(AssignmentConfig.class));
+        assertThrows(ElementDataConversionException.class, () -> ElementPOJOMapper.mapToPOJO(testElementData, InvalidAssignmentConfig.class));
     }
 
     @Test
