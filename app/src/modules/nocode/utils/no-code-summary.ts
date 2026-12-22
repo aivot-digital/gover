@@ -1,3 +1,4 @@
+import {calculationReferencePrefix} from '../components/no-code-calculation-references-context';
 import {NoCodeDataType} from '../../../data/no-code-data-type';
 import {
     NoCodeOperatorDetailsDTO,
@@ -125,6 +126,9 @@ export function summarizeNoCode(
                 const element = allElements.find(({element}) => element.id === node.elementId)?.element;
                 if (element == null) return humanizeNoCode(node, allElements, allOperators, context);
                 const label = generateComponentTitle(element);
+                if (element.id.startsWith(calculationReferencePrefix)) {
+                    return `Ergebnis „${label}“`;
+                }
                 addDetail(`Formularelement „${label}“`, element.id);
                 return `Wert von „${label}“${(referenceIdentities.get(label)?.size ?? 0) > 1 ? ` (ID: ${element.id})` : ''}`;
             }
