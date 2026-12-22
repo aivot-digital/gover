@@ -12,12 +12,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.boot.http.client.HttpClientSettings;
+import org.springframework.boot.http.client.HttpRedirects;
 import org.springframework.boot.http.client.InetAddressFilter;
 import org.springframework.boot.http.client.JdkHttpClientBuilder;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -47,6 +49,7 @@ public class HttpService {
 
     private final HttpClientSettings settings;
     private final RestClient httpClient;
+    private final RestClient httpClientWithoutRedirects;
 
     @Autowired
     public HttpService(HttpServiceProperties httpConfig) {
@@ -58,6 +61,10 @@ public class HttpService {
         this.httpClient = RestClient
                 .builder()
                 .requestFactory(clientHttpRequestFactory(settings))
+                .build();
+        this.httpClientWithoutRedirects = RestClient
+                .builder()
+                .requestFactory(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)))
                 .build();
     }
 
@@ -377,6 +384,9 @@ public class HttpService {
      *
      * @param clientCertificate the key material for servers that require a client certificate (mutual TLS), or
      *                          {@code null}
+     * @param followRedirects   {@code false} for requests with a client certificate or secrets in headers. When a
+     *                          redirect leads to another origin, the JDK client drops only Authorization and Cookie
+     *                          and would send everything else there. Without following, the redirect is the response.
      * @throws HttpResponseTooLargeException if the response is larger than {@code maxResponseBytes}
      */
     @Nonnull
@@ -385,14 +395,17 @@ public class HttpService {
                                           @Nullable Object body,
                                           @Nullable HttpServiceHeaders headers,
                                           long maxResponseBytes,
-                                          @Nullable SslBundle clientCertificate) throws HttpConnectionException {
+                                          @Nullable SslBundle clientCertificate,
+                                          boolean followRedirects) throws HttpConnectionException {
         if (clientCertificate == null) {
-            return exchangeWithinLimit(httpClient, method, uri, body, headers, maxResponseBytes);
+            var client = followRedirects ? httpClient : httpClientWithoutRedirects;
+            return exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
         }
 
         // The JDK client takes its key material when it is built, so a client certificate needs a client of its own.
         // shortcut: one client per call; cache clients per certificate if calls with certificates become frequent.
-        var certificateSettings = settings.withSslBundle(clientCertificate);
+        var certificateSettings = (followRedirects ? settings : settings.withRedirects(HttpRedirects.DONT_FOLLOW))
+                .withSslBundle(clientCertificate);
         try (var jdkClient = new JdkHttpClientBuilder()
                 .withCustomizer(HTTP_1_1)
                 .build(certificateSettings.withReadTimeout(null))) {
@@ -433,7 +446,9 @@ public class HttpService {
             }
 
             return request.exchange((clientRequest, response) -> {
-                if (response.getHeaders().getContentLength() > maxResponseBytes) {
+                // A 304 response has no body; its Content-Length describes the unchanged resource (RFC 9110, 8.6).
+                if (response.getStatusCode().value() != HttpStatus.NOT_MODIFIED.value()
+                        && response.getHeaders().getContentLength() > maxResponseBytes) {
                     throw new HttpResponseTooLargeException(maxResponseBytes);
                 }
                 // One byte more than allowed tells a response at the limit from a larger one without a Content-Length.

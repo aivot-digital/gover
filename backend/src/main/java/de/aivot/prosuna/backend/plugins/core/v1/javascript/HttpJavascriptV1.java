@@ -8,7 +8,9 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import jakarta.annotation.Nonnull;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
+import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -62,7 +64,7 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
         return """
                 Ermöglicht HTTP-Aufrufe aus JavaScript-Ausdrücken, um externe Dienste anzusprechen.
 
-                Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung.
+                Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung. Ist das Ziel nicht erreichbar oder seine Adresse gesperrt, ist der Status 500 und der Antwortinhalt beschreibt den Fehler.
                 """;
     }
 
@@ -93,7 +95,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
         try {
             response = httpService
                     .get(uri, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException e) {
+        } catch (HttpConnectionException | RestClientException | FilteredHostException e) {
+            // The client reports failed connections and blocked addresses unchecked.
             return new HttpResult(500, e.getMessage());
         }
 
@@ -120,7 +123,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
         try {
             response = httpService
                     .post(uri, body, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException e) {
+        } catch (HttpConnectionException | RestClientException | FilteredHostException e) {
+            // The client reports failed connections and blocked addresses unchecked.
             return new HttpResult(500, e.getMessage());
         }
 

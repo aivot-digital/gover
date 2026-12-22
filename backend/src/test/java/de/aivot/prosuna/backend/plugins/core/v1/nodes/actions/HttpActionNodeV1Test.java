@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.elements.enums.AssetVisibility;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
@@ -31,6 +32,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
@@ -40,6 +42,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -100,6 +103,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
@@ -243,7 +247,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldBuildMultipartFieldsFromConfiguredRows() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -262,7 +266,7 @@ class HttpActionNodeV1Test {
         assertEquals("success", result.getViaPort());
 
         var bodyCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any(), anyBoolean());
 
         @SuppressWarnings("unchecked")
         var builtBody = (MultiValueMap<String, Object>) bodyCaptor.getValue();
@@ -272,7 +276,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldInsertValuesIntoHeadersAsOneLineAndIntoFormFieldsWithTheirLineBreaks() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -297,7 +301,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldBuildJsonBodyFromProcessDataKey() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -315,7 +319,7 @@ class HttpActionNodeV1Test {
         assertEquals("success", result.getViaPort());
 
         var bodyCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any(), anyBoolean());
         assertEquals("{\"vorname\":\"Anna\"}", new String((byte[]) bodyCaptor.getValue(), StandardCharsets.UTF_8));
     }
 
@@ -323,7 +327,7 @@ class HttpActionNodeV1Test {
     @ValueSource(strings = {"text", "file", "json"})
     void init_ShouldKeepRejectionDetailsInTechnicalLogOnly(String responseType) throws Exception {
         var responseBody = "{\"error\":\"customerNumber is required (100%)\"}";
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity
                         .status(HttpStatus.UNPROCESSABLE_ENTITY)
                         .header("X-Error-Code", "unprocessable")
@@ -367,7 +371,7 @@ class HttpActionNodeV1Test {
     @Test
     void init_ShouldPreserveConnectionFailureCauseWithoutExposingClientDetails() throws Exception {
         var cause = new HttpConnectionException(new IOException("internal host detail 100%"));
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any())).thenThrow(cause);
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean())).thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200"))));
@@ -379,7 +383,7 @@ class HttpActionNodeV1Test {
     @Test
     void init_ShouldPreserveUnexpectedFailureCauseWithoutExposingClientDetails() throws Exception {
         var cause = new IllegalStateException("internal client detail 100%");
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any())).thenThrow(cause);
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean())).thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200"))));
@@ -390,7 +394,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldPreserveJsonParserCauseWithoutExposingResponseContents() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("{\"credential\":\"internal-100%\"".getBytes(StandardCharsets.UTF_8)));
 
         var exception = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class,
@@ -440,7 +444,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldPreserveResponseAttachmentStorageCauseWithoutExposingStorageDetails() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("file".getBytes(StandardCharsets.UTF_8)));
         var cause = ResponseException.internalServerError("internal storage detail 100%");
         when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class))).thenThrow(cause);
@@ -455,7 +459,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldStoreFileResponseAsAttachment() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity
                         .status(HttpStatus.OK)
                         .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"fallback.pdf\"")
@@ -517,7 +521,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldEncodeQueryParametersAndKeepTheQueryOfTheUrl() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("GET", "https://prosuna.test/api?fix=1", "text", "200");
@@ -529,7 +533,7 @@ class HttpActionNodeV1Test {
         node.init(context(configuration));
 
         var uriCaptor = ArgumentCaptor.forClass(java.net.URI.class);
-        verify(httpService).request(eq(HttpMethod.GET), uriCaptor.capture(), any(), any(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.GET), uriCaptor.capture(), any(), any(), anyLong(), any(), anyBoolean());
         assertEquals(
                 "https://prosuna.test/api?fix=1&suche=M%C3%BCller%20%26%20S%C3%B6hne%2BCo&a%20b=x%3Dy%23z",
                 uriCaptor.getValue().toString()
@@ -551,7 +555,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldReportDisallowedStatusBeforeReadingTheResponse() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity
                         .status(HttpStatus.INTERNAL_SERVER_ERROR)
                         .body("<html>Interner Fehler</html>".getBytes(StandardCharsets.UTF_8)));
@@ -565,7 +569,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldAllowStatus200WithoutConfiguredStatusCodes() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("{\"id\":7}".getBytes(StandardCharsets.UTF_8)));
 
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
@@ -588,7 +592,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldSendAllProcessDataAsJson() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -600,13 +604,13 @@ class HttpActionNodeV1Test {
         node.init(context(configuration));
 
         var bodyCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), any(), anyLong(), any(), anyBoolean());
         assertEquals("{\"person\":{\"vorname\":\"Anna\"}}", new String((byte[]) bodyCaptor.getValue(), StandardCharsets.UTF_8));
     }
 
     @Test
     void init_ShouldEncodeFormUrlEncodedBody() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -621,14 +625,14 @@ class HttpActionNodeV1Test {
 
         var bodyCaptor = ArgumentCaptor.forClass(Object.class);
         var headersCaptor = ArgumentCaptor.forClass(HttpServiceHeaders.class);
-        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), headersCaptor.capture(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.POST), any(), bodyCaptor.capture(), headersCaptor.capture(), anyLong(), any(), anyBoolean());
         assertEquals("name=Anna+Maria&notiz=a%26b%3Dc", bodyCaptor.getValue());
         assertEquals("application/x-www-form-urlencoded", headersOf(headersCaptor.getValue()).get("Content-Type"));
     }
 
     @Test
     void init_ShouldSendNoBodyWithoutRequestContent() throws Exception {
-        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
@@ -637,12 +641,12 @@ class HttpActionNodeV1Test {
 
         node.init(context(configuration));
 
-        verify(httpService).request(eq(HttpMethod.POST), any(), isNull(), any(), anyLong(), isNull());
+        verify(httpService).request(eq(HttpMethod.POST), any(), isNull(), any(), anyLong(), isNull(), anyBoolean());
     }
 
     @Test
     void init_ShouldSendBearerToken() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
 
         var configuration = baseConfig("GET", "https://prosuna.test/api", "text", "200");
@@ -653,7 +657,7 @@ class HttpActionNodeV1Test {
         node.init(context(configuration));
 
         var headersCaptor = ArgumentCaptor.forClass(HttpServiceHeaders.class);
-        verify(httpService).request(eq(HttpMethod.GET), any(), any(), headersCaptor.capture(), anyLong(), any());
+        verify(httpService).request(eq(HttpMethod.GET), any(), any(), headersCaptor.capture(), anyLong(), any(), anyBoolean());
         assertEquals("Bearer token-123", headersOf(headersCaptor.getValue()).get("Authorization"));
     }
 
@@ -733,6 +737,21 @@ class HttpActionNodeV1Test {
         node.init(context(configuration));
 
         assertEquals(Map.of("X-API-Key", "api-key-123"), headersOf(capturedHeaders(HttpMethod.GET)));
+        // The client would forward the header to another origin.
+        assertFalse(capturedFollowRedirects());
+    }
+
+    @Test
+    void init_ShouldFollowRedirectsWithoutSecretHeadersOrClientCertificate() throws Exception {
+        stubOkResponse(HttpMethod.GET);
+        var configuration = baseConfig("GET", "https://prosuna.test/api", "text", "200");
+        configuration.additionalSettings = new HttpActionNodeV1Config.AdditionalSettings();
+        configuration.additionalSettings.additionalHeaders = List.of(Map.of("field", "Accept", "value", "text/plain"));
+        configuration.additionalSettings.secretHeaders = List.of();
+
+        node.init(context(configuration));
+
+        assertTrue(capturedFollowRedirects());
     }
 
     @Test
@@ -790,6 +809,20 @@ class HttpActionNodeV1Test {
     }
 
     @Test
+    void init_ShouldRejectFreeBodyThatTheCharsetCannotRepresent() {
+        var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
+        configuration.requestData = new HttpActionNodeV1Config.RequestData();
+        configuration.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT;
+        configuration.requestData.requestBodyLowCode = "'100 €'";
+        configuration.requestData.requestBodyContentType = "text/plain; charset=ISO-8859-1";
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context(configuration)));
+
+        assertEquals("Der Anfrageinhalt enthält Zeichen, die sich im Zeichensatz ISO-8859-1 nicht darstellen lassen. Geben Sie im Content-Type einen anderen Zeichensatz an, zum Beispiel UTF-8.", exception.getMessage());
+        verifyNoInteractions(httpService);
+    }
+
+    @Test
     void init_ShouldUseTheConfiguredContentTypeForJson() throws Exception {
         stubOkResponse(HttpMethod.POST);
         var configuration = jsonConfig("person");
@@ -823,7 +856,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldConvertXmlResponsesToAJsonStructure() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok()
                         .header(HttpHeaders.CONTENT_TYPE, "application/xml")
                         .body("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><antwort status=\"ok\"><name>Müller</name></antwort>"
@@ -835,9 +868,49 @@ class HttpActionNodeV1Test {
         assertEquals(Map.of("status", "ok", "name", "Müller"), result.getNodeData().get("processedResponse"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            // Java's UTF-16 encoder writes a byte order mark, the others do not.
+            "UTF-16, application/xml",
+            "UTF-16LE, application/xml",
+            "ISO-8859-1, application/xml",
+            // The charset of the Content-Type wins over a declaration that was not updated.
+            "UTF-16LE, application/xml;charset=UTF-16LE",
+    })
+    void init_ShouldStoreXmlTextInTheEncodingTheParserUses(String encoding, String contentType) throws Exception {
+        var xml = "<?xml version=\"1.0\" encoding=\"%s\"?><antwort><name>Müller</name></antwort>"
+                .formatted(contentType.contains("charset") ? "UTF-8" : encoding);
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
+                .thenReturn(ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_TYPE, contentType)
+                        .body(xml.getBytes(encoding)));
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                node.init(context(baseConfig("GET", "https://prosuna.test/api", "xml", "200"))));
+
+        assertEquals(xml, result.getNodeData().get("rawBody"));
+        assertEquals(Map.of("name", "Müller"), result.getNodeData().get("processedResponse"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<?xml version=\"1.0\" encoding=\"unbekannt\"?><antwort/>",
+            // Sent as ISO-8859-1 without saying so; storing it with replacement characters would hide the error.
+            "<antwort>Müller</antwort>",
+    })
+    void init_ShouldReportXmlThatDoesNotMatchItsEncoding(String xml) throws Exception {
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
+                .thenReturn(ResponseEntity.ok(xml.getBytes(StandardCharsets.ISO_8859_1)));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class,
+                () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "xml", "200"))));
+
+        assertEquals("Die Antwort der HTTP-Schnittstelle konnte nicht als XML verarbeitet werden.", exception.getMessage());
+    }
+
     @Test
     void init_ShouldReportXmlThatCannotBeRead() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("<antwort>".getBytes(StandardCharsets.UTF_8)));
 
         var exception = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class,
@@ -858,14 +931,14 @@ class HttpActionNodeV1Test {
         node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200")));
         node.init(context(baseConfig("GET", "https://prosuna.test/file.pdf", "file", "200")));
 
-        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), eq(10L * 1024 * 1024), any());
-        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), eq(50L * 1024 * 1024), any());
+        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), eq(10L * 1024 * 1024), any(), anyBoolean());
+        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), eq(50L * 1024 * 1024), any(), anyBoolean());
     }
 
     @Test
     void init_ShouldReportResponsesAboveTheLimit() throws Exception {
         var cause = new HttpResponseTooLargeException(10L * 1024 * 1024);
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any())).thenThrow(cause);
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean())).thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "json", "200"))));
@@ -899,7 +972,7 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldNotStoreCookiesOfTheTargetSystem() throws Exception {
-        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok()
                         .header("set-cookie", "session=geheim")
                         .header("X-Request-Id", "7")
@@ -912,7 +985,7 @@ class HttpActionNodeV1Test {
     }
 
     @Test
-    void init_ShouldRecordTheRequestWithoutHeaderAndQueryValues() throws Exception {
+    void init_ShouldRecordTheRequestWithoutItsContents() throws Exception {
         stubOkResponse(HttpMethod.POST);
         var configuration = jsonConfig("person");
         configuration.url = "https://nutzer:passwort@prosuna.test/api?token=geheim-in-url";
@@ -931,25 +1004,8 @@ class HttpActionNodeV1Test {
         assertEquals(List.of("Authorization", "Content-Type"), request.get("headerNames"));
         assertEquals("application/json", request.get("contentType"));
         assertEquals(18, request.get("bodySizeBytes"));
-        assertEquals("{\"vorname\":\"Anna\"}", request.get("bodyExcerpt"));
         assertFalse(request.toString().contains("geheim"), request.toString());
-    }
-
-    @Test
-    void init_ShouldRecordOnlyTheBeginningOfLongRequestBodies() throws Exception {
-        stubOkResponse(HttpMethod.POST);
-        var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
-        configuration.requestData = new HttpActionNodeV1Config.RequestData();
-        configuration.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT;
-        configuration.requestData.requestBodyLowCode = "'a'.repeat(1999) + '😀'";
-
-        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context(configuration)));
-
-        @SuppressWarnings("unchecked")
-        var request = (Map<String, Object>) result.getNodeData().get("request");
-        // The excerpt must not end inside the surrogate pair of the emoji.
-        assertEquals("a".repeat(1999) + "…", request.get("bodyExcerpt"));
-        assertEquals(2003, request.get("bodySizeBytes"));
+        assertFalse(request.toString().contains("Anna"), request.toString());
     }
 
     @Test
@@ -979,7 +1035,45 @@ class HttpActionNodeV1Test {
                 Map.of("fieldName", "files", "fileName", "foto.jpg", "sizeBytes", 4),
                 Map.of("fieldName", "file", "fileName", "nachweis.pdf", "sizeBytes", 3)
         ), request.get("attachments"));
-        assertNull(request.get("bodyExcerpt"));
+    }
+
+    @Test
+    void init_ShouldSendAttachmentSetsWithoutFormFields() throws Exception {
+        stubOkResponse(HttpMethod.POST);
+        stubAttachmentSet("nachweise", 11, "nachweis.pdf", "pdf");
+
+        node.init(context(fileOnlyConfig()));
+
+        @SuppressWarnings("unchecked")
+        var body = (MultiValueMap<String, Object>) capturedBody(HttpMethod.POST);
+        assertEquals(List.of("file"), List.copyOf(body.keySet()));
+    }
+
+    @Test
+    void validateConfiguration_ShouldRequireFormFieldsUnlessAMultipartRequestSendsFiles() throws Exception {
+        var layout = node.loadConfigLayoutFromResource(new ClassPathResource("nodes/configs/HttpActionNodeV1Config.json"));
+        // Otherwise the layout itself would reject a request that only sends files.
+        assertNotEquals(true, layout.findChild("requestFormFields", BaseInputElement.class).orElseThrow().getRequired());
+
+        assertNull(validate(baseConfig("GET", "https://prosuna.test/api", "text", "200")));
+        assertNull(validate(jsonConfig("person")));
+        assertNull(validate(fileOnlyConfig()));
+
+        var sharedFieldName = fileOnlyConfig();
+        sharedFieldName.requestData.requestFormAttachmentParts = null;
+        sharedFieldName.requestData.requestFormAttachmentSetDataKeys = List.of("nachweise");
+        assertNull(validate(sharedFieldName));
+
+        var emptyMultipart = fileOnlyConfig();
+        emptyMultipart.requestData.requestFormAttachmentParts = List.of();
+        assertEquals(Map.of("requestFormFields", List.of("Geben Sie mindestens ein Formularfeld an oder wählen Sie Anlagensätze aus.")), validate(emptyMultipart));
+
+        // Attachments chosen before switching the format are not sent as URL-encoded form data.
+        var urlEncoded = fileOnlyConfig();
+        urlEncoded.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FORMURLENCODED;
+        assertEquals(Map.of("requestFormFields", List.of("Geben Sie mindestens ein Formularfeld an.")), validate(urlEncoded));
+        urlEncoded.requestData.requestFormFields = List.of(Map.of("name", "betreff", "value", "Antrag"));
+        assertNull(validate(urlEncoded));
     }
 
     @Test
@@ -1011,6 +1105,7 @@ class HttpActionNodeV1Test {
 
         var bundle = capturedClientCertificate();
         assertTrue(bundle.getStores().getKeyStore().isKeyEntry("client"));
+        assertFalse(capturedFollowRedirects());
     }
 
     @Test
@@ -1071,25 +1166,51 @@ class HttpActionNodeV1Test {
     }
 
     private void stubOkResponse(HttpMethod method) throws Exception {
-        when(httpService.request(eq(method), any(), any(), any(), anyLong(), any()))
+        when(httpService.request(eq(method), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8)));
     }
 
     private HttpServiceHeaders capturedHeaders(HttpMethod method) throws Exception {
         var captor = ArgumentCaptor.forClass(HttpServiceHeaders.class);
-        verify(httpService).request(eq(method), any(), any(), captor.capture(), anyLong(), any());
+        verify(httpService).request(eq(method), any(), any(), captor.capture(), anyLong(), any(), anyBoolean());
         return captor.getValue();
     }
 
     private Object capturedBody(HttpMethod method) throws Exception {
         var captor = ArgumentCaptor.forClass(Object.class);
-        verify(httpService).request(eq(method), any(), captor.capture(), any(), anyLong(), any());
+        verify(httpService).request(eq(method), any(), captor.capture(), any(), anyLong(), any(), anyBoolean());
         return captor.getValue();
+    }
+
+    private boolean capturedFollowRedirects() throws Exception {
+        var captor = ArgumentCaptor.forClass(Boolean.class);
+        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), captor.capture());
+        return captor.getValue();
+    }
+
+    private Map<String, List<String>> validate(HttpActionNodeV1Config configuration) {
+        return node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(),
+                configuration,
+                new DerivedRuntimeElementData(),
+                ProcessNodeConfigurationValidationPhase.Authoring
+        ));
+    }
+
+    private static HttpActionNodeV1Config fileOnlyConfig() {
+        var configuration = baseConfig("POST", "https://prosuna.test/api", "text", "200");
+        configuration.requestData = new HttpActionNodeV1Config.RequestData();
+        configuration.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA;
+        var part = new HttpActionNodeV1Config.RequestData.AttachmentPart();
+        part.fieldName = "file";
+        part.attachmentSetDataKeys = List.of("nachweise");
+        configuration.requestData.requestFormAttachmentParts = List.of(part);
+        return configuration;
     }
 
     private SslBundle capturedClientCertificate() throws Exception {
         var captor = ArgumentCaptor.forClass(SslBundle.class);
-        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), captor.capture());
+        verify(httpService).request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), captor.capture(), anyBoolean());
         return captor.getValue();
     }
 

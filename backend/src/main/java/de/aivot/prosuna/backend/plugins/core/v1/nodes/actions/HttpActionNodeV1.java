@@ -32,6 +32,7 @@ import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.*;
@@ -56,6 +57,7 @@ import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.util.CollectionUtils;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.dataformat.xml.XmlMapper;
@@ -71,6 +73,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.*;
 import java.util.regex.Pattern;
+import javax.xml.stream.XMLStreamException;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
@@ -100,9 +103,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     private static final String OUTPUT_HEADERS_TYPE_DEFINITION = "Record<string, Array<string>>";
     private static final String OUTPUT_FILES_TYPE_DEFINITION =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
-    // Diagnostic element data with what was actually sent; header values are never stored.
+    // Diagnostic element data that describes what was actually sent, without header values or contents.
     private static final String NODE_DATA_REQUEST = "request";
-    private static final int REQUEST_BODY_EXCERPT_MAX_CHARACTERS = 2000;
     // Session cookies of the target system are no result for later process steps.
     private static final Set<String> UNSTORED_RESPONSE_HEADERS = Set.of("set-cookie", "set-cookie2");
     private static final String DEFAULT_FREE_BODY_CONTENT_TYPE = "text/plain; charset=UTF-8";
@@ -325,7 +327,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 Falls ein Zugang erforderlich ist, richten Sie Basic mit Nutzername und gespeichertem Passwort oder einen Bearer-Token ein. Einen festen Token hinterlegen Sie als gespeichertes Geheimnis, einen Token aus einem vorherigen Schritt fügen Sie über eine Variable ein. Verlangt das Zielsystem ein Client-Zertifikat, wählen Sie unter „Client-Zertifikat“ eine private .p12- oder .pfx-Datei oder ein PEM-Zertifikat aus „Dateien und Medien“ und das Geheimnis mit dem Passwort oder dem privaten Schlüssel. Zusätzliche HTTP-Header ergänzen Sie gesondert, vertrauliche Werte wie API-Schlüssel unter „HTTP-Header aus Geheimnissen“.
 
-                Für POST, PUT und PATCH wählen Sie das Format des Anfrageinhalts. Als JSON senden Sie alle Vorgangsdaten, die Angaben unter einem Vorgangsdatenpfad oder mit Low-Code zusammengestellte Daten. Mit „Freier Inhalt mit Low-Code“ erstellt ein Low-Code-Skript den Inhalt als Text, zum Beispiel ein XML-Dokument. Für JSON und freien Inhalt können Sie den Content-Type festlegen. Bei Formulardaten legen Sie Feldnamen und Werte fest. Mit „Formulardaten mit Dateien (Multipart)“ übertragen Sie zusätzlich vollständige Anlagensätze unter dem Feldnamen „files“ oder unter eigenen Feldnamen. „Ohne Anfrageinhalt“ sendet keine Daten im Anfragekörper. GET und DELETE werden hier ebenfalls ohne Anfrageinhalt ausgeführt.
+                Für POST, PUT und PATCH wählen Sie das Format des Anfrageinhalts. Als JSON senden Sie alle Vorgangsdaten, die Angaben unter einem Vorgangsdatenpfad oder mit Low-Code zusammengestellte Daten. Mit „Freier Inhalt mit Low-Code“ erstellt ein Low-Code-Skript den Inhalt als Text, zum Beispiel ein XML-Dokument. Für JSON und freien Inhalt können Sie den Content-Type festlegen. Bei Formulardaten legen Sie Feldnamen und Werte fest. Mit „Formulardaten mit Dateien (Multipart)“ übertragen Sie vollständige Anlagensätze unter dem Feldnamen „files“ oder unter eigenen Feldnamen, bei Bedarf zusammen mit Formularfeldern. „Ohne Anfrageinhalt“ sendet keine Daten im Anfragekörper. GET und DELETE werden hier ebenfalls ohne Anfrageinhalt ausgeführt.
 
                 Tragen Sie die zugelassenen HTTP-Statuscodes ein, zum Beispiel 200 oder 201. Legen Sie anschließend fest, ob die Antwort als JSON, XML, Text oder Datei verarbeitet werden soll. Für eine Datei geben Sie den gewünschten Namen einschließlich Dateiendung an.
 
@@ -339,7 +341,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 In den Elementdaten stehen der HTTP-Statuscode und die Antwortheader bereit; Set-Cookie-Header speichert Prosuna nicht. Bei JSON-, XML- und Textantworten stehen dort zusätzlich der Antworttext und die Antwortdaten. Bei einer Datei stehen stattdessen Angaben zur gespeicherten Anlage und ein Dateiverweis bereit.
 
-                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Adresse ohne Parameter, die Namen der URL-Parameter und Header, Content-Type, Größe und Anfang des Anfrageinhalts sowie die übertragenen Anlagen. Die Werte von Headern und URL-Parametern speichert Prosuna nicht, weil sie Zugangsdaten enthalten können.
+                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Adresse ohne Parameter, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können.
 
                 Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt den Endpunkt, Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
 
@@ -352,6 +354,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                 Die Einstellungen müssen zu den Vorgaben der angesprochenen Schnittstelle passen. Ein zugelassener HTTP-Statuscode bedeutet nicht automatisch, dass die gewünschte fachliche Bearbeitung im Zielsystem abgeschlossen ist. Prüfen Sie bei Bedarf die Antwortdaten in einem nachfolgenden Schritt.
 
                 Ein Bearer-Token muss bei der Ausführung gültig sein. Dieses Element beschafft oder erneuert ihn nicht selbst und unterstützt keine Anmeldeabläufe nach OAuth oder mit JWT. Selbst signierte Serverzertifikate werden nicht unterstützt.
+
+                Weiterleitungen des Zielsystems folgt Prosuna nur, wenn Sie weder HTTP-Header aus Geheimnissen noch ein Client-Zertifikat verwenden, damit diese Zugangsdaten nicht an eine andere Adresse gelangen. Andernfalls gilt der Statuscode der Weiterleitung, zum Beispiel 301 oder 302, als Antwort. Tragen Sie in diesem Fall die endgültige Adresse der Schnittstelle ein.
 
                 Prosuna wiederholt einen fehlgeschlagenen Aufruf nicht automatisch. War das Zielsystem vorübergehend nicht erreichbar, starten Sie die fehlgeschlagene Aufgabe neu. Wenn die Aufgabe nach dem Absenden fehlschlägt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen.
 
@@ -459,6 +463,27 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         return configuration;
     }
 
+    @Nullable
+    @Override
+    public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<HttpActionNodeV1Config> context) {
+        var requestData = context.configuration().requestData;
+        if (requestData == null || !CollectionUtils.isEmpty(requestData.requestFormFields)) {
+            return null;
+        }
+
+        // The layout cannot require the form fields itself, because files alone are a complete multipart request.
+        var requestContentType = normalizeRequestContentType(requestData.requestContentType);
+        if (HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FORMURLENCODED.equals(requestContentType)) {
+            return Map.of(HttpActionNodeV1Config.RequestData.REQUEST_FORM_FIELDS_FIELD_ID, List.of("Geben Sie mindestens ein Formularfeld an."));
+        }
+        if (HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA.equals(requestContentType)
+                && CollectionUtils.isEmpty(requestData.requestFormAttachmentSetDataKeys)
+                && CollectionUtils.isEmpty(requestData.requestFormAttachmentParts)) {
+            return Map.of(HttpActionNodeV1Config.RequestData.REQUEST_FORM_FIELDS_FIELD_ID, List.of("Geben Sie mindestens ein Formularfeld an oder wählen Sie Anlagensätze aus."));
+        }
+        return null;
+    }
+
     @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
@@ -473,6 +498,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         var allowedStatusCodes = parseAllowedStatusCodes(configuration.responseConfig);
         var clientCertificate = loadClientCertificate(configuration);
         var maxResponseBytes = resolveMaxResponseBytes(responseType);
+        // Basic and bearer credentials need no exception, because the client drops Authorization on another origin.
+        var sendsOtherCredentials = clientCertificate != null
+                || (configuration.additionalSettings != null && !CollectionUtils.isEmpty(configuration.additionalSettings.secretHeaders));
 
         ResponseEntity<byte[]> response;
         PreparedRequest request;
@@ -484,7 +512,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                     request.body(),
                     request.headers(),
                     maxResponseBytes,
-                    clientCertificate
+                    clientCertificate,
+                    !sendsOtherCredentials
             );
         } catch (HttpResponseTooLargeException e) {
             throw new ProcessNodeExecutionExceptionIO(
@@ -580,8 +609,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     }
 
     /**
-     * Records the request without header values, the query values and the user info of the URL, because these can
-     * hold credentials. The body is kept as a short excerpt; a multipart body is described by its parts.
+     * Records the request without its contents: header values, query values, the user info of the URL and the body can
+     * hold credentials or personal data. The body is described by its size, form fields and attachments by their names.
      */
     @Nonnull
     private static PreparedRequest prepared(@Nonnull String method,
@@ -607,13 +636,10 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         snapshot.put("contentType", contentType[0]);
         if (body instanceof byte[] bytes) {
             snapshot.put("bodySizeBytes", bytes.length);
-            snapshot.put("bodyExcerpt", excerpt(new String(bytes, StandardCharsets.UTF_8)));
         } else if (body instanceof String text) {
             snapshot.put("bodySizeBytes", text.getBytes(StandardCharsets.UTF_8).length);
-            snapshot.put("bodyExcerpt", excerpt(text));
         } else {
             snapshot.put("bodySizeBytes", null);
-            snapshot.put("bodyExcerpt", null);
         }
         snapshot.put("formFieldNames", formFieldNames);
         snapshot.put("attachments", attachments);
@@ -649,8 +675,16 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
      * ISO-8859-1 for text types without a charset.
      */
     @Nonnull
-    private static byte[] encodeText(@Nonnull String text, @Nonnull MediaType contentType) {
-        return text.getBytes(contentType.getCharset() != null ? contentType.getCharset() : StandardCharsets.UTF_8);
+    private static byte[] encodeText(@Nonnull String text, @Nonnull MediaType contentType) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var charset = contentType.getCharset() != null ? contentType.getCharset() : StandardCharsets.UTF_8;
+        // String.getBytes would replace such characters with "?" and send altered data.
+        if (!charset.newEncoder().canEncode(text)) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    "Der Anfrageinhalt enthält Zeichen, die sich im Zeichensatz %s nicht darstellen lassen. Geben Sie im Content-Type einen anderen Zeichensatz an, zum Beispiel UTF-8.",
+                    charset.name()
+            );
+        }
+        return text.getBytes(charset);
     }
 
     @Nonnull
@@ -694,18 +728,6 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             }
         }
         return names;
-    }
-
-    @Nonnull
-    private static String excerpt(@Nonnull String text) {
-        if (text.length() <= REQUEST_BODY_EXCERPT_MAX_CHARACTERS) {
-            return text;
-        }
-        // Never end inside a surrogate pair: PostgreSQL rejects the lone half in JSON.
-        var end = Character.isHighSurrogate(text.charAt(REQUEST_BODY_EXCERPT_MAX_CHARACTERS - 1))
-                ? REQUEST_BODY_EXCERPT_MAX_CHARACTERS - 1
-                : REQUEST_BODY_EXCERPT_MAX_CHARACTERS;
-        return text.substring(0, end) + "…";
     }
 
     private long resolveMaxResponseBytes(@Nonnull String responseType) {
@@ -880,11 +902,14 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                     .setNodeData(metadata);
         }
 
-        String rawBody = decodeResponseBody(response);
+        String rawBody;
         Object processedResponse;
         try {
+            rawBody = HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML.equals(responseType)
+                    ? decodeXmlResponseBody(response)
+                    : decodeResponseBody(response);
             processedResponse = parseResponseBody(responseType, rawBody, response);
-        } catch (JacksonException e) {
+        } catch (JacksonException | XMLStreamException e) {
             throw new ProcessNodeExecutionExceptionInvalidDataType(
                     e,
                     "Die Antwort der HTTP-Schnittstelle konnte nicht als %s verarbeitet werden.",
@@ -1395,6 +1420,28 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
 
         return new String(body, charset);
+    }
+
+    /**
+     * Reads the text in the encoding the parser uses. Without a charset in the Content-Type, XML names it itself, in a
+     * byte order mark or its declaration.
+     * Read as UTF-8, a UTF-16 response would contain NUL characters, which PostgreSQL cannot store.
+     */
+    @Nullable
+    private String decodeXmlResponseBody(@Nonnull ResponseEntity<byte[]> response) throws XMLStreamException {
+        byte[] body = response.getBody();
+        var mediaType = response.getHeaders().getContentType();
+        if (body == null || body.length == 0 || (mediaType != null && mediaType.getCharset() != null)) {
+            return decodeResponseBody(response);
+        }
+
+        var reader = XML_MAPPER.tokenStreamFactory().getXMLInputFactory().createXMLStreamReader(new ByteArrayInputStream(body));
+        try {
+            var text = new String(body, Charset.forName(reader.getEncoding()));
+            return text.startsWith("\uFEFF") ? text.substring(1) : text;
+        } finally {
+            reader.close();
+        }
     }
 
     @Nonnull

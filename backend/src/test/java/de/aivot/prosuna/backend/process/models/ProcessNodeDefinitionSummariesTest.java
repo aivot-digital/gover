@@ -390,7 +390,6 @@ class ProcessNodeDefinitionSummariesTest {
                         "method", "POST",
                         "contentType", "multipart/form-data",
                         "bodySizeBytes", 2048,
-                        "bodyExcerpt", "request-secret",
                         "headerNames", List.of("Authorization", "X-API-Key"),
                         "attachments", List.of(Map.of("fieldName", "file", "fileName", "nachweis.pdf", "sizeBytes", 2000))
                 )
