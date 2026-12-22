@@ -82,8 +82,13 @@ public class ProcessWorker {
         try {
             execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElse(null);
-                if (instance == null || instance.getStatus() == ProcessInstanceStatus.Aborted
-                        || instance.getStatus() == ProcessInstanceStatus.Completed) return null;
+                if (instance == null) return null;
+                var logger = processNodeExecutionLoggerFactory.create(instanceId, taskId, null, null);
+                // The instance may have finished between rollback and recording the failure.
+                if (instance.getStatus() == ProcessInstanceStatus.Aborted || instance.getStatus() == ProcessInstanceStatus.Completed) {
+                    logger.logException(exception);
+                    return null;
+                }
                 if (taskId != null) {
                     processInstanceTaskRepository.findById(taskId)
                             .filter(task -> !task.getStatus().isTerminal())
@@ -91,7 +96,6 @@ public class ProcessWorker {
                                     .setStatus(ProcessTaskStatus.Failed)
                                     .setFinished(Instant.now())));
                 }
-                var logger = processNodeExecutionLoggerFactory.create(instanceId, taskId, null, null);
                 if (instance.getStatus() == ProcessInstanceStatus.Locked) {
                     logger.recordFailureWhileLocked();
                 } else {

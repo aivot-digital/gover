@@ -67,6 +67,31 @@ class ProcessWorkerTest {
         verify(logger).recordFailureWhileLocked();
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Aborted", "Completed"})
+    void recordsLateFailureWithoutChangingFinishedInstanceOrTask(ProcessInstanceStatus status) {
+        var instance = runningInstance().setStatus(status);
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(instance));
+        var tasks = mock(ProcessInstanceTaskRepository.class);
+        var events = mock(ProcessInstanceHistoryEventRepository.class);
+        var factory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(factory.create(42L, 100L, null, null)).thenReturn(new ProcessNodeExecutionLogger(42L, 100L, null, null, events));
+        var worker = createWorker(instances, tasks, factory, passthrough());
+
+        worker.recordFailedExecution(42L, 100L, new UnexpectedRollbackException("rollback"));
+
+        var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(42L, event.getValue().getProcessInstanceId());
+        assertEquals(100L, event.getValue().getProcessInstanceTaskId());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertEquals("rollback", event.getValue().getMessage());
+        assertEquals(status, instance.getStatus());
+        verify(instances, never()).save(any());
+        verifyNoInteractions(tasks);
+    }
+
     @Test
     void recordsFailedInstanceInANewTransaction() throws Exception {
         var instance = runningInstance();
