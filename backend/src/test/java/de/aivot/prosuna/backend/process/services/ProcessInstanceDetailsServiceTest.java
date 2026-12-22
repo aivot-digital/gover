@@ -5,10 +5,12 @@ import de.aivot.prosuna.backend.department.repositories.DepartmentRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.*;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import org.junit.jupiter.api.Test;
 
@@ -30,8 +32,12 @@ class ProcessInstanceDetailsServiceTest {
     private final ProcessInstanceTaskRepository tasks = mock(ProcessInstanceTaskRepository.class);
     private final ProcessNodeDefinitionService definitions = mock(ProcessNodeDefinitionService.class);
     private final UserDeputyService deputies = mock(UserDeputyService.class);
+    private final ProcessInstanceLifecycleService lifecycle = mock(ProcessInstanceLifecycleService.class);
+    private final UserRepository users = mock(UserRepository.class);
+    private final ProcessTaskPaymentService payments = mock(ProcessTaskPaymentService.class);
     private final ProcessInstanceDetailsService service = new ProcessInstanceDetailsService(
-            permissions, instances, processes, departments, nodes, tasks, definitions, deputies);
+            permissions, instances, processes, departments, nodes, tasks, definitions, deputies, lifecycle,
+            users, payments);
 
     @Test
     void taskDetailsRequireReadAccessToTheActualOwningInstance() throws ResponseException {
@@ -39,7 +45,32 @@ class ProcessInstanceDetailsServiceTest {
         doThrow(ResponseException.forbidden()).when(permissions).requireProcessInstancePermission(
                 "user", 18L, ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ);
         assertThrows(ResponseException.class, () -> service.retrieveTask("user", 8L));
-        verifyNoInteractions(instances, processes, departments, nodes, definitions);
+        verifyNoInteractions(instances, processes, departments, nodes, definitions, lifecycle, users);
+    }
+
+    @Test
+    void taskAndInstanceShowTheSameCurrentLockAndClearItAfterUnlock() throws ResponseException {
+        var instance = new ProcessInstanceEntity().setId(17L).setProcessId(3).setInitialNodeId(4).setStatus(ProcessInstanceStatus.Locked);
+        var task = new ProcessInstanceTaskEntity().setId(8L).setProcessInstanceId(17L).setProcessId(3).setProcessNodeId(4);
+        var lock = new ProcessInstanceEventEntity().setId(42L).setProcessInstanceId(17L).setTriggeringUserId("actor")
+                .setTimestamp(java.time.Instant.parse("2026-10-01T08:00:00Z")).setMessage("Vermerk: Rückfrage");
+        when(tasks.findById(8L)).thenReturn(Optional.of(task));
+        when(instances.findById(17L)).thenReturn(Optional.of(instance));
+        when(processes.findById(3)).thenReturn(Optional.of(new ProcessEntity().setId(3).setDepartmentId(6).setInternalTitle("Prüfung")));
+        when(lifecycle.version(instance)).thenReturn(new ProcessVersionEntity());
+        when(payments.review(anyList())).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(), List.of()));
+        when(lifecycle.currentLock(17L)).thenReturn(lock);
+        when(users.findById("actor")).thenReturn(Optional.of(new UserEntity().setFullName("Kim Müller")));
+
+        var currentLock = service.retrieveTask("user", 8L).currentLock();
+        assertEquals(lock.getTimestamp(), currentLock.timestamp());
+        assertEquals("Kim Müller", currentLock.actor());
+        assertEquals(lock.getMessage(), currentLock.message());
+        assertEquals(service.retrieve("user", 17L).currentLock(), currentLock);
+
+        instance.setStatus(ProcessInstanceStatus.Running);
+        assertNull(service.retrieveTask("user", 8L).currentLock());
+        verify(lifecycle, times(2)).currentLock(17L);
     }
 
     @Test
@@ -113,12 +144,16 @@ class ProcessInstanceDetailsServiceTest {
         when(deputies.findActiveDeputies(Set.of("task-assignee")))
                 .thenReturn(Map.of("task-assignee", List.of(new UserEntity().setId("deputy").setFullName("Daniel Müller"))));
 
+        when(lifecycle.version(instance)).thenReturn(new ProcessVersionEntity());
+        when(payments.review(anyList())).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(),
+                List.of((long) ProcessTaskStatus.AwaitingPayment.ordinal() + 1)));
         var result = service.retrieve("user", 17L);
 
         assertEquals("Prüfung", result.processName());
         assertEquals("Fachbereich", result.departmentName());
         assertEquals("Eingang", result.triggerName());
         assertEquals(6, result.activeTasks().size());
+        assertEquals(List.of((long) ProcessTaskStatus.AwaitingPayment.ordinal() + 1), result.pendingPaymentTaskIds());
         var customerTask = result.activeTasks().stream()
                 .filter(task -> task.status() == ProcessTaskStatus.AwaitingCustomer).findFirst().orElseThrow();
         assertEquals("applicant", customerTask.assignedCustomerIdentityId());
@@ -139,5 +174,23 @@ class ProcessInstanceDetailsServiceTest {
                 || task.status() == ProcessTaskStatus.Failed || task.status() == ProcessTaskStatus.Restarted));
         verify(permissions).requireProcessInstancePermission("user", 17L, ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ);
         verifyNoMoreInteractions(permissions);
+    }
+
+    @Test
+    void includesLastLockAndPaidFailedTasksWithoutPresentingThemAsActive() throws ResponseException {
+        var instance = new ProcessInstanceEntity().setId(17L).setProcessId(3).setInitialNodeId(4).setStatus(ProcessInstanceStatus.Failed);
+        var task = new ProcessInstanceTaskEntity().setId(8L).setProcessInstanceId(17L).setStatus(ProcessTaskStatus.Failed);
+        when(instances.findById(17L)).thenReturn(Optional.of(instance));
+        when(processes.findById(3)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(6)));
+        when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(task));
+        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(8L, "tx-1"), List.of()));
+        when(lifecycle.lastLockEventId(17L)).thenReturn(123L);
+        when(lifecycle.version(instance)).thenReturn(new ProcessVersionEntity());
+
+        var details = service.retrieve("user", 17L);
+        assertNull(details.currentLock());
+        assertEquals(123L, details.lastLockEventId());
+        assertEquals(List.of(8L), details.paidTaskIds());
+        assertTrue(details.activeTasks().isEmpty());
     }
 }
