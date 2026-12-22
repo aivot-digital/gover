@@ -526,19 +526,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setNodeData(Map.of());
     }
 
-    /** Prefers the staff member who requested the correction, because they already know the case. */
+    /** @param preferredReviewerId usually the staff member who requested the correction, because they already know the case */
     @Nonnull
     private ProcessNodeExecutionResult assignReviewer(@Nonnull ProcessNodeExecutionContextBase context,
                                                       @Nonnull DataReviewActionNodeV1Config configuration,
-                                                      @Nullable String previousReviewerId) throws ProcessNodeExecutionException {
+                                                      @Nullable String preferredReviewerId) throws ProcessNodeExecutionException {
         var node = context.getThisNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
         var requiredPermissions = List.of(PROCESS_INSTANCE_EDIT_TASK);
 
-        var reviewerId = previousReviewerId != null
-                && processAssignmentService.canReceiveTaskAssignment(previousReviewerId, instance.getId(), requiredPermissions)
-                ? previousReviewerId
+        var reviewerId = preferredReviewerId != null
+                && processAssignmentService.canReceiveTaskAssignment(preferredReviewerId, instance.getId(), requiredPermissions)
+                ? preferredReviewerId
                 : assigneeResolverService
                 .resolveAssignee(
                         node.getProcessId(),
@@ -694,22 +694,28 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /**
      * Fields with a correction by staff that still needs the participant's agreement. An objection leaves the corrected
      * value in place, so the correction stays open through later ratings until the participant agrees or changes the value.
+     * A field that was hidden at the last hand-over has lost the corrected value.
      */
     @Nonnull
     private static Set<String> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state) {
-        var open = new HashSet<String>();
-        if (!configuration.requiresAgreement()) {
-            return open;
-        }
+        var open = configuration.requiresAgreement() ? correctedByStaff(state) : new HashSet<String>();
+        open.removeIf(key -> state.rating(key) == null);
+        return open;
+    }
+
+    /** Staff can only rate a field as correct without an open correction, so that rating settles it as well. */
+    @Nonnull
+    private static Set<String> correctedByStaff(@Nonnull DataReviewState state) {
+        var corrected = new HashSet<String>();
         for (var entry : state.history()) {
             switch (entry.action()) {
-                case Corrected -> open.add(entry.elementId());
-                case Agreed, Changed -> open.remove(entry.elementId());
+                case Corrected -> corrected.add(entry.elementId());
+                case Agreed, Changed, Correct -> corrected.remove(entry.elementId());
                 default -> {
                 }
             }
         }
-        return open;
+        return corrected;
     }
 
     /** The data without anything that staff entered since the last hand-over. */
@@ -948,6 +954,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
         }
         checkRowIds(review, errors);
+        // Its fields have no state, so ratings of them are ignored. Rejecting and requesting a correction stay possible,
+        // because a correction of another field can solve the problem.
+        var hasFailedGroup = DataReviewForm.hasFailedGroup(configuration.dataDefinition, review.derived());
+        if (EVENT_ACCEPT.equals(event) && hasFailedGroup) {
+            throw ResponseException.badRequest("Ein Abschnitt der Daten enthält einen technischen Fehler und kann deshalb nicht bewertet werden. Sie können die Daten so nicht akzeptieren.", errors);
+        }
         // The internal information is only written with the decision, so it may stay incomplete until then.
         if (configuration.internalInformation != null && !EVENT_REQUEST_CORRECTION.equals(event)) {
             var internalInformation = deriveInternalInformation(context, update);
@@ -959,7 +971,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         // An open objection of the participant is a reason to reject, even if staff consider every value correct.
-        if (EVENT_REJECT.equals(event) && review.fields().stream()
+        if (EVENT_REJECT.equals(event) && !hasFailedGroup && review.fields().stream()
                 .allMatch(field -> field.choice() == Action.Correct && !openProposals.contains(field.id()))) {
             throw ResponseException.badRequest("Sie haben alle Felder als korrekt bewertet. Ändern Sie mindestens eine Bewertung, bevor Sie die Daten endgültig ablehnen, oder akzeptieren Sie die Daten.");
         }
@@ -1153,25 +1165,36 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var accepted = PORT_ACCEPTED.equals(port);
         var state = recordStaffReview(context, update, review, internalValues, !accepted, null);
 
+        // The rows of the form are based on these values, so that rows keep the data that the form does not show.
+        var earlierData = context.getThisTask().getProcessData();
+        var earlierValues = literals(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData));
+
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
-        nodeData.put(OUTPUT_DATA, elementDataTransformService.buildPayload(definition, derived.getEffectiveValues(), derived.getElementStates()));
+        nodeData.put(OUTPUT_DATA, elementDataTransformService.buildUpdatedProcessData(List.of(definition), derived, Map.of(), earlierValues));
         nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
         nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
 
-        var earlierData = context.getThisTask().getProcessData();
         // Fields without a data key have their files only here. The process data also cover hidden fields and data keys
         // outside the review, which may reference the same file.
         var currentFiles = attachmentKeys(definition, derived.getEffectiveValues());
-        var processData = earlierData;
+        // The reviewed data come first, so that they win where the internal information uses the same data key.
+        var definitions = new ArrayList<>(List.of(definition));
+        var values = new EffectiveElementValues();
+        var states = new ComputedElementStates();
         if (internalDefinition != null) {
             currentFiles.addAll(attachmentKeys(internalDefinition, internalValues));
             DataReviewForm.removeSummaries(internalDefinition);
             DataReviewForm.removeSummaries(internalDerived.getElementStates());
-            processData = updatedProcessData(internalDefinition, internalDerived, processData, earlierData);
+            definitions.add(internalDefinition);
+            values.putAll(internalValues);
+            states.putAll(internalDerived.getElementStates());
+            earlierValues.putAll(literals(internalDefinition, elementDataTransformService.buildEffectiveValues(internalDefinition, earlierData)));
         }
-        // The reviewed data come last, so that they win where the internal information uses the same data key.
-        processData = updatedProcessData(definition, derived, processData, earlierData);
+        values.putAll(derived.getEffectiveValues());
+        states.putAll(derived.getElementStates());
+        var processData = elementDataTransformService.buildUpdatedProcessData(definitions,
+                new DerivedRuntimeElementData(values, states), earlierData, earlierValues);
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         fileUploadMultipartInputService.replaceAttachments(staffLayout(definition, internalDefinition),
                 context.getThisProcessInstance().getId(), context.getThisTask().getId(),
@@ -1192,16 +1215,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setNodeData(nodeData)
                 .setRuntimeData(Map.of())
                 .setProcessData(processData);
-    }
-
-    /** @param earlierData the process data from which the review started, so that rows keep the data that the form does not show */
-    @Nonnull
-    private Map<String, Object> updatedProcessData(@Nonnull GroupLayoutElement definition,
-                                                   @Nonnull DerivedRuntimeElementData derived,
-                                                   @Nonnull Map<String, Object> processData,
-                                                   @Nonnull Map<String, Object> earlierData) {
-        return elementDataTransformService.buildUpdatedProcessData(definition, derived, processData,
-                literals(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData)));
     }
 
     /**
@@ -1354,7 +1367,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /**
      * Frames a field for participants. A field that they can neither answer nor saw confirmed stays as it is, unless it
-     * is in a row: all rows share one definition, so there it gets a frame that only shows its status.
+     * was hidden at the hand-over or is in a row: all rows share one definition. Such a field gets a frame that only
+     * shows its status.
      *
      * @param key the key of the field in the review, or {@code null} for the fields of a row that participants add
      */
@@ -1367,7 +1381,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var rating = key == null ? null : state.rating(key);
         var confirmation = rating == Action.Correct ? confirmation(state, key) : null;
         if (key == null || !canAnswer(configuration, state, key)) {
-            if (confirmation == null && !inRow) {
+            // A field that was hidden can appear with a file from the process data, which only a frame lets them replace.
+            if (confirmation == null && !inRow && rating != null) {
                 return field;
             }
             // Participants see who confirmed a value, also where they cannot change it. The frame only shows the
@@ -1566,10 +1581,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var review = reviewByParticipant(context, derived);
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
+        var correctedByStaff = correctedByStaff(review.state());
         var entries = review.fields().stream()
-                .filter(field -> field.isAnswered() || field.choice() == Action.Agreed)
+                // A field that was hidden has lost the correction by staff, so nobody can agree to it anymore.
+                .filter(field -> field.isAnswered() || field.choice() == Action.Agreed
+                        || field.previousRating() == null && correctedByStaff.contains(field.id()))
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
-                        !field.changes().isEmpty() ? Action.Changed
+                        !field.changes().isEmpty() || field.previousRating() == null ? Action.Changed
                                 : field.choice() == Action.Agreed ? Action.Agreed
                                 : field.previousRating() == Action.CorrectionNeeded || needsAgreement(configuration, review.state(), field.id()) ? Action.Objected
                                 : Action.Commented))
@@ -1585,12 +1603,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 review.derived().getEffectiveValues(), review.state().internalValues(), fields, entries);
         handOverFiles(context, configuration, state);
 
-        var previousReviewerId = review.state().history().stream()
-                .filter(Entry::staff)
-                .reduce((first, second) -> second)
-                .map(Entry::personId)
-                .orElse(null);
-        var result = assignReviewer(context, configuration, previousReviewerId)
+        // The request cleared the assignment, so staff chose an assigned person while the task was waiting.
+        var preferredReviewerId = Optional.ofNullable(context.getThisTask().getAssignedUserId())
+                .orElseGet(() -> review.state().history().stream()
+                        .filter(Entry::staff)
+                        .reduce((first, second) -> second)
+                        .map(Entry::personId)
+                        .orElse(null));
+        var result = assignReviewer(context, configuration, preferredReviewerId)
                 .setNodeData(nodeData(context, state))
                 .setProcessData(context.getThisTask().getProcessData());
 
@@ -1706,9 +1726,25 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private AuthoredElementValues initialData(@Nonnull GroupLayoutElement definition,
                                               @Nonnull Map<String, Object> processData,
                                               @Nullable Map<String, Object> lastValues) {
-        return lastValues != null
-                ? authoredInputValueService.toLiteralAuthoredElementValues(definition, lastValues)
-                : literals(definition, elementDataTransformService.buildEffectiveValues(definition, processData));
+        var processValues = literals(definition, elementDataTransformService.buildEffectiveValues(definition, processData));
+        if (lastValues == null) {
+            return processValues;
+        }
+        var data = authoredInputValueService.toLiteralAuthoredElementValues(definition, lastValues);
+        putHiddenValues(DataReviewForm.fields(definition), processValues, data);
+        return data;
+    }
+
+    /**
+     * Fields that were hidden at the last hand-over have no value there. They take the one from the process data, which
+     * would otherwise be lost without a trace once they appear again.
+     */
+    private static void putHiddenValues(@Nonnull List<BaseFormElement> fields,
+                                        @Nonnull AuthoredElementValues processValues,
+                                        @Nonnull AuthoredElementValues data) {
+        processValues.forEach(data::putIfAbsent);
+        fields.forEach(field -> forEachRow(field, "", data, (rowFields, rowId, key, values) ->
+                putHiddenValues(rowFields, rowInputs(processValues, field.getId(), rowId), values)));
     }
 
     @Nonnull

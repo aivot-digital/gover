@@ -1263,7 +1263,9 @@ class FileUploadMultipartInputServiceTest {
         var ownUpload = attachmentService.createdAttachments().get(0);
         var otherTaskUpload = attachmentService.createdAttachments().get(1);
         // The upload fields may reference a removed upload again.
-        ownUpload.setRemovedAt(Instant.now());
+        ownUpload.setRemovedAt(Instant.now()).setUploadedByUserId(null);
+        // Staff worked on the same task before, for example on internal information with the same data key.
+        normalizeSingleUpload(service, layout, List.of(), "internal.pdf", 9L);
         var prefilled = UUID.fromString("00000000-0000-0000-0000-000000000001");
         var trustedData = new AuthoredElementValues();
         trustedData.putLiteral("documents", List.of(createFileItem("vorher.pdf", "process-instance-attachment:" + prefilled, 1)));

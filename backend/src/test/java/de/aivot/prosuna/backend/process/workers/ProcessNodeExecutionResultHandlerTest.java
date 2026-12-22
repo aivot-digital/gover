@@ -1285,6 +1285,30 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
+    void handleResult_NotifiesTheUnchangedAssigneeWhenAParticipantReturnsTheTask() throws ProcessNodeExecutionException {
+        var assignedUser = user("user-2", "Assigned User");
+        var mailService = new RecordingProcessTaskMailService();
+        var handler = createHandler(new ArrayList<>(), Map.of(assignedUser.getId(), assignedUser), mailService);
+
+        handler.handleResult(
+                new RecordingProcessNodeExecutionLogger(),
+                null,
+                new TestProcessNodeDefinition("Fallback task"),
+                new AuthoredElementValues(),
+                processNode("Prüfung"),
+                processInstance(),
+                processInstanceTask(assignedUser.getId()).setStatus(ProcessTaskStatus.AwaitingCustomer),
+                null,
+                ProcessNodeExecutionResultTaskAssigned.of(assignedUser.getId())
+        );
+
+        assertEquals(1, mailService.sendCount);
+        assertEquals(assignedUser.getId(), mailService.lastAssignedUserId);
+        assertFalse(mailService.lastReassignment);
+        assertEquals(0, mailService.unassignedSendCount);
+    }
+
+    @Test
     void handleResult_NotifiesBothRecipientsOnTaskReassignment() throws ProcessNodeExecutionException {
         var triggeringUser = user("user-1", "Trigger User");
         var previousUser = user("user-2", "Previous User");

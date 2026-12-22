@@ -176,7 +176,9 @@ class CustomerProcessInstanceTaskViewControllerTest {
     void retrieve_NamesTheStoredUploadsOfTheTaskThatItsUploadFieldsMayRemove() throws ResponseException {
         var fixture = createFixture(new NoOpCustomerProcessNodeDefinition(), new AuthoredElementValues());
         var upload = UUID.fromString("00000000-0000-0000-0000-000000000001");
-        fixture.fileUploadMultipartInputService().removableAttachmentKeys = List.of(upload);
+        var internalStaffUpload = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        fixture.fileUploadMultipartInputService().removableAttachmentKeys = List.of(upload, internalStaffUpload);
+        fixture.fileUploadMultipartInputService().ownUploadKeys = Set.of(upload);
 
         var response = fixture.controller().retrieve(fixture.procAccess(), fixture.taskAccess(), null, null);
 

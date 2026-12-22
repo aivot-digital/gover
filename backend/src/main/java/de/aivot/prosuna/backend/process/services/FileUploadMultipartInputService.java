@@ -638,10 +638,10 @@ public class FileUploadMultipartInputService {
     }
 
     /**
-     * Returns the keys of the stored attachments that the upload fields of a task view may reference: those that the
-     * trusted data of the view references and the task's own uploads. Uploads flagged as removed count as well, because
-     * the upload fields may reference them again. References in values that a customer submitted or saved grant
-     * nothing by themselves, so they have to be checked against these keys.
+     * Returns the keys of the stored attachments that the upload fields of a customer task view may reference: those
+     * that the trusted data of the view references and the uploads of customers in the task. Uploads flagged as removed
+     * count as well, because the upload fields may reference them again. References in values that a customer submitted
+     * or saved grant nothing by themselves, so they have to be checked against these keys.
      *
      * @param trustedData the data of the view from stable sources, without values the customer saved
      */
@@ -653,6 +653,9 @@ public class FileUploadMultipartInputService {
         var attachmentKeys = findReferencedAttachmentKeys(layout, trustedData);
         processInstanceAttachmentService
                 .findAllUploadsOfTaskIncludingRemoved(processInstanceTaskId, findUploadAttachmentSetIds(layout, processInstanceId, processInstanceTaskId))
+                .stream()
+                // Staff can work on the same task, and their internal files can be in a set with the same data key.
+                .filter(attachment -> attachment.getUploadedByUserId() == null)
                 .forEach(attachment -> attachmentKeys.add(attachment.getKey()));
         return attachmentKeys;
     }

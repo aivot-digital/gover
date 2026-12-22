@@ -155,48 +155,51 @@ public class ElementDataTransformService {
      * not contain with its row when rows were added, removed or moved. Rows are matched by ID instead of position, and
      * new rows start without data of another row.
      *
-     * @param currentValues the values read from {@code currentProcessData}, whose rows have the IDs that the form used
+     * @param rootElements  the form trees, whose element IDs differ. Where several write to the same destination, the
+     *                      first one decides the value and, for an array, which rows it has.
+     * @param currentValues the values that the rows of the form are based on, with the IDs that the form used
      */
     @Nonnull
-    public Map<String, Object> buildUpdatedProcessData(@Nullable BaseElement rootElement,
+    public Map<String, Object> buildUpdatedProcessData(@Nonnull List<? extends BaseElement> rootElements,
                                                        @Nonnull DerivedRuntimeElementData derivedRuntimeData,
                                                        @Nonnull Map<String, Object> currentProcessData,
                                                        @Nonnull AuthoredElementValues currentValues) {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
-        alignRows(rootElement, derivedRuntimeData.getEffectiveValues(), derivedRuntimeData.getElementStates(),
-                processDataCopy, List.of(), currentValues, List.of(), new HashSet<>());
-        return buildPayload(
-                rootElement,
-                derivedRuntimeData.getEffectiveValues(),
-                derivedRuntimeData.getElementStates(),
-                processDataCopy
-        );
+        // A copy, because lists that share an array get the same rows.
+        var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
+        var elementStates = derivedRuntimeData.getElementStates();
+        var rowOrders = new HashMap<List<String>, List<Integer>>();
+        for (var rootElement : rootElements) {
+            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, List.of(), rowOrders);
+        }
+        for (var rootElement : rootElements.reversed()) {
+            processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
+        }
+        return processDataCopy;
     }
 
     /**
      * Brings the rows in the payload into the order of the form, because values are written to rows by position.
      *
-     * @param payloadPath  the path of the payload in the process data, which is not empty for the payload of a row
-     * @param alignedLists the paths of all arrays in the process data that are in order already
+     * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
+     * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
+     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
+     *                        the process data, with -1 for new rows
      */
-    private void alignRows(@Nullable BaseElement element,
+    private void alignRows(@Nonnull BaseElement element,
                            @Nonnull Map<String, Object> effectiveValues,
                            @Nonnull ComputedElementStates computedElementStates,
                            @Nonnull Map<String, Object> payload,
                            @Nonnull List<String> payloadPath,
                            @Nonnull AuthoredElementValues currentValues,
                            @Nonnull List<Integer> replicationIndices,
-                           @Nonnull Set<List<String>> alignedLists) {
-        if (element == null) {
-            return;
-        }
-
+                           @Nonnull Map<List<String>, List<Integer>> rowOrders) {
         var elementState = computedElementStates.get(element.getId());
         var runtimeElement = resolveRuntimeElement(element, elementState);
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
             if (runtimeElement instanceof LayoutElement<?> layoutElement) {
                 for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignedLists);
+                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, rowOrders);
                 }
             }
             return;
@@ -212,15 +215,27 @@ public class ElementDataTransformService {
                 ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
                 List.<ReplicatingContainerLayoutElementValue>of()
         );
-        var currentIndices = new ArrayList<Integer>();
+        List<Integer> currentIndices = new ArrayList<>();
         for (var row : rows) {
             currentIndices.add(findUnusedRowIndex(currentRows, resolveReplicatingContainerItemId(row), currentIndices));
         }
 
         var rowListSegments = findRowListSegments(replicatingContainer, replicationIndices);
+        // Several containers can address the same array. The first one decides its rows, and the others follow it,
+        // because values written by position would otherwise end up in the row of someone else.
+        var sharedOrder = rowListSegments.stream()
+                .map(segments -> rowOrders.get(append(payloadPath, segments)))
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+        if (sharedOrder != null && !sharedOrder.equals(currentIndices)) {
+            rows = arrangeRows(rows, currentIndices, sharedOrder);
+            currentIndices = sharedOrder;
+            effectiveValues.put(replicatingContainer.getId(), rows);
+        }
         for (var segments : rowListSegments) {
-            // Several containers can address the same array, but its rows must move only once.
-            if (alignedLists.add(append(payloadPath, segments)) && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
+            if (rowOrders.putIfAbsent(append(payloadPath, segments), currentIndices) == null
+                    && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {
                     alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
@@ -254,10 +269,29 @@ public class ElementDataTransformService {
                                 : payloadPath,
                         currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
                         appendReplicationIndex(replicationIndices, rowIndex),
-                        alignedLists
+                        rowOrders
                 );
             }
         }
+    }
+
+    /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */
+    @Nonnull
+    private static List<Object> arrangeRows(@Nonnull List<?> rows,
+                                            @Nonnull List<Integer> currentIndices,
+                                            @Nonnull List<Integer> order) {
+        var unusedIndices = new ArrayList<>(currentIndices);
+        var arranged = new ArrayList<Object>();
+        for (var currentIndex : order) {
+            var position = unusedIndices.indexOf(currentIndex);
+            if (position < 0) {
+                arranged.add(Map.of("values", Map.of()));
+            } else {
+                arranged.add(rows.get(position));
+                unusedIndices.set(position, null);
+            }
+        }
+        return arranged;
     }
 
     /**

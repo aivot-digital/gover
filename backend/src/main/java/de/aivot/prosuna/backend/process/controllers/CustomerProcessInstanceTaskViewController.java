@@ -890,13 +890,17 @@ public class CustomerProcessInstanceTaskViewController {
             );
         }
 
-        var removableAttachmentKeys = identityState.isReady()
-                ? fileUploadMultipartInputService.findRemovableAttachmentKeys(
-                        layout,
-                        taskViewData.instance().getId(),
-                        taskViewData.task().getId()
-                )
-                : null;
+        List<UUID> removableAttachmentKeys = null;
+        if (identityState.isReady()) {
+            var instanceId = taskViewData.instance().getId();
+            var taskId = taskViewData.task().getId();
+            // Staff can work on the same task, so its uploads can include internal files.
+            var authorizedAttachmentKeys = fileUploadMultipartInputService.findAuthorizedAttachmentKeys(layout, data, instanceId, taskId);
+            removableAttachmentKeys = fileUploadMultipartInputService.findRemovableAttachmentKeys(layout, instanceId, taskId)
+                    .stream()
+                    .filter(authorizedAttachmentKeys::contains)
+                    .toList();
+        }
 
         return new TaskViewResponse(
                 identityState.isReady() ? layout : null,

@@ -706,6 +706,7 @@ public class ProcessNodeExecutionResultHandler {
 
     private void handleAssigned(@Nonnull HandlerContext<?, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        boolean returnsFromParticipant = context.processInstanceTask.getStatus() == ProcessTaskStatus.AwaitingCustomer;
 
         UserEntity assignedUser;
         try {
@@ -810,7 +811,8 @@ public class ProcessNodeExecutionResultHandler {
 
         ensureInstanceRunning(context.processInstance);
 
-        if (unchanged) {
+        // Someone who was assigned while a participant had the task must learn that they can continue now.
+        if (unchanged && !returnsFromParticipant) {
             return;
         }
 
@@ -823,7 +825,7 @@ public class ProcessNodeExecutionResultHandler {
                     context.processInstanceTask,
                     context.currentNode,
                     context.provider,
-                    previousAssignedUserId != null
+                    previousAssignedUserId != null && !unchanged
             );
         } catch (Exception e) {
             context.logger.logException(new ProcessNodeExecutionExceptionUnknown(

@@ -463,6 +463,19 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void returnsToThePersonThatStaffAssignedWhileWaiting() throws Exception {
+        when(assignmentService.canReceiveTaskAssignment(eq("staff-3"), anyLong(), any())).thenReturn(true);
+        requestCityCorrection();
+
+        // Requesting the correction cleared the assignment, so somebody chose this person on purpose.
+        task.setAssignedUserId("staff-3");
+        var view = participantView();
+        var result = participantEvent(view, changeCity(view));
+
+        assertEquals("staff-3", ((ProcessNodeExecutionResultTaskAssigned) result).getAssignedUserId());
+    }
+
+    @Test
     void rejectionKeepsCorrections() throws Exception {
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, staffEvent(EVENT_REJECT, staffView().data()
                 .putLiteral("name", "Ida Muster").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
@@ -1940,6 +1953,135 @@ class DataReviewActionNodeV1Test {
         verify(attachmentService).replace(17L, List.of(replaced));
     }
 
+
+    @Test
+    void internalListsFollowTheRowsOfAReviewedListWithTheSameDataKey() throws Exception {
+        useChildren();
+        var internal = new ReplicatingContainerLayoutElement();
+        internal.setId("internalChildren");
+        internal.setDestinationKey("children");
+        internal.setChildren(List.of(text("remark", "Vermerk")));
+        configuration.internalInformation = group("internal", internal);
+        var kim = Map.of("firstName", "Kim", "remark", "K", "ref", 1);
+        var robin = Map.of("firstName", "Robin", "remark", "R", "ref", 2);
+
+        for (var removesReviewedRow : List.of(false, true)) {
+            task.getProcessData().put("children", List.of(kim, robin));
+            task.setNodeData(Map.of());
+            var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+            // Staff always remove the internal row of Kim.
+            update.putLiteral("internalChildren", ReplicatingContainerLayoutElement._formatValue(update.getLiteral("internalChildren")).subList(1, 2));
+            if (removesReviewedRow) {
+                update.putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
+                rows(update).removeFirst();
+            }
+            rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+            staffEvent(EVENT_ACCEPT, update);
+
+            assertEquals(removesReviewedRow ? List.of(robin) : List.of(kim, robin), task.getProcessData().get("children"));
+        }
+    }
+
+    @Test
+    void reviewedListsWithTheSameDataKeyDoNotMixTheirRows() throws Exception {
+        useChildren();
+        var streets = new ReplicatingContainerLayoutElement();
+        streets.setId("streets");
+        streets.setDestinationKey("children");
+        streets.setChildren(List.of(text("street", "Straße")));
+        configuration.dataDefinition.addChild(streets);
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Kim", "street", "Kimweg", "ref", 1), Map.of("firstName", "Robin", "street", "Robinweg", "ref", 2)));
+
+        // Staff remove Kim and add Sam, but only add the street of Sam to the second list.
+        var update = staffView().data().putLiteral(choice("name"), "correct");
+        for (var list : Map.of("children", "firstName", "streets", "street").entrySet()) {
+            var rows = ReplicatingContainerLayoutElement._formatValue(update.getLiteral(list.getKey()));
+            rows.add(new ReplicatingContainerLayoutElementValue().setId("new-" + list.getKey())
+                    .setValues(new AuthoredElementValues().putLiteral(list.getValue(), "street".equals(list.getValue()) ? "Samweg" : "Sam")));
+            rows.forEach(row -> row.getValues().putLiteral(choice(list.getValue()), "correct"));
+            update.putLiteral(list.getKey(), "children".equals(list.getKey()) ? rows.subList(1, 3) : rows)
+                    .putLiteral(choice(list.getKey()), "corrected").putLiteral(note(list.getKey()), "Korrigiert");
+        }
+        var result = staffEvent(EVENT_ACCEPT, update);
+
+        var sam = Map.of("firstName", "Sam", "street", "Samweg");
+        assertEquals(List.of(Map.of("firstName", "Robin", "street", "Robinweg", "ref", 2), sam), task.getProcessData().get("children"));
+        assertEquals(List.of(Map.of("firstName", "Robin", "street", "Robinweg"), sam),
+                ((Map<?, ?>) json(result.getNodeData()).get("data")).get("children"));
+    }
+
+    @Test
+    void fieldsThatWereHiddenAtTheHandOverKeepTheirProcessData() throws Exception {
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setChildren(List.of(text("firstName", "Vorname"), visibleFor(text("school", "Schule"), "firstName", "Kim")));
+        configuration.dataDefinition.addChild(text("city", "Ort"));
+        configuration.dataDefinition.addChild(visibleFor(text("district", "Ortsteil"), "city", "Neustadt"));
+        task.getProcessData().putAll(Map.of("district", "Nord", "children", List.of(Map.of("firstName", "Kimm", "school", "Schule Nord"))));
+
+        var update = othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        putInRow(update, 0, choice("firstName"), "correction_needed");
+        putInRow(update, 0, note("firstName"), "Tippfehler");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        // The changes of the participant make both fields visible again.
+        var view = participantView();
+        assertEquals("Neue Angabe", frame(view.layout(), "district").getPending().label());
+        assertTrue(frame(view.layout(), "district").getOptions().isEmpty());
+        var input = changeCity(view);
+        putInRow(input, 0, choice("firstName"), "changed");
+        putInRow(input, 0, "firstName", "Kim");
+        participantEvent(view, input);
+
+        var accept = othersCorrect(staffView().data());
+        putInRow(accept, 0, choice("firstName"), "correct");
+        putInRow(accept, 0, choice("school"), "correct");
+        staffEvent(EVENT_ACCEPT, accept);
+
+        assertEquals("Nord", task.getProcessData().get("district"));
+        assertEquals(List.of(Map.of("firstName", "Kim", "school", "Schule Nord")), task.getProcessData().get("children"));
+    }
+
+    @Test
+    void dataWithASectionThatCannotBeDisplayedCannotBeAccepted() throws Exception {
+        var failing = group("address", text("city", "Ort"));
+        failing.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("missing.operator", new NoCodeReference("name"))));
+        configuration.dataDefinition = group("data", text("name", "Name"), failing);
+
+        var error = staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct"));
+        assertTrue(error.getMessage().contains("nicht bewertet"), error.getMessage());
+        // Otherwise staff could neither accept nor reject after rating every other field as correct.
+        node.validateStaffTaskViewEvent(staffContext(), staffView().data().putLiteral(choice("name"), "correct"), new DerivedRuntimeElementData(), EVENT_REJECT);
+
+        var update = staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Falsch");
+        node.validateStaffTaskViewEvent(staffContext(), update, new DerivedRuntimeElementData(), EVENT_REQUEST_CORRECTION);
+        staffEvent(EVENT_REJECT, update);
+    }
+
+    @Test
+    void aCorrectionOfAFieldThatWasHiddenSinceNeedsNoAgreement() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.dataDefinition = group("data", text("city", "Ort"), visibleFor(text("district", "Ortsteil", null), "city", "Neustadt"));
+        task.getProcessData().put("city", "Neustadt");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral("district", "Süd").putLiteral(choice("district"), "corrected").putLiteral(note("district"), "Fehlte")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+
+        // The participant hides the corrected field and shows it again in the next round.
+        for (var city : List.of("Altdorf", "Neustadt")) {
+            var view = participantView();
+            participantEvent(view, view.data().putLiteral(choice("city"), "changed").putLiteral("city", city));
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                    .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Noch einmal")));
+        }
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("city"), "kept").putLiteral(note("city"), "Stimmt so"));
+
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+    }
+
     // region Helpers
 
     private void proposeName(String name) throws Exception {
@@ -2264,6 +2406,12 @@ class DataReviewActionNodeV1Test {
         group.setId(id);
         List.of(children).forEach(group::addChild);
         return group;
+    }
+
+    private static <T extends BaseFormElement> T visibleFor(T element, String elementId, String value) {
+        element.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("equals",
+                new NoCodeReference(elementId), new NoCodeStaticValue(value))).recalculateReferencedIds());
+        return element;
     }
 
     private static TextInputElement text(String id, String label) {

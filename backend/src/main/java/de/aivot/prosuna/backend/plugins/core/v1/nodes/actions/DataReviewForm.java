@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHisto
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -44,6 +45,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -211,6 +213,14 @@ final class DataReviewForm {
     static boolean isVisible(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
         var state = data.getElementStates().get(field.getId());
         return state != null && Boolean.TRUE.equals(state.getVisible());
+    }
+
+    /** Whether the derivation of a group failed, for example its visibility, which leaves out everything inside it. */
+    static boolean hasFailedGroup(@Nonnull GroupLayoutElement definition, @Nonnull DerivedRuntimeElementData data) {
+        var failed = new AtomicBoolean();
+        ElementStreamUtils.applyAction(definition, data.getElementStates(), (element, state) ->
+                failed.compareAndSet(false, element instanceof GroupLayoutElement && state.isDerivationFailed()));
+        return failed.get();
     }
 
     /** Whether the UI definition itself prevents changes, which no choice in the review can lift. */
