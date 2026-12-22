@@ -81,7 +81,7 @@ public class ProcessTaskDeadlineService {
             if (nodes.findById(edge.getToNodeId()).isEmpty()) {
                 throw new ProcessNodeExecutionExceptionBrokenImplementation("Das Ziel des Fristausgangs wurde nicht gefunden.");
             }
-            handler.handle(task, definition, edge, now, logger);
+            handler.handle(instance, task, definition, edge, now, logger);
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {

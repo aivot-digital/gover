@@ -466,7 +466,7 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted"})
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted", "Locked"})
     void handleResult_IgnoresLateCustomerAssignment(ProcessInstanceStatus status) throws Exception {
         var communicationService = mock(CommunicationService.class);
         var savedInstances = new ArrayList<ProcessInstanceEntity>();

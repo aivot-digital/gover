@@ -81,6 +81,9 @@ public class ProcessWorker {
                                       @Nonnull RuntimeException exception) {
         try {
             execution.inInstance(instanceId, () -> {
+                var instance = processInstanceRepository.findById(instanceId).orElse(null);
+                if (instance == null || instance.getStatus() == ProcessInstanceStatus.Aborted
+                        || instance.getStatus() == ProcessInstanceStatus.Completed) return null;
                 if (taskId != null) {
                     processInstanceTaskRepository.findById(taskId)
                             .filter(task -> !task.getStatus().isTerminal())
@@ -88,13 +91,13 @@ public class ProcessWorker {
                                     .setStatus(ProcessTaskStatus.Failed)
                                     .setFinished(Instant.now())));
                 }
-                var instance = processInstanceRepository.findById(instanceId).orElse(null);
-                if (instance != null
-                        && instance.getStatus() != ProcessInstanceStatus.Completed
-                        && instance.getStatus() != ProcessInstanceStatus.Aborted) {
+                var logger = processNodeExecutionLoggerFactory.create(instanceId, taskId, null, null);
+                if (instance.getStatus() == ProcessInstanceStatus.Locked) {
+                    logger.recordFailureWhileLocked();
+                } else {
                     processInstanceRepository.save(instance.setStatus(ProcessInstanceStatus.Failed));
                 }
-                processNodeExecutionLoggerFactory.create(instanceId, taskId, null, null).logException(exception);
+                logger.logException(exception);
                 return null;
             });
         } catch (ResponseException ignored) {
@@ -154,7 +157,7 @@ public class ProcessWorker {
 
     /**
      * An update for a task that its hard deadline has already ended is not processed. Record it in the history, so
-     * staff can see that a late notification, such as a payment, has arrived and decide on further steps.
+     * staff can decide on further steps. A lock may have delayed processing of an earlier notification.
      */
     void recordResumeAfterDeadline(@Nonnull Long instanceId, @Nonnull Long taskId) {
         var task = processInstanceTaskRepository.findById(taskId).orElse(null);
@@ -171,11 +174,11 @@ public class ProcessWorker {
                 true,
                 task.getAssignedUserId(),
                 task.getAssignedCustomerIdentityId(),
-                null,
-                "Rückmeldung nach Fristablauf",
+                task.getAssignedCustomerIdentityId(), // No identity title is available for this notification.
+                "Rückmeldung wegen Fristablaufs nicht verarbeitet",
                 details,
-                "Nach Ablauf der Frist (%s) ist eine Rückmeldung zu dieser Aufgabe eingegangen, beispielsweise zu einer Zahlung. " +
-                        "Sie wurde nicht mehr verarbeitet, weil die Aufgabe bereits wegen Fristüberschreitung beendet war. " +
+                "Die Aufgabe wurde wegen Überschreitung der Frist (%s) beendet. " +
+                        "Eine Rückmeldung zu dieser Aufgabe, etwa zu einer Zahlung, konnte deshalb nicht mehr verarbeitet werden. " +
                         "Prüfen Sie, ob weitere Schritte erforderlich sind.",
                 ExecutionSummaryMarkdown.timestamp(task.getDeadline())
         );
@@ -244,8 +247,9 @@ public class ProcessWorker {
 
         if (instance.getStatus() == ProcessInstanceStatus.Completed
                 || instance.getStatus() == ProcessInstanceStatus.Aborted
+                || instance.getStatus() == ProcessInstanceStatus.Locked
                 || instance.getStatus() == ProcessInstanceStatus.Paused) {
-            // Ignore queued work that arrived after the process reached a terminal state.
+            // Pending work may only proceed after a lock or pause has been lifted.
             return Optional.empty();
         }
 

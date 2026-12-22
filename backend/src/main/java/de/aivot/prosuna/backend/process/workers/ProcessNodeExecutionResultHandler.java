@@ -166,9 +166,10 @@ public class ProcessNodeExecutionResultHandler {
             @Nonnull Map<String, IdentityData> additionalIdentities
     ) throws ProcessNodeExecutionException {
         if (processInstance.getStatus() == ProcessInstanceStatus.Completed
+                || processInstance.getStatus() == ProcessInstanceStatus.Locked
                 || processInstance.getStatus() == ProcessInstanceStatus.Aborted
                 || processInstanceTask.getStatus().isTerminal()) {
-            // A delayed result must not change a finished process or task, including its stored summary.
+            // A delayed result must not change a locked or finished instance or overwrite a terminal task summary.
             return;
         }
 
