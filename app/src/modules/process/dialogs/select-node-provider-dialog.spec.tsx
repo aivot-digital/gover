@@ -38,6 +38,23 @@ describe('createNodeProviderSearch', () => {
 });
 
 describe('SelectNodeProviderDialog', () => {
+    it.each([undefined, () => true])('does not offer the FIT-Connect elements', (filter) => {
+        render(<SelectNodeProviderDialog
+            open
+            nodeProviders={[
+                createProvider(),
+                createProvider({name: 'FIT-Connect-Zustellpunkt', key: 'de.aivot.core.fit_connect_trigger'}),
+                createProvider({name: 'Daten über FIT-Connect senden', key: 'de.aivot.core.fit_connect_send_json'}),
+            ]}
+            filter={filter}
+            onClose={vi.fn()}
+            onSelect={vi.fn()}
+        />);
+
+        expect(screen.getByRole('button', {name: 'Test node: Details anzeigen'})).toBeVisible();
+        expect(screen.queryByRole('button', {name: /FIT-Connect/})).not.toBeInTheDocument();
+    });
+
     it('starts other details at the top while preserving the list, search and focus', async () => {
         const user = userEvent.setup();
         const onSelect = vi.fn();

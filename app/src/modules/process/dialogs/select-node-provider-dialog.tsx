@@ -53,6 +53,12 @@ export interface ProcessNodeTypeLimit {
     limit: number;
 }
 
+// Not yet ready for use, so they cannot be selected. Processes that already contain them keep working.
+const HIDDEN_NODE_PROVIDER_KEYS = new Set([
+    'de.aivot.core.fit_connect_trigger',
+    'de.aivot.core.fit_connect_send_json',
+]);
+
 interface SelectNodeProviderDialogProps {
     open: boolean;
     nodeProviders: ProcessNodeProvider[];
@@ -75,7 +81,9 @@ function getFilteredNodeProviders(
     nodeProviders: ProcessNodeProvider[],
     filter?: (provider: ProcessNodeProvider) => boolean,
 ): ProcessNodeProvider[] {
-    return filter == null ? nodeProviders : nodeProviders.filter(filter);
+    return nodeProviders.filter((provider) => (
+        !HIDDEN_NODE_PROVIDER_KEYS.has(provider.key) && (filter == null || filter(provider))
+    ));
 }
 
 export function createNodeProviderSearch(
