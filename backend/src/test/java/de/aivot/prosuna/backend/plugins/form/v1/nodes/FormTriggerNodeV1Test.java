@@ -4,7 +4,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
@@ -845,7 +845,9 @@ class FormTriggerNodeV1Test {
         )).layout();
 
         var richText = layout.findChild("rtx", RichTextContentElement.class).orElseThrow();
-        assertTrue(richText.getContent().contains("# Zahlung bestätigt\n# Zahlung erhalten\nDanke **Ada**."));
+        var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        assertTrue(richText.getContent().contains("# Zahlung erhalten\nDanke **Ada**."));
     }
 
     @Test
@@ -919,13 +921,8 @@ class FormTriggerNodeV1Test {
                 null
         ));
 
-        var alert = view.layout()
-                .findChild(
-                        node.getKey() + "-completed-customer-task-alert",
-                        AlertContentElement.class
-                )
-                .orElseThrow();
-        assertEquals("Aufgabe abgeschlossen", alert.getTitle());
+        var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Aufgabe abgeschlossen", heading.getContent());
         assertTrue(view.events().isEmpty());
     }
 

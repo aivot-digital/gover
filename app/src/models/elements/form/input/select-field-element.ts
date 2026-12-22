@@ -6,6 +6,7 @@ import {SelectFieldPresentation} from './select-field-presentation';
 export interface SelectFieldElementOption {
     value: string;
     label: string;
+    subLabel?: string;
     group?: string | null | undefined;
 }
 

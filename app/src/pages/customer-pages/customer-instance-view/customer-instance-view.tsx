@@ -30,6 +30,7 @@ import {HelpDialog, HelpDialogId} from "../../../dialogs/help-dialog/help.dialog
 const INSTANCE_POLL_INTERVAL_MS = 2000;
 
 export interface CustomerInstanceViewOutletContext {
+    beginTaskSubmission: () => (keepHandoffReceipt: boolean) => void;
     refreshInstanceStatus: () => Promise<void>;
     invalidateInstanceTasks: () => void;
     taskIsActive: boolean;
@@ -38,6 +39,12 @@ export interface CustomerInstanceViewOutletContext {
 interface LoadedInstanceStatus {
     status: ProcessInstanceStatusResponse;
     taskAccessKey: string | undefined;
+}
+
+interface TaskSubmission {
+    instanceAccessKey: string;
+    taskAccessKey: string | undefined;
+    showingReceipt: boolean;
 }
 
 export function CustomerInstanceView() {
@@ -54,6 +61,7 @@ export function CustomerInstanceView() {
     const baseTheme = useTheme();
 
     const [loadedInstanceStatus, setLoadedInstanceStatus] = useState<LoadedInstanceStatus | null | 'failed'>(null);
+    const [taskSubmission, setTaskSubmission] = useState<TaskSubmission | null>(null);
     const statusRequestGenerationRef = useRef(0);
 
     const metaDialog = useAppSelector((state) => state.app.showDialog);
@@ -84,17 +92,25 @@ export function CustomerInstanceView() {
         return createAppTheme(instanceStatus.theme, BaseTheme, baseTheme.palette.mode);
     }, [baseTheme, instanceStatus]);
 
-    const refreshInstanceStatus = useCallback(async (): Promise<void> => {
+    const refreshInstanceStatus = useCallback(async (scope: 'task' | 'instance' = 'task'): Promise<void> => {
         const requestGeneration = ++statusRequestGenerationRef.current;
         try {
             const status = await new CustomerTaskViewApiService()
-                .getInstanceStatus(instanceAccessKey, taskAccessKey);
+                .getInstanceStatus(instanceAccessKey, scope === 'instance' ? undefined : taskAccessKey);
 
             if (requestGeneration === statusRequestGenerationRef.current) {
-                setLoadedInstanceStatus({
-                    status,
-                    taskAccessKey,
-                });
+                if (scope === 'instance') {
+                    // The hand-off receipt outlives its task link. Refresh the header without replacing the task list.
+                    setLoadedInstanceStatus(current => current == null || current === 'failed' ? current : {
+                        ...current,
+                        status: {...current.status, status: status.status},
+                    });
+                } else {
+                    setLoadedInstanceStatus({
+                        status,
+                        taskAccessKey,
+                    });
+                }
             }
         } catch (error) {
             if (requestGeneration === statusRequestGenerationRef.current) {
@@ -140,6 +156,17 @@ export function CustomerInstanceView() {
         });
     }, []);
 
+    const beginTaskSubmission = useCallback(() => {
+        // The task link can be replaced before the response reaches this browser. Keep its outlet mounted in the meantime.
+        statusRequestGenerationRef.current += 1;
+        const submission = {instanceAccessKey, taskAccessKey, showingReceipt: false};
+        setTaskSubmission(submission);
+        return (keepHandoffReceipt: boolean) => setTaskSubmission(current => {
+            if (current !== submission) return current;
+            return keepHandoffReceipt ? {...submission, showingReceipt: true} : null;
+        });
+    }, [instanceAccessKey, taskAccessKey]);
+
     const customerTasks = instanceStatus == null || instanceStatus === 'failed'
         ? []
         : getCustomerTasks(instanceStatus.tasks);
@@ -147,28 +174,43 @@ export function CustomerInstanceView() {
     const selectedTask = taskAccessKey == null
         ? undefined
         : customerTasks.find((task) => task.accessKey === taskAccessKey);
-    const taskIsActive = selectedTask != null && activeCustomerTasks.includes(selectedTask);
+    const currentSubmission = taskSubmission?.instanceAccessKey === instanceAccessKey && taskSubmission.taskAccessKey === taskAccessKey
+        ? taskSubmission : null;
+    const keepTaskView = currentSubmission != null;
+    const showingHandoffReceipt = currentSubmission?.showingReceipt === true;
+    const taskIsActive = currentSubmission != null
+        ? !currentSubmission.showingReceipt
+        : selectedTask != null && activeCustomerTasks.includes(selectedTask);
+    const showTaskView = selectedTask != null || keepTaskView;
 
     const outletContext = useMemo<CustomerInstanceViewOutletContext>(() => ({
+        beginTaskSubmission,
         refreshInstanceStatus,
         invalidateInstanceTasks,
         taskIsActive,
-    }), [invalidateInstanceTasks, refreshInstanceStatus, taskIsActive]);
+    }), [beginTaskSubmission, invalidateInstanceTasks, refreshInstanceStatus, taskIsActive]);
 
     useEffect(() => {
-        fetchInstanceStatus();
+        setTaskSubmission(current => current?.instanceAccessKey === instanceAccessKey && current.taskAccessKey === taskAccessKey
+            ? current : null);
+    }, [instanceAccessKey, taskAccessKey]);
 
-        const intervalId = setInterval(() => {
-            fetchInstanceStatus();
-        }, INSTANCE_POLL_INTERVAL_MS);
+    useEffect(() => {
+        if (keepTaskView && !showingHandoffReceipt) return;
+        const pollStatus = showingHandoffReceipt
+            ? () => { void refreshInstanceStatus('instance').catch(() => undefined); }
+            : fetchInstanceStatus;
+        pollStatus();
+
+        const intervalId = setInterval(pollStatus, INSTANCE_POLL_INTERVAL_MS);
 
         return () => {
             clearInterval(intervalId);
         };
-    }, [fetchInstanceStatus]);
+    }, [fetchInstanceStatus, keepTaskView, refreshInstanceStatus, showingHandoffReceipt]);
 
     useEffect(() => {
-        if (instanceStatus == null || instanceStatus === 'failed' || instanceStatus.tasks == null) {
+        if (keepTaskView || instanceStatus == null || instanceStatus === 'failed' || instanceStatus.tasks == null) {
             return;
         }
 
@@ -184,7 +226,7 @@ export function CustomerInstanceView() {
         } else if (taskAccessKey != null) {
             navigate(buildCustomerInstancePath(instanceAccessKey), {replace: true});
         }
-    }, [instanceAccessKey, instanceStatus, navigate, taskAccessKey]);
+    }, [instanceAccessKey, instanceStatus, keepTaskView, navigate, taskAccessKey]);
 
     if (instanceStatus == null) {
         return (
@@ -195,8 +237,6 @@ export function CustomerInstanceView() {
     if (instanceStatus == 'failed') {
         return null;
     }
-
-    const selectedTaskExists = selectedTask != null;
 
     return (
         <ThemeProvider theme={resolvedTheme}>
@@ -222,22 +262,22 @@ export function CustomerInstanceView() {
                             {/* PageWrapper owns the horizontal gutters; keep all task states aligned with the header. */}
                             <Box sx={{py: {xs: 3, md: 5}}}>
                                 {
-                                    instanceStatus.tasks == null &&
+                                    instanceStatus.tasks == null && !showTaskView &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && !selectedTaskExists && activeCustomerTasks.length === 0 &&
+                                    instanceStatus.tasks != null && !showTaskView && activeCustomerTasks.length === 0 &&
                                     <NoTaskToDoPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !selectedTaskExists &&
+                                    instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !showTaskView &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && selectedTaskExists &&
+                                    showTaskView &&
                                     <Outlet context={outletContext}/>
                                 }
                             </Box>

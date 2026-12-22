@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -34,6 +35,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -149,6 +151,33 @@ public class ProcessWorker {
             return;
         }
         resumeWorkOnCurrentNodeLocked(new ResumeWorkWorkerPayload(instanceId, taskId, task.getProcessNodeId()));
+    }
+
+    @Nullable
+    HandoffInvitationFailure deliverHandoffInvitationLocked(@Nonnull ProcessInstanceEntity instance,
+                                                            @Nonnull ProcessInstanceTaskEntity task,
+                                                            @Nonnull ProcessTaskHandoffInvitation invitation) {
+        var logger = processNodeExecutionLoggerFactory.create(instance.getId(), task.getId(), null, null);
+        return processNodeExecutionResultHandler.deliverHandoffInvitation(logger, instance, task, invitation);
+    }
+
+    void recordHandoffInvitationFailureLocked(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
+                                               @Nonnull HandoffInvitationFailure failure, int failedDeliveryAttempts) {
+        // Continuing the failed instance releases this request without running the open task again.
+        processInstanceRepository.save(instance.setStatus(ProcessInstanceStatus.Failed).setUpdated(Instant.now()));
+        processNodeExecutionLoggerFactory.create(instance.getId(), task.getId(), null, null).logf(
+                ProcessNodeExecutionLogLevel.Error,
+                false,
+                true,
+                true,
+                null,
+                task.getAssignedCustomerIdentityId(),
+                null,
+                "Versand der Einladung fehlgeschlagen",
+                Map.of("reason", failure.name(), "failedDeliveryAttempts", failedDeliveryAttempts),
+                "%s Setzen Sie den Vorgang fort, sobald die Ursache behoben ist.",
+                failure.historyMessage()
+        );
     }
 
     /**
@@ -367,10 +396,13 @@ public class ProcessWorker {
             processInstanceTaskRepository.save(taskEntity);
             var ex = new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Der Prozesselementanbieter „%s“ für das Prozesselement „%s“ konnte die Aufgabe nicht initialisieren.",
-                    currentNodeProvider.getName(),
-                    currentNode.resolveName(currentNodeProvider)
-            );
+                    "Der Prozesselementanbieter %s konnte die Aufgabe nicht starten.",
+                    StringUtils.quote(currentNodeProvider.getKey())
+            ).setHistoryMessage(
+                    ("Die Aufgabe für das Prozesselement %s konnte nicht gestartet werden. "
+                            + "Bitte wenden Sie sich an den technischen Support.")
+                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)))
+            ).setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;
         }
@@ -412,10 +444,13 @@ public class ProcessWorker {
             processInstanceTaskRepository.save(taskEntity);
             var ex = new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Der Prozesselementanbieter „%s“ für das Prozesselement „%s“ konnte die Aufgabe nicht initialisieren.",
-                    currentNodeProvider.getName(),
-                    currentNode.resolveName(currentNodeProvider)
-            );
+                    "Der Prozesselementanbieter %s konnte die Aufgabe nicht fortsetzen.",
+                    StringUtils.quote(currentNodeProvider.getKey())
+            ).setHistoryMessage(
+                    ("Die Aufgabe für das Prozesselement %s konnte nicht fortgesetzt werden. "
+                            + "Bitte wenden Sie sich an den technischen Support.")
+                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)))
+            ).setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;
         }
@@ -443,18 +478,26 @@ public class ProcessWorker {
         } catch (ResponseException e) {
             var ex = new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Die Konfiguration des Prozesselements %s konnte nicht abgeleitet werden.",
-                    StringUtils.quote(currentNode.resolveName(currentNodeProvider))
-            );
+                    "Die Konfiguration des Prozesselementanbieters %s konnte nicht abgeleitet werden.",
+                    StringUtils.quote(currentNodeProvider.getKey())
+            ).setHistoryMessage(
+                    ("Die Konfiguration des Prozesselements %s konnte nicht abgeleitet werden. "
+                            + "Bitte wenden Sie sich an den technischen Support.")
+                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)))
+            ).setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;
         }
 
         if (configuration.derivedRuntimeElementData().hasAnyError()) {
             var ex = new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Die dynamische Konfiguration des Prozesselements %s konnte nicht aufgelöst werden.",
-                    StringUtils.quote(currentNode.resolveName(currentNodeProvider))
-            );
+                    "Die dynamische Konfiguration des Prozesselementanbieters %s konnte nicht aufgelöst werden.",
+                    StringUtils.quote(currentNodeProvider.getKey())
+            ).setHistoryMessage(
+                    ("Die dynamische Konfiguration des Prozesselements %s konnte nicht aufgelöst werden. "
+                            + "Prüfen Sie die dynamischen Eingaben des Prozesselements.")
+                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)))
+            ).setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;
         }
@@ -485,10 +528,10 @@ public class ProcessWorker {
             taskEntity.setFinished(Instant.now());
             processInstanceTaskRepository.save(taskEntity);
             var ex = new ProcessNodeExecutionExceptionUnknown(
-                    "Der Prozesselementanbieter %s für das Prozesselement %s lieferte kein Ergebnis zurück.",
-                    StringUtils.quote(currentNodeProvider.getName()),
-                    StringUtils.quote(currentNode.resolveName(currentNodeProvider))
-            );
+                    "Der Prozesselementanbieter %s hat kein Ergebnis zurückgegeben.",
+                    StringUtils.quote(currentNodeProvider.getKey())
+            ).setHistoryMessage(ProcessNodeExecutionResultHandler.unusableResultMessage(currentNode, currentNodeProvider))
+                    .setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;
         }

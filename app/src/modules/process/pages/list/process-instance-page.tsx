@@ -1,6 +1,9 @@
 import {useCallback, useMemo, useRef, useState} from 'react';
 import {Alert, Typography} from '@mui/material';
 import Refresh from '@aivot/mui-material-symbols-400-n25-outlined/Refresh';
+import {Permission} from '../../../../data/permissions/permission';
+import {useHasAnyDepartmentPermission, useHasAnyTeamPermission} from '../../../permissions/hooks/use-permissions';
+import {ManualTriggerDialog} from '../../dialogs/manual-trigger-dialog';
 import {GenericListPage} from '../../../../components/generic-list-page/generic-list-page';
 import {
     GenericListPropsFetchOptions,
@@ -20,6 +23,7 @@ import {useListFilter} from '../../../../components/generic-list/use-list-filter
 import {ProcessListFilterMenu} from '../../components/process-list-filter-menu';
 import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
+import {KnownProviderIcons} from '../../data/known-provider-icons';
 
 const filters: GenericListFilter[] = [
     {
@@ -50,6 +54,10 @@ const visibility = {
 };
 
 export function ProcessInstanceListPage() {
+    const [showStart, setShowStart] = useState(false);
+    const canStartInDepartment = useHasAnyDepartmentPermission(Permission.PROCESS_INSTANCE_TRIGGER);
+    const canStartInTeam = useHasAnyTeamPermission(Permission.PROCESS_INSTANCE_TRIGGER);
+    const canStart = canStartInDepartment || canStartInTeam;
     const listRef = useRef<ListControlRef | null>(null);
     const {assignee, processId, processVersion, refreshOptions, ...filterProps} = useProcessListFilters(false);
     const {value: includeTestsValue, setValue: setIncludeTests} = useListFilter('includeTests');
@@ -120,6 +128,13 @@ export function ProcessInstanceListPage() {
                             tooltip: 'Liste aktualisieren',
                             onClick: refresh,
                         },
+                        {
+                            label: 'Vorgang starten',
+                            icon: <KnownProviderIcons.manual_trigger />,
+                            variant: 'contained',
+                            visible: canStart,
+                            onClick: () => setShowStart(true),
+                        },
                     ],
                     helpDialog: {
                         title: 'Hilfe zur Vorgangsliste',
@@ -135,6 +150,12 @@ export function ProcessInstanceListPage() {
                                     erforderlich sind und wie sie zusammenhängen. In einem Vorgang können mehrere
                                     Aufgaben entstehen, die unterschiedlichen Personen zugewiesen sind.
                                 </Typography>
+                                {canStart && (
+                                    <Typography component="p" sx={{mb: 2}}>
+                                        Mit „Vorgang starten“ wählen Sie einen manuellen Auslöser aus. Erfassen Sie
+                                        bei Bedarf die ersten Angaben und bestätigen Sie den Start.
+                                    </Typography>
+                                )}
                                 <Typography
                                     component="p"
                                     sx={{mb: 2}}
@@ -197,6 +218,7 @@ export function ProcessInstanceListPage() {
                 noDataPlaceholder="Keine laufenden Vorgänge vorhanden."
                 noSearchResultsPlaceholder="Keine passenden Vorgänge gefunden."
             />
+            {showStart && canStart && <ManualTriggerDialog onClose={() => setShowStart(false)} />}
         </PageWrapper>
     );
 }

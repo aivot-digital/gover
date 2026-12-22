@@ -5,6 +5,7 @@ import {UiDefinitionInputFieldElement} from '../models/elements/form/input/ui-de
 import {SelectFieldComponent} from '../components/select-field/select-field-component';
 import {SelectFieldComponentOption} from '../components/select-field/select-field-component-option';
 import {ElementType} from '../data/element-type/element-type';
+import {ElementDisplayContext} from '../data/element-type/element-child-options';
 import {getElementNameForType} from '../data/element-type/element-names';
 
 const supportedRootTypes: ElementType[] = [
@@ -57,11 +58,14 @@ export function UiDefinitionInputFieldEditor(props: BaseEditorProps<UiDefinition
     } = props;
 
     const rootTypeOptions = useMemo<SelectFieldComponentOption[]>(() => {
-        return supportedRootTypes.map((type) => ({
+        const types = element.displayContext === ElementDisplayContext.StaffFacing
+            ? [...supportedRootTypes, ElementType.IconSelectInput]
+            : supportedRootTypes;
+        return types.map((type) => ({
             label: getElementNameForType(type),
             value: type.toString(),
         }));
-    }, []);
+    }, [element.displayContext]);
 
     return (
         <Grid

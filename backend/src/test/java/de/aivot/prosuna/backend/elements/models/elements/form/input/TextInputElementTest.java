@@ -1,8 +1,10 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -12,6 +14,7 @@ import java.time.YearMonth;
 import java.time.ZonedDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class TextInputElementTest {
@@ -20,6 +23,16 @@ class TextInputElementTest {
     @AfterEach
     void restoreApplicationTimeZone() {
         ApplicationTimeZone.configure(originalZoneId);
+    }
+
+    @Test
+    void onlyBackendDefinitionsCanAllowEmptyResolvedValues() {
+        var mapper = JsonMapperTestUtils.createMapper();
+        var element = new TextInputElement().setAllowEmptyResolvedValue(true);
+        var json = (ObjectNode) mapper.valueToTree(element);
+        assertFalse(json.has("allowEmptyResolvedValue"));
+        json.put("allowEmptyResolvedValue", true);
+        assertFalse(mapper.treeToValue(json, TextInputElement.class).allowsEmptyResolvedValue());
     }
 
     @Test

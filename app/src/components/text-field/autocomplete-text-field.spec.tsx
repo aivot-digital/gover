@@ -17,6 +17,7 @@ describe('text suggestions', () => {
         const onChange = vi.fn();
         render(<Field debounce={1000} onChange={onChange}/>);
         const input = screen.getByRole('combobox');
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(input, {target: {value: 'Ber'}});
         fireEvent.click(screen.getByRole('option', {name: 'Berlin'}));
         act(() => vi.advanceTimersByTime(1500));
@@ -43,7 +44,7 @@ describe('text suggestions', () => {
         const onChange = vi.fn();
         render(<Field value="Hamburg" debounce={1000} onChange={onChange}/>);
         const input = screen.getByRole('combobox');
-        fireEvent.focus(input);
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(input, {target: {value: 'Ber'}});
         fireEvent.click(screen.getByRole('button', {name: 'Clear'}));
         act(() => vi.advanceTimersByTime(1500));
@@ -57,6 +58,7 @@ describe('text suggestions', () => {
         const onChange = vi.fn();
         const props = {label: 'Ort', suggestions: ['Berlin'], value: 'Hamburg', debounce: 1000, onChange};
         const {rerender} = render(<AutocompleteTextField {...props}/>);
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(screen.getByRole('combobox'), {target: {value: 'Ber'}});
         rerender(<AutocompleteTextField {...props} {...{[state]: true}}/>);
         act(() => vi.advanceTimersByTime(1500));
@@ -68,6 +70,7 @@ describe('text suggestions', () => {
         vi.useFakeTimers();
         const onChange = vi.fn();
         const {unmount} = render(<Field debounce={1000} onChange={onChange}/>);
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(screen.getByRole('combobox'), {target: {value: 'Ber'}});
         unmount();
         act(() => vi.advanceTimersByTime(1500));
@@ -99,6 +102,7 @@ describe('text suggestions', () => {
         vi.useFakeTimers();
         const onChange = vi.fn();
         const {rerender} = render(<AutocompleteTextField label="Ort" suggestions={['Berlin']} value="" debounce={1000} onChange={onChange}/>);
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(screen.getByRole('combobox'), {target: {value: 'Ber'}});
         rerender(<AutocompleteTextField label="Ort" suggestions={['Berlin']} value="Hamburg" debounce={1000} onChange={onChange}/>);
         act(() => vi.advanceTimersByTime(1500));
@@ -127,6 +131,7 @@ describe('text suggestions', () => {
         render(<Field debounce={1000} onChange={onChange}
             normalizeInput={(value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')}/>);
         const input = screen.getByRole('combobox');
+        act(() => screen.getByRole('combobox').focus());
         fireEvent.change(input, {target: {value: 'caf'}});
         fireEvent.compositionStart(input);
         fireEvent.input(input, {target: {value: 'caf´'}, isComposing: true});

@@ -2,14 +2,9 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
-import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
-import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
-import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
-import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -56,10 +51,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
 @Component
-public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeActionNodeV1.DataChangeActionNodeConfig> {
+public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeActionNodeV1Config> {
     private static final ProcessNodeDeadlineDefinition DATA_ENTRY_DEADLINE = new ProcessNodeDeadlineDefinition(
             "dataEntry", "Bearbeitung der Vorgangsdaten",
             "Zeit für die Bearbeitung der Vorgangsdaten ab der Zuweisung der Aufgabe.",
@@ -100,10 +96,11 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
     @Nonnull
     @Override
-    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<DataChangeActionNodeV1.DataChangeActionNodeConfig> context) {
+    public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<DataChangeActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
-        return "Die Bearbeitung der Vorgangsdaten wurde" + summary.eventAt("processedAt") + " durch " + summary.actor() + " abgeschlossen."
-                + section("Änderungsvermerk", summary.data(OUTPUT_REMARK));
+        return "Die Bearbeitung der Vorgangsdaten wurde" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor() + " abgeschlossen."
+                + section("Änderungsvermerk", summary.data(OUTPUT_REMARK))
+                + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
     @Nonnull
@@ -162,7 +159,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
                 Gestalten Sie unter **„Ansicht für die Datenbearbeitung“** die benötigten Felder und Hinweise mit einer UI-Definition. Über den Datenschlüssel eines Feldes legen Sie fest, welche Vorgangsdaten angezeigt und beim Abschluss übernommen werden. Felder ohne Datenschlüssel ändern die Vorgangsdaten nicht direkt.
 
-                Wählen Sie den **„Verantwortlichen Personenkreis“** aus. Sie können außerdem Bevorzugungen für die Zuweisung festlegen, auch für eine erneute Ausführung in einer Schleife.
+                Wählen Sie unter **„Verantwortlicher Personenkreis“** aus, wem die Aufgabe zugewiesen werden kann. Sie können außerdem Bevorzugungen für die Zuweisung festlegen, auch für eine erneute Ausführung in einer Schleife.
 
                 Bei Bedarf richten Sie eine Frist für die **„Bearbeitung der Vorgangsdaten“** ein. Entscheiden Sie dabei, ob die Aufgabe bei Fristüberschreitung automatisch beendet werden soll. Verbinden Sie in diesem Fall auch den Ausgang **„Bearbeitungsfrist überschritten“** mit dem nächsten Schritt.
 
@@ -192,7 +189,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
                 Ein gespeicherter Zwischenstand ist noch keine Übernahme in die Vorgangsdaten. Hochgeladene Anlagen können jedoch bereits während der Bearbeitung gespeichert werden.
 
-                Ein Feld zu leeren entfernt nicht automatisch seinen Datenschlüssel aus den Vorgangsdaten. Ob ein leerer Wert zulässig ist, bestimmen die Feldregeln.
+                Wenn Sie ein Feld leeren, bleibt der Datenschlüssel mit einem leeren Wert in den Vorgangsdaten erhalten. Ob das Feld leer bleiben darf, bestimmen seine Eingaberegeln. Um den Datenschlüssel vollständig zu entfernen, verwenden Sie das Prozesselement **„Datenfelder kopieren, verschieben oder löschen“**.
 
                 Eine Bevorzugung bei der Zuweisung garantiert keine bestimmte Person und keinen verbindlichen Ausschluss einer zuvor beteiligten Person.
 
@@ -214,14 +211,14 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
         }
 
         layout
-                .findChild(DataChangeActionNodeConfig.DATA_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
+                .findChild(DataChangeActionNodeV1Config.DATA_DEFINITION_FIELD_ID, UiDefinitionInputElement.class)
                 .ifPresent(element -> {
                     element.setElementType(ElementType.GroupLayout);
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
 
         layout
-                .findChild(DataChangeActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
+                .findChild(DataChangeActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
                 .ifPresent(element -> {
                     element.setHeadline("Verantwortlicher Personenkreis");
                     element.setText("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.");
@@ -239,25 +236,25 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(DataChangeActionNodeConfig.ASSIGNMENT_CONTEXT_FIELD_ID);
+        configuration.remove(DataChangeActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull DataChangeActionNodeConfig configuration) {
+    public List<ProcessNodeDeadlineDefinition> getDeadlines(@Nonnull DataChangeActionNodeV1Config configuration) {
         return List.of(DATA_ENTRY_DEADLINE);
     }
 
     @Nonnull
     @Override
-    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull DataChangeActionNodeConfig configuration) {
+    public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull DataChangeActionNodeV1Config configuration) {
         return Optional.ofNullable(configuration.assignmentContext);
     }
 
     @Nonnull
     @Override
-    public List<ProcessNodePort> getPorts(@Nonnull DataChangeActionNodeConfig configuration) {
+    public List<ProcessNodePort> getPorts(@Nonnull DataChangeActionNodeV1Config configuration) {
         return List.of(
                 new ProcessNodePort(
                         PORT_OUTPUT,
@@ -307,7 +304,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     @Nonnull
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
-                                                     @Nonnull DataChangeActionNodeConfig configuration,
+                                                     @Nonnull DataChangeActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         return ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
@@ -315,7 +312,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     }
 
     @Override
-    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<DataChangeActionNodeConfig> context) throws ProcessNodeExecutionException {
+    public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<DataChangeActionNodeV1Config> context) throws ProcessNodeExecutionException {
         var config = context.getConfigurationOfExecutingNode();
         var workingProcessData = extractWorkingProcessData(context.getCurrentProcessExecutionData());
 
@@ -340,12 +337,13 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
                 .of(assigneeUserId)
                 .setNewDeadlineKey(DATA_ENTRY_DEADLINE.key())
                 .setProcessData(workingProcessData)
+                .setNodeData(Map.of())
                 .setRuntimeData(Map.of());
     }
 
     @Nonnull
     @Override
-    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeConfig> context) throws ResponseException {
+    public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context) throws ResponseException {
         var config = context.getConfigurationOfExecutingNode();
 
         var layout = new GroupLayoutElement();
@@ -386,30 +384,32 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
     @Nonnull
     @Override
-    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeConfig> context,
+    public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context,
                                                                          @Nonnull AuthoredElementValues update,
                                                                          @Nonnull String event) throws ResponseException {
-        var config = context.getConfigurationOfExecutingNode();
-
-        var derivationRequest = new ElementDerivationRequest(
-                config.dataDefinition,
-                update,
-                new ElementDerivationOptions()
-        );
-        var derivedRuntimeData = elementDerivationService
-                .derive(derivationRequest);
-
         return switch (event) {
-            case EVENT_COMPLETE -> Optional.of(completeTask(context, config, derivedRuntimeData, update));
-            default -> throw ResponseException.badRequest("Die ausgewählte Aktion ist für diese Aufgabe nicht verfügbar. Aktion: " + event + ".");
+            case EVENT_COMPLETE -> Optional.of(completeTask(context, update));
+            default -> throw unavailableStaffTaskEvent(event, update);
         };
     }
 
     @Nonnull
-    private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeConfig> context,
-                                                                 @Nonnull DataChangeActionNodeConfig config,
-                                                                 @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+    @Override
+    public ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
+        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Aufgabe nicht verfügbar. Aktion: " + event + ".");
+    }
+
+    @Nonnull
+    private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context,
                                                                  @Nonnull AuthoredElementValues authoredUpdate) throws ResponseException {
+        var config = context.getConfigurationOfExecutingNode();
+        var derivedRuntimeData = elementDerivationService.derive(new ElementDerivationRequest(
+                config.dataDefinition, authoredUpdate, context.getCurrentProcessExecutionData()
+        ));
+        if (derivedRuntimeData.hasAnyError()) {
+            throw ResponseException.badRequest(derivedRuntimeData);
+        }
+
         var update = derivedRuntimeData.getEffectiveValues();
         var payloadUpdate = elementDataTransformService.buildPayload(
                 config.dataDefinition,
@@ -483,27 +483,7 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
     @Nonnull
     @Override
-    public Class<DataChangeActionNodeConfig> getNodeConfigurationClass() {
-        return DataChangeActionNodeConfig.class;
-    }
-
-    @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
-    public static class DataChangeActionNodeConfig {
-        public static final String DATA_DEFINITION_FIELD_ID = "data_definition";
-        public static final String ASSIGNMENT_CONTEXT_FIELD_ID = "assignment_context";
-
-        @InputElementPOJOBinding(id = DATA_DEFINITION_FIELD_ID, type = ElementType.UiDefinitionInput, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Ansicht für die Datenbearbeitung"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Gestalten Sie mit einer UI-Definition die Felder und Hinweise für die Bearbeitung. Über den Datenschlüssel eines Feldes legen Sie fest, welche Vorgangsdaten angezeigt und beim Abschluss übernommen werden."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public GroupLayoutElement dataDefinition;
-
-        @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
-        public AssignmentContextInputElementValue assignmentContext;
+    public Class<DataChangeActionNodeV1Config> getNodeConfigurationClass() {
+        return DataChangeActionNodeV1Config.class;
     }
 }

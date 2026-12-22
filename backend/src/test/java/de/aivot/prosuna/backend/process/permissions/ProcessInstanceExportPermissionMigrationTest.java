@@ -15,7 +15,7 @@ class ProcessInstanceExportPermissionMigrationTest {
     @Test
     void grantsExportOnceOnlyToTheConfiguredRoleWithReadAccess() throws SQLException {
         try (var database = PostgresTestDatabase.create()) {
-            database.migrate("1.8.0");
+            database.migrate("1.9.1");
             var sql = new JdbcTemplate(database.dataSource());
             sql.update("""
                     insert into system_roles (id, name, permissions, lock_version) values
@@ -31,7 +31,7 @@ class ProcessInstanceExportPermissionMigrationTest {
             // Flyway skips applied migrations. Run the SQL again to check the guard itself.
             try (var connection = database.connect()) {
                 ScriptUtils.executeSqlScript(connection,
-                        new ClassPathResource("db/migration/V1_9_0__process_instance_export_permission.sql"));
+                        new ClassPathResource("db/migration/V1_10_0__process_instance_export_permission.sql"));
             }
             assertEquals(List.of("process_instance.read", "process_instance.update", "process_instance.export"),
                     sql.queryForList("select unnest(permissions) from system_roles where id = 7", String.class));
@@ -44,7 +44,7 @@ class ProcessInstanceExportPermissionMigrationTest {
     @Test
     void leavesTheConfiguredRoleWithoutReadAccessUnchanged() throws SQLException {
         try (var database = PostgresTestDatabase.create()) {
-            database.migrate("1.8.0");
+            database.migrate("1.9.1");
             var sql = new JdbcTemplate(database.dataSource());
             sql.update("insert into system_roles (id, name) values (7, 'Configured')");
             sql.update("insert into system_configs (key, value) values ('system_roles.most_privileged_role', '7')");

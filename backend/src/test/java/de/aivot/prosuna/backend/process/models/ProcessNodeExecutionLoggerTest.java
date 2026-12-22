@@ -254,7 +254,7 @@ class ProcessNodeExecutionLoggerTest {
     }
 
     @Test
-    void logException_KeepsTheHistoryMessageOutOfSentry() {
+    void logException_KeepsHistoryMessageAndDetailsOutOfSentry() {
         List<SentryEvent> sentryEvents = new CopyOnWriteArrayList<>();
         Sentry.init(options -> {
             options.setDsn("https://key@sentry.invalid/1");
@@ -277,7 +277,8 @@ class ProcessNodeExecutionLoggerTest {
             var exception = new ProcessNodeExecutionExceptionUnknown(
                     cause,
                     "Die E-Mail-Benachrichtigung konnte nicht versendet werden."
-            ).setHistoryMessage("Die E-Mail-Benachrichtigung an „Max Mustermann“ konnte nicht versendet werden.");
+            ).setHistoryMessage("Die E-Mail-Benachrichtigung an „Max Mustermann“ konnte nicht versendet werden.")
+                    .setHistoryDetails(Map.of("recipientId", "internal-recipient-id"));
 
             logger.logException(exception);
 
@@ -288,6 +289,7 @@ class ProcessNodeExecutionLoggerTest {
                     historyEvent.getValue().getMessage()
             );
             assertEquals(historyEvent.getValue().getMessage(), historyEvent.getValue().getDetails().get("message"));
+            assertEquals("internal-recipient-id", historyEvent.getValue().getDetails().get("recipientId"));
             assertEquals(1, sentryEvents.size());
             var sentryEvent = sentryEvents.getFirst();
             assertEquals("Die E-Mail-Benachrichtigung konnte nicht versendet werden.", sentryEvent.getMessage().getFormatted());
@@ -295,6 +297,7 @@ class ProcessNodeExecutionLoggerTest {
             assertSame(exception, sentryEvent.getThrowable());
             assertEquals(2, sentryEvent.getExceptions().size());
             assertTrue(sentryEvent.getExceptions().stream().noneMatch(e -> e.getValue().contains("Max Mustermann")));
+            assertTrue(sentryEvent.getExceptions().stream().noneMatch(e -> e.getValue().contains("internal-recipient-id")));
         } finally {
             rootLogger.detachAppender(appender);
             appender.stop();
