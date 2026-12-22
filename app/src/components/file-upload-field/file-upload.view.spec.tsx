@@ -102,6 +102,30 @@ describe('FileUploadView', () => {
         expect(screen.queryByRole('button', {name: 'antrag.pdf entfernen'})).not.toBeInTheDocument();
     });
 
+    it('associates each repeated file input with its own label and hint', () => {
+        const first = renderView([], vi.fn(), undefined, undefined, {id: 'proof', hint: 'Erster Nachweis'});
+        const second = renderView([], vi.fn(), undefined, undefined, {id: 'proof', hint: 'Zweiter Nachweis'});
+        const input = second.container.querySelector('input[type="file"]')!;
+        expect(input.id).not.toBe(first.container.querySelector('input[type="file"]')!.id);
+        expect(second.container.querySelector('label')!.control).toBe(input);
+        expect(input).toHaveAccessibleName(/Nachweise/);
+        expect(input).toHaveAccessibleDescription(/Zweiter Nachweis/);
+    });
+
+    it.each([false, true])('keeps downloads accessible at the file limit (multiple: %s)', async (isMultifile) => {
+        const download = vi.fn().mockResolvedValue(new Blob(['content']));
+        const files = isMultifile ? [earlierDocument, ownUpload] : [earlierDocument];
+        renderView(files, vi.fn(), 'all', download, {disabled: true, isMultifile, maxFiles: files.length});
+
+        const button = screen.getByRole('button', {name: 'antrag.pdf herunterladen'});
+        expect(button).toBeEnabled();
+        expect(button.closest('[aria-disabled="true"]')).toBeNull();
+        expect(screen.getByRole('group', {name: /Nachweise/})).toContainElement(button);
+        expect(screen.queryByRole('button', {name: /entfernen/})).not.toBeInTheDocument();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledWith('earlier'));
+    });
+
     it('protects stored uploads outside of task views', () => {
         renderView([ownUpload], vi.fn());
 

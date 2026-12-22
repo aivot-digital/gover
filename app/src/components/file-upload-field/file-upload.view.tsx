@@ -180,7 +180,6 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
 
     return (
         <FileUploadFieldLayout
-            id={`${element.id}-input`}
             label={element.label ?? ''}
             required={element.required ?? undefined}
             disabled={isDisabled}
