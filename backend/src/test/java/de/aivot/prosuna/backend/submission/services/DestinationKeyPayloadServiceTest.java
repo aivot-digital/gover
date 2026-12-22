@@ -111,9 +111,10 @@ class DestinationKeyPayloadServiceTest {
         currentProcessData.put("optional", null);
 
         var updatedProcessData = service.buildUpdatedProcessData(
-                createRoot(name),
+                List.of(createRoot(name)),
                 derivedRuntimeData,
-                currentProcessData
+                currentProcessData,
+                new AuthoredElementValues()
         );
 
         var expectedPerson = new LinkedHashMap<String, Object>();

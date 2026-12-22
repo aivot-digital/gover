@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementReferenceUtils;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -239,9 +240,13 @@ public class StaffProcessInstanceTaskViewController {
         if (rawEvent != null && cleanEvent == null) {
             throw taskViewData.provider.unavailableStaffTaskEvent(rawEvent, inputs);
         }
+        // A page that was opened before an update still sends the random row IDs of the earlier version.
+        var unmatchedListIds = staffView.prefilledValues() == null ? Set.<String>of()
+                : AuthoredInputValueService.adoptPrefilledRowIds(rootLayout, inputs, staffView.prefilledValues());
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
-        var derivationOptions = new ElementDerivationOptions();
+        var derivationOptions = new ElementDerivationOptions()
+                .setPrefilledValues(staffView.prefilledValues());
         taskViewData.provider.prepareStaffTaskViewDerivation(context, inputs, derivationOptions);
         var derivedElementData = elementDerivationService.derive(
                 new ElementDerivationRequest(
@@ -253,6 +258,8 @@ public class StaffProcessInstanceTaskViewController {
         );
 
         if (cleanEvent != null) {
+            unmatchedListIds.forEach(listId -> derivedElementData.putError(listId,
+                    "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und nehmen Sie Ihre Änderungen an dieser Liste erneut vor."));
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
@@ -413,7 +420,8 @@ public class StaffProcessInstanceTaskViewController {
                 .getStaffTaskView(context);
 
         var derivationOptions = new ElementDerivationOptions()
-                .setSkipErrorsForElementIds(skipErrorsFor);
+                .setSkipErrorsForElementIds(skipErrorsFor)
+                .setPrefilledValues(staffTaskView.prefilledValues());
         taskViewData.provider.prepareStaffTaskViewDerivation(context, authoredElementValues, derivationOptions);
         var elementDerivationRequest = new ElementDerivationRequest(
                 (BaseElement) staffTaskView.layout(),

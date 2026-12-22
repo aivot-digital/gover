@@ -15,8 +15,10 @@ import tools.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -133,6 +135,81 @@ public class AuthoredInputValueService {
                     .setValues(rowValues));
         }
         return authoredRows;
+    }
+
+    /**
+     * Converts values read from process data into the literal values that prefill a form. The rows of its lists have the
+     * same IDs each time, so that submitted rows can be matched with the process data that they come from.
+     */
+    @Nonnull
+    public AuthoredElementValues toPrefilledValues(@Nonnull BaseElement rootElement, @Nullable Object effectiveValues) {
+        var values = toLiteralAuthoredElementValues(rootElement, effectiveValues);
+        assignPositionalRowIds(rootElement, values);
+        return values;
+    }
+
+    /**
+     * Matches rows of inputs from before prefilled rows had the same IDs each time. Their random IDs match no prefilled
+     * row, but the browser gives the rows that someone adds a UUIDv7. If no prefilled row was removed or moved, the
+     * others get the ID of the prefilled row at the same position.
+     *
+     * @return the IDs of the lists with rows that could belong to several prefilled rows
+     */
+    @Nonnull
+    public static Set<String> adoptPrefilledRowIds(@Nonnull BaseElement rootElement,
+                                                   @Nonnull AuthoredElementValues inputs,
+                                                   @Nonnull AuthoredElementValues prefilledValues) {
+        if (rootElement instanceof ReplicatingContainerLayoutElement list) {
+            return adoptPrefilledRowIdsOfList(list, inputs, prefilledValues) ? Set.of() : Set.of(list.getId());
+        }
+
+        var unmatchedListIds = new LinkedHashSet<String>();
+        if (rootElement instanceof LayoutElement<?> layoutElement) {
+            for (var child : layoutElement.getChildren()) {
+                unmatchedListIds.addAll(adoptPrefilledRowIds(child, inputs, prefilledValues));
+            }
+        }
+        return unmatchedListIds;
+    }
+
+    private static boolean adoptPrefilledRowIdsOfList(@Nonnull ReplicatingContainerLayoutElement list,
+                                                      @Nonnull AuthoredElementValues inputs,
+                                                      @Nonnull AuthoredElementValues prefilledValues) {
+        var prefilledRows = ReplicatingContainerLayoutElement._formatValue(prefilledValues.getLiteral(list.getId()));
+        var rows = ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral(list.getId()));
+        if (prefilledRows == null || rows == null) {
+            return true;
+        }
+
+        var prefilledIds = prefilledRows.stream().map(ReplicatingContainerLayoutElementValue::getId).toList();
+        var earlierRows = rows.stream()
+                .filter(row -> !prefilledIds.contains(row.getId()) && !isUuidV7(row.getId()))
+                .toList();
+        if (earlierRows.isEmpty()) {
+            return true;
+        }
+        if (earlierRows.size() != prefilledRows.size() || Boolean.TRUE.equals(list.getSortable())) {
+            return false;
+        }
+
+        for (var index = 0; index < earlierRows.size(); index++) {
+            var row = earlierRows.get(index);
+            var prefilledRow = prefilledRows.get(index);
+            row.setId(prefilledRow.getId());
+            for (var child : list.getChildren()) {
+                if (row.getValues() != null && prefilledRow.getValues() != null
+                        && !adoptPrefilledRowIds(child, row.getValues(), prefilledRow.getValues()).isEmpty()) {
+                    return false;
+                }
+            }
+        }
+        inputs.putLiteral(list.getId(), rows);
+        return true;
+    }
+
+    private static boolean isUuidV7(@Nullable String id) {
+        // The version is the first digit of the third group.
+        return id != null && id.length() == 36 && id.charAt(14) == '7';
     }
 
     /**

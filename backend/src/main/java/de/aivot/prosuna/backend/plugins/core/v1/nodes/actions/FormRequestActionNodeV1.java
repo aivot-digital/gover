@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
@@ -715,17 +716,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
             existingIdentityId = configuration.recipientIdentityId;
             newIdentitySlot = null;
         }
-        var effectiveValues = elementDataTransformService.buildEffectiveValues(
-                configuration.uiDefinition,
-                context.getThisTask().getProcessData()
-        );
-        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(
-                configuration.uiDefinition,
-                effectiveValues
-        );
-        // The values of disabled and technical inputs in rows are taken from this data by row ID on submission, so
-        // the rows need the same IDs each time the view is built.
-        authoredInputValueService.assignPositionalRowIds(configuration.uiDefinition, initialData);
+        var initialData = prefilledValues(context);
         var canSubmit = context.getThisTask().getStatus() == ProcessTaskStatus.AwaitingCustomer;
         var headline = new HeadlineContentElement();
         headline.setId("form-request-headline-" + context.getThisTask().getId());
@@ -749,6 +740,24 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 existingIdentityId,
                 newIdentitySlot
         );
+    }
+
+    /**
+     * Rows have the same IDs each time. The values of their disabled and technical inputs are taken from this data by row
+     * ID on submission, and submitted rows are matched with the process data by it.
+     */
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) {
+        var uiDefinition = context.getConfigurationOfExecutingNode().uiDefinition;
+        return authoredInputValueService.toPrefilledValues(uiDefinition,
+                elementDataTransformService.buildEffectiveValues(uiDefinition, context.getThisTask().getProcessData()));
+    }
+
+    @Override
+    public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                  @Nonnull AuthoredElementValues inputs,
+                                                  @Nonnull ElementDerivationOptions options) {
+        options.setPrefilledValues(options.getTrustedAuthoredValues());
     }
 
     @Nonnull
@@ -787,9 +796,10 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 derived.getElementStates()
         );
         var updatedProcessData = elementDataTransformService.buildUpdatedProcessData(
-                configuration.uiDefinition,
+                List.of(configuration.uiDefinition),
                 derived,
-                context.getThisTask().getProcessData()
+                context.getThisTask().getProcessData(),
+                prefilledValues(context)
         );
         var recipientId = RECIPIENT_MODE_NEW.equals(requireRecipientMode(configuration.recipientMode))
                 ? requireNewIdentitySlot(configuration).getId()

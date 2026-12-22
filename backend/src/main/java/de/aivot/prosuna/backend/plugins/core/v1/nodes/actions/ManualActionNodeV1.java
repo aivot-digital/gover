@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -339,18 +340,22 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context) throws ResponseException {
         var config = loadConfigurationForUi(context);
         var layout = buildStaffTaskView(config);
-        var initialData = config.uiDefinition() != null
-                ? authoredInputValueService.toLiteralAuthoredElementValues(
-                        config.uiDefinition(),
-                        elementDataTransformService.buildEffectiveValues(config.uiDefinition(), context.getThisTask().getProcessData())
-                )
-                : new AuthoredElementValues();
-        return ProcessNodeStaffView.of(
+        return ProcessNodeStaffView.ofPrefilled(
                 context,
                 layout,
                 List.of(new TaskViewEvent("Erledigung bestätigen", EVENT_COMPLETE)),
-                initialData
+                prefilledValues(config, context.getThisTask().getProcessData())
         );
+    }
+
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull ResolvedConfiguration config, @Nonnull Map<String, Object> processData) {
+        return config.uiDefinition() == null
+                ? new AuthoredElementValues()
+                : authoredInputValueService.toPrefilledValues(
+                        config.uiDefinition(),
+                        elementDataTransformService.buildEffectiveValues(config.uiDefinition(), processData)
+                );
     }
 
     @Nonnull
@@ -514,6 +519,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     @Nonnull
     private DerivedRuntimeElementData deriveUiUpdate(@Nonnull ResolvedConfiguration config,
                                                      @Nonnull AuthoredElementValues update,
+                                                     @Nonnull AuthoredElementValues prefilledValues,
                                                      @Nonnull ProcessExecutionData processExecutionData) {
         if (config.uiDefinition() == null) {
             return new DerivedRuntimeElementData();
@@ -522,6 +528,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
         var derivationRequest = new ElementDerivationRequest(
                 config.uiDefinition(),
                 update,
+                new ElementDerivationOptions().setPrefilledValues(prefilledValues),
                 processExecutionData
         );
         return elementDerivationService
@@ -532,7 +539,8 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> context,
                                                                  @Nonnull AuthoredElementValues update) throws ResponseException {
         var config = loadConfigurationForUi(context);
-        var derivedUiUpdate = deriveUiUpdate(config, update, context.getCurrentProcessExecutionData());
+        var prefilledValues = prefilledValues(config, context.getThisTask().getProcessData());
+        var derivedUiUpdate = deriveUiUpdate(config, update, prefilledValues, context.getCurrentProcessExecutionData());
         if (derivedUiUpdate.hasAnyError()) {
             throw ResponseException.badRequest(derivedUiUpdate);
         }
@@ -542,9 +550,10 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                 ? elementDataTransformService.buildPayload(config.uiDefinition(), effectiveUiUpdate, derivedUiUpdate.getElementStates())
                 : Map.<String, Object>of();
         var updatedProcessData = elementDataTransformService.buildUpdatedProcessData(
-                config.uiDefinition(),
+                config.uiDefinition() == null ? List.of() : List.of(config.uiDefinition()),
                 derivedUiUpdate,
-                context.getThisTask().getProcessData()
+                context.getThisTask().getProcessData(),
+                prefilledValues
         );
         var remark = normalizeRemark(update.getLiteral(TASK_VIEW_REMARK_FIELD_ID));
 

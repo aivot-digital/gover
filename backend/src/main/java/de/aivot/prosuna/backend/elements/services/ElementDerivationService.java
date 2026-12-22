@@ -437,7 +437,8 @@ public class ElementDerivationService {
                             elementDataTransformService,
                             rootElement,
                             valuesOutsideRows,
-                            computedElementStates
+                            computedElementStates,
+                            options.getPrefilledValues()
                     );
 
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
@@ -587,7 +588,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(currentElement)
@@ -662,7 +664,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             for (var entry : override.getFieldNoCodeMap().entrySet()) {
@@ -747,7 +750,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(currentElement)
@@ -768,7 +772,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             return noCodeEvaluationService
@@ -983,7 +988,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(baseElement)
@@ -1012,7 +1018,8 @@ public class ElementDerivationService {
                         elementDataTransformService,
                         rootElement,
                         effectiveElementValues,
-                        computedElementStates
+                        computedElementStates,
+                        options.getPrefilledValues()
                 );
 
                 var derivedValue = noCodeEvaluationService
@@ -1508,7 +1515,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(baseElement)
@@ -1532,7 +1540,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             for (var validationExpression : validation.getNoCodeList()) {

@@ -11,6 +11,8 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
+import java.util.Arrays;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -190,5 +192,46 @@ class AuthoredInputValueServiceTest {
     @Test
     void shouldRejectAnUnwrappedNullEntryDuringDeserialization() {
         assertThrows(JacksonException.class, () -> jsonMapper.readValue("{\"field\":null}", AuthoredElementValues.class));
+    }
+
+    @Test
+    void shouldMatchRowsWithRandomIdsByPositionOnlyIfTheirOrderIsCertain() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId("list");
+        list.setChildren(List.of(name));
+        var prefilled = service.toPrefilledValues(list, Map.of("list", List.of(Map.of("name", "Ada"), Map.of("name", "Bob"))));
+        var prefilledIds = rowIds(prefilled);
+        var ada = "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01";
+        var bob = "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02";
+        var added = "019b0000-0000-7000-8000-000000000001";
+
+        assertEquals(prefilledIds, rowIds(service.toPrefilledValues(list, Map.of("list", List.of(Map.of("name", "Ada"), Map.of("name", "Bob"))))));
+
+        var unchanged = inputs(ada, added, bob);
+        assertEquals(Set.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, unchanged, prefilled));
+        assertEquals(List.of(prefilledIds.getFirst(), added, prefilledIds.getLast()), rowIds(unchanged));
+
+        // Rows with the IDs of this version can be removed, moved and added.
+        var current = inputs(prefilledIds.getLast(), added);
+        assertEquals(Set.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, current, prefilled));
+        assertEquals(List.of(prefilledIds.getLast(), added), rowIds(current));
+
+        assertEquals(Set.of("list"), AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(bob), prefilled));
+        list.setSortable(true);
+        assertEquals(Set.of("list"), AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, bob), prefilled));
+    }
+
+    private static AuthoredElementValues inputs(String... rowIds) {
+        return new AuthoredElementValues().putLiteral("list", Arrays.stream(rowIds)
+                .map(id -> Map.of("id", id, "values", Map.of()))
+                .toList());
+    }
+
+    private static List<String> rowIds(AuthoredElementValues values) {
+        return ReplicatingContainerLayoutElement._formatValue(values.getLiteral("list")).stream()
+                .map(ReplicatingContainerLayoutElementValue::getId)
+                .toList();
     }
 }

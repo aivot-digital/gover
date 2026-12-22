@@ -127,36 +127,13 @@ public class ElementDataTransformService {
     }
 
     /**
-     * Applies runtime-derived form values to a null-preserving copy of the current process data.
-     * The supplied process data is not mutated. If no form tree is provided, an unchanged copy is
-     * returned.
-     *
-     * @param rootElement the form tree defining which values are written and their destination keys
-     * @param derivedRuntimeData the effective values and runtime element states to apply
-     * @param currentProcessData the process data to copy and update
-     * @return a copy of the process data with the mapped form values applied
-     */
-    @Nonnull
-    public Map<String, Object> buildUpdatedProcessData(@Nullable BaseElement rootElement,
-                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
-                                                       @Nonnull Map<String, Object> currentProcessData) {
-        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
-        return buildPayload(
-                rootElement,
-                derivedRuntimeData.getEffectiveValues(),
-                derivedRuntimeData.getElementStates(),
-                processDataCopy
-        );
-    }
-
-    /**
-     * Applies runtime-derived form values like
-     * {@link #buildUpdatedProcessData(BaseElement, DerivedRuntimeElementData, Map)}, but keeps data that the form does
-     * not contain with its row when rows were added, removed or moved. Rows are matched by ID instead of position, and
-     * new rows start without data of another row.
+     * Applies runtime-derived form values to a null-preserving copy of the current process data, which is not mutated.
+     * Data that the form does not contain stay with their row when rows were added, removed or moved. Rows are matched by
+     * ID instead of position, and new rows start without data of another row.
      *
      * @param rootElements  the form trees, whose element IDs differ. Where several write to the same destination, the
-     *                      first one decides the value and, for an array, which rows it has.
+     *                      first one decides the value and, for an array, which rows it has. Without form trees, the copy
+     *                      is unchanged.
      * @param currentValues the values that the rows of the form are based on, with the IDs that the form used
      */
     @Nonnull

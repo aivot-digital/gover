@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -371,15 +372,19 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
         children.add(remarkField);
 
         layout.setChildren(children);
-        var effectiveValues = elementDataTransformService
-                .buildEffectiveValues(config.dataDefinition, context.getThisTask().getProcessData());
-        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(config.dataDefinition, effectiveValues);
-        return ProcessNodeStaffView.of(
+        return ProcessNodeStaffView.ofPrefilled(
                 context,
                 layout,
                 List.of(new TaskViewEvent("Daten übernehmen", EVENT_COMPLETE)),
-                initialData
+                prefilledValues(context)
         );
+    }
+
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context) {
+        var dataDefinition = context.getConfigurationOfExecutingNode().dataDefinition;
+        return authoredInputValueService.toPrefilledValues(dataDefinition,
+                elementDataTransformService.buildEffectiveValues(dataDefinition, context.getThisTask().getProcessData()));
     }
 
     @Nonnull
@@ -403,8 +408,12 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
     private ProcessNodeExecutionResultTaskCompleted completeTask(@Nonnull ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context,
                                                                  @Nonnull AuthoredElementValues authoredUpdate) throws ResponseException {
         var config = context.getConfigurationOfExecutingNode();
+        var prefilledValues = prefilledValues(context);
         var derivedRuntimeData = elementDerivationService.derive(new ElementDerivationRequest(
-                config.dataDefinition, authoredUpdate, context.getCurrentProcessExecutionData()
+                config.dataDefinition,
+                authoredUpdate,
+                new ElementDerivationOptions().setPrefilledValues(prefilledValues),
+                context.getCurrentProcessExecutionData()
         ));
         if (derivedRuntimeData.hasAnyError()) {
             throw ResponseException.badRequest(derivedRuntimeData);
@@ -417,9 +426,10 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
                 derivedRuntimeData.getElementStates()
         );
         var updatedProcessData = elementDataTransformService.buildUpdatedProcessData(
-                config.dataDefinition,
+                List.of(config.dataDefinition),
                 derivedRuntimeData,
-                context.getThisTask().getProcessData()
+                context.getThisTask().getProcessData(),
+                prefilledValues
         );
         var remark = normalizeRemark(authoredUpdate.getLiteral(TASK_VIEW_REMARK_FIELD_ID));
 

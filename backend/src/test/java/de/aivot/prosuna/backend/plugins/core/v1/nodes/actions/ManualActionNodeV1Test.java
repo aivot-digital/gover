@@ -623,6 +623,23 @@ class ManualActionNodeV1Test {
         assertEquals("<p>Telefonisch bestätigt.</p>", completed.getNodeData().get("remark"));
     }
 
+    @Test
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved() throws Exception {
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("list-root");
+        uiDefinition.setChildren(List.of(ListRowTestSupport.membersList()));
+        var configuration = configuration();
+        configuration.putLiteral(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID, uiDefinition);
+        var processData = ListRowTestSupport.PROCESS_DATA;
+        var context = new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(), Map.of(), processData), null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));
+
+        var result = node.onEventFromStaffTaskView(context,
+                ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), "complete").orElseThrow();
+
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
     private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithConditionalRequiredField()
             throws ElementDataConversionException {
         var configuration = configuration();

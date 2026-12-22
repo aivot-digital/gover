@@ -485,30 +485,11 @@ class DataChangeActionNodeV1Test {
 
         var configuration = configuration(List.<BaseFormElement>of(members), null);
 
-        var result = node.onEventFromStaffTaskView(
-                new ProcessNodeExecutionContextUIStaff(
-                        logger(),
-                        processNode(configuration),
-                        processInstance("process-owner"),
-                        task(
-                                77L,
-                                Map.of(),
-                                Map.of(),
-                                processData
-                        ),
-                        null,
-                        user("staff-1"),
-                        nodeConfiguration(configuration),
-                        currentProcessData(processData)
-                ),
-                authored(
-                        "membersEditor", List.of(
-                                new ReplicatingContainerLayoutElementValue().setValues(authored("memberName", "Grace")),
-                                new ReplicatingContainerLayoutElementValue().setValues(authored("memberName", "Bob"))
-                        )
-                ),
-                "complete"
-        );
+        var context = staffContext(configuration, processData);
+        var rows = ReplicatingContainerLayoutElement._formatValue(node.getStaffTaskView(context).data().getLiteral("membersEditor"));
+        rows.getFirst().getValues().putLiteral("memberName", "Grace");
+
+        var result = node.onEventFromStaffTaskView(context, authored("membersEditor", rows), "complete");
 
         assertTrue(result.isPresent());
 
@@ -634,6 +615,93 @@ class DataChangeActionNodeV1Test {
         assertTrue(arrtest.getFirst().containsKey("alter"));
         assertNull(arrtest.getFirst().get("alter"));
         assertEquals("Ada", arrtest.getFirst().get("name"));
+    }
+
+    @Test
+    void listRowsKeepTheirOtherDataWhenRowsAreRemovedMovedAndAdded() throws Exception {
+        var petName = new TextInputElement();
+        petName.setId("petName");
+        petName.setDestinationKey("name");
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("petsList");
+        pets.setDestinationKey("pets");
+        pets.setChildren(List.of(petName));
+        var members = ListRowTestSupport.membersList();
+        members.setChildren(List.of(members.getChildren().getFirst(), pets));
+        var processData = Map.<String, Object>of("members", List.of(
+                Map.of("name", "Ada", "age", 33),
+                Map.of("name", "Bob", "age", 41, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
+                Map.of("name", "Cem", "age", 52, "pets", List.of(Map.of("name", "Kim", "chip", 3)))));
+        var context = staffContext(configuration(List.of(members), null), processData);
+
+        var rows = ListRowTestSupport.rows(node.getStaffTaskView(context).data());
+        var bob = rows.get(1);
+        bob.getValues().putLiteral("petsList", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("019b0000-0000-7000-8000-000000000001").setValues(authored("petName", "Tom")),
+                ReplicatingContainerLayoutElement._formatValue(bob.getValues().getLiteral("petsList")).get(1)));
+        var added = new ReplicatingContainerLayoutElementValue().setId("019b0000-0000-7000-8000-000000000002").setValues(authored("memberName", "Dana"));
+        var result = node.onEventFromStaffTaskView(context, authored("membersList", List.of(rows.get(2), added, bob)), "complete").orElseThrow();
+
+        var dana = new LinkedHashMap<String, Object>();
+        dana.put("name", "Dana");
+        dana.put("pets", null);
+        assertEquals(Map.of("members", List.of(
+                Map.of("name", "Cem", "age", 52, "pets", List.of(Map.of("name", "Kim", "chip", 3))),
+                dana,
+                Map.of("name", "Bob", "age", 41, "pets", List.of(Map.of("name", "Tom"), Map.of("name", "Rex", "chip", 2)))
+        )), result.getProcessData());
+    }
+
+    @Test
+    void listRowsThatOnlyTheirFieldsAddressKeepTheirOtherData() throws Exception {
+        var members = ListRowTestSupport.membersList();
+        members.setDestinationKey(null);
+        ((TextInputElement) members.getChildren().getFirst()).setDestinationKey("members[*].name");
+        var context = staffContext(configuration(List.of(members), null), ListRowTestSupport.PROCESS_DATA);
+
+        var result = node.onEventFromStaffTaskView(context,
+                ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), "complete").orElseThrow();
+
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
+    @Test
+    void expressionsReadTheListRowsAsTheyAreStored() throws Exception {
+        var firstAge = new NumberInputElement();
+        firstAge.setId("firstAge");
+        firstAge.setDestinationKey("firstAge");
+        firstAge.setValue(new ElementValueFunctions().setNoCode(new NoCodeProcessDataReference("members[0].age")));
+        var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), firstAge), null), ListRowTestSupport.PROCESS_DATA);
+
+        var result = node.onEventFromStaffTaskView(context,
+                ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), "complete").orElseThrow();
+
+        assertEquals(0, new BigDecimal(result.getProcessData().get("firstAge").toString()).compareTo(BigDecimal.valueOf(41)));
+    }
+
+    @Test
+    void draftsWithRandomRowIdsKeepTheirRowsOnlyIfNoneWasRemoved() throws Exception {
+        var ada = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values", authored("memberName", "Ada L."));
+        var bob = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", "values", authored("memberName", "Bob"));
+        var configuration = configuration(List.of(ListRowTestSupport.membersList()), null);
+
+        var complete = draftContext(configuration, authored("membersList", List.of(ada, bob), "dataChangeRemark", "Notiz"));
+        var result = node.onEventFromStaffTaskView(complete, node.getStaffTaskView(complete).data(), "complete").orElseThrow();
+        assertEquals(List.of(Map.of("name", "Ada L.", "age", 33), Map.of("name", "Bob", "age", 41)), result.getProcessData().get("members"));
+
+        // Nothing shows whether Ada or Bob is left, so the list starts over and the other inputs stay.
+        var view = node.getStaffTaskView(draftContext(configuration, authored("membersList", List.of(bob), "dataChangeRemark", "Notiz")));
+        assertEquals(List.of("Ada", "Bob"), ListRowTestSupport.rows(view.data()).stream()
+                .map(row -> row.getValues().getLiteral("memberName")).toList());
+        assertEquals("Notiz", view.data().getLiteral("dataChangeRemark"));
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> draftContext(AuthoredElementValues configuration,
+                                                                                                 AuthoredElementValues draft) throws Exception {
+        var processData = ListRowTestSupport.PROCESS_DATA;
+        return new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY, draft), Map.of(), processData),
+                null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));
     }
 
     private static AuthoredElementValues configuration() {

@@ -416,6 +416,18 @@ class FileNumberAssignmentActionNodeV1Test {
         assertEquals("AZ-%I(4)", cleaned.getLiteral("template"));
     }
 
+    @Test
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved() throws Exception {
+        var config = uiDefinitionConfig();
+        config.uiDefinition.setChildren(List.of(config.uiDefinition.getChildren().getFirst(), ListRowTestSupport.membersList()));
+        var context = staffContext(config, ListRowTestSupport.PROCESS_DATA);
+
+        var inputs = ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()).putLiteral("az-field", "AZ 8/26");
+        var result = node.onEventFromStaffTaskView(context, inputs, "assign").orElseThrow();
+
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
     private static List<String> visibleFields(de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement layout,
                                               List<String> fieldIds, Map<String, String> values) {
         var authored = new AuthoredElementValues();

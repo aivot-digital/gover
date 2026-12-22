@@ -14,6 +14,8 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFuncti
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
@@ -356,6 +358,34 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertFalse(provider.eventInvoked);
         assertFalse(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
         assertNull(fixture.fileUploadMultipartInputService().receivedElementStates);
+    }
+
+    @Test
+    void update_RejectsEventsWithUnmatchedRowsBeforeStoringFilesButKeepsTheDraft() throws ResponseException {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues()),
+                new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues())));
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+        var inputs = "{\"list\":{\"type\":\"Literal\",\"value\":[{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}]}}";
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, "complete", null));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, exception.getDetails());
+        assertTrue(details.getElementStates().get("list").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden."));
+        assertFalse(provider.eventInvoked);
+        assertFalse(fixture.fileUploadMultipartInputService().validatedFiles);
+
+        elementDerivationService.result = new DerivedRuntimeElementData();
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, null, null);
+        assertTrue(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
+        assertSame(provider.prefilledValues, elementDerivationService.lastRequest.derivationOptions().getPrefilledValues());
+
+        fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), new AuthoredElementValues(), null);
+        assertSame(provider.prefilledValues, elementDerivationService.lastRequest.derivationOptions().getPrefilledValues());
     }
 
     @Test
@@ -962,6 +992,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
         private boolean retiresReplacedFiles;
+        private AuthoredElementValues prefilledValues;
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
 
         @Override
@@ -1051,6 +1082,12 @@ class StaffProcessInstanceTaskViewControllerTest {
             var layout = new GroupLayoutElement();
             layout.setId("staff-root");
             layout.setChildren(List.of(requiredField));
+            if (prefilledValues != null) {
+                var list = new ReplicatingContainerLayoutElement();
+                list.setId("list");
+                layout.setChildren(List.of(requiredField, list));
+                return ProcessNodeStaffView.ofPrefilled(context, layout, List.of(new TaskViewEvent("Complete", "complete")), prefilledValues);
+            }
             return ProcessNodeStaffView.of(
                     context,
                     layout,
