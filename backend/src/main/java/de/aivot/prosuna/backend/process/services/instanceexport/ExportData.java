@@ -27,7 +27,8 @@ final class ExportData {
             "paymenturl", "paymenttransactionkey", "headers",
             "authorization", "cookie", "setcookie", "apikey", "clientsecret", "secret", "password",
             "token", "accesstoken", "refreshtoken", "idtoken");
-    private static final Pattern ATTACHMENT_LINK = Pattern.compile("\\[([^]]*)]\\(/api/process-instance-attachments/([^/]+)/file/\\?download=false\\)");
+    private static final Pattern ATTACHMENT_LINK = Pattern.compile(
+            "\\[((?:\\\\.|[^\\[\\]\\\\\\r\\n])*+)]\\(/api/process-instance-attachments/([^/]+)/file/\\?download=false\\)");
     private static final Pattern MARKDOWN_ESCAPE = Pattern.compile("\\\\(\\p{Punct})");
     private static final Set<String> PAYMENT_LINK_FIELDS = Set.of("transactionUrl", "transactionRedirectUrl");
     private static final Set<String> HTTP_RESPONSE_FIELDS = Set.of("rawbody", "processedresponse");

@@ -85,8 +85,14 @@ class ExportProcessInstanceActionNodeV1Test {
         assertEquals(scope.mimeType(), completed.getNodeData().get("mimeType"));
         assertEquals(key.toString(), completed.getNodeData().get("attachmentKey"));
         assertEquals(4, completed.getNodeData().get("taskCount"));
+        task.setNodeData(completed.getNodeData());
+        var summary = action.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                config, node, instance, task, null, null, null, completed.getViaPort()));
+        assertTrue(summary.contains("[Result\\.pdf](/api/process-instance-attachments/" + key + "/file/?download=false)"));
+        assertFalse(summary.contains("Export herunterladen"));
         assertEquals("export", action.getMetadata(node, config, ProcessNodeDefinitionMetadata.empty()).forwardedAttachmentSets().getFirst().dataKey());
-        verify(sets).create(argThat(s -> s.getProcessInstanceId() == 17 && s.getProcessInstanceTaskId() == 42 && s.getDataKey().equals("export")));
+        verify(sets).create(argThat(s -> s.getProcessInstanceId() == 17 && s.getProcessInstanceTaskId() == 42
+                && s.getDataKey().equals("export") && s.getName().equals(result.fileName())));
         verify(files).create(argThat(f -> f.getAttachmentSetId() == 12 && Arrays.equals(f.getFileBytes(), result.bytes())));
     }
 

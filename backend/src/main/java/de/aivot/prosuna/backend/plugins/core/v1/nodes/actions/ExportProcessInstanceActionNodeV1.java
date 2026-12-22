@@ -294,9 +294,9 @@ public class ExportProcessInstanceActionNodeV1 implements ProcessNodeDefinition<
     @Override
     public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<ExportProcessInstanceActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
-        return "Der Vorgangsverlauf wurde als „" + summary.value(FILE_NAME) + "“ exportiert."
+        return "Der Vorgangsverlauf wurde" + summary.completedAt() + " exportiert."
                 + detail("Anzahl der Aufgaben", summary.data(COUNT))
-                + section("Anlage", document(summary.data(KEY), "Export herunterladen"))
+                + section("Anlage", document(summary.data(KEY), summary.data(FILE_NAME)))
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 

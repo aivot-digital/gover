@@ -299,6 +299,18 @@ class ProcessInstanceExportServiceTest {
     }
 
     @Test
+    void printsAttachmentNamesWithEscapedBracketsWithoutAnInternalDownloadLink() throws Exception {
+        var link = ExecutionSummaryMarkdown.document(file.getKey(), "Verlauf [Teil 1].pdf");
+        first.setExecutionSummaryMarkdown(ExecutionSummaryMarkdown.section("Anlage", link));
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var html = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(html.capture(), anyString(), anyString());
+        assertTrue(html.getValue().contains("Verlauf [Teil 1].pdf"));
+        assertFalse(html.getValue().contains("/api/process-instance-attachments/"));
+        assertFalse(new String(entries.get("history.json"), StandardCharsets.UTF_8).contains("/api/process-instance-attachments/"));
+    }
+
+    @Test
     void hidesPlainAndMarkdownEscapedReferencesInBothTheReportAndTheArchive() throws Exception {
         var target = "/archiv/straße_1/Schreiben-A.pdf";
         var url = "https://payment.example.org/ref-20";
