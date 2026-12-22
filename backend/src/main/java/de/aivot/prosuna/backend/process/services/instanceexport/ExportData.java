@@ -16,6 +16,7 @@ import java.net.URI;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /** Project stored JSON before comparing it, so removed values cannot reappear in the change log. */
 final class ExportData {
@@ -26,6 +27,7 @@ final class ExportData {
             "authorization", "cookie", "setcookie", "apikey", "clientsecret", "secret", "password",
             "token", "accesstoken", "refreshtoken", "idtoken");
     private static final Pattern ATTACHMENT_LINK = Pattern.compile("\\[([^]]*)]\\(/api/process-instance-attachments/([^/]+)/file/\\?download=false\\)");
+    private static final Pattern MARKDOWN_ESCAPE = Pattern.compile("\\\\(\\p{Punct})");
     private static final Set<String> PAYMENT_LINK_FIELDS = Set.of("transactionUrl", "transactionRedirectUrl");
     private static final Set<String> HTTP_RESPONSE_FIELDS = Set.of("rawbody", "processedresponse");
     private final JsonMapper json;
@@ -128,8 +130,38 @@ final class ExportData {
 
     @Nullable
     String text(@Nullable String input) {
-        if (input == null) return null;
-        return keys == null ? input : keys.matcher(input).replaceAll("[entfernt]");
+        if (input == null || keys == null) return input;
+        if (input.indexOf('\\') >= 0) input = redactMarkdown(input);
+        return keys.matcher(input).replaceAll("[entfernt]");
+    }
+
+    // Rich text may escape only some punctuation in a key. Match its visible text, but
+    // replace the original spans so all other Markdown and literal backslashes survive.
+    @Nonnull
+    private String redactMarkdown(@Nonnull String input) {
+        var escapes = MARKDOWN_ESCAPE.matcher(input);
+        var plain = escapes.replaceAll("$1");
+        if (plain.length() == input.length()) return input;
+        var bounds = keys.matcher(plain).results().flatMapToInt(m -> IntStream.of(m.start(), m.end())).toArray();
+        if (bounds.length == 0) return input;
+
+        // Map each match boundary back to the source by counting the escapes before it.
+        boolean hasEscape = escapes.reset().find();
+        int skipped = 0;
+        for (int i = 0; i < bounds.length; i++) {
+            while (hasEscape && escapes.start() < bounds[i] + skipped) {
+                skipped++;
+                hasEscape = escapes.find();
+            }
+            bounds[i] += skipped;
+        }
+        var result = new StringBuilder();
+        int start = 0;
+        for (int i = 0; i < bounds.length; i += 2) {
+            result.append(input, start, bounds[i]).append("[entfernt]");
+            start = bounds[i + 1];
+        }
+        return result.append(input, start, input.length()).toString();
     }
 
     @Nullable

@@ -318,6 +318,28 @@ class ProcessInstanceExportServiceTest {
         }
     }
 
+    @Test
+    void redactsPartiallyEscapedTaskKeysWithoutChangingTheRestOfTheRemark() throws Exception {
+        var key = "Probe-abc_def";
+        var remark = "**Geprüft** Probe-abc\\_def und Probe\\-abc_def. \\_Hinweis\\_ bleibt.";
+        var expected = "**Geprüft** [entfernt] und [entfernt]. \\_Hinweis\\_ bleibt.";
+        first.setAccessKey(key).setExecutionSummaryMarkdown(ExecutionSummaryMarkdown.section("Vermerk", remark))
+                .setNodeData(Map.of("remark", remark));
+        last.setProcessData(Map.of("note", remark));
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        assertEquals(expected, json.readTree(entries.get("tasks/001-1/node-data.json")).get("remark").asText());
+        assertEquals(expected, json.readTree(entries.get("tasks/002-3/process-data.json")).get("note").asText());
+        entries.forEach((name, bytes) -> assertFalse(new String(bytes, StandardCharsets.UTF_8).contains("Probe"), name));
+        var html = ArgumentCaptor.forClass(String.class);
+        verify(pdf, times(2)).generatePdfFromHtml(html.capture(), anyString(), anyString());
+        for (var body : html.getAllValues()) {
+            assertFalse(body.contains("Probe"));
+            assertTrue(body.contains("<strong>Geprüft</strong> [entfernt] und [entfernt]. _Hinweis_ bleibt."));
+        }
+        assertEquals(remark, first.getNodeData().get("remark"));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void hidesPaymentProviderLinksAndTheirCopiesButKeepsPaymentEvidence(boolean persisted) throws Exception {
