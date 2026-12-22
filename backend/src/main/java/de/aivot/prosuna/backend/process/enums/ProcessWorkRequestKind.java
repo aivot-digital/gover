@@ -13,6 +13,8 @@ public enum ProcessWorkRequestKind {
     Restart(2),
     /** Resumes a waiting task, e.g. after a payment status change. */
     Resume(3),
+    /** Delivers the invitation for a committed hand-off of a customer task. */
+    HandoffInvitation(4),
     ;
 
     private final short databaseValue;

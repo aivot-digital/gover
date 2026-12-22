@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.elements.services;
 
 import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DurationInputElement;
@@ -103,6 +104,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ElementDerivationServiceTest {
     private static final String DEPENDENT_SELECT_MISMATCH_ERROR =
             "Die ausgewählte Option passt nicht zur Auswahl im übergeordneten Auswahlfeld. Wählen Sie eine passende Option aus.";
+
+    @Test
+    void codeInputsPreserveSurroundingWhitespaceOnlyWhenConfigured() {
+        var standard = new CodeInputElement();
+        standard.setId("standard");
+        var verbatim = new CodeInputElement().setPreserveWhitespace(true);
+        verbatim.setId("verbatim");
+        var text = "  erste Zeile\r\nzweite Zeile\r\n";
+        var values = new AuthoredElementValues().putLiteral("standard", text).putLiteral("verbatim", text);
+
+        var result = derive(createRoot(List.of(standard, verbatim)), values, new ElementDerivationOptions());
+
+        assertEquals(text.trim(), result.getEffectiveValues().get("standard"));
+        assertEquals(text, result.getEffectiveValues().get("verbatim"));
+    }
 
     @Test
     void derivesDependentRadioPresentationFromAnotherRadioSelection() {
@@ -417,6 +433,29 @@ class ElementDerivationServiceTest {
         assertFalse(result.getElementStates().get("variable").isInputValueDeferred());
         assertFalse(result.getElementStates().get("noCode").isInputValueDeferred());
         assertFalse(result.getElementStates().get("lowCode").isInputValueDeferred());
+    }
+
+    @Test
+    void onlyOptedInTextFieldsAcceptEmptyExpressionResultsAtRuntime() {
+        var data = new ProcessExecutionData().addProcessData("region", null);
+        for (var input : List.of(
+                new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "region", null)),
+                new NoCodeAuthoredInputValue(new NoCodeProcessDataReference("region")),
+                new LowCodeAuthoredInputValue("$.region"),
+                new LiteralAuthoredInputValue("{{ $.region ?? '' }}"))) {
+            var field = dynamicTextField();
+            field.setRequired(true);
+            var values = new AuthoredElementValues();
+            values.put("field", input);
+            var root = createRoot(List.of(field));
+            assertTrue(derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime)
+                    .hasAnyError(), input.type());
+            field.setAllowEmptyResolvedValue(true);
+            var result = derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime);
+            assertFalse(result.hasAnyError(), input.type());
+            assertFalse(result.getElementStates().get("field").isInputValueDeferred());
+            assertTrue(field.getRequired());
+        }
     }
 
     @Test

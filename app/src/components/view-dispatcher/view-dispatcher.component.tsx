@@ -76,6 +76,7 @@ const InputModeCompatibleElementTypes = new Set<ElementType>([
     ElementType.Duration,
     ElementType.Select,
     ElementType.RichTextInput,
+    ElementType.CodeInput,
     ElementType.ReplicatingContainer,
 ]);
 const DynamicTextCompatibleElementTypes = new Set<ElementType>([

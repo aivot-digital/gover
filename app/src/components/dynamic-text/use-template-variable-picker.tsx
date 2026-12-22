@@ -29,12 +29,12 @@ export interface TemplateVariablePicker {
 }
 
 /**
- * Offers process variables to template fields that are not input-mode fields, such as payment texts and template
- * slots. Values of Markdown inputs are inserted as their text unless the author keeps their formatting.
+ * Offers process variables for insertion into templates and scripts. In templates, Markdown inputs are inserted
+ * as text unless the author keeps their formatting. Script references can preserve the original value.
  */
 export function useTemplateVariablePicker(
     inputRef: RefObject<DynamicTextInputMethods | null>,
-    options: {offerFormattedInsertion?: boolean; includeElementData?: boolean; readOnly: boolean},
+    options: {offerFormattedInsertion?: boolean; includeElementData?: boolean; preserveMarkdown?: boolean; readOnly: boolean},
 ): TemplateVariablePicker {
     const {inputModeVariables} = useViewDispatcherContext();
     const [pickerOpen, setPickerOpen] = useState(false);
@@ -74,8 +74,11 @@ export function useTemplateVariablePicker(
                 onSelect={(reference, _suggestion, insertion) => {
                     setPickerOpen(false);
 
+                    const expression = getInputVariableReference(reference);
                     const insertReference = () => inputRef.current?.insertVariableReference(
-                        getDynamicTextInsertionReference(getInputVariableReference(reference), reference.markdown, insertion),
+                        options.preserveMarkdown
+                            ? expression
+                            : getDynamicTextInsertionReference(expression, reference.markdown, insertion),
                         insertion,
                     );
                     if (typeof requestAnimationFrame === 'function') {

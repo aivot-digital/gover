@@ -11,6 +11,15 @@ import type {ProcessInstanceAttachmentEntity} from '../modules/process/entities/
 import type {ProcessInstanceAttachmentSetEntity} from '../modules/process/entities/process-instance-attachment-set-entity';
 import {useOptionalProcessNodeEditorContext} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 
+const taskActions = vi.hoisted(() => ({
+    viewAttachment: vi.fn(),
+    downloadAttachment: vi.fn(),
+}));
+
+vi.mock('../modules/process/hooks/use-process-attachment-actions', () => ({
+    useProcessAttachmentActions: () => taskActions,
+}));
+
 vi.mock('../modules/process/pages/details/components/process-node-editor/process-node-editor-context', () => ({
     useOptionalProcessNodeEditorContext: vi.fn(() => null),
 }));
@@ -18,6 +27,27 @@ vi.mock('../modules/process/pages/details/components/process-node-editor/process
 describe('ProcessAttachmentDisplayView', () => {
     beforeEach(() => {
         vi.mocked(useOptionalProcessNodeEditorContext).mockReturnValue(null);
+    });
+
+    it('shows only the task-provided files and uses their keys for the actions', () => {
+        const selected = {key: 'stored-key', fileName: 'Vertrag.pdf'};
+        renderWithAttachmentContext(
+            <ProcessAttachmentDisplayView {...createBaseProps({
+                attachmentSetKey: 'case_documents',
+                taskAttachments: [selected],
+            })}/>,
+            {
+                attachmentSets: [createAttachmentSet(1, 'case_documents')],
+                attachments: [createAttachment('later-key', 'Spätere Anlage.pdf', 1)],
+            },
+        );
+
+        expect(screen.getByText('Vertrag.pdf')).toBeVisible();
+        expect(screen.queryByText('Spätere Anlage.pdf')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Vertrag.pdf in neuem Tab ansehen'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Vertrag.pdf herunterladen'}));
+        expect(taskActions.viewAttachment).toHaveBeenCalledWith(selected);
+        expect(taskActions.downloadAttachment).toHaveBeenCalledWith(selected);
     });
 
     it('uses the current attachment set title in the preview instead of its technical key', () => {

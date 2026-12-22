@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessWorkRequestKind;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepository;
 import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Service;
@@ -70,6 +71,14 @@ public class ProcessWorkRequestService {
     public void enqueueResume(@Nonnull Long processInstanceId, @Nonnull Long taskId) {
         requireTransaction();
         enqueue(ProcessWorkRequestEntity.resume(processInstanceId, taskId, time.now()));
+    }
+
+    /** Records the invitation in the same transaction as the hand-off. The caller must hold the instance lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void enqueueHandoffInvitation(@Nonnull Long processInstanceId, @Nonnull Long taskId,
+                                         @Nonnull ProcessTaskHandoffInvitation invitation) {
+        requireTransaction();
+        enqueue(ProcessWorkRequestEntity.handoffInvitation(processInstanceId, taskId, invitation, time.now()));
     }
 
     /** Publishes held requests again once the current transaction has released their instance. */

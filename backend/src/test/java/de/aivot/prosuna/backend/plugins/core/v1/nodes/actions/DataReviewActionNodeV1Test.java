@@ -431,22 +431,23 @@ class DataReviewActionNodeV1Test {
         task.getProcessData().putAll(Map.of("status", "pending", "reviewRounds", 0));
         instance.setStatus(ProcessInstanceStatus.Running);
 
+        // The result handler must see the previous assignment and perform each transition exactly once.
         handleUndecided(node.init(initContext()));
-        handleUndecided(staffSave(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
-        handleUndecided(staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()));
-        handleUndecided(staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()));
-        handleUndecided(staffEvent(EVENT_BACK_TO_REVIEW, staffView().data()));
-        handleUndecided(staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()));
-        handleUndecided(staffEvent(EVENT_SEND_MESSAGE, staffView().data()));
+        handleUndecided(staffSaveResult(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+        handleUndecided(staffEventResult(EVENT_CONFIRM_REMAINING, staffView().data()));
+        handleUndecided(staffEventResult(EVENT_REQUEST_CORRECTION, staffView().data()));
+        handleUndecided(staffEventResult(EVENT_BACK_TO_REVIEW, staffView().data()));
+        handleUndecided(staffEventResult(EVENT_REQUEST_CORRECTION, staffView().data()));
+        handleUndecided(staffEventResult(EVENT_SEND_MESSAGE, staffView().data()));
         var view = participantView();
-        handleUndecided(participantEvent(view, changeCity(view)));
-        handleUndecided(staffEvent(EVENT_CONFIRM_REMAINING, staffView().data()));
+        handleUndecided(participantEventResult(view, changeCity(view)));
+        handleUndecided(staffEventResult(EVENT_CONFIRM_REMAINING, staffView().data()));
 
         var update = staffView().data();
         if (EVENT_REJECT.equals(event)) {
             update.putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Weiterhin falsch");
         }
-        handle(staffEvent(event, update));
+        handle(staffEventResult(event, update));
         assertEquals(decision, task.getProcessData().get("status"));
         assertEquals(2, task.getProcessData().get("reviewRounds"));
     }
@@ -2119,7 +2120,8 @@ class DataReviewActionNodeV1Test {
         new ProcessNodeExecutionResultHandler(assignmentService, mock(ProcessWorkRequestService.class), null,
                 mock(ProcessInstanceRepository.class), mock(ProcessVersionRepository.class), mock(ProcessInstanceTaskRepository.class),
                 edges, users, mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
-                null, null, null, ports, null, attachmentService, mock(UserDeputyService.class))
+                null, null, null, ports, null, attachmentService, mock(UserDeputyService.class),
+                prosunaConfig, mock(VDepartmentShadowedService.class))
                 .handleResult(logger(), reviewer, node, configuration, nodeEntity, instance, task, null, result);
     }
 
@@ -2279,15 +2281,23 @@ class DataReviewActionNodeV1Test {
 
     /** Saves the inputs automatically, like the task view does after each change. */
     private ProcessNodeExecutionResult staffSave(AuthoredElementValues update) throws Exception {
+        return apply(staffSaveResult(update));
+    }
+
+    private ProcessNodeExecutionResult staffSaveResult(AuthoredElementValues update) throws Exception {
         node.prepareStaffTaskViewDerivation(staffContext(), update, new ElementDerivationOptions());
-        return apply(node.onAutoSaveFromStaffTaskView(staffContext(), update).orElseThrow());
+        return node.onAutoSaveFromStaffTaskView(staffContext(), update).orElseThrow();
     }
 
     private ProcessNodeExecutionResult staffEvent(String event, AuthoredElementValues update) throws Exception {
+        return apply(staffEventResult(event, update));
+    }
+
+    private ProcessNodeExecutionResult staffEventResult(String event, AuthoredElementValues update) throws Exception {
         // The controller derives the inputs before it validates them.
         node.prepareStaffTaskViewDerivation(staffContext(), update, new ElementDerivationOptions());
         node.validateStaffTaskViewEvent(staffContext(), update, new DerivedRuntimeElementData(), event);
-        return apply(node.onEventFromStaffTaskView(staffContext(), update, event).orElseThrow());
+        return node.onEventFromStaffTaskView(staffContext(), update, event).orElseThrow();
     }
 
     private ResponseException staffErrors(String event, AuthoredElementValues update) {
@@ -2296,9 +2306,13 @@ class DataReviewActionNodeV1Test {
     }
 
     private ProcessNodeExecutionResult participantEvent(ProcessNodeCustomerView view, AuthoredElementValues update) throws Exception {
+        return apply(participantEventResult(view, update));
+    }
+
+    private ProcessNodeExecutionResult participantEventResult(ProcessNodeCustomerView view, AuthoredElementValues update) throws Exception {
         var derived = deriveLikeTheController(view, update);
         node.validateCustomerTaskViewInputs(participantContext(), derived, EVENT_SUBMIT);
-        return apply(node.onEventFromCustomerTaskView(participantContext(), update, derived, EVENT_SUBMIT).orElseThrow());
+        return node.onEventFromCustomerTaskView(participantContext(), update, derived, EVENT_SUBMIT).orElseThrow();
     }
 
     /** {@code null} if the inputs are accepted. */

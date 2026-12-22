@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
@@ -28,6 +29,10 @@ public class TextInputElement extends BaseInputElement<String> implements Printa
 
     @Nullable
     private DynamicTextPolicy dynamicTextPolicy;
+
+    // Only the backend definition can allow a required expression to yield empty text.
+    @JsonIgnore
+    private boolean allowEmptyResolvedValue;
 
     @Nullable
     private String placeholder;
@@ -214,7 +219,8 @@ public class TextInputElement extends BaseInputElement<String> implements Printa
                 && Objects.equals(codeListKey, textField.codeListKey)
                 && Objects.equals(codeListLabelColumnKey, textField.codeListLabelColumnKey)
                 && Objects.equals(suggestions, textField.suggestions)
-                && Objects.equals(dynamicTextPolicy, textField.dynamicTextPolicy);
+                && Objects.equals(dynamicTextPolicy, textField.dynamicTextPolicy)
+                && allowEmptyResolvedValue == textField.allowEmptyResolvedValue;
     }
 
     @Override
@@ -233,6 +239,7 @@ public class TextInputElement extends BaseInputElement<String> implements Printa
         result = 31 * result + Objects.hashCode(codeListKey);
         result = 31 * result + Objects.hashCode(codeListLabelColumnKey);
         result = 31 * result + Objects.hashCode(dynamicTextPolicy);
+        result = 31 * result + Boolean.hashCode(allowEmptyResolvedValue);
         return result;
     }
 
@@ -251,6 +258,16 @@ public class TextInputElement extends BaseInputElement<String> implements Printa
     @Nonnull
     public TextInputElement setDynamicTextPolicy(@Nullable DynamicTextPolicy dynamicTextPolicy) {
         this.dynamicTextPolicy = dynamicTextPolicy;
+        return this;
+    }
+
+    public boolean allowsEmptyResolvedValue() {
+        return allowEmptyResolvedValue;
+    }
+
+    @Nonnull
+    public TextInputElement setAllowEmptyResolvedValue(boolean allowEmptyResolvedValue) {
+        this.allowEmptyResolvedValue = allowEmptyResolvedValue;
         return this;
     }
 

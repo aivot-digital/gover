@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ManualAssignmentRecipientUnavailableException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -163,15 +164,15 @@ public class StaffProcessInstanceTaskViewController {
             @Nullable @RequestHeader(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
     ) throws ResponseException {
         var user = userService.fromJWT(jwt).orElseThrow(ResponseException::unauthorized);
-        var failureLog = new AtomicReference<Runnable>();
+        var afterRollback = new AtomicReference<Runnable>();
         try {
             return execution.execute(procId, taskId,
                     () -> processInstanceTaskService.authorizeStaffMutation(user.getId(), procId, taskId),
-                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, failureLog));
+                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, afterRollback));
         } catch (ResponseException exception) {
-            // The failed execution transaction is rolled back; record the failure afterwards so it stays in the history.
-            var log = failureLog.get();
-            if (log != null) log.run();
+            // Record the failure after rollback so its history and any task status change can commit.
+            var recordFailure = afterRollback.get();
+            if (recordFailure != null) recordFailure.run();
             throw exception;
         }
     }
@@ -180,7 +181,7 @@ public class StaffProcessInstanceTaskViewController {
     private <NodeConfig> TaskViewResponse updateLocked(@Nonnull Jwt jwt, @Nonnull Long procId, @Nonnull Long taskId, @Nonnull String rawInputs,
                                                        @Nullable MultipartFile[] files, @Nullable List<String> fileUris, @Nullable String rawEvent,
                                                        @Nullable String identitySessionId,
-                                                       @Nonnull AtomicReference<Runnable> failureLog) throws ResponseException {
+                                                       @Nonnull AtomicReference<Runnable> afterRollback) throws ResponseException {
         var user = userService
                 .fromJWT(jwt)
                 .orElseThrow(ResponseException::unauthorized);
@@ -280,10 +281,13 @@ public class StaffProcessInstanceTaskViewController {
                         .provider
                         .onEventFromStaffTaskView(context, inputs, cleanEvent);
             }
+        } catch (ProcessNodeExecutionExceptionTaskInvalidated e) {
+            afterRollback.set(() -> execution.failInvalidatedTask(taskViewData.task(), logger, e));
+            throw ResponseException.conflict(e.getMessage());
         } catch (ResponseException e) {
             throw e;
         } catch (Exception e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 
@@ -302,7 +306,7 @@ public class StaffProcessInstanceTaskViewController {
                                 res.get()
                         );
             } catch (ProcessNodeExecutionException e) {
-                failureLog.set(() -> logger.logException(e));
+                afterRollback.set(() -> logger.logException(e));
                 if (e.getCause() instanceof ManualAssignmentRecipientUnavailableException unavailable) {
                     throw unavailable;
                 }

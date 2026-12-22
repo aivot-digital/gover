@@ -17,6 +17,9 @@ import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvai
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
@@ -27,9 +30,11 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfi
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
@@ -44,6 +49,7 @@ import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.plugins.form.FormPlugin;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -1283,6 +1289,100 @@ class ProcessNodeServiceTest {
         verify(processNodeRepository, never()).delete(any(ProcessNodeEntity.class));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"rules", "path", "expectedType"})
+    void updateRejectsNewDynamicValidationFieldsBeforeSaving(String dynamicField) {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules(null, null));
+        var submitted = createNode(2, "changed").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules(dynamicField, "$.selection"));
+        when(processNodeRepository.findById(2)).thenReturn(Optional.of(stored));
+        var previousConfiguration = stored.getConfiguration();
+
+        var error = assertThrows(ResponseException.class, () -> nodes.update(2, submitted));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertTrue(error.getMessage().contains("feste Werte"));
+        assertSame(previousConfiguration, stored.getConfiguration());
+        assertEquals("existing", stored.getDataKey());
+        verifyNoInteractions(elementDerivationService);
+        verify(processNodeRepository, never()).save(any(ProcessNodeEntity.class));
+    }
+
+    @Test
+    void updateKeepsSavedDynamicValidationFieldsEditable() throws Exception {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(validationRules("path", "$.oldPath"));
+        var edited = validationRules("path", "$.editedPath");
+        var submitted = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey()).setConfiguration(edited);
+        when(processNodeRepository.findById(2)).thenReturn(Optional.of(stored));
+        when(processNodeRepository.save(stored)).thenReturn(stored);
+
+        assertSame(edited, nodes.update(2, submitted).getConfiguration());
+        verify(processNodeRepository).save(stored);
+
+        var fixed = validationRules(null, null);
+        nodes.update(2, submitted.setConfiguration(fixed));
+        assertThrows(ResponseException.class, () -> nodes.update(2, submitted.setConfiguration(edited)));
+        assertSame(fixed, stored.getConfiguration());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"path, einen dynamischen Datenschlüssel", "expectedType, einen dynamischen Datentyp"})
+    void createIdentifiesTheElementAndRuleWhenRejectingADynamicValidationField(String field, String description) {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var fixed = new ReplicatingContainerLayoutElementValue().setId("fixed-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string"));
+        var dynamic = new ReplicatingContainerLayoutElementValue().setId("dynamic-rule")
+                .setValues(new AuthoredElementValues().putLiteral("path", "person.age").putLiteral("expectedType", "number"));
+        dynamic.getValues().put(field, new LowCodeAuthoredInputValue("$.selection"));
+        var submitted = createNode(2, "personenpruefung").setName("Personendaten prüfen")
+                .setProcessNodeDefinitionKey(definition.getKey())
+                .setConfiguration(new AuthoredElementValues().putLiteral("rules", List.of(fixed, dynamic)));
+
+        var error = assertThrows(ResponseException.class, () -> nodes.create(submitted));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("Regel 2 im Prozesselement „Personendaten prüfen“ (Datenschlüssel „personenpruefung“) verwendet "
+                + description + ". Verwenden Sie für neue Einstellungen feste Werte.", error.getMessage());
+        verify(processNodeRepository, never()).saveAndFlush(any(ProcessNodeEntity.class));
+    }
+
+    @Test
+    void copyingAStoredNodeToADraftPreservesItsDynamicRulesAndDeadlines() throws Exception {
+        var definition = new DataTypeValidationControlNodeV1();
+        var nodes = createService(new ProcessNodeDefinitionService(List.of(definition)), prosunaConfig);
+        var stored = createNode(2, "existing").setProcessNodeDefinitionKey(definition.getKey())
+                .setProcessVersion(PROCESS_VERSION - 1).setConfiguration(validationRules("path", "$.savedPath"))
+                .setDeadlines(Map.of("processing", new ProcessNodeDeadlineConfiguration(3, true)));
+        when(processNodeRepository.saveAndFlush(any(ProcessNodeEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var copy = nodes.copyToProcessVersion(stored, PROCESS_VERSION);
+
+        assertEquals(PROCESS_VERSION, copy.getProcessVersion());
+        assertEquals(PROCESS_VERSION - 1, stored.getProcessVersion());
+        var mapper = JsonMapperFactory.getInstance();
+        assertEquals(mapper.valueToTree(stored.getConfiguration()), mapper.valueToTree(copy.getConfiguration()));
+        assertEquals(stored.getDeadlines(), copy.getDeadlines());
+    }
+
+    private static AuthoredElementValues validationRules(String dynamicField, String code) {
+        var row = new AuthoredElementValues().putLiteral("path", "person.name").putLiteral("expectedType", "string");
+        var configuration = new AuthoredElementValues().putLiteral("rules", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("stored-row").setValues(row)));
+        if ("rules".equals(dynamicField)) {
+            configuration.put("rules", new LowCodeAuthoredInputValue(code));
+        } else if (dynamicField != null) {
+            row.put(dynamicField, new LowCodeAuthoredInputValue(code));
+        }
+        return configuration;
+    }
+
     @Test
     void performUpdate_ShouldMarkAnUnchangedNodeForAVersionedWrite() throws Exception {
         var existing = createNode(2, "existing").setUpdated(Instant.EPOCH);
@@ -1993,6 +2093,44 @@ class ProcessNodeServiceTest {
     }
 
     @Test
+    void validateChecksEachRecipientRowAgainstIncomingIdentities() throws Exception {
+        var provider = new IdentityIdValidationTestNodeDefinition(false, true, true);
+        var source = createNode(1, "source");
+        var target = createNode(2, "target");
+        var derived = DerivedRuntimeElementData.empty();
+        var fieldId = IdentityIdValidationTestNodeDefinition.FIELD_ID;
+        var validRow = new EffectiveElementValues();
+        validRow.put(fieldId, "source-identity");
+        var invalidRow = new EffectiveElementValues();
+        invalidRow.put(fieldId, "missing-identity");
+        var validStates = new ComputedElementStates();
+        var invalidStates = new ComputedElementStates();
+        derived.getEffectiveValues().put("recipients", List.of(
+                new EffectiveReplicatingContainerLayoutElementValue().setId("first").setValues(validRow),
+                new EffectiveReplicatingContainerLayoutElementValue().setId("second").setValues(invalidRow)
+        ));
+        derived.getElementStates().put("recipients", new ComputedElementState().setSubStates(List.of(
+                ComputedElementSubState.of("first", validStates), ComputedElementSubState.of("second", invalidStates)
+        )));
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(source, target));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(createEdge(1, source.getId(), target.getId())));
+        when(elementDerivationService.derive(any(), any(InputModeEvaluationContext.class)))
+                .thenReturn(derived, DerivedRuntimeElementData.empty());
+        when(identityCommunicationAvailabilityService.validate(any()))
+                .thenReturn(new IdentityCommunicationAvailabilityService.ValidationResult(true, List.of()));
+
+        var problems = service.validate(target, provider, false).orElseThrow();
+
+        var expectedError = "Die ausgewählte Identität „missing-identity“ ist nicht mehr verfügbar.";
+        assertEquals(List.of("Identity: " + expectedError), problems.problems());
+        assertNull(validStates.get(fieldId).getError());
+        assertEquals(expectedError, invalidStates.get(fieldId).getError());
+        verify(identityCommunicationAvailabilityService).validate(List.of(
+                new IdentityCommunicationAvailabilityService.IdentityProviderUsage(IDENTITY_PROVIDER_KEY, "source identity")));
+    }
+
+    @Test
     void validate_ShouldRejectProcessIdentityIdWhenIncomingMetadataCannotBeResolved() throws Exception {
         var provider = new IdentityIdValidationTestNodeDefinition();
         var sourceNode = createNode(1, "source")
@@ -2108,6 +2246,7 @@ class ProcessNodeServiceTest {
 
         private final boolean includeProviderError;
         private final boolean requiresCommunication;
+        private final boolean repeatable;
 
         private IdentityIdValidationTestNodeDefinition() {
             this(false, false);
@@ -2119,8 +2258,13 @@ class ProcessNodeServiceTest {
 
         private IdentityIdValidationTestNodeDefinition(boolean includeProviderError,
                                                        boolean requiresCommunication) {
+            this(includeProviderError, requiresCommunication, false);
+        }
+
+        private IdentityIdValidationTestNodeDefinition(boolean includeProviderError, boolean requiresCommunication, boolean repeatable) {
             this.includeProviderError = includeProviderError;
             this.requiresCommunication = requiresCommunication;
+            this.repeatable = repeatable;
         }
 
         @Nonnull
@@ -2187,7 +2331,14 @@ class ProcessNodeServiceTest {
             field.setId(FIELD_ID);
             field.setLabel("Identity");
             field.setRequiresCommunication(requiresCommunication);
-            layout.addChild(field);
+            if (repeatable) {
+                var recipients = new ReplicatingContainerLayoutElement();
+                recipients.setId("recipients");
+                recipients.addChild(field);
+                layout.addChild(recipients);
+            } else {
+                layout.addChild(field);
+            }
 
             return layout;
         }

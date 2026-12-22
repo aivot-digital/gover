@@ -139,9 +139,9 @@ export class CustomerTaskViewApiService extends BaseApiService {
         });
     }
 
-    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string): Promise<Blob> {
+    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string, download = true): Promise<Blob> {
         return await this.getBlob(
-            `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/attachments/${encodeURIComponent(attachmentKey)}/file/?download=true`,
+            `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/attachments/${encodeURIComponent(attachmentKey)}/file/?download=${download}`,
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     }

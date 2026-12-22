@@ -98,6 +98,8 @@ class ProcessInstanceAttachmentRepositoryTest {
         assertEquals(List.of(REMOVED), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L)));
         assertEquals(List.of(), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(8L)));
         assertEquals(4, attachments.findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(9L, List.of(3, 4)).size());
+        assertTrue(attachments.existsByProcessInstanceTaskId(9L));
+        assertFalse(attachments.existsByProcessInstanceTaskId(10L));
         assertTrue(attachments.existsByAttachmentSetId(4));
         assertFalse(attachments.existsByAttachmentSetId(5));
     }
@@ -108,6 +110,13 @@ class ProcessInstanceAttachmentRepositoryTest {
         assertEquals(List.of(), keys(attachments.findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant.parse("2026-10-28T09:00:00Z"))));
         assertTrue(attachments.findByKeyAndDeletionDueAtIsNotNull(DUE).isPresent());
         assertTrue(attachments.findByKeyAndDeletionDueAtIsNotNull(REMOVED).isEmpty());
+    }
+
+    @Test
+    void taskAttachmentExistenceIncludesRemovedUploads() {
+        attachments.deleteById(OTHER_TASK);
+
+        assertTrue(attachments.existsByProcessInstanceTaskId(8L));
     }
 
     @Test

@@ -26,6 +26,9 @@ import RequestQuote from '@aivot/mui-material-symbols-400-n25-outlined/RequestQu
 import CloudUpload from '@aivot/mui-material-symbols-400-n25-outlined/CloudUpload';
 import MoveToInbox from '@aivot/mui-material-symbols-400-n25-outlined/MoveToInbox';
 import FormsAddOn from '@aivot/mui-material-symbols-400-n25-outlined/FormsAddOn';
+import Signature from '@aivot/mui-material-symbols-400-n25-outlined/Signature';
+import ContractEdit from '@aivot/mui-material-symbols-400-n25-outlined/ContractEdit';
+import NoteAdd from '@aivot/mui-material-symbols-400-n25-outlined/NoteAdd';
 
 export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'ai_completion': SmartToy,
@@ -55,5 +58,8 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'fit_connect_send_json': Send,
     'form_request': DynamicForm,
     'payment_request': RequestQuote,
+    'simple_signature': Signature,
+    'simple_signature_request': ContractEdit,
+    'create_text_file': NoteAdd,
     'write_external_storage': CloudUpload,
 };
