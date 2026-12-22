@@ -332,22 +332,62 @@ final class DataReviewForm {
         return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
     }
 
-    /** Links the files that an entry removed or added. For staff only, because participants cannot open these links. */
+    /** Links changed files for staff only, because participants cannot open these links. */
     @Nonnull
-    static String describeFiles(@Nonnull Entry entry) {
+    static String describeFiles(@Nonnull List<Entry> history) {
+        record Field(int round, boolean staff, @Nonnull String at, @Nonnull String path) {}
+        var changes = new LinkedHashMap<Field, FileChanges>();
+        for (var entry : history) {
+            if (entry.changes().isEmpty()) continue;
+            var files = fileChanges(entry);
+            if (!files.removed().isEmpty() || !files.added().isEmpty()) {
+                changes.put(new Field(entry.round(), entry.staff(), entry.at(), entry.elementId()), files);
+            }
+        }
+
+        // A changed row list contains complete rows. Prefer field links from the same handover, keeping
+        // files without a more specific entry (in particular, files of deleted rows) on the list.
+        changes.forEach((field, files) -> {
+            var path = field.path();
+            for (int i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+                var parent = changes.get(new Field(field.round(), field.staff(), field.at(), path.substring(0, i)));
+                if (parent != null) {
+                    parent.removed().keySet().removeAll(files.removed().keySet());
+                    parent.added().keySet().removeAll(files.added().keySet());
+                }
+            }
+        });
+
+        var lines = new ArrayList<String>();
+        changes.forEach((field, files) -> {
+            var links = fileLinks("Frühere Dateien", files.removed()) + fileLinks("Neue Dateien", files.added());
+            if (!links.isEmpty()) {
+                lines.add("- Runde " + field.round() + (field.staff() ? " · Prüfung · " : " · Beteiligte · ")
+                        + plainText(files.label()) + links);
+            }
+        });
+        return String.join("\n", lines);
+    }
+
+    private record FileChanges(@Nonnull String label, @Nonnull Map<String, String> removed, @Nonnull Map<String, String> added) {}
+
+    @Nonnull
+    private static FileChanges fileChanges(@Nonnull Entry entry) {
         var oldFiles = new LinkedHashMap<String, String>();
         var newFiles = new LinkedHashMap<String, String>();
         entry.changes().forEach(change -> {
             collectFiles(change.oldValue(), oldFiles);
             collectFiles(change.newValue(), newFiles);
         });
-        return fileLinks("Frühere Dateien", oldFiles, newFiles) + fileLinks("Neue Dateien", newFiles, oldFiles);
+        var unchanged = oldFiles.keySet().stream().filter(newFiles::containsKey).toList();
+        oldFiles.keySet().removeAll(unchanged);
+        newFiles.keySet().removeAll(unchanged);
+        return new FileChanges(entry.label(), oldFiles, newFiles);
     }
 
     @Nonnull
-    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files, @Nonnull Map<String, String> others) {
+    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files) {
         var links = files.entrySet().stream()
-                .filter(file -> !others.containsKey(file.getKey()))
                 .map(file -> document(file.getKey(), file.getValue()))
                 .collect(Collectors.joining(", "));
         return links.isEmpty() ? "" : ". " + label + ": " + links;

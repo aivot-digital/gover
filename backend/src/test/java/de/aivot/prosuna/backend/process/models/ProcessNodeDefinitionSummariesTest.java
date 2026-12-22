@@ -127,7 +127,7 @@ class ProcessNodeDefinitionSummariesTest {
     static Stream<Arguments> definitions() {
         return Stream.of(
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
-                Arguments.of(DataReviewActionNodeV1.class, "Die Daten wurden am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ akzeptiert."),
+                Arguments.of(DataReviewActionNodeV1.class, "In der ersten Runde wurden die Daten am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ akzeptiert."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),

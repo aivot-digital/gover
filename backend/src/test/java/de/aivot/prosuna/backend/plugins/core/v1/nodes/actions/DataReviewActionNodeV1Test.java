@@ -145,6 +145,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -154,6 +155,7 @@ class DataReviewActionNodeV1Test {
     private static final String REVISION = "data-review-revision";
 
     private final AssignmentContextAssigneeResolverService assigneeResolver = mock(AssignmentContextAssigneeResolverService.class);
+    private final ProcessInstanceHistoryEventRepository events = mock(ProcessInstanceHistoryEventRepository.class);
     private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
     private final ProsunaConfig prosunaConfig = mock(ProsunaConfig.class);
     private final ProcessInstanceAttachmentService attachmentService = mock(ProcessInstanceAttachmentService.class);
@@ -301,6 +303,19 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void countsAgreementsOnlyWhenStaffMustSeekConsent() {
+        var summaryContext = new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "rejected");
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT;
+        var direct = node.generateExecutionSummary(summaryContext);
+        assertTrue(direct.startsWith("In der ersten Runde wurden die Daten"), direct);
+        assertTrue(direct.contains("endgültig abgelehnt."), direct);
+        assertFalse(direct.contains("Einigung"), direct);
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        assertTrue(node.generateExecutionSummary(summaryContext).contains("0 Einigungen"));
+    }
+
+    @Test
     void reviewsTheSameDataInSeveralRounds() throws Exception {
         // Round 1: staff correct the name and ask for another city.
         var view = staffView();
@@ -368,6 +383,10 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of("1 staff-1 name corrected", "1 staff-1 city correction_needed", "1 applicant city changed",
                         "2 staff-1 city correction_needed", "2 applicant city objected", "3 staff-1 city correct"),
                 history.stream().map(entry -> entry.round() + " " + entry.personId() + " " + entry.elementId() + " " + entry.action().key()).toList());
+        verify(events, times(2)).save(argThat(event -> "Korrektur übermittelt".equals(event.getTitle())
+                && event.getMessage().contains("1 Feld wurde geändert oder kommentiert")
+                && !event.getMessage().contains("Ort")
+                && List.of("Ort").equals(event.getDetails().get("answeredFields"))));
         assertEquals("Ada Beispiel", history.getFirst().personName());
         assertEquals("Ida Mustr", history.getFirst().changes().getFirst().oldValue());
         assertEquals("Ida Muster", history.getFirst().changes().getFirst().newText());
@@ -376,8 +395,12 @@ class DataReviewActionNodeV1Test {
         var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
                 configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
         assertTrue(summary.contains("akzeptiert."), summary);
-        assertTrue(summary.contains("Doch, siehe Meldebescheinigung"), summary);
-        assertTrue(summary.contains("Ida Mustr"), summary);
+        assertTrue(summary.startsWith("Nach 3 Runden wurden die Daten"), summary);
+        assertFalse(summary.contains("\n\nRunden\n"), summary);
+        assertTrue(summary.contains("2 Korrekturen · 5 Kommentare · 1 Widerspruch"), summary);
+        assertFalse(summary.contains("Einigung"), summary);
+        assertFalse(summary.contains("Doch, siehe Meldebescheinigung"), summary);
+        assertFalse(summary.contains("Ida Mustr"), summary);
     }
 
     @ParameterizedTest
@@ -535,6 +558,28 @@ class DataReviewActionNodeV1Test {
                 .putLiteral(choice("city"), "correct").putLiteral(choice("copy"), "correct"));
 
         assertEquals("Ida Muster", result.getProcessData().get("copy"));
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("1 Korrektur · 1 Kommentar"), summary);
+    }
+
+    @Test
+    void doesNotCountAComputedValueAsASecondParticipantCorrection() throws Exception {
+        var copy = text("copy", "Kopie");
+        copy.setDisabled(true);
+        copy.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("city")));
+        configuration.dataDefinition.addChild(copy);
+        task.getProcessData().put("copy", "Musterstadt");
+
+        requestCityCorrection();
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+        var result = staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals("Neustadt", result.getProcessData().get("copy"));
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("1 Korrektur · 1 Kommentar"), summary);
     }
 
     @Test
@@ -701,6 +746,11 @@ class DataReviewActionNodeV1Test {
                 request.getCommunicationRequest().message().markdownBody());
         var participantView = participantView();
         assertEquals(expected, element(participantView.layout(), "data-review-participant-notice", AlertContentElement.class).getText());
+        verify(events).save(argThat(event -> "Korrektur angefordert".equals(event.getTitle())
+                && event.getMessage().contains("Für 1 Feld ist eine Korrektur nötig")
+                && !event.getMessage().contains("Meldebescheinigung")
+                && event.getDetails().get("notice").toString().contains("Meldebescheinigung")
+                && List.of("Ort").equals(event.getDetails().get("requestedFields"))));
 
         // The notice belongs to one request: the next round starts without it and sends none.
         participantEvent(participantView, changeCity(participantView));
@@ -804,7 +854,10 @@ class DataReviewActionNodeV1Test {
         assertNull(history.getLast().note());
         var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
                 configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
-        assertTrue(summary.contains("**Geeint**"), summary);
+        verify(events).save(argThat(event -> "Angaben geeint".equals(event.getTitle())
+                && event.getMessage().contains("für 1 Feld")
+                && List.of("Name").equals(event.getDetails().get("agreedFields"))));
+        assertTrue(summary.contains("1 Korrektur · 1 Kommentar · 1 Einigung · 0 Widersprüche"), summary);
     }
 
     @Test
@@ -1770,7 +1823,44 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of("impfpass-neu.pdf", "impfpass-neu.pdf (neu)"), changes.stream().map(DataReviewState.Change::newText).toList());
         var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
                 configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        assertTrue(summary.contains("Geänderte Anlagen"), summary);
+        assertTrue(summary.lines().anyMatch(line -> line.contains("Runde 1 · Prüfung") && line.contains(submitted.toString())), summary);
+        assertTrue(summary.lines().anyMatch(line -> line.contains("Runde 1 · Beteiligte") && line.contains(byParticipant.toString())), summary);
         List.of(submitted, byStaff, byParticipant).forEach(key -> assertTrue(summary.contains("/api/process-instance-attachments/" + key + "/file/"), summary));
+        assertEquals(2, summary.split("/api/process-instance-attachments/" + byStaff + "/file/", -1).length - 1, summary);
+    }
+
+    @Test
+    void linksEachFileAtItsMostSpecificFieldWhenRowsAndFilesChangeTogether() throws Exception {
+        var before = UUID.randomUUID();
+        var after = UUID.randomUUID();
+        var removed = UUID.randomUUID();
+        var added = UUID.randomUUID();
+        useUploads();
+        task.getProcessData().put("children", List.of(
+                Map.of("proof", List.of(file(before, "nachweis.pdf"))),
+                Map.of("proof", List.of(file(removed, "entfernt.pdf")))));
+
+        var update = staffView().data().putLiteral(choice("document"), "correct")
+                .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Liste aktualisiert");
+        putInRow(update, 0, choice("proof"), "corrected");
+        putInRow(update, 0, note("proof"), "Nachweis aktualisiert");
+        putInRow(update, 0, "proof", List.of(file(after, "nachweis.pdf")));
+        rows(update).removeLast();
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+                .setValues(new AuthoredElementValues().putLiteral(choice("proof"), "correct")
+                        .putLiteral("proof", List.of(file(added, "nachweis.pdf")))));
+        staffEvent(EVENT_ACCEPT, update);
+
+        var summary = node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "accepted"));
+        for (var key : List.of(before, after, removed, added)) {
+            var link = "/api/process-instance-attachments/" + key + "/file/";
+            assertEquals(1, summary.split(link, -1).length - 1, summary);
+        }
+        assertTrue(summary.lines().anyMatch(line -> line.contains("Datensatz 1 › Nachweis")
+                && line.contains(before.toString()) && line.contains(after.toString())), summary);
+        assertTrue(summary.lines().anyMatch(line -> line.contains("Kinder. Frühere Dateien") && line.contains(removed.toString())), summary);
     }
 
     @Test
@@ -2117,8 +2207,8 @@ class DataReviewActionNodeV1Test {
         return new ProcessNodeExecutionContextUICustomer<>(logger(), nodeEntity, instance, task, null, IDENTITY_ID, configuration, null);
     }
 
-    private static ProcessNodeExecutionLogger logger() {
-        return new ProcessNodeExecutionLogger(17L, 5L, null, null, mock(ProcessInstanceHistoryEventRepository.class));
+    private ProcessNodeExecutionLogger logger() {
+        return new ProcessNodeExecutionLogger(17L, 5L, null, null, events);
     }
 
     private static String choice(String elementId) {

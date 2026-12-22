@@ -53,6 +53,15 @@ describe('ProcessExecutionSummary', () => {
         expect(screen.getByText('Die Aufgabe wurde abgeschlossen.').closest('dl')).toBeNull();
     });
 
+    it('keeps the previous and current files accessible in a collapsed section', () => {
+        render(<ProcessExecutionSummary markdown={attachmentMarkdown.replace('Dokument', 'Geänderte Anlagen')}/>);
+        const link = screen.getByText('Bescheid.pdf');
+        expect(link).not.toBeVisible();
+        fireEvent.click(screen.getByText('Frühere und neue Dateien'));
+        expect(link).toBeVisible();
+        expect(link).toHaveAttribute('href', '/api/process-instance-attachments/original-attachment/file/?download=false');
+    });
+
     it('keeps existing summaries and authored bold paragraphs unchanged', () => {
         render(<ProcessExecutionSummary markdown={'Die Aufgabe wurde abgeschlossen.\n\n**Vermerk**\n\nDas war wichtig!'}/>);
         expect(screen.queryByRole('term')).not.toBeInTheDocument();

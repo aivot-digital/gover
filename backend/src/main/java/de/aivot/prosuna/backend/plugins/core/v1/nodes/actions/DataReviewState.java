@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import jakarta.annotation.Nonnull;
@@ -102,10 +103,14 @@ record DataReviewState(
      * @param staff    whether a staff member or the participant acted
      * @param personId the user ID or the identity ID, see {@code staff}
      * @param note     the comment, which both sides see
+     * @param automatic whether a locked field changed as a result of a participant's other edits
      */
     record Entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
                  @Nonnull String elementId, @Nonnull String label, @Nonnull Action action, @Nullable String note,
-                 @Nonnull List<Change> changes) {
+                 @Nonnull List<Change> changes, @Nullable @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean automatic) {
+        boolean countsAsCorrection() {
+            return action == Action.Corrected || action == Action.Changed && !Boolean.TRUE.equals(automatic);
+        }
     }
 
     /** The texts keep a change readable when a file is deleted or the options of a field change later. */

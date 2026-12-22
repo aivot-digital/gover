@@ -283,7 +283,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 In den Elementdaten stehen die Entscheidung, der Prüfvermerk, die Anzahl der Runden, die letzte Bewertung jedes Feldes und der gesamte Austausch bereit. Der Austausch hält zu jeder Änderung fest, wer sie wann mit welchem Kommentar vorgenommen hat und welcher Wert vorher galt. Stimmen Beteiligte einer Korrektur zu, hält er auch die Einigung fest. Der Vorgangsverlauf enthält dann den Eintrag **„Angaben geeint“**.
 
-                Der Vorgangsverlauf fasst die Entscheidung, den Prüfvermerk sowie alle Korrekturen und Kommentare zusammen.
+                Der Vorgangsverlauf zeigt die Entscheidung, den Prüfvermerk und die Anzahl der Runden, Korrekturen, Kommentare und Widersprüche. Bei **„Zustimmung einholen“** sehen Sie auch die Anzahl der Einigungen. Unter **„Geänderte Anlagen“** können Sie frühere und neue Dateien öffnen.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -447,7 +447,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         "Alle Bewertungen, Änderungen und Kommentare in zeitlicher Reihenfolge.",
                         "Array<{ round: number; at: string; staff: boolean; personId: string; personName: string | null; elementId: string; label: string; "
                                 + "action: \"correct\" | \"corrected\" | \"correction_needed\" | \"not_rated\" | \"changed\" | \"agreed\" | \"objected\" | \"commented\"; note: string | null; "
-                                + "changes: Array<{ elementId: string; label: string; oldValue: unknown; newValue: unknown; oldText: string; newText: string }> }>"),
+                                + "automatic?: boolean; changes: Array<{ elementId: string; label: string; oldValue: unknown; newValue: unknown; oldText: string; newText: string }> }>"),
                 new ProcessNodeOutput(OUTPUT_DATA, "Geprüfte Daten mit Datenschlüssel",
                         "Die geprüften Angaben aus Feldern mit Datenschlüssel, aufgebaut nach diesen Datenschlüsseln.",
                         "Record<string, unknown>"),
@@ -1255,30 +1255,45 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (state.notice() != null) {
             markdown = (markdown == null ? "" : markdown + "\n\n") + "**Hinweis der Prüfung**\n\n" + noticeMarkdown(state.notice());
         }
+        var proposals = openProposals(configuration, state);
+        var requested = new ArrayList<String>();
+        var proposed = new ArrayList<String>();
+        for (var field : state.fields()) {
+            if (canRequireAgreement(field.rating()) && proposals.contains(field.elementId())) {
+                proposed.add(field.label());
+            } else if (field.rating() == Action.CorrectionNeeded) {
+                requested.add(field.label());
+            }
+        }
         var message = new CommunicationMessage.Builder()
                 .subject(subject)
                 .body(MarkdownRenderer.renderPlainText(markdown))
                 .markdownBody(markdown)
                 .callToActions(List.of(new CommunicationMessageCallToAction(
-                        requestsCorrection(configuration, state) ? "Angaben korrigieren" : "Korrekturen prüfen",
+                        requested.isEmpty() ? "Korrekturen prüfen" : "Angaben korrigieren",
                         prosunaConfig.createUrl("/process/", instance.getAccessKey(), "tasks", task.getAccessKey())
                 )))
                 .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(configuration.messageConfig, vDepartmentShadowedService))
                 .build();
 
         var participant = participantName(instance, configuration);
+        var details = new LinkedHashMap<String, Object>();
+        details.put("requestedFields", requested);
+        details.put("proposedFields", proposed);
+        if (state.notice() != null) {
+            details.put("notice", state.notice());
+        }
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
                 context.getCallingUser().getId(), configuration.participantIdentityId, participant,
                 "Korrektur angefordert",
-                Map.of(),
-                "In Runde %d hat %s eine Korrektur durch %s angefordert.%s%s%s",
+                details,
+                "In Runde %d hat %s eine Rückmeldung von %s angefordert.%s%s",
                 state.round(),
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
                 StringUtils.quote(participant),
-                labelsOf(" Betroffene Felder: ", state, field -> needsCorrection(configuration, state, field.elementId())),
-                labelsOf(" Zur Einigung vorgelegt: ", state, field -> needsAgreement(configuration, state, field.elementId())),
-                state.notice() == null ? "" : " Hinweis an Beteiligte: " + StringUtils.quote(state.notice())
+                requested.isEmpty() ? "" : " Für " + count(requested.size(), "Feld", "Felder") + " ist eine Korrektur nötig.",
+                proposed.isEmpty() ? "" : " " + count(proposed.size(), "Feld wurde", "Felder wurden") + " zur Einigung vorgelegt."
         );
 
         return ProcessNodeExecutionResultTaskAssignedCustomer.of(configuration.participantIdentityId)
@@ -1483,8 +1498,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static boolean needsAgreement(@Nonnull DataReviewActionNodeV1Config configuration,
                                           @Nonnull DataReviewState state,
                                           @Nonnull String key) {
-        var rating = state.rating(key);
-        return (rating == Action.Corrected || rating == Action.CorrectionNeeded) && openProposals(configuration, state).contains(key);
+        return canRequireAgreement(state.rating(key)) && openProposals(configuration, state).contains(key);
+    }
+
+    private static boolean canRequireAgreement(@Nullable Action rating) {
+        return rating == Action.Corrected || rating == Action.CorrectionNeeded;
     }
 
     /** A field that was hidden at the last hand-over needs no choice, because there is no value yet to keep or change. */
@@ -1593,28 +1611,28 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setProcessData(context.getThisTask().getProcessData());
 
         var participantLabel = StringUtils.quote(ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, participant));
-        var answered = quotedLabels(entries.stream().filter(entry -> entry.action() != Action.Agreed).map(Entry::label));
+        var answered = entries.stream().filter(entry -> entry.action() != Action.Agreed).map(Entry::label).toList();
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
                 null, configuration.participantIdentityId, participant,
                 "Korrektur übermittelt",
-                Map.of(),
+                Map.of("answeredFields", answered),
                 "%s hat die Korrektur für Runde %d übermittelt.%s",
                 participantLabel,
                 review.state().round(),
-                answered.isEmpty() ? "" : " Geänderte oder kommentierte Felder: " + answered + "."
+                answered.isEmpty() ? "" : " " + count(answered.size(), "Feld wurde", "Felder wurden") + " geändert oder kommentiert."
         );
-        var agreed = quotedLabels(entries.stream().filter(entry -> entry.action() == Action.Agreed).map(Entry::label));
+        var agreed = entries.stream().filter(entry -> entry.action() == Action.Agreed).map(Entry::label).toList();
         if (!agreed.isEmpty()) {
             context.getLogger().logf(
                     ProcessNodeExecutionLogLevel.Info, false, true, true,
                     null, configuration.participantIdentityId, participant,
                     "Angaben geeint",
-                    Map.of(),
-                    "%s hat in Runde %d den Korrekturen der Prüfung zugestimmt. Geeinte Felder: %s.",
+                    Map.of("agreedFields", agreed),
+                    "%s hat in Runde %d den Korrekturen für %s zugestimmt.",
                     participantLabel,
                     review.state().round(),
-                    agreed
+                    count(agreed.size(), "Feld", "Felder")
             );
         }
         return Optional.of(result);
@@ -1655,17 +1673,22 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public String generateExecutionSummary(@Nonnull ProcessNodeExecutionSummaryContext<DataReviewActionNodeV1Config> context) {
         var summary = new ExecutionSummaryMarkdown(context);
         var state = DataReviewState.from(context.thisTask().getNodeData());
-        var exchange = state.history().stream()
-                .filter(DataReviewForm::isNoteworthy)
-                .map(entry -> "- " + ExecutionSummaryMarkdown.text(entry.label()) + ": " + DataReviewForm.describe(entry, true)
-                        + DataReviewForm.describeFiles(entry))
-                .collect(Collectors.joining("\n"));
-        return "Die Daten wurden" + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor()
+        var history = state.history();
+        var counts = new ArrayList<String>();
+        counts.add(count(history.stream().filter(Entry::countsAsCorrection).count(), "Korrektur", "Korrekturen"));
+        counts.add(count(history.stream().filter(entry -> entry.note() != null).count(), "Kommentar", "Kommentare"));
+        if (context.configurationOfExecutingNode().requiresAgreement()) {
+            counts.add(count(history.stream().filter(entry -> entry.action() == Action.Agreed).count(), "Einigung", "Einigungen"));
+        }
+        counts.add(count(history.stream().filter(entry -> entry.action() == Action.Objected).count(), "Widerspruch", "Widersprüche"));
+        var files = DataReviewForm.describeFiles(history);
+        var lead = state.round() > 1 ? "Nach " + state.round() + " Runden wurden die Daten" : "In der ersten Runde wurden die Daten";
+        return lead + summary.eventAt(OUTPUT_PROCESSED_AT) + " durch " + summary.actor()
                 + (PORT_ACCEPTED.equals(context.viaPort()) ? " akzeptiert." : " endgültig abgelehnt.")
                 + section("Prüfvermerk", state.remark())
                 + section("Prüfziel", context.configurationOfExecutingNode().reviewGoal)
-                + detail("Runden", state.round())
-                + section("Korrekturen und Kommentare", exchange)
+                + detail("Korrekturen und Rückmeldungen", String.join(" · ", counts))
+                + section("Geänderte Anlagen", files)
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
@@ -1999,16 +2022,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return "Korrektur durch " + (title == null ? "Beteiligte" : title);
     }
 
-    /** The sentence lists the matching fields, and is empty without such fields. */
     @Nonnull
-    private static String labelsOf(@Nonnull String prefix, @Nonnull DataReviewState state, @Nonnull Predicate<DataReviewState.Field> filter) {
-        var labels = quotedLabels(state.fields().stream().filter(filter).map(DataReviewState.Field::label));
-        return labels.isEmpty() ? "" : prefix + labels + ".";
-    }
-
-    @Nonnull
-    private static String quotedLabels(@Nonnull Stream<String> labels) {
-        return labels.map(StringUtils::quote).collect(Collectors.joining(", "));
+    private static String count(long number, @Nonnull String singular, @Nonnull String plural) {
+        return number + " " + (number == 1 ? singular : plural);
     }
 
     @Nullable
@@ -2089,7 +2105,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         @Nonnull
         Entry entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
                     @Nonnull Action action) {
-            return new Entry(round, at, staff, personId, personName, id(), label(), action, note, changes);
+            return new Entry(round, at, staff, personId, personName, id(), label(), action, note, changes,
+                    action == Action.Changed && readOnly);
         }
     }
 

@@ -76,7 +76,14 @@ export function ProcessExecutionSummary({markdown}: ProcessExecutionSummaryProps
                                 <MarkdownContent markdown={entry.term} components={components}/>
                             </Box>
                             <Box component="dd">
-                                <MarkdownContent markdown={entry.markdown} components={components}/>
+                                {entry.term === 'Geänderte Anlagen' ? (
+                                    <Box component="details" sx={{overflowWrap: 'anywhere'}}>
+                                        <Box component="summary" sx={{cursor: 'pointer', color: 'primary.main'}}>
+                                            Frühere und neue Dateien
+                                        </Box>
+                                        <MarkdownContent markdown={entry.markdown} components={components}/>
+                                    </Box>
+                                ) : <MarkdownContent markdown={entry.markdown} components={components}/>}
                             </Box>
                         </Fragment>
                     ))}
