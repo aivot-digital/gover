@@ -130,8 +130,8 @@ class NoCodeCodeListOperatorTest {
                 List.of(
                         "Hole Einträge aus Codeliste (Alle Spalten)",
                         "Hole Einträge aus Codeliste (Eine Spalte)",
-                        "Hole Codelisten Zeile mit Wert-Schlüssel",
-                        "Hole Codelisten Zelle mit Wert-Schlüssel",
+                        "Hole Codelisten-Zeile mit Schlüssel-Wert",
+                        "Hole Codelisten-Zelle mit Schlüssel-Wert",
                         "Ist Schlüssel-Wert in Codeliste",
                         "Ist Wert in Codeliste (Spalte)"
                 ),

@@ -60,8 +60,8 @@ public class NoCodeCodeListOperator extends NoCodeOperator {
         return switch (mode) {
             case ALL_COLUMNS -> "Hole Einträge aus Codeliste (Alle Spalten)";
             case ONE_COLUMN -> "Hole Einträge aus Codeliste (Eine Spalte)";
-            case ROW -> "Hole Codelisten Zeile mit Wert-Schlüssel";
-            case CELL -> "Hole Codelisten Zelle mit Wert-Schlüssel";
+            case ROW -> "Hole Codelisten-Zeile mit Schlüssel-Wert";
+            case CELL -> "Hole Codelisten-Zelle mit Schlüssel-Wert";
             case CONTAINS_KEY -> "Ist Schlüssel-Wert in Codeliste";
             case CONTAINS_VALUE -> "Ist Wert in Codeliste (Spalte)";
         };
