@@ -231,6 +231,17 @@ describe('Process instance history preview', () => {
         ]);
     });
 
+    it.each(['instance', 'system', 'other', 'read only'])('gates export on instance read and export grants (%s)', async grant => {
+        if (grant === 'system') mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'instance' || grant === 'other') mocks.permissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'other') {
+            mocks.instanceGrantId = 99;
+            mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_READ);
+        }
+        await renderHistory([node(1, 'Prüfung')], [], [task(1, 1)]);
+        expect(Boolean(screen.queryByRole('button', {name: 'Vorgang exportieren'}))).toBe(grant === 'system' || grant === 'instance');
+    });
+
     describe('loading and model failures', () => {
         it('replaces the initial skeleton with a retryable error and recovers', async () => {
             vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getHistory').mockRejectedValueOnce(new Error('Offline'));
@@ -723,6 +734,32 @@ describe('Process instance history preview', () => {
                 processInstanceId: 17, processInstanceTaskId: 42, historyRelevant: undefined,
                 includeRestartHistory: true,
             })));
+        });
+
+        it.each([{}, {info: 'Entwurf'}])('does not present a failed attempt with %j as the removal of its incoming attachments', async processData => {
+            await renderHistory([node(1, 'Eingang'), node(2, 'Text mit KI erstellen')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {anlagen: [{name: 'Nachweis.pdf'}]}},
+                {...task(2, 2, ProcessTaskStatus.Failed), processData, previousProcessInstanceTaskId: 1, finished: '2026-10-01T11:00:00Z'},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Text mit KI erstellen:/}));
+            await userEvent.click(screen.getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Die Aufgabe ist fehlgeschlagen. Es wurden keine Änderungen an den Vorgangsdaten übernommen.');
+            expect(dialog).not.toHaveTextContent(/Entfernte Felder|Nachweis\.pdf|\{\}|Zwischenstand|Entwurf/);
+            expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
+        });
+
+        it('still shows a real removal when a completed task returns an empty object', async () => {
+            await renderHistory([node(1, 'Prüfung')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {entwurf: 'Text'}},
+                {...task(2, 1, ProcessTaskStatus.Completed), previousProcessInstanceTaskId: 1, finished: '2026-10-01T11:00:00Z'},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Prüfung:/}));
+            await userEvent.click(screen.getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Entfernte Felder: 1');
+            expect(dialog.querySelector('[data-diff-kind="removed"]')).not.toBeNull();
+            expect(dialog).toHaveTextContent('entwurf');
         });
 
         it('compares with the linked predecessor even when it is a hidden restarted attempt', async () => {

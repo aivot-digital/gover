@@ -121,6 +121,28 @@ function openOptions(label: string) {
 }
 
 describe('SelectFieldView in nested rows', () => {
+    it('shows descriptions of all derived options in the combobox and only the selected label when closed', () => {
+        const override = {
+            ...generateElementWithDefaultValues(ElementType.Select),
+            id: 'parent',
+            label: 'Formulargruppe',
+            presentation: SelectFieldPresentation.Combobox,
+            options: [
+                {value: 'group_a', label: 'Gruppe A', subLabel: 'Für neue Vorgänge'},
+                {value: 'group_b', label: 'Gruppe B', subLabel: 'Für laufende Vorgänge'},
+            ],
+        };
+        renderForm(createDerivedRuntimeElementData({elementStates: {parent: {override}}}));
+
+        const input = screen.getByRole('combobox', {name: /^Formulargruppe/});
+        expect(input).toHaveValue('Gruppe B');
+        expect(screen.queryByText('Für laufende Vorgänge')).not.toBeInTheDocument();
+
+        const options = openOptions('Formulargruppe');
+        expect(options.getByRole('option', {name: 'Gruppe A Für neue Vorgänge'})).toBeInTheDocument();
+        expect(options.getByRole('option', {name: 'Gruppe B Für laufende Vorgänge'})).toHaveAttribute('aria-selected', 'true');
+    });
+
     it('uses the same dependent options in radio presentation', () => {
         renderForm(createDerivedRuntimeElementData(), SelectFieldPresentation.Radio);
         const row = within(screen.getByRole('group', {name: /^Zeilenoption/}));

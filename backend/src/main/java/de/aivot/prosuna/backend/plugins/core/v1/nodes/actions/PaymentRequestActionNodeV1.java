@@ -624,12 +624,11 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
         if (paymentStatus != XBezahldienstStatus.PAYED) {
             var message = paymentStatus == XBezahldienstStatus.CANCELED
-                    ? "Die Zahlung wurde abgebrochen. Transaktionsschlüssel: %s."
-                    : "Die Zahlung ist fehlgeschlagen. Transaktionsschlüssel: %s.";
-            var key = StringUtils.quote(transaction.getKey());
+                    ? "Die Zahlung wurde abgebrochen."
+                    : "Die Zahlung ist fehlgeschlagen.";
             var statusDetail = transaction.getPaymentInformation().getStatusDetail();
             if (statusDetail != null && !statusDetail.isBlank()) {
-                throw new ProcessNodeExecutionExceptionIO(new ExternalServiceResponseException(statusDetail), message, key);
+                throw new ProcessNodeExecutionExceptionIO(new ExternalServiceResponseException(statusDetail), "%s", message);
             }
 
             // A processing error can predate the callback that supplied the final payment status.
@@ -637,9 +636,9 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
             if (processingError != null && !processingError.isBlank()) {
                 var cause = new PaymentException("Letzter technischer Fehler der Zahlungsabwicklung: %s",
                         StringUtils.diagnosticExcerpt(processingError));
-                throw new ProcessNodeExecutionExceptionIO(cause, message, key);
+                throw new ProcessNodeExecutionExceptionIO(cause, "%s", message);
             }
-            throw new ProcessNodeExecutionExceptionIO(message, key);
+            throw new ProcessNodeExecutionExceptionIO(message);
         }
 
         var nodeData = new LinkedHashMap<>(context.getThisTask().getNodeData());
@@ -1051,8 +1050,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         return paymentTransactionService
                 .retrieve(String.valueOf(transactionKey))
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionMissingValue(
-                        "Die hinterlegte Zahlung konnte nicht gefunden werden. Transaktionsschlüssel: %s.",
-                        StringUtils.quote(String.valueOf(transactionKey))
+                        "Die hinterlegte Zahlung konnte nicht gefunden werden."
                 ));
     }
 

@@ -15,6 +15,8 @@ public class ProcessIdentityIdInputElement extends BaseInputElement<String> impl
     private String placeholder;
     @Nullable
     private Boolean requiresCommunication;
+    @Nullable
+    private Boolean uniqueAcrossRows;
 
     public ProcessIdentityIdInputElement() {
         super(ElementType.ProcessIdentityIdInput);
@@ -72,12 +74,13 @@ public class ProcessIdentityIdInputElement extends BaseInputElement<String> impl
 
         ProcessIdentityIdInputElement that = (ProcessIdentityIdInputElement) o;
         return Objects.equals(placeholder, that.placeholder) &&
-                Objects.equals(requiresCommunication, that.requiresCommunication);
+                Objects.equals(requiresCommunication, that.requiresCommunication) &&
+                Objects.equals(uniqueAcrossRows, that.uniqueAcrossRows);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), placeholder, requiresCommunication);
+        return Objects.hash(super.hashCode(), placeholder, requiresCommunication, uniqueAcrossRows);
     }
 
     @Nullable
@@ -97,6 +100,16 @@ public class ProcessIdentityIdInputElement extends BaseInputElement<String> impl
 
     public ProcessIdentityIdInputElement setRequiresCommunication(@Nullable Boolean requiresCommunication) {
         this.requiresCommunication = requiresCommunication;
+        return this;
+    }
+
+    @Nullable
+    public Boolean getUniqueAcrossRows() {
+        return uniqueAcrossRows;
+    }
+
+    public ProcessIdentityIdInputElement setUniqueAcrossRows(@Nullable Boolean uniqueAcrossRows) {
+        this.uniqueAcrossRows = uniqueAcrossRows;
         return this;
     }
 }

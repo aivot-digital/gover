@@ -672,8 +672,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
             var tx = paymentTransactionService
                     .retrieve(txKey)
                     .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidConfiguration(
-                            "Die zum Formulareingang gehörende Zahlungsanforderung wurde nicht gefunden. Zahlungsreferenz: %s.",
-                            StringUtils.quote(txKey)
+                            "Die zum Formulareingang gehörende Zahlungsanforderung wurde nicht gefunden."
                     ));
 
             // If the transaction is still in the initial state, exit this method and wait for the next resume.
@@ -682,35 +681,20 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
             }
 
             if (tx.getStatus() != XBezahldienstStatus.PAYED) {
-                var status = tx.getStatus() == XBezahldienstStatus.FAILED ? "Fehlgeschlagen" : "Abgebrochen";
+                var message = tx.getStatus() == XBezahldienstStatus.FAILED
+                        ? "Die Zahlung ist fehlgeschlagen." : "Die Zahlung wurde abgebrochen.";
                 if (StringUtils.isNotNullOrEmpty(tx.getPaymentError())) {
-                    throw new ProcessNodeExecutionExceptionIO(
-                            new PaymentException("%s", tx.getPaymentError()),
-                            "Die Zahlung wurde nicht erfolgreich abgeschlossen. Status: %s. Zahlungsreferenz: %s.",
-                            status,
-                            StringUtils.quote(txKey)
-                    );
-                } else {
-                    throw new ProcessNodeExecutionExceptionIO(
-                            "Die Zahlung wurde nicht erfolgreich abgeschlossen. Status: %s. Zahlungsreferenz: %s.",
-                            status,
-                            StringUtils.quote(txKey)
-                    );
+                    throw new ProcessNodeExecutionExceptionIO(new PaymentException("%s", tx.getPaymentError()), "%s", message);
                 }
-            } else {
-                context
-                        .getLogger()
-                        .logf(
-                                ProcessNodeExecutionLogLevel.Info,
-                                false,
-                                true,
-                                "Zahlung bestätigt",
-                                "Die Zahlung wurde bestätigt. Zahlungsreferenz: %s.",
-                                StringUtils.quote(txKey)
-                        );
-
-                nodeData.put(DATA_KEY_PAYMENT_DETAILS, tx.getPaymentInformation());
+                throw new ProcessNodeExecutionExceptionIO(message);
             }
+
+            var reference = StringUtils.toNullableTrimmedString(tx.getPaymentInformation().getTransactionReference());
+            var message = reference == null || reference.equals(txKey)
+                    ? "Die Zahlung wurde bestätigt."
+                    : "Die Zahlung mit der Referenz " + StringUtils.quote(reference) + " wurde bestätigt.";
+            context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, false, true, "Zahlung bestätigt", "%s", message);
+            nodeData.put(DATA_KEY_PAYMENT_DETAILS, tx.getPaymentInformation());
         }
 
         return new ProcessNodeExecutionResultTaskCompleted()

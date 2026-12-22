@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -42,6 +43,8 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceFilter;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceTaskFilter;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
@@ -49,6 +52,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessInstanceAttachmentContentResponseUtils;
@@ -493,7 +497,7 @@ public class CustomerProcessInstanceTaskViewController {
     @GetMapping("attachments/{key}/file/")
     @Operation(
             summary = "Download a stored attachment of a customer task view",
-            description = "Streams a stored attachment that an upload field of the customer task view references. " +
+            description = "Streams a stored attachment referenced by an upload field or by the task provider's read-only attachment list. " +
                     "Only PDF documents, PNG, JPEG, GIF and WebP images and plain text can be displayed inline. " +
                     "All other files are always served as downloads with the media type `application/octet-stream`. " +
                     "Requires the identities that the task view requires."
@@ -517,11 +521,15 @@ public class CustomerProcessInstanceTaskViewController {
         );
 
         // The access keys only grant the attachments that the task view shows, never other documents of the instance.
+        var displayedByProvider = customerView.layout().findChild(element ->
+                element instanceof ProcessAttachmentDisplayContentElement display && display.getTaskAttachments() != null
+                        && display.getTaskAttachments().stream().anyMatch(attachment -> attachment.key().equals(key))
+        ).isPresent();
         // A reference that the customer saved in an upload field grants nothing by itself.
-        if (!fileUploadMultipartInputService
+        if (!displayedByProvider && (!fileUploadMultipartInputService
                 .findReferencedAttachmentKeys(customerView.layout(), customerView.data())
                 .contains(key)
-                || !findAuthorizedAttachmentKeys(taskViewData, customerView).contains(key)) {
+                || !findAuthorizedAttachmentKeys(taskViewData, customerView).contains(key))) {
             throw ResponseException.notFound();
         }
 
@@ -556,7 +564,7 @@ public class CustomerProcessInstanceTaskViewController {
     ) throws ResponseException {
         // The instance lock is held from the authorization through the update, so the derived data stays valid.
         var authorizedData = new AtomicReference<TaskViewData<NodeConfig>>();
-        var failureLog = new AtomicReference<Runnable>();
+        var afterRollback = new AtomicReference<Runnable>();
         try {
             return executeMutation(procAccess, taskAccess, () -> {
                 TaskViewData<NodeConfig> data = fetchTaskViewData(procAccess, taskAccess);
@@ -565,11 +573,11 @@ public class CustomerProcessInstanceTaskViewController {
                         resolveCustomerTaskView(data, context), identitySessionId);
                 authorizedData.set(data);
             }, () -> updateLocked(authorizedData.get(), rawInputs, files, fileUris, rawEvent, queryParameters,
-                    identitySessionId, response, failureLog));
+                    identitySessionId, response, afterRollback));
         } catch (ResponseException exception) {
-            // The failed execution transaction is rolled back; record the failure afterwards so it stays in the history.
-            var log = failureLog.get();
-            if (log != null) log.run();
+            // Record the failure after rollback so its history and any task status change can commit.
+            var recordFailure = afterRollback.get();
+            if (recordFailure != null) recordFailure.run();
             throw exception;
         }
     }
@@ -583,7 +591,7 @@ public class CustomerProcessInstanceTaskViewController {
             @Nullable Map<String, List<String>> queryParameters,
             @Nullable String identitySessionId,
             @Nonnull HttpServletResponse response,
-            @Nonnull AtomicReference<Runnable> failureLog
+            @Nonnull AtomicReference<Runnable> afterRollback
     ) throws ResponseException {
         requireActiveCustomerTask(taskViewData.task());
 
@@ -686,8 +694,14 @@ public class CustomerProcessInstanceTaskViewController {
                                 cleanEvent
                         );
             }
+        } catch (ProcessNodeExecutionExceptionTaskInvalidated e) {
+            afterRollback.set(() -> execution.failInvalidatedTask(taskViewData.task(), logger, e));
+            throw ResponseException.conflict(e.getMessage());
+        } catch (ProcessNodeExecutionExceptionTaskConflict e) {
+            afterRollback.set(() -> logger.logException(e));
+            throw ResponseException.conflict(e.getMessage());
         } catch (Exception e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 
@@ -735,11 +749,13 @@ public class CustomerProcessInstanceTaskViewController {
                 );
             }
         } catch (ProcessNodeExecutionException e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 
-        if (completingResult && identitySessionId != null) {
+        var handoffReceipt = executionResult instanceof ProcessNodeExecutionResultTaskAssignedCustomer assignment
+                ? assignment.getHandoffReceipt() : null;
+        if ((completingResult || handoffReceipt != null) && identitySessionId != null) {
             var identitiesRemain = customerTaskIdentityService.clearTaskIdentitySession(
                     identitySessionId,
                     taskViewData.node()
@@ -747,6 +763,11 @@ public class CustomerProcessInstanceTaskViewController {
             if (!identitiesRemain) {
                 response.addCookie(IdentityCookieUtils.createExpiredIdentityCookie());
             }
+        }
+
+        if (handoffReceipt != null) {
+            // Return the previous recipient's receipt without reading the task view of the new recipient.
+            return new TaskViewResponse(handoffReceipt.createLayout(), new AuthoredElementValues(), List.of(), List.of(), null, null, true);
         }
 
         var updatedView = completingResult
@@ -932,7 +953,8 @@ public class CustomerProcessInstanceTaskViewController {
                 identityState.isReady() ? events : null,
                 removableAttachmentKeys,
                 identityState.newIdentitySlot(),
-                existingIdentitySlot
+                existingIdentitySlot,
+                false
         );
     }
 
@@ -1017,7 +1039,17 @@ public class CustomerProcessInstanceTaskViewController {
         if (taskViewData.task().getStatus() == ProcessTaskStatus.Completed) {
             return resolveCompletedCustomerTaskView(taskViewData.provider(), context);
         }
-        return taskViewData.provider().getCustomerTaskView(context);
+        var view = taskViewData.provider().getCustomerTaskView(context);
+        var assignedIdentityId = taskViewData.task().getAssignedCustomerIdentityId();
+        if (assignedIdentityId == null || assignedIdentityId.equals(view.requiredExistingIdentityId())) {
+            return view;
+        }
+        if (view.requiredExistingIdentityId() != null) {
+            throw ResponseException.internalServerError("Die für den Zugang erforderliche Identität stimmt mit der Aufgabenzuweisung nicht überein.");
+        }
+        // Access follows the assignment even when the node omits the identity requirement in its layout.
+        return new ProcessNodeCustomerView(view.layout(), view.events(), view.data(), assignedIdentityId,
+                view.requiredNewIdentitySlot(), view.trustedData());
     }
 
     @Nonnull
@@ -1219,6 +1251,7 @@ public class CustomerProcessInstanceTaskViewController {
      *                                while an identity requirement blocks access. Other attachments stay protected.
      * @param newIdentitySlot      The new identity slot, or {@code null} if none is configured.
      * @param existingIdentitySlot The existing provider identity requirement, or {@code null} if none applies.
+     * @param handoffReceipt       Whether this response is the receipt for a recipient whose task link was replaced.
      */
     public record TaskViewResponse(
             @Nullable
@@ -1232,7 +1265,8 @@ public class CustomerProcessInstanceTaskViewController {
             @Nullable
             IdentitySlotResponseDTO newIdentitySlot,
             @Nullable
-            TaskViewExistingIdentitySlot existingIdentitySlot
+            TaskViewExistingIdentitySlot existingIdentitySlot,
+            boolean handoffReceipt
     ) {
 
     }

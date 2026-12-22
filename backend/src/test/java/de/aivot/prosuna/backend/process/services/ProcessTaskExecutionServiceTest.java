@@ -5,7 +5,9 @@ import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.process.workers.ProcessTaskDeadlineResultHandler;
@@ -198,6 +200,43 @@ class ProcessTaskExecutionServiceTest {
         assertEquals(1, jdbc.queryForObject("select count(*) from work_requests", Integer.class));
         verify(workRequests).save(any());
         verify(rabbit).convertAndSend(ProcessWorkRequestService.QUEUE, 1L);
+    }
+
+    @Test
+    void recordsInvalidationAfterRollingBackTheFailedAction() {
+        now.set(DEADLINE.minusNanos(1));
+        var invalidatedTask = tasks.findById(2L).orElseThrow();
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+
+        assertThrows(ResponseException.class, () -> execution.execute(1L, 2L, () -> {}, () -> {
+            jdbc.update("insert into work_requests (task_id) values (2)");
+            throw ResponseException.conflict(failure.getMessage());
+        }));
+        assertEquals("AwaitingCustomer", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+
+        execution.failInvalidatedTask(invalidatedTask, logger, failure);
+        execution.failInvalidatedTask(invalidatedTask, logger, failure);
+
+        assertEquals("Failed", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        assertEquals(0, jdbc.queryForObject("select count(*) from work_requests", Integer.class));
+        verify(tasks).save(argThat(task -> task.getFinished() != null && task.getNodeData().equals(invalidatedTask.getNodeData())));
+        verify(instances).save(argThat(instance -> instance.getStatus() == ProcessInstanceStatus.Failed));
+        verify(logger).logf(ProcessNodeExecutionLogLevel.Error, false, true, true, null, null, null,
+                "Aufgabe fehlgeschlagen", Map.of(), "%s", failure.getHistoryMessage());
+    }
+
+    @Test
+    void doesNotFailAnAssignmentThatChangedAfterTheActionRolledBack() {
+        now.set(DEADLINE.minusNanos(1));
+        var previousAssignment = tasks.findById(2L).orElseThrow().setAccessKey("replaced-link");
+        var failure = new ProcessNodeExecutionExceptionTaskInvalidated("Ein Dokument wurde geändert.", "Datei geändert");
+
+        execution.failInvalidatedTask(previousAssignment, logger, failure);
+
+        assertEquals("AwaitingCustomer", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        verify(tasks, never()).save(any());
+        verify(instances, never()).save(any());
+        verifyNoInteractions(logger);
     }
 
     @Test

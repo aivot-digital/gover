@@ -1,12 +1,13 @@
-import {render, screen, waitFor} from '@testing-library/react';
+import {render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {type editor} from 'monaco-editor';
 import {useEffect} from 'react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ViewDispatcherContextProvider, ViewDispatcherMode} from '../components/view-dispatcher/view-dispatcher.context';
+import {DynamicTextIndicatorLabel} from '../components/input-mode-selector';
 import {ElementType} from '../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../models/element-data';
-import {CodeInputFieldLanguage} from '../models/elements/form/input/code-input-element';
+import {type CodeInputElement, CodeInputFieldLanguage} from '../models/elements/form/input/code-input-element';
 import {InputVariableSource} from '../models/input-mode';
 import {generateElementWithDefaultValues} from '../utils/generate-element-with-default-values';
 import {CodeInputView} from './code-input-view';
@@ -19,8 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../components/code-editor/code-editor', () => ({
-    CodeEditor: ({actions, onEditorMount}: {
-        actions: {label: string; disabled: boolean; onClick: () => void}[];
+    CodeEditor: ({onEditorMount}: {
         onEditorMount?: (codeEditor: editor.IStandaloneCodeEditor) => void;
     }) => {
         useEffect(() => {
@@ -35,20 +35,16 @@ vi.mock('../components/code-editor/code-editor', () => ({
             return () => dispose?.();
         }, [onEditorMount]);
 
-        return actions.map((action) => (
-            <button key={action.label} onClick={action.onClick} disabled={action.disabled}>
-                {action.label}
-            </button>
-        ));
+        return null;
     },
 }));
 
-function renderCodeInput(templateVariables: boolean) {
+function renderCodeInput(overrides: Partial<CodeInputElement> = {}) {
     const element = {
         ...generateElementWithDefaultValues(ElementType.CodeInput),
         label: 'HTML-Code',
         language: CodeInputFieldLanguage.Html,
-        templateVariables,
+        ...overrides,
     };
     const derivedData = createDerivedRuntimeElementData();
 
@@ -62,6 +58,7 @@ function renderCodeInput(templateVariables: boolean) {
             inputModeVariables: [
                 {source: InputVariableSource.ProcessData, path: 'person.name', label: 'Name der Person'},
                 {source: InputVariableSource.ElementData, nodeDataKey: 'pruefung', path: 'entscheidung', label: 'Ergebnis der Prüfung'},
+                {source: InputVariableSource.ProcessData, path: 'notiz', label: 'Notiz', markdown: true},
             ],
         }}>
             <CodeInputView
@@ -91,11 +88,12 @@ describe('CodeInputView', () => {
         ['Name der Person', '$.person.name'],
         ['Ergebnis der Prüfung', '_.pruefung.entscheidung'],
     ])('inserts „%s“ into the expanded HTML editor at the cursor', async (label, reference) => {
-        renderCodeInput(true);
+        renderCodeInput({templateVariables: true});
         const user = userEvent.setup();
 
         await user.click(screen.getByRole('button', {name: 'HTML-Code: In großem Editor öffnen'}));
-        await user.click(screen.getByRole('button', {name: 'Variable referenzieren'}));
+        const dialog = screen.getByRole('dialog', {name: 'HTML-Code'});
+        await user.click(within(dialog).getByRole('button', {name: 'Variable referenzieren'}));
         await user.click(await screen.findByText(label));
         await user.click(screen.getByTestId('use-variable-reference'));
 
@@ -105,8 +103,50 @@ describe('CodeInputView', () => {
         ));
     });
 
-    it('only offers the picker when the field supports template variables', () => {
-        renderCodeInput(false);
+    it('inserts a placeholder into a plain text template', async () => {
+        renderCodeInput({label: 'Textvorlage', language: CodeInputFieldLanguage.PlainText, templateVariables: true});
+        const user = userEvent.setup();
+        const picker = screen.getByRole('button', {name: 'Variable referenzieren'});
+        const expand = screen.getByRole('button', {name: 'Textvorlage: In großem Editor öffnen'});
+
+        expect(screen.getByRole('img', {name: DynamicTextIndicatorLabel})).toBeInTheDocument();
+        expect(picker.parentElement?.nextElementSibling).toContainElement(expand);
+        expect(picker).toHaveTextContent(/^$/);
+        await user.click(picker);
+        await user.click(await screen.findByText('Name der Person'));
+        await user.click(screen.getByTestId('use-variable-reference'));
+
+        await waitFor(() => expect(mocks.executeEdits).toHaveBeenCalledExactlyOnceWith(
+            'template-variable',
+            [{range: mocks.selection, text: '{{ $.person.name }}'}],
+        ));
+    });
+
+    it('inserts a JavaScript expression without converting Markdown values', async () => {
+        renderCodeInput({
+            label: 'Low-Code-Skript (JavaScript)',
+            language: CodeInputFieldLanguage.Javascript,
+            scriptVariables: true,
+        });
+        const user = userEvent.setup();
+        const picker = screen.getByRole('button', {name: 'Variable referenzieren'});
+        const expand = screen.getByRole('button', {name: 'Low-Code-Skript (JavaScript): In großem Editor öffnen'});
+
+        expect(picker.parentElement?.nextElementSibling).toContainElement(expand);
+        expect(picker).toHaveTextContent(/^$/);
+        expect(screen.queryByRole('img', {name: DynamicTextIndicatorLabel})).not.toBeInTheDocument();
+        await user.click(picker);
+        await user.click(await screen.findByText('Notiz'));
+        await user.click(screen.getByTestId('use-variable-reference'));
+
+        await waitFor(() => expect(mocks.executeEdits).toHaveBeenCalledExactlyOnceWith(
+            'script-variable',
+            [{range: mocks.selection, text: '$.notiz'}],
+        ));
+    });
+
+    it('only offers the picker when the field supports variable insertion', () => {
+        renderCodeInput();
 
         expect(screen.queryByRole('button', {name: 'Variable referenzieren'})).not.toBeInTheDocument();
     });

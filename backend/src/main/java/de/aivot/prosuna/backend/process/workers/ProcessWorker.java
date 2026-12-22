@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -157,6 +158,33 @@ public class ProcessWorker {
             return;
         }
         resumeWorkOnCurrentNodeLocked(new ResumeWorkWorkerPayload(instanceId, taskId, task.getProcessNodeId()));
+    }
+
+    @Nullable
+    HandoffInvitationFailure deliverHandoffInvitationLocked(@Nonnull ProcessInstanceEntity instance,
+                                                            @Nonnull ProcessInstanceTaskEntity task,
+                                                            @Nonnull ProcessTaskHandoffInvitation invitation) {
+        var logger = processNodeExecutionLoggerFactory.create(instance.getId(), task.getId(), null, null);
+        return processNodeExecutionResultHandler.deliverHandoffInvitation(logger, instance, task, invitation);
+    }
+
+    void recordHandoffInvitationFailureLocked(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
+                                               @Nonnull HandoffInvitationFailure failure, int failedDeliveryAttempts) {
+        // Continuing the failed instance releases this request without running the open task again.
+        processInstanceRepository.save(instance.setStatus(ProcessInstanceStatus.Failed).setUpdated(Instant.now()));
+        processNodeExecutionLoggerFactory.create(instance.getId(), task.getId(), null, null).logf(
+                ProcessNodeExecutionLogLevel.Error,
+                false,
+                true,
+                true,
+                null,
+                task.getAssignedCustomerIdentityId(),
+                null,
+                "Versand der Einladung fehlgeschlagen",
+                Map.of("reason", failure.name(), "failedDeliveryAttempts", failedDeliveryAttempts),
+                "%s Setzen Sie den Vorgang fort, sobald die Ursache behoben ist.",
+                failure.historyMessage()
+        );
     }
 
     /**

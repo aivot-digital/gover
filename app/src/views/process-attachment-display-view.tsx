@@ -4,6 +4,7 @@ import React, {useMemo} from 'react';
 import {useOptionalProcessTaskViewAttachmentContext} from '../modules/process/pages/details/process-task-view-attachment-context';
 import {ProcessAttachmentDisplayComponent} from '../components/process-attachment-display/process-attachment-display-component';
 import {useOptionalProcessNodeEditorContext} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
+import {useProcessAttachmentActions} from '../modules/process/hooks/use-process-attachment-actions';
 
 export function ProcessAttachmentDisplayView(props: BaseViewProps<ProcessAttachmentDisplayElement, void>): React.JSX.Element {
     const {
@@ -42,6 +43,10 @@ export function ProcessAttachmentDisplayView(props: BaseViewProps<ProcessAttachm
         attachmentContext,
         matchingAttachmentSetIds,
     ]);
+
+    if (element.taskAttachments != null) {
+        return <TaskAttachmentDisplay element={element} attachments={element.taskAttachments}/>;
+    }
 
     if (attachmentContext == null) {
         if (!hasConfiguredAttachmentSetKey) {
@@ -132,6 +137,25 @@ export function ProcessAttachmentDisplayView(props: BaseViewProps<ProcessAttachm
                 onDownload: () => {
                     void attachmentContext.downloadAttachment(attachment);
                 },
+            }))}
+        />
+    );
+}
+
+function TaskAttachmentDisplay({element, attachments}: {
+    element: ProcessAttachmentDisplayElement;
+    attachments: NonNullable<ProcessAttachmentDisplayElement['taskAttachments']>;
+}) {
+    const {viewAttachment, downloadAttachment} = useProcessAttachmentActions();
+    return (
+        <ProcessAttachmentDisplayComponent
+            labelText={element.label}
+            hintText={element.hint}
+            statusText="Für diese Aufgabe sind keine Dateien verfügbar."
+            items={attachments.map(attachment => ({
+                ...attachment,
+                onView: () => void viewAttachment(attachment),
+                onDownload: () => void downloadAttachment(attachment),
             }))}
         />
     );

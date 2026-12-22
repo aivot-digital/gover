@@ -68,6 +68,7 @@ init ─┬─ TaskCompleted(viaPort) ──────────────
 | `generateExecutionSummary` | result handler | after `TaskCompleted`, to store the history text |
 
 Result rules:
+- Throw a typed execution exception on technical failure. A saved intermediate snapshot belongs to that attempt. Returning a completed result with empty process data can clear all fields and advance the process.
 - Every result can carry `setProcessData`, `setNodeData`, `setRuntimeData`, `setNewDeadlineKey` and `setCommunicationRequest`.
 - **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task.
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
@@ -305,7 +306,7 @@ Unit tests do not cover the editor, the task views or the history. Do not start 
 3. Start a test session (Testsitzung) with „Prozessmodellierung testen“ in the process menu. A test session can run the saved draft, so save before starting it.
 4. Start a test instance (Testvorgang) through the process's trigger. While the test session is active, every node editor has a „Testen“ tab with the node's testing layout, if it has one, and the button „Testvorgänge anzeigen“.
 5. Take the node through each of its paths: act in the staff or customer task view, or send the outside request. Emails arrive in Mailpit at `http://localhost:9025`.
-6. Compare the result with the request. In the test instance's „Verlauf“ tab, check the path taken, the summary, and the data behind „Elementdaten anzeigen“ and „Datenänderungen anzeigen“. The „Vorgangsdaten“ tab shows the current process data.
+6. Compare the result with the request. In the test instance's „Verlauf“ tab, check the path taken, the summary, and the data behind „Elementdaten anzeigen“ and „Datenänderungen anzeigen“. The „Vorgangsdaten“ tab shows the current process data. Verify that a failed attempt shows no apparent data deletion.
 7. End the test session with „Testsitzung beenden“. This deletes its test instances.
 
 ## 8. Checklist

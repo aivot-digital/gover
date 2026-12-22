@@ -1,18 +1,25 @@
 package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 
 /** Serializes execution with expiry before providers, uploads or communications can have side effects. */
 @Service
@@ -64,6 +71,39 @@ public class ProcessTaskExecutionService {
     public boolean executeBackground(@Nonnull Long instanceId, @Nonnull Long taskId,
                                      @Nonnull Operation<Void> operation) throws ResponseException {
         return inspectAndExecute(instanceId, taskId, () -> {}, operation).failure == null;
+    }
+
+    /** Records a failed attempt after the action rolled back, provided the same assignment is still active. */
+    public void failInvalidatedTask(@Nonnull ProcessInstanceTaskEntity invalidatedTask,
+                                    @Nonnull ProcessNodeExecutionLogger logger,
+                                    @Nonnull ProcessNodeExecutionExceptionTaskInvalidated failure) {
+        var instanceId = invalidatedTask.getProcessInstanceId();
+        var taskId = invalidatedTask.getId();
+        try {
+            executeBackground(instanceId, taskId, () -> {
+                var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
+                // A concurrent hand-off or staff action may have advanced the assignment after the rollback.
+                if (task.getStatus() != invalidatedTask.getStatus()
+                        || !Objects.equals(task.getAccessKey(), invalidatedTask.getAccessKey())
+                        || !Objects.equals(task.getAssignedCustomerIdentityId(), invalidatedTask.getAssignedCustomerIdentityId())
+                        || !Objects.equals(task.getAssignedUserId(), invalidatedTask.getAssignedUserId())
+                        || !Objects.equals(task.getUpdated(), invalidatedTask.getUpdated())) {
+                    return null;
+                }
+
+                var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
+                var finished = Instant.now();
+                tasks.save(task.setStatus(ProcessTaskStatus.Failed).setFinished(finished).setUpdated(finished));
+                instances.save(instance.setStatus(ProcessInstanceStatus.Failed).setUpdated(finished));
+                logger.logf(ProcessNodeExecutionLogLevel.Error, false, true, true, null, null, null,
+                        "Aufgabe fehlgeschlagen", Map.of(), "%s", failure.getHistoryMessage());
+                return null;
+            });
+        } catch (ResponseException exception) {
+            if (exception.getStatus() != HttpStatus.NOT_FOUND) {
+                throw new IllegalStateException("Could not record the invalidated task", exception);
+            }
+        }
     }
 
     @Nonnull

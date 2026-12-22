@@ -8,12 +8,13 @@ import {
     CustomerTaskViewApiService,
     type ProcessInstanceStatusResponse,
 } from './customer-task-view-api-service';
-import {CustomerInstanceView} from './customer-instance-view';
+import {CustomerInstanceView, type CustomerInstanceViewOutletContext} from './customer-instance-view';
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     download: vi.fn(),
     navigate: vi.fn(),
+    outletContext: undefined as CustomerInstanceViewOutletContext | undefined,
     params: {
         instanceAccessKey: 'instance-key',
         taskAccessKey: undefined as string | undefined,
@@ -28,9 +29,10 @@ vi.mock('../../../hooks/use-app-selector', () => ({
 
 vi.mock('react-router-dom', async (importOriginal) => ({
     ...await importOriginal<typeof import('react-router-dom')>(),
-    Outlet: ({context}: {context: {taskIsActive: boolean}}) => (
-        <div data-task-is-active={String(context.taskIsActive)}>Aufgabenansicht</div>
-    ),
+    Outlet: ({context}: {context: CustomerInstanceViewOutletContext}) => {
+        mocks.outletContext = context;
+        return <div data-task-is-active={String(context.taskIsActive)}>Aufgabenansicht</div>;
+    },
     useNavigate: () => mocks.navigate,
     useParams: () => mocks.params,
 }));
@@ -92,6 +94,7 @@ describe('CustomerInstanceView', () => {
     beforeEach(() => {
         mocks.dispatch.mockReset();
         mocks.navigate.mockReset();
+        mocks.outletContext = undefined;
         mocks.params.instanceAccessKey = 'instance-key';
         mocks.params.taskAccessKey = undefined;
     });
@@ -288,6 +291,46 @@ describe('CustomerInstanceView', () => {
 
         expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
         expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [ProcessInstanceStatus.Completed, 'Vorgang abgeschlossen'],
+        [ProcessInstanceStatus.Locked, 'Der Vorgang ist vorübergehend gesperrt'],
+        [ProcessInstanceStatus.Aborted, 'Der Vorgang wurde manuell beendet'],
+    ] as const)('retains the read-only handoff receipt after its task link disappears and the instance becomes %s', async (status, notice) => {
+        mocks.params.taskAccessKey = 'signing-task';
+        const getInstanceStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValueOnce(createStatus([createTask('signing-task', ProcessTaskStatus.AwaitingCustomer)]))
+            .mockResolvedValueOnce(createStatus([]))
+            .mockResolvedValueOnce(createStatus([]))
+            .mockResolvedValue({...createStatus([]), status});
+        const {unmount} = render(<CustomerInstanceView/>);
+        expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'true');
+
+        const finishSubmission = mocks.outletContext!.beginTaskSubmission;
+        let finish!: ReturnType<typeof finishSubmission>;
+        act(() => { finish = finishSubmission(); });
+        await act(() => mocks.outletContext!.refreshInstanceStatus());
+        expect(screen.getByText('Aufgabenansicht')).toBeVisible();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+
+        vi.useFakeTimers();
+        try {
+            await act(async () => finish(true));
+            expect(getInstanceStatus).toHaveBeenLastCalledWith('instance-key', undefined);
+            expect(screen.getByText('Vorgang in Bearbeitung')).toBeInTheDocument();
+
+            await act(async () => vi.advanceTimersByTimeAsync(2000));
+
+            expect(getInstanceStatus).toHaveBeenLastCalledWith('instance-key', undefined);
+            expect(screen.getByText(notice)).toBeInTheDocument();
+            expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
+            expect(screen.queryByText('Aktuell nichts zu bearbeiten')).not.toBeInTheDocument();
+            expect(mocks.navigate).not.toHaveBeenCalled();
+        } finally {
+            unmount();
+            vi.useRealTimers();
+        }
     });
 
     it('shows the instance page when only task history remains', async () => {

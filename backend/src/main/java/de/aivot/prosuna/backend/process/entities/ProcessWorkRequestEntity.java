@@ -2,9 +2,12 @@ package de.aivot.prosuna.backend.process.entities;
 
 import de.aivot.prosuna.backend.process.converters.ProcessWorkRequestKindConverter;
 import de.aivot.prosuna.backend.process.enums.ProcessWorkRequestKind;
+import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 
@@ -44,6 +47,11 @@ public class ProcessWorkRequestEntity {
     private Instant created;
     @Nullable
     private Instant lastDispatched;
+    @Nullable
+    @JdbcTypeCode(SqlTypes.JSON)
+    private ProcessTaskHandoffInvitation handoffInvitation;
+    @Column(nullable = false)
+    private int handoffDeliveryFailures;
 
     protected ProcessWorkRequestEntity() {
     }
@@ -87,6 +95,15 @@ public class ProcessWorkRequestEntity {
         return new ProcessWorkRequestEntity(ProcessWorkRequestKind.Resume, processInstanceId, taskId, null, null, created);
     }
 
+    @Nonnull
+    public static ProcessWorkRequestEntity handoffInvitation(@Nonnull Long processInstanceId, @Nonnull Long taskId,
+                                                              @Nonnull ProcessTaskHandoffInvitation invitation,
+                                                              @Nonnull Instant created) {
+        var request = new ProcessWorkRequestEntity(ProcessWorkRequestKind.HandoffInvitation, processInstanceId, taskId, null, null, created);
+        request.handoffInvitation = invitation;
+        return request;
+    }
+
     @Nullable public Long getId() { return id; }
     @Nonnull public ProcessWorkRequestKind getKind() { return kind; }
     @Nonnull public Long getProcessInstanceId() { return processInstanceId; }
@@ -95,4 +112,17 @@ public class ProcessWorkRequestEntity {
     @Nullable public Integer getToNodeId() { return toNodeId; }
     @Nonnull public Instant getCreated() { return created; }
     @Nullable public Instant getLastDispatched() { return lastDispatched; }
+    @Nullable public ProcessTaskHandoffInvitation getHandoffInvitation() { return handoffInvitation; }
+
+    public int getHandoffDeliveryFailures() {
+        return handoffDeliveryFailures;
+    }
+
+    public int countHandoffDeliveryFailure() {
+        return ++handoffDeliveryFailures;
+    }
+
+    public void resetHandoffDeliveryFailures() {
+        handoffDeliveryFailures = 0;
+    }
 }

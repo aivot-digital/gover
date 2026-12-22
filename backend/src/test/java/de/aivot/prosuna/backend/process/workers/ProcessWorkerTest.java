@@ -140,6 +140,37 @@ class ProcessWorkerTest {
     }
 
     @Test
+    void handoffInvitationFailureIsVisibleAndPreservesTheCurrentTask() {
+        var instance = runningInstance();
+        var task = new ProcessInstanceTaskEntity().setId(100L).setStatus(ProcessTaskStatus.AwaitingCustomer)
+                .setAssignedCustomerIdentityId("recipient").setAccessKey("current-link")
+                .setNodeData(Map.of("signatures", List.of(Map.of("name", "Ada Beispiel"))));
+        var savedData = task.getNodeData();
+        var instances = mock(ProcessInstanceRepository.class);
+        var tasks = mock(ProcessInstanceTaskRepository.class);
+        var events = mock(ProcessInstanceHistoryEventRepository.class);
+        var loggers = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(loggers.create(42L, 100L, null, null)).thenReturn(new ProcessNodeExecutionLogger(42L, 100L, null, null, events));
+        var worker = createWorker(instances, tasks, loggers, mock(ProcessTaskExecutionService.class));
+
+        worker.recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.DeliveryFailed, 3);
+
+        assertEquals(ProcessInstanceStatus.Failed, instance.getStatus());
+        verify(instances).save(instance);
+        verifyNoInteractions(tasks);
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        assertEquals("current-link", task.getAccessKey());
+        assertEquals(savedData, task.getNodeData());
+        var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertTrue(event.getValue().getHistoryRelevant());
+        assertEquals("Versand der Einladung fehlgeschlagen", event.getValue().getTitle());
+        assertEquals(Map.of("reason", "DeliveryFailed", "failedDeliveryAttempts", 3), event.getValue().getDetails());
+        assertFalse(event.getValue().getMessage().contains("current-link"));
+    }
+
+    @Test
     void resume_DoesNotAssumeTheNotificationArrivedLateWhenProcessingWasDelayed() throws Exception {
         var task = new ProcessInstanceTaskEntity().setStatus(ProcessTaskStatus.DeadlineExceeded)
                 .setDeadline(Instant.parse("2030-05-01T10:00:00Z")).setDeadlineKey("payment").setAssignedUserId("staff")
@@ -749,7 +780,7 @@ class ProcessWorkerTest {
         private boolean handleResultCalled;
 
         private TestProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override
