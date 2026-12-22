@@ -601,7 +601,7 @@ class ProcessWorkerTest {
         var dataService = mock(ProcessDataService.class);
         when(dataService.foldProcessInstanceData(same(instance), isNull(), any())).thenReturn(data);
         var nodeService = mock(ProcessNodeService.class);
-        when(nodeService.deriveRuntimeConfiguration(node, definition, null, false, data))
+        when(nodeService.deriveRuntimeConfiguration(same(node), same(definition), isNull(), eq(false), same(data), any(ProcessInstanceTaskEntity.class)))
                 .thenReturn(new ProcessNodeService.ProcessConfigurationDetails<>(effectiveConfiguration, new DerivedRuntimeElementData()));
         var executionLogger = mock(ProcessNodeExecutionLogger.class);
         when(executionLogger.withTaskId(100L)).thenReturn(executionLogger);
@@ -617,7 +617,7 @@ class ProcessWorkerTest {
             verify(definition).init(argThat(context -> context.getConfigurationOfExecutingNode() == effectiveConfiguration));
         }
 
-        verify(nodeService).deriveRuntimeConfiguration(node, definition, null, false, data);
+        verify(nodeService).deriveRuntimeConfiguration(same(node), same(definition), isNull(), eq(false), same(data), any(ProcessInstanceTaskEntity.class));
         verify(handler).handleResult(same(executionLogger), isNull(), same(definition), same(effectiveConfiguration),
                 same(node), same(instance), any(ProcessInstanceTaskEntity.class), isNull(), same(result));
     }
@@ -761,7 +761,8 @@ class ProcessWorkerTest {
                 @Nonnull ProcessNodeDefinition<NodeConfig> provider,
                 UserEntity user,
                 @Nonnull Boolean skipErrors,
-                @Nonnull ProcessExecutionData processExecutionData
+                @Nonnull ProcessExecutionData processExecutionData,
+                ProcessInstanceTaskEntity task
         ) throws ResponseException {
             if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION_EXCEPTION) {
                 throw ResponseException.badRequest("invalid node configuration");

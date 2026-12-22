@@ -8,18 +8,21 @@ import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
@@ -33,6 +36,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
@@ -176,10 +180,12 @@ class SimpleSignatureRequestActionNodeV1Test {
 
     @Test
     void waitsForStaffReviewAndUsesEditedMessageForEveryRecipient() throws Exception {
-        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
-        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
-        var assignment = new AssignmentContextInputElementValue();
-        configuration.messageConfig.manualContent.assignmentContext = assignment;
+        var values = new EffectiveElementValues();
+        values.put("execution_type", SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL);
+        values.put("manual_assignment_selection", List.of(Map.of("type", "team", "id", "17")));
+        configuration.messageConfig = ElementPOJOMapper.mapToPOJO(values, node.getNodeConfigurationClass()).messageConfig;
+        var assignment = node.getTaskAssignmentContext(configuration).orElseThrow();
+        assertEquals("manual_assignment_selection", assignment.getSelectionFieldId());
         configuration.messageConfig.manualContent.subject = "Vorlage";
         configuration.messageConfig.manualContent.content = "Bitte unterzeichnen.";
         when(assigneeResolver.resolveAssignee(1, 2, 3L, 4, 5L, 80L, "owner",
@@ -188,7 +194,6 @@ class SimpleSignatureRequestActionNodeV1Test {
         var assigned = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, node.init(initContext()));
         assertNull(assigned.getCommunicationRequest());
         assertEquals(MessageDispatchDeadline.DEFINITION.key(), assigned.getNewDeadlineKey());
-        assertEquals(Optional.of(assignment), node.getTaskAssignmentContext(configuration));
 
         task.setNodeData(assigned.getNodeData()).setRuntimeData(assigned.getRuntimeData());
         var staff = new ProcessNodeExecutionContextUIStaff<>(logger, processNode, instance, task, null,
@@ -276,18 +281,26 @@ class SimpleSignatureRequestActionNodeV1Test {
     }
 
     @Test
-    void enablesUniqueRecipientSelectionInTheConfigurationLayout() throws Exception {
-        var layout = ElementPOJOMapper.createFromPOJO(SimpleSignatureRequestActionNodeV1Config.class);
+    void keepsRecipientSelectionUniqueAndRestrictsReviewSuggestionsToTaskEditors() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(1), new ProcessVersionEntity().setProcessVersion(2), processNode));
         var recipient = layout.findChild("identityId", ProcessIdentityIdInputElement.class).orElseThrow();
+        var selection = layout.findChild("manual_assignment_selection", DomainAndUserSelectInputElement.class).orElseThrow();
 
         assertEquals(Boolean.TRUE, recipient.getUniqueAcrossRows());
+        assertEquals(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK),
+                selection.getProcessAccessConstraint().getRequiredPermissions());
     }
 
     @Test
     void removesRecipientAndAssignmentReferencesOnExport() {
         var authored = new AuthoredElementValues();
         authored.putLiteral("recipients", List.of());
-        authored.putLiteral(SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID, Map.of());
+        var id = SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID;
+        authored.putLiteral(id, Map.of());
+        authored.putLiteral(AssignmentContextPreset.selectionId(id), List.of(Map.of("type", "team", "id", "17")));
+        authored.putLiteral(AssignmentContextPreset.generalId(id), "uninvolvedUser");
+        authored.putLiteral(AssignmentContextPreset.repeatId(id), "previousIterationAssignee");
         authored.putLiteral(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1, 1);
         authored.putLiteral(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2, 2);
         authored.putLiteral("attachmentSetDataKeys", List.of("contract"));

@@ -482,7 +482,7 @@ public class ProcessWorker {
         ProcessNodeService.ProcessConfigurationDetails<NodeConfig> configuration;
         try {
             configuration = processNodeService
-                    .deriveRuntimeConfiguration(currentNode, currentNodeProvider, null, false, processData);
+                    .deriveRuntimeConfiguration(currentNode, currentNodeProvider, null, false, processData, taskEntity);
         } catch (ResponseException e) {
             var ex = new ProcessNodeExecutionExceptionUnknown(
                     e,

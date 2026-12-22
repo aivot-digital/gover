@@ -77,6 +77,7 @@ const InputModeCompatibleElementTypes = new Set<ElementType>([
     ElementType.RichTextInput,
     ElementType.CodeInput,
     ElementType.ReplicatingContainer,
+    ElementType.DomainAndUserSelect,
 ]);
 const DynamicTextCompatibleElementTypes = new Set<ElementType>([
     ElementType.Text,
@@ -341,7 +342,7 @@ function isUnchangedAuthoredValue(previous: AuthoredInputValue<unknown> | undefi
 
 function resolveNoCodeReturnType(elementType: ElementType): NoCodeDataType {
     if (elementType === ElementType.Number || elementType === ElementType.Duration) return NoCodeDataType.Number;
-    if (elementType === ElementType.ReplicatingContainer) return NoCodeDataType.List;
+    if (elementType === ElementType.ReplicatingContainer || elementType === ElementType.DomainAndUserSelect) return NoCodeDataType.List;
     return NoCodeDataType.String;
 }
 

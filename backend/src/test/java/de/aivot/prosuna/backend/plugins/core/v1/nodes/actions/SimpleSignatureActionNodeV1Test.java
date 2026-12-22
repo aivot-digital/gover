@@ -1,17 +1,23 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
@@ -23,6 +29,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
@@ -83,6 +90,24 @@ class SimpleSignatureActionNodeV1Test {
         when(attachments.findAllByAttachmentSetId(7)).thenReturn(List.of(file));
         when(attachments.retrieve(FILE_KEY)).thenReturn(Optional.of(file));
         when(storage.getDocumentContent(2, "contract.pdf")).thenAnswer(invocation -> fileBytes("abc"));
+    }
+
+    @Test
+    void bindsTheResolvedSelectionToTheStaffTaskAndRestrictsSuggestionsToTaskEditors() throws Exception {
+        var layout = node.getConfigurationLayout(new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(1), new ProcessVersionEntity().setProcessVersion(2), processNode));
+        var selection = layout.findChild("assignmentContext_selection", DomainAndUserSelectInputElement.class).orElseThrow();
+        var access = selection.getProcessAccessConstraint();
+        assertEquals(1, access.getProcessId());
+        assertEquals(2, access.getProcessVersion());
+        assertEquals(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK), access.getRequiredPermissions());
+
+        var values = new EffectiveElementValues();
+        values.put(selection.getId(), assignment.getDomainAndUserSelection());
+        var mapped = ElementPOJOMapper.mapToPOJO(values, node.getNodeConfigurationClass());
+        var resolved = node.getTaskAssignmentContext(mapped).orElseThrow();
+        assertEquals(selection.getId(), resolved.getSelectionFieldId());
+        assertEquals(assignment.getDomainAndUserSelection(), resolved.getDomainAndUserSelection());
     }
 
     @Test
@@ -201,10 +226,14 @@ class SimpleSignatureActionNodeV1Test {
     @Test
     void removesTheAssignmentOnExportAndKeepsTheAttachmentSelection() {
         var authored = new AuthoredElementValues();
-        authored.putLiteral("assignmentContext", Map.of());
+        var id = SimpleSignatureActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID;
+        authored.putLiteral(id, Map.of());
+        authored.putLiteral(AssignmentContextPreset.selectionId(id), assignment.getDomainAndUserSelection());
+        authored.putLiteral(AssignmentContextPreset.generalId(id), "uninvolvedUser");
+        authored.putLiteral(AssignmentContextPreset.repeatId(id), "previousIterationAssignee");
         authored.putLiteral("attachmentSetDataKeys", List.of("contract"));
         var exported = node.cleanConfigurationForExport(authored);
-        assertFalse(exported.containsKey("assignmentContext"));
+        assertEquals(1, exported.size());
         assertEquals(List.of("contract"), exported.getLiteral("attachmentSetDataKeys"));
     }
 

@@ -1,8 +1,10 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.enums.ElementType;
 import jakarta.annotation.Nullable;
 
@@ -24,10 +26,6 @@ public class SimpleSignatureActionNodeV1Config {
 
     /** Eligible staff for the task assignment. A missing assignment context prevents execution. */
     @Nullable
-    @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-            @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen für die Aufgabe aus."),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true)
-    })
-    public Object assignmentContext;
+    @AssignmentContextPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID)
+    public AssignmentContextInputElementValue assignmentContext;
 }
