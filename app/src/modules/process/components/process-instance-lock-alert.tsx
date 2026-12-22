@@ -1,5 +1,6 @@
-import React from 'react';
-import {Alert, Typography} from '@mui/material';
+import {useLayoutEffect, useRef, useState} from 'react';
+import {Alert, Button, Typography} from '@mui/material';
+import {useNormalizedReactId} from '../../../hooks/use-normalized-react-id';
 import {type ProcessInstanceLock} from '../entities/process-instance-details';
 import {formatDateTimeWithRelative} from './process-detail-values';
 
@@ -20,9 +21,59 @@ export function ProcessInstanceLockAlert({lock, task}: ProcessInstanceLockAlertP
                 )}
             </Typography>
             {task && <Typography>Sie können diese Aufgabe während der Sperre nicht bearbeiten.</Typography>}
-            {lock && (
-                <Typography sx={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{lock.message}</Typography>
-            )}
+            {lock && <LockNote key={lock.id} message={lock.message} />}
         </Alert>
+    );
+}
+
+function LockNote({message}: {message: string}) {
+    const id = `lock-note-${useNormalizedReactId()}`;
+    const note = useRef<HTMLParagraphElement>(null);
+    const [expanded, setExpanded] = useState(false);
+    const [overflows, setOverflows] = useState(false);
+
+    useLayoutEffect(() => {
+        const element = note.current;
+        if (element == null || expanded) return;
+
+        const measure = () => setOverflows(element.scrollHeight > element.clientHeight);
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [expanded, message]);
+
+    return (
+        <>
+            <Typography
+                ref={note}
+                id={id}
+                sx={{
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    ...(!expanded && {
+                        display: '-webkit-box',
+                        WebkitBoxOrient: 'vertical',
+                        WebkitLineClamp: 3,
+                        overflow: 'hidden',
+                    }),
+                }}
+            >
+                {message}
+            </Typography>
+            {overflows && (
+                <Button
+                    type="button"
+                    size="small"
+                    aria-controls={id}
+                    aria-expanded={expanded}
+                    onClick={() => setExpanded(current => !current)}
+                >
+                    {expanded ? 'Weniger anzeigen' : 'Mehr anzeigen'}
+                </Button>
+            )}
+        </>
     );
 }
