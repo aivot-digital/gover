@@ -106,6 +106,7 @@ const ElementPropertyLabels = {
     options: 'Optionen',
     optionsSource: 'Optionen definieren über',
     organization: 'Organisation',
+    origin: 'Herkunft der Überschrift',
     override: 'Dynamische Struktur',
     pasteSeparators: 'Trennzeichen beim Einfügen',
     pdfTemplateKey: 'PDF-Vorlage',

@@ -17,6 +17,9 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.StepperLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.TabLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SummaryStepElement;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata.ForwardedProcessDataKey.CodeListValueMode;
 import org.junit.jupiter.api.Test;
@@ -92,6 +95,59 @@ class ProcessNodeDefinitionMetadataTest {
         assertEquals("formLayout", first.fieldId());
         assertEquals("gp_7c9e6679_7425_40de_944b_e07fc1f90ae7", first.uiDefinition().getId());
         assertEquals(first.uiDefinition(), second.uiDefinition());
+    }
+
+    @Test
+    void includesOnlyCustomIntroductionElementsInTheWholeFormAndTheIndividualSection() {
+        var field = textInput("tx_reference");
+        field.setDestinationKey("reference");
+        var nested = group("gp_details", field);
+        var introduction = new IntroductionStepElement().setPrivacyText("Nur im Formular").setExpectedCosts("10 EUR");
+        introduction.setId("in_intro");
+        introduction.setChildren(List.of(nested));
+        var form = new FormLayoutElement();
+        form.setId("rt_form");
+        form.setChildren(List.of(introduction, step("st_person", "Person", textInput("tx_name")),
+                new SummaryStepElement(), new SubmitStepElement()));
+
+        var metadata = ProcessNodeDefinitionMetadata.empty().withLayout(form, origin(), "formLayout");
+        var definitions = metadata.reusableUiDefinitions();
+        assertEquals(List.of("Gesamtes Formular", "Allgemeine Informationen", "Person"),
+                definitions.stream().map(ProcessNodeDefinitionMetadata.ReusableUiDefinition::label).toList());
+        assertEquals("Alle Standardabschnitte und eigene Elemente aus „Allgemeine Informationen“.", definitions.getFirst().subLabel());
+        var complete = assertInstanceOf(GroupLayoutElement.class, definitions.getFirst().uiDefinition());
+        assertEquals(2, complete.getChildren().size());
+        var section = definitions.get(1);
+        assertEquals(ProcessNodeDefinitionMetadata.ReusableUiDefinitionKind.FormSection, section.kind());
+        assertEquals("formLayout", section.fieldId());
+        var group = assertInstanceOf(GroupLayoutElement.class, section.uiDefinition());
+        assertEquals(group, complete.getChildren().getFirst());
+        assertSectionHeadline(group, "Allgemeine Informationen");
+        assertEquals(2, group.getChildren().size());
+        assertSame(nested, group.getChildren().getLast());
+        assertEquals("reference", metadata.forwardedProcessDataKeys().getFirst().processDataKey());
+    }
+
+    @Test
+    void skipsBuiltInIntroductionContentButReusesEvenASingleDisplayElement() {
+        var introduction = new IntroductionStepElement().setPrivacyText("Datenschutz").setTeaserText("Einleitung");
+        introduction.setId("in_intro");
+        var form = new FormLayoutElement();
+        form.setId("rt_form");
+        form.setChildren(List.of(introduction, new SummaryStepElement(), new SubmitStepElement()));
+        assertTrue(ProcessNodeDefinitionMetadata.empty().withLayout(form, origin()).reusableUiDefinitions().isEmpty());
+
+        var heading = new HeadlineContentElement();
+        heading.setId("hd_info");
+        heading.setContent("Hinweise zur Antragstellung");
+        introduction.setChildren(List.of(heading));
+        var definitions = ProcessNodeDefinitionMetadata.empty().withLayout(form, origin(), "formLayout").reusableUiDefinitions();
+        assertEquals(2, definitions.size());
+        assertEquals("Eigene Elemente aus „Allgemeine Informationen“.", definitions.getFirst().subLabel());
+        var section = assertInstanceOf(GroupLayoutElement.class, definitions.getLast().uiDefinition());
+        assertSectionHeadline(section, "Allgemeine Informationen");
+        assertEquals(List.of(section.getChildren().getFirst(), heading), section.getChildren());
+        assertNull(heading.getOrigin());
     }
 
     @Test
@@ -468,6 +524,7 @@ class ProcessNodeDefinitionMetadataTest {
         assertTrue(sectionGroup.getChildren().size() >= 1);
 
         var headline = assertInstanceOf(HeadlineContentElement.class, sectionGroup.getChildren().get(0));
+        assertEquals(HeadlineContentElement.Origin.FormSection, headline.getOrigin());
         assertEquals(expectedTitle, headline.getContent());
         assertValidElementId(headline.getId());
     }

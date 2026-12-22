@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -94,6 +95,32 @@ class UiStructureReferenceResolverTest {
         var section = resolve(group("target", reference("ref", "form", "st_person")));
         assertEquals(List.of(), section.problems());
         assertEquals(List.of("target", "ref", "st_person", "hd_st_person", "name"), ids(section.uiDefinition()));
+    }
+
+    @Test
+    void resolvesTheIntroductionAndItsFieldsAndKeepsDependenciesAcrossSections() {
+        source("form", () -> {
+            var form = form();
+            var introduction = new IntroductionStepElement();
+            introduction.setId("in_intro");
+            introduction.setChildren(new LinkedList<>(List.of(text("reference"))));
+            introduction.setVisibility(ElementVisibilityFunctions.of(NoCodeReference.of("name")));
+            form.getChildren().addFirst(introduction);
+            form.getChildren().getLast().setVisibility(ElementVisibilityFunctions.of(NoCodeReference.of("reference")));
+            return form;
+        });
+
+        var complete = resolve(group("target", reference("ref", "form", null)));
+        assertEquals(List.of(), complete.problems());
+        assertEquals(List.of("target", "ref", "rt_form", "gp_in_intro", "hd_gp_in_intro", "reference",
+                "st_person", "hd_st_person", "name", "st_details", "hd_st_details", "details"), ids(complete.uiDefinition()));
+        assertNotNull(find(complete.uiDefinition(), "gp_in_intro").getVisibility());
+        var section = resolve(group("target", reference("person", "form", "name"), reference("ref", "form", "gp_in_intro")));
+        assertEquals(List.of(), section.problems());
+        assertEquals(List.of("target", "person", "name", "ref", "gp_in_intro", "hd_gp_in_intro", "reference"), ids(section.uiDefinition()));
+        var field = resolve(group("target", reference("ref", "form", "reference")));
+        assertEquals(List.of(), field.problems());
+        assertEquals(List.of("target", "ref", "reference"), ids(field.uiDefinition()));
     }
 
     @Test
