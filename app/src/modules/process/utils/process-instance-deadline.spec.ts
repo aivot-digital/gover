@@ -28,6 +28,12 @@ describe('getProcessInstanceDeadlineState', () => {
         expect(getProcessInstanceDeadlineState(instance, at('2027-01-01T00:00:00Z'))).toBe('exceeded');
     });
 
+    it('keeps warning about approaching and expired deadlines during a lock', () => {
+        const instance = {status: ProcessInstanceStatus.Locked, started, deadline};
+        expect(getProcessInstanceDeadlineState(instance, at('2026-10-10T00:00:00Z'))).toBe('warning');
+        expect(getProcessInstanceDeadlineState(instance, at(deadline))).toBe('exceeded');
+    });
+
     it.each([
         ProcessInstanceStatus.Completed,
         ProcessInstanceStatus.Aborted,

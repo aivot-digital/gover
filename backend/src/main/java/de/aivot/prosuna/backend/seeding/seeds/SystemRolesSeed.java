@@ -183,6 +183,7 @@ public class SystemRolesSeed implements SeedProvider {
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_UPDATE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_DELETE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_PAUSE_RESUME,
+                        ProcessInstancePermissionProvider.PROCESS_INSTANCE_TERMINATE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_REASSIGN,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_COMMUNICATION_INTERNAL,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_COMMUNICATION_EXTERNAL,
