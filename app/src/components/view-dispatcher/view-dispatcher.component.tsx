@@ -22,6 +22,7 @@ import {
     resolveValueForResolvedOverride,
     resolveVisibility,
 } from '../../utils/element-data-utils';
+import {elementAnchorId} from '../../utils/element-anchor';
 import {useViewDispatcherContext, ViewDispatcherMode} from './view-dispatcher.context';
 import {isAnyInputElement} from '../../models/elements/form/input/any-input-element';
 import {views as Views} from '../../views';
@@ -121,6 +122,7 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
         highlightedElementId,
         inputModesEnabled,
         inputModeVariables,
+        rowScopes,
         readOnly,
     } = useViewDispatcherContext();
 
@@ -267,7 +269,7 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
     return (
         <Grid
             className={ElementWrapperClassName}
-            id={elementId}
+            id={elementAnchorId(elementId, rowScopes?.map(scope => scope.rowKey))}
             data-initial-id={elementId /* TODO: Remove here and where referenced */}
             data-resolved-id={elementId /* TODO: Remove here and where referenced */}
             sx={(theme) => ({
