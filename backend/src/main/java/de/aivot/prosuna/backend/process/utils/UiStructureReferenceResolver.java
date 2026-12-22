@@ -88,16 +88,16 @@ public class UiStructureReferenceResolver {
     @Nonnull
     private BaseElement resolveReference(@Nonnull UiStructureReferenceElement reference, @Nonnull List<Location> path) {
         if (!reference.hasSource()) {
-            return fail(reference, "Wählen Sie die Quelle der UI-Struktur aus.");
+            return fail(reference, "Wählen Sie die Quelle der UI-Definition aus.");
         }
 
         var location = new Location(reference.getSourceNodeDataKey(), reference.getSourceFieldId());
         var quotedDataKey = StringUtils.quote(location.nodeDataKey());
         if (path.contains(location)) {
-            return fail(reference, "Die UI-Struktur verweist auf sich selbst. Wählen Sie eine andere Quelle aus.");
+            return fail(reference, "Die UI-Definition verweist auf sich selbst. Wählen Sie eine andere Quelle aus.");
         }
         if (resolvedGroups.size() >= MAX_RESOLVED_REFERENCES) {
-            return fail(reference, "Die UI-Struktur enthält zu viele Verweise auf andere UI-Strukturen.");
+            return fail(reference, "Die UI-Definition enthält zu viele Verweise auf andere UI-Definitionen.");
         }
 
         var source = sources.find(location.nodeDataKey(), location.fieldId());
@@ -109,7 +109,7 @@ public class UiStructureReferenceResolver {
         }
         // Otherwise, a later change to the source could disclose internal fields.
         if (!staffFacing && source.displayContext() == ElementDisplayContext.StaffFacing) {
-            return fail(reference, "Die UI-Definition des Prozesselements mit dem Datenschlüssel " + quotedDataKey + " ist nur für Mitarbeiter:innen bestimmt und kann nicht für Beteiligte übernommen werden.");
+            return fail(reference, "Die UI-Definition des Prozesselements mit dem Datenschlüssel " + quotedDataKey + " ist nur für Mitarbeiter:innen bestimmt und kann nicht für Beteiligte eingebunden werden.");
         }
 
         var sourcePath = new ArrayList<>(path);
@@ -138,7 +138,7 @@ public class UiStructureReferenceResolver {
             selected = matches.getFirst();
         }
         if (!(selected instanceof BaseFormElement formElement)) {
-            return fail(reference, "Dieser Teil der UI-Definition kann nicht übernommen werden. Wählen Sie ein anderes Element aus.");
+            return fail(reference, "Dieser Teil der UI-Definition kann nicht eingebunden werden. Wählen Sie ein anderes Element aus.");
         }
 
         var group = new GroupLayoutElement();
@@ -171,13 +171,13 @@ public class UiStructureReferenceResolver {
                 problems.add(describe(element) + problemsByReference.get(element));
             }
             if (resolvedGroups.contains(element) && isInRows(parents)) {
-                problems.add(describe(element) + "UI-Strukturen können nicht innerhalb einer Feldgruppe für mehrere Einträge übernommen werden.");
+                problems.add(describe(element) + "UI-Definitionen können nicht innerhalb einer Feldgruppe für mehrere Einträge eingebunden werden.");
             }
 
             var owner = parents.reversed().stream().filter(resolvedGroups::contains).findFirst().orElse(resolved);
             var previousOwner = ownersById.putIfAbsent(element.getId(), owner);
             if (previousOwner != null && previousOwner != owner) {
-                problems.add(describe(element) + "Das Element ist mehrfach enthalten. Übernehmen Sie jedes Element nur einmal.");
+                problems.add(describe(element) + "Das Element ist mehrfach enthalten. Binden Sie jedes Element nur einmal ein.");
             }
         });
 
@@ -190,7 +190,7 @@ public class UiStructureReferenceResolver {
                 if (missingElement != null && !ownersById.containsKey(referencedId)) {
                     problems.add(describe(element) + "Das Element verwendet "
                             + StringUtils.quote(ElementConfigurationErrors.describeElement(missingElement))
-                            + " aus derselben Quelle. Übernehmen Sie auch dieses Element.");
+                            + " aus derselben Quelle. Binden Sie auch dieses Element ein.");
                 }
             }
         });

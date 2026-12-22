@@ -268,8 +268,16 @@ describe('UiDefinitionInputFieldComponent', () => {
         const referenced = await screen.findByRole('textbox', {name: /Feld der Quelle/});
         const own = screen.getByRole('textbox', {name: /Eigenes Feld/});
         expect(own.closest('.editor-element-wrapper')!.querySelector('.editor-element-context-menu')).not.toBeNull();
-        expect(referenced.closest('.editor-element-wrapper')!.querySelector('.editor-element-context-menu')).toBeNull();
-        expect(screen.getAllByText(/Hier wird eine UI-Struktur übernommen/)).toHaveLength(1);
+        const options = screen.getByRole('button', {name: /Optionen für Feld der Quelle/});
+        referenced.focus();
+        await user.tab({shift: true});
+        expect(options).toHaveFocus();
+        await user.keyboard('{Enter}');
+        const menu = await screen.findByRole('menu');
+        expect(within(menu).queryByText(/bearbeiten|duplizieren|löschen|hervorheben/i)).toBeNull();
+        await user.click(within(menu).getByRole('menuitem', {name: 'Einstellungen der Quelle anzeigen'}));
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        expect(screen.getAllByText(/Wählen Sie in den Eigenschaften dieses Elements eine verfügbare Quelle aus, um die UI-Definition einzubinden\./)).toHaveLength(1);
         // The server resolves the reference itself, so the client never sends a copy of the structure.
         expect(derive).toHaveBeenCalledWith(
             expect.objectContaining({children: value.children}),
@@ -341,7 +349,7 @@ describe('UiDefinitionInputFieldComponent', () => {
         expect(await screen.findByText('Wert der Quelle')).toBeInTheDocument();
         expect(screen.getByText(/Feld der Quelle/)).toBeInTheDocument();
         expect(screen.queryByRole('textbox', {name: /Feld der Quelle/})).not.toBeInTheDocument();
-        expect(screen.getAllByText(/Hier wird eine UI-Struktur übernommen/)).toHaveLength(1);
+        expect(screen.getAllByText(/Wählen Sie in den Eigenschaften dieses Elements eine verfügbare Quelle aus, um die UI-Definition einzubinden\./)).toHaveLength(1);
     });
 
     it('validates current inputs and modeling only on request and clears edited errors in both places', async () => {
@@ -635,7 +643,7 @@ describe('UiDefinitionInputFieldComponent', () => {
                 label="Ergänzende Oberfläche"
                 value={null}
                 onChange={vi.fn()}
-                hint="Hier kann eine weitere UI-Struktur modelliert werden."
+                hint="Hier kann eine weitere UI-Definition modelliert werden."
                 expectedRootType={ElementType.GroupLayout}
                 displayContext={ElementDisplayContext.StaffFacing}
                 labelAction={<button type="button">Eingabemodus</button>}
@@ -645,7 +653,7 @@ describe('UiDefinitionInputFieldComponent', () => {
         const summary = screen.getByRole('group', {name: 'Ergänzende Oberfläche – optional'});
         const action = screen.getByRole('button', {name: 'Bearbeiten'});
 
-        expect(summary).toHaveAccessibleDescription('Hier kann eine weitere UI-Struktur modelliert werden.');
+        expect(summary).toHaveAccessibleDescription('Hier kann eine weitere UI-Definition modelliert werden.');
         expect(summary).toHaveTextContent('Keine UI-Definition konfiguriert');
         expect(action).toHaveAttribute('aria-haspopup', 'dialog');
         expect(action).toHaveAttribute('aria-expanded', 'false');

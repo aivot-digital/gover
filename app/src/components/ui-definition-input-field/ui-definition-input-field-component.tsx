@@ -480,7 +480,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
 
     const expectedRootTypeHint = expectedRootTypeLabel == null ? null : (
         <Hint
-            summary={`Modellieren Sie eine UI-Struktur mit einem Element vom Typ ${expectedRootTypeLabel} als Basis.`}
+            summary={`Modellieren Sie eine UI-Definition mit einem Element vom Typ ${expectedRootTypeLabel} als Basis.`}
             detailsTitle="UI-Definition"
             details={
                 <Typography>
@@ -821,6 +821,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                             >
                                 <ElementTree
                                     value={effectiveValue}
+                                    referencePreview={previewValue === effectiveValue ? undefined : previewValue}
                                     onChange={handlePatchDraftValue}
                                     editable={!disabled}
                                     // The tree editor drawer needs to know the surrounding dialog layer.

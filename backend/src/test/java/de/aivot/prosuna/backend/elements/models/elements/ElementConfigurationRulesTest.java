@@ -239,7 +239,7 @@ class ElementConfigurationRulesTest {
                 new ImageContentElement().validateConfiguration());
         assertEquals(Map.of("attachmentSetKey", List.of("Wählen Sie den Anlagensatz aus, dessen Anlagen angezeigt werden sollen.")),
                 new ProcessAttachmentDisplayContentElement().validateConfiguration());
-        assertEquals(Map.of("sourceNodeDataKey", List.of("Wählen Sie die Quelle der UI-Struktur aus.")),
+        assertEquals(Map.of("sourceNodeDataKey", List.of("Wählen Sie die Quelle der UI-Definition aus.")),
                 new UiStructureReferenceElement().setSourceNodeDataKey("form").validateConfiguration());
         assertEquals(Map.of(),
                 new UiStructureReferenceElement().setSourceNodeDataKey("form").setSourceFieldId("ui").validateConfiguration());

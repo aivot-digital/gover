@@ -533,7 +533,7 @@ class ApprovalActionNodeV1Test {
         var error = deriveReferencingNode(source, target)
                 .getElementStates().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID).getError();
 
-        assertTrue(error.contains("Die UI-Struktur verweist auf sich selbst."), error);
+        assertTrue(error.contains("Die UI-Definition verweist auf sich selbst."), error);
     }
 
     private DerivedRuntimeElementData deriveReferencingNode(ProcessNodeEntity source, ProcessNodeEntity target) throws Exception {

@@ -1153,7 +1153,7 @@ export function FieldLayoutGallery() {
                     label="Ergänzende Oberfläche"
                     value={null}
                     onChange={() => undefined}
-                    hint="Optional kann hier eine zusätzliche UI-Struktur modelliert werden."
+                    hint="Optional kann hier eine zusätzliche UI-Definition modelliert werden."
                     displayContext={ElementDisplayContext.StaffFacing}
                     margin="none"
                 />

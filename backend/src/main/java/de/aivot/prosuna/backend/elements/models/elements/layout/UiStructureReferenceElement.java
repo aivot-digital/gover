@@ -37,7 +37,7 @@ public class UiStructureReferenceElement extends BaseFormElement {
     public Map<String, List<String>> validateConfiguration() {
         var errors = super.validateConfiguration();
         if (!hasSource()) {
-            addConfigurationError(errors, "sourceNodeDataKey", "Wählen Sie die Quelle der UI-Struktur aus.");
+            addConfigurationError(errors, "sourceNodeDataKey", "Wählen Sie die Quelle der UI-Definition aus.");
         }
         return errors;
     }

@@ -237,7 +237,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Beschreiben Sie unter **„Prüfziel“**, worauf bei der Prüfung zu achten ist.
 
-                Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Struktur übernehmen“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** gestalten Sie bei Bedarf weitere Felder, die nur Mitarbeiter:innen sehen. Sollen einzelne Felder nicht bearbeitet werden, deaktivieren Sie diese oder fügen Sie sie in eine Zusammenfassung ein.
+                Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Definition einbinden“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** gestalten Sie bei Bedarf weitere Felder, die nur Mitarbeiter:innen sehen. Sollen einzelne Felder nicht bearbeitet werden, deaktivieren Sie diese oder fügen Sie sie in eine Zusammenfassung ein.
 
                 Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt.
 

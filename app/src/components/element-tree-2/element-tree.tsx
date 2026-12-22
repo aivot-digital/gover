@@ -10,7 +10,7 @@ import UnfoldMore from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldMore'
 import UnfoldLess from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldLess';
 import AccountTree from '@aivot/mui-material-symbols-400-n25-outlined/AccountTree';
 import {ElementTreeChildList} from './components/element-tree-child-list';
-import {ElementTreeContextProvider, ElementTreeDragItem, ElementTreeExpandCommand} from './element-tree-context';
+import {useElementTreeContext, ElementTreeContextProvider, ElementTreeDragItem, ElementTreeExpandCommand} from './element-tree-context';
 import {ElementChildOptions, ElementDisplayContext} from '../../data/element-type/element-child-options';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {SearchInput} from '../search-input/search-input';
@@ -32,6 +32,7 @@ import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities
 
 export interface ElementTreeProps<T extends AnyElement> {
     value: T;
+    referencePreview?: AnyElement;
     onChange: (patch: T) => void;
     editable: boolean;
     parentModalZIndex?: number;
@@ -594,6 +595,14 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             onClone={() => {
                             }}
                         />
+                        {props.referencePreview && currentEditedElementId && currentEditorTab != null &&
+                            !allElements.some(({element}) => element.id === currentEditedElementId) &&
+                            <ReferencedElementEditor
+                                preview={props.referencePreview}
+                                elementId={currentEditedElementId}
+                                onClose={closeElementEditor}
+                            />
+                        }
                         {panelDraft?.detached && currentEditedElementId === panelDraft.base.id && currentEditorTab != null &&
                             !allElements.some(({element}) => element.id === panelDraft.base.id) &&
                             <ElementTreeEditor
@@ -611,6 +620,43 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
             </Box>
 
         </Box>
+    );
+}
+
+/** Inspect the resolved structure without ever attaching its fields to the authored tree or its draft. */
+function ReferencedElementEditor({preview, elementId, onClose}: {preview: AnyElement; elementId: string; onClose: () => void}) {
+    const tree = useElementTreeContext();
+    const allElements = useMemo(() => flattenElementsWithParents(preview, []), [preview]);
+    const target = allElements.find(({element}) => element.id === elementId);
+    if (!target) return null;
+    const reference = tree.allElements.find(({element}) => element.type === ElementType.UiStructureReference &&
+        target.parents.some(parent => parent.id === element.id))?.element;
+    if (reference?.type !== ElementType.UiStructureReference) return null;
+
+    return (
+        <ElementTreeContextProvider value={{
+            ...tree,
+            root: preview,
+            allElements,
+            editable: false,
+            allowElementIdEditing: false,
+            configurationErrors: null,
+            newElementIds: undefined,
+            panelDraft: null,
+            onPanelDraftChange: undefined,
+            applyPanelDraft: undefined,
+        }}>
+            <ElementTreeEditor
+                open
+                sourceDataKey={reference.sourceNodeDataKey}
+                parents={target.parents}
+                value={target.element}
+                onCancel={onClose}
+                onChange={() => {}}
+                onClone={() => {}}
+                onDelete={() => {}}
+            />
+        </ElementTreeContextProvider>
     );
 }
 

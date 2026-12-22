@@ -275,7 +275,9 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
             sx={(theme) => ({
                 position: 'relative',
                 [ElementContextMenuHoverSelector]: {
-                    display: mode === ViewDispatcherMode.Editor && !disableElementContextMenu ? 'block' : 'none',
+                    display: 'block',
+                    opacity: 1,
+                    pointerEvents: 'auto',
                 },
                 ...getPreviewHighlightStyles(theme, isHighlightedInPreview),
             })}
@@ -284,9 +286,7 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
                 md: ('weight' in element && element.weight != null) ? element.weight : 12,
             }}
         >
-            <ContextMenuButton
-                element={element}
-            />
+            {!disableElementContextMenu && <ContextMenuButton element={element}/>}
 
             <ElementErrorBoundary element={element}>
                 {rendersInputMode ? <InputModeField
@@ -405,8 +405,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
     const canShowContextMenu = inlineEditorContext != null &&
         mode === ViewDispatcherMode.Editor &&
         !isRootDispatcherElement &&
-        !isContextMenuDeniedElement &&
-        inlineEditorContext.ownElementIds?.has(element.id) !== false;
+        !isContextMenuDeniedElement;
 
     if (!canShowContextMenu) {
         return null;
@@ -420,6 +419,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
         editable,
     } = inlineEditorContext;
 
+    const referenced = inlineEditorContext.ownElementIds?.has(element.id) === false;
     const handleMenuOpen = (event: React.MouseEvent<HTMLElement>) => {
         event.stopPropagation();
         setAnchorEl(event.currentTarget);
@@ -484,6 +484,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                 }}
             />
             <IconButton
+                aria-label={`Optionen für ${elementTitle}`}
                 className="editor-element-context-menu"
                 onClick={handleMenuOpen}
                 size="small"
@@ -493,7 +494,11 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                     top: 6,
                     right: -13,
                     zIndex: 10,
-                    display: 'none',
+                    // Referenced elements have no equivalent settings button in the authored tree.
+                    display: referenced ? 'inline-flex' : 'none',
+                    opacity: 0,
+                    pointerEvents: 'none',
+                    '&:focus-visible': {opacity: 1, pointerEvents: 'auto', bgcolor: 'background.paper'},
                     p: 0.25,
                     height: 24,
                     width: 24,
@@ -569,15 +574,15 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                     <ListItemIcon>
                         <Edit fontSize="small"/>
                     </ListItemIcon>
-                    <ListItemText primary={editable ? 'Element bearbeiten' : 'Element anzeigen'}/>
+                    <ListItemText primary={referenced ? 'Einstellungen der Quelle anzeigen' : editable ? 'Element bearbeiten' : 'Element anzeigen'}/>
                 </MenuItem>
 
-                <MenuItem onClick={handleHighlightInTree}>
+                {!referenced && <MenuItem onClick={handleHighlightInTree}>
                     <ListItemIcon>
                         <JumpToElement fontSize="small"/>
                     </ListItemIcon>
                     <ListItemText primary="Element in Struktur hervorheben"/>
-                </MenuItem>
+                </MenuItem>}
 
                 <MenuItem onClick={handleCopyId}>
                     <ListItemIcon>
@@ -586,7 +591,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                     <ListItemText primary="Element-ID kopieren"/>
                 </MenuItem>
 
-                <MenuItem
+                {!referenced && <MenuItem
                     onClick={handleCloneElement}
                     disabled={!editable}
                 >
@@ -594,11 +599,11 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                         <ContentCopy fontSize="small"/>
                     </ListItemIcon>
                     <ListItemText primary="Element duplizieren"/>
-                </MenuItem>
+                </MenuItem>}
 
-                <Divider/>
+                {!referenced && <Divider/>}
 
-                <MenuItem
+                {!referenced && <MenuItem
                     onClick={handleDeleteElement}
                     disabled={!editable}
                 >
@@ -612,7 +617,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
                             color: 'error.main',
                         }}
                     />
-                </MenuItem>
+                </MenuItem>}
             </Menu>
         </>
     );

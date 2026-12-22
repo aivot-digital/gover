@@ -8,6 +8,7 @@ import {ElementTreeContextProvider, type ElementTreeContextType} from '../compon
 import {ElementDisplayContext} from '../data/element-type/element-child-options';
 import {ElementType} from '../data/element-type/element-type';
 import type {UiStructureReferenceElement} from '../models/elements/form/content/ui-structure-reference-element';
+import {HeadlineOrigin} from '../models/elements/form/content/headline-element';
 import type {GroupLayout} from '../models/elements/form/layout/group-layout';
 import {ProcessNodeEditorProvider} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 import {
@@ -28,7 +29,11 @@ const uiDefinition: GroupLayout = {
         ...generateElementWithDefaultValues(ElementType.GroupLayout),
         id: 'person',
         name: 'Personendaten',
-        children: [{...generateElementWithDefaultValues(ElementType.Text), id: 'first_name', label: 'Vorname'}],
+        children: [
+            {...generateElementWithDefaultValues(ElementType.Headline), id: 'hd_person', origin: HeadlineOrigin.FormSection, content: 'Personendaten'},
+            {...generateElementWithDefaultValues(ElementType.Headline), id: 'manual', content: 'Weitere Angaben'},
+            {...generateElementWithDefaultValues(ElementType.Text), id: 'first_name', label: 'Vorname'},
+        ],
     }, {
         ...generateElementWithDefaultValues(ElementType.ReplicatingContainer),
         id: 'children',
@@ -57,12 +62,54 @@ describe('UiStructureReferenceEditor', () => {
             sourceElementId: null,
         });
 
+        expect(getElementField()).toHaveTextContent('Gesamte UI-Definition');
+        expect(getElementField()).toHaveAccessibleDescription('Alle Standardabschnitte mit ihren enthaltenen Elementen.');
         await user.click(getElementField());
+        expect(screen.getByRole('option', {name: /Weitere Angaben/})).toHaveTextContent('Überschrift');
+        expect(screen.getByRole('option', {name: /Vorname/})).not.toHaveTextContent('Gesamtes Formular');
+        expect(screen.queryByRole('option', {name: /Überschrift Personendaten/})).toBeNull();
         // Elements in rows have no value of their own outside of their container.
         expect(screen.getByRole('option', {name: /Kinder/})).toBeInTheDocument();
         expect(screen.queryByRole('option', {name: /Name des Kindes/})).not.toBeInTheDocument();
-        await user.click(screen.getByRole('option', {name: /^Personendaten/}));
+        await user.click(screen.getByRole('option', {name: /Formularabschnitt Personendaten/}));
         expect(onPatch).toHaveBeenLastCalledWith({sourceElementId: 'person'});
+    });
+
+    it('offers the introduction section and its custom fields with the form-specific hint', async () => {
+        const user = userEvent.setup();
+        const onPatch = vi.fn();
+        const hint = 'Alle Standardabschnitte und eigene Elemente aus „Allgemeine Informationen“.';
+        renderEditor({sourceNodeDataKey: 'start_form', sourceFieldId: 'formLayout'}, onPatch, ElementDisplayContext.CustomerFacing, {
+            subLabel: hint,
+            uiDefinition: {
+                ...uiDefinition,
+                children: [{
+                    ...generateElementWithDefaultValues(ElementType.GroupLayout),
+                    id: 'gp_in_intro',
+                    name: 'Allgemeine Informationen',
+                    children: [
+                        {...generateElementWithDefaultValues(ElementType.Headline), id: 'hd_gp_in_intro', origin: HeadlineOrigin.FormSection, content: 'Allgemeine Informationen'},
+                        {...generateElementWithDefaultValues(ElementType.Text), id: 'tx_intro', label: 'Aktenzeichen'},
+                    ],
+                }, ...uiDefinition.children],
+            },
+        });
+
+        const field = screen.getByRole('combobox', {name: /^Element/});
+        expect(field).toHaveAccessibleDescription(hint);
+        await user.click(field);
+        expect(screen.getByRole('option', {name: /Formularabschnitt Allgemeine Informationen/})).toBeVisible();
+        expect(screen.queryByRole('option', {name: /Überschrift Allgemeine Informationen/})).toBeNull();
+        await user.click(screen.getByRole('option', {name: /Aktenzeichen/}));
+        expect(onPatch).toHaveBeenLastCalledWith({sourceElementId: 'tx_intro'});
+        expect(field).not.toHaveAccessibleDescription(hint);
+    });
+
+    it('still displays a stored reference to a generated heading', () => {
+        renderEditor({sourceNodeDataKey: 'start_form', sourceFieldId: 'formLayout', sourceElementId: 'hd_person'});
+        const field = screen.getByRole('combobox', {name: /^Element/});
+        expect(field).toHaveTextContent('Personendaten');
+        expect(field).toHaveAccessibleDescription(/Überschrift/);
     });
 
     it('selects elements without input values in the search dialog', async () => {
@@ -72,9 +119,19 @@ describe('UiStructureReferenceEditor', () => {
 
         await user.click(screen.getByRole('button', {name: 'Element suchen'}));
         const row = within(screen.getByRole('dialog')).getByRole('listitem', {name: 'Personendaten'});
+        expect(within(row).getByText('Formularabschnitt')).toBeVisible();
+        expect(screen.queryByText('ID: hd_person')).toBeNull();
         await user.click(within(row).getByRole('button', {name: 'Personendaten: Element auswählen'}));
 
         expect(onPatch).toHaveBeenCalledWith({sourceElementId: 'person'});
+    });
+
+    it('preserves the first heading of an ordinary group outside form sections', async () => {
+        const user = userEvent.setup();
+        renderEditor({sourceNodeDataKey: 'internal_check', sourceFieldId: 'uiDefinition'}, vi.fn(), ElementDisplayContext.StaffFacing);
+        await user.click(screen.getByRole('combobox', {name: /^Element/}));
+        expect(screen.getByRole('option', {name: /Überschrift Personendaten/})).toBeVisible();
+        expect(screen.queryByRole('option', {name: /Formularabschnitt/})).toBeNull();
     });
 
     it('offers staff sources only in UI definitions for staff', async () => {
@@ -123,6 +180,7 @@ function renderEditor(
     reference: Partial<UiStructureReferenceElement>,
     onPatch = vi.fn(),
     displayContext = ElementDisplayContext.CustomerFacing,
+    form?: {subLabel: string; uiDefinition: GroupLayout},
 ) {
     const definition = {
         label: 'Gesamtes Formular',
@@ -157,7 +215,7 @@ function renderEditor(
                 incomingMetadataLoadFailed: false,
                 incomingMetadata: {
                     reusableUiDefinitions: [
-                        {...definition, kind: Kind.CompleteForm},
+                        {...definition, ...form, kind: Kind.CompleteForm},
                         {...definition, label: 'Personendaten', kind: Kind.FormSection},
                         {...definition, origin: {name: 'Plugin', dataKey: 'plugin'} as any, kind: Kind.UiDefinition, fieldId: null},
                         {

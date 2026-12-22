@@ -141,7 +141,7 @@ class UiStructureReferenceResolverTest {
     void shouldReportReferencesWithoutAvailableSourceAndKeepThem() {
         source("later", () -> group("root", text("field")), ElementDisplayContext.StaffFacing, false);
 
-        assertProblem("Wählen Sie die Quelle der UI-Struktur aus.", reference("ref", null, null));
+        assertProblem("Wählen Sie die Quelle der UI-Definition aus.", reference("ref", null, null));
         assertProblem("Unter dem Datenschlüssel „missing“ wurde keine UI-Definition gefunden.", reference("ref", "missing", null));
         assertProblem("liegt im Ablauf nicht vor diesem Prozesselement.", reference("ref", "later", null));
     }
@@ -185,7 +185,7 @@ class UiStructureReferenceResolverTest {
         var target = group("target", reference("ref", "internal", null));
 
         var customerResult = resolve(target, null);
-        assertTrue(customerResult.problems().getFirst().contains("kann nicht für Beteiligte übernommen werden"));
+        assertTrue(customerResult.problems().getFirst().contains("kann nicht für Beteiligte eingebunden werden"));
         assertEquals(List.of("target", "ref"), ids(customerResult.uiDefinition()));
         assertEquals(List.of(), resolve(group("target", reference("ref", "internal", null)), ElementDisplayContext.StaffFacing).problems());
     }
@@ -198,7 +198,7 @@ class UiStructureReferenceResolverTest {
                 reference("ref_a", "source", "part"),
                 reference("ref_b", "source", "second")
         )).problems());
-        assertEquals(List.of("Element „first“: Das Element ist mehrfach enthalten. Übernehmen Sie jedes Element nur einmal."),
+        assertEquals(List.of("Element „first“: Das Element ist mehrfach enthalten. Binden Sie jedes Element nur einmal ein."),
                 resolve(group("target",
                         reference("ref_a", "source", "part"),
                         reference("ref_b", "source", "first")
@@ -217,7 +217,7 @@ class UiStructureReferenceResolverTest {
             return group("root", text("trigger"), dependent, scripted);
         });
 
-        assertEquals(List.of("Element „dependent“: Das Element verwendet „trigger“ aus derselben Quelle. Übernehmen Sie auch dieses Element."),
+        assertEquals(List.of("Element „dependent“: Das Element verwendet „trigger“ aus derselben Quelle. Binden Sie auch dieses Element ein."),
                 resolve(group("target", reference("ref", "source", "dependent"))).problems());
         assertEquals(1, resolve(group("target", reference("ref", "source", "scripted"))).problems().size());
         assertEquals(List.of(), resolve(group("target",
@@ -232,7 +232,7 @@ class UiStructureReferenceResolverTest {
                 select("region"),
                 select("city").setDependsOnSelectFieldId("region"))));
 
-        assertEquals(List.of("Element „city“: Das Element verwendet „region“ aus derselben Quelle. Übernehmen Sie auch dieses Element."),
+        assertEquals(List.of("Element „city“: Das Element verwendet „region“ aus derselben Quelle. Binden Sie auch dieses Element ein."),
                 resolve(group("target", reference("ref", "source", "city"))).problems());
         assertEquals(List.of(), resolve(group("target",
                 reference("ref_a", "source", "region"),

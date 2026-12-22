@@ -98,7 +98,7 @@ describe('AddElementDialog', () => {
                 displayContext={ElementDisplayContext.CustomerFacing}
                 onClose={vi.fn()} onAddElements={vi.fn()}/>);
 
-            expect(screen.queryAllByRole('button', {name: 'UI-Struktur übernehmen: Hinzufügen'})).toHaveLength(offered ? 1 : 0);
+            expect(screen.queryAllByRole('button', {name: 'UI-Definition einbinden: Hinzufügen'})).toHaveLength(offered ? 1 : 0);
         } finally {
             processNodeEditor.available = true;
         }
@@ -116,7 +116,7 @@ describe('AddElementDialog', () => {
                     displayContext={displayContext}
                     onClose={vi.fn()} onAddElements={vi.fn()}/>);
 
-                expect(screen.getByRole('button', {name: 'UI-Struktur übernehmen: Hinzufügen'})).toBeEnabled();
+                expect(screen.getByRole('button', {name: 'UI-Definition einbinden: Hinzufügen'})).toBeEnabled();
                 unmount();
             }
         },

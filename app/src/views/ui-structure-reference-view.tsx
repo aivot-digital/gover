@@ -13,8 +13,7 @@ export function UiStructureReferenceView(): React.ReactNode {
 
     return (
         <Alert severity="info">
-            Hier wird eine UI-Struktur übernommen. Wählen Sie in den Eigenschaften dieses Elements eine verfügbare
-            Quelle aus, um die Struktur anzuzeigen.
+            Wählen Sie in den Eigenschaften dieses Elements eine verfügbare Quelle aus, um die UI-Definition einzubinden.
         </Alert>
     );
 }
