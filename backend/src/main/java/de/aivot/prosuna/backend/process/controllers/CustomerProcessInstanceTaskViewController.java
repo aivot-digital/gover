@@ -34,7 +34,10 @@ import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
+import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
+import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
@@ -422,14 +425,14 @@ public class CustomerProcessInstanceTaskViewController {
     @GetMapping("payment-confirmation/")
     @Operation(
             summary = "Get process task payment confirmation PDF",
-            description = "Downloads the payment confirmation PDF for a paid public process task."
+            description = "Downloads the payment confirmation PDF for a paid public process task. Form submissions redirect to the original form receipt."
     )
     public void getPaymentConfirmation(@Nonnull @PathVariable String procAccess,
                                        @Nonnull @PathVariable String taskAccess,
                                        @RequestParam(required = false) Map<String, List<String>> queryParameters,
                                        @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
                                        @Nonnull HttpServletResponse response) throws ResponseException, IOException {
-        var taskViewData = fetchTaskViewData(procAccess, taskAccess);
+        var taskViewData = fetchTaskViewData(procAccess, taskAccess, true);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
         var customerView = resolveCustomerTaskView(taskViewData, context);
         customerTaskIdentityService.requireAuthenticatedIdentity(
@@ -447,6 +450,17 @@ public class CustomerProcessInstanceTaskViewController {
         var process = processService
                 .retrieve(taskViewData.instance().getProcessId())
                 .orElseThrow(ResponseException::notFound);
+        ProcessNodeDefinition<?> provider = taskViewData.provider();
+        if (provider instanceof FormTriggerNodeV1 form) {
+            // The form endpoint resolves the form's own sender and theme, including for expired tasks
+            // whose customer view no longer loads a runtime configuration.
+            var config = taskViewData.nodeConfig() instanceof FormTriggerConfigV1 resolved ? resolved
+                    : processDefinitionNodeService.deriveConfiguration(taskViewData.node(), form, null, true).configuration();
+            var receipt = FormTriggerNodeV1.paymentConfirmationUrl(prosunaConfig, process.getSlug(),
+                    config.formSlug, procAccess, taskAccess);
+            response.sendRedirect(URI.create(receipt).getRawPath());
+            return;
+        }
         var department = vDepartmentShadowedService
                 .retrieve(process.getDepartmentId())
                 .orElseThrow(() -> ResponseException.internalServerError("Keine Organisationseinheit für die Zahlungsbestätigung gefunden."));
@@ -1047,6 +1061,12 @@ public class CustomerProcessInstanceTaskViewController {
             @Nonnull String procAccess,
             @Nonnull String taskAccess
     ) throws ResponseException {
+        return fetchTaskViewData(procAccess, taskAccess, false);
+    }
+
+    private <NodeConfig> TaskViewData<NodeConfig> fetchTaskViewData(
+            @Nonnull String procAccess, @Nonnull String taskAccess, boolean paymentConfirmation
+    ) throws ResponseException {
         var instance = processInstanceService
                 .retrieve(ProcessInstanceFilter
                         .create()
@@ -1064,6 +1084,10 @@ public class CustomerProcessInstanceTaskViewController {
                 )
                 .orElseThrow(ResponseException::notFound);
 
+        if (!paymentConfirmation && task.getStatus() != ProcessTaskStatus.Completed
+                && (instance.getStatus() == ProcessInstanceStatus.Locked || instance.getStatus() == ProcessInstanceStatus.Aborted)) {
+            throw ProcessTaskExecutionService.instanceBlocked(instance.getStatus());
+        }
         var node = processDefinitionNodeService
                 .retrieve(task.getProcessNodeId())
                 .orElseThrow(ResponseException::notFound);
@@ -1108,7 +1132,7 @@ public class CustomerProcessInstanceTaskViewController {
         try {
             redirect = Objects.requireNonNull(executeMutation(procAccess, taskAccess, operation));
         } catch (ResponseException exception) {
-            if (!ProcessTaskExecutionService.isTaskDeadlineExceeded(exception)) {
+            if (!ProcessTaskExecutionService.isTaskDeadlineExceeded(exception) && !ProcessTaskExecutionService.isInstanceBlocked(exception)) {
                 throw exception;
             }
             URI taskPage;

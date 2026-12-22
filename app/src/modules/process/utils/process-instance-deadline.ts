@@ -13,6 +13,7 @@ const ACTIVE_INSTANCE_STATUSES: ProcessInstanceStatus[] = [
     ProcessInstanceStatus.Created,
     ProcessInstanceStatus.Running,
     ProcessInstanceStatus.Paused,
+    ProcessInstanceStatus.Locked,
 ];
 
 /**

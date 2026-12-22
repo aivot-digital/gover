@@ -293,6 +293,40 @@ describe('Submitted', () => {
         expect(within(pdfCard).queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
+    it('offers the receipt but no payment action after termination', async () => {
+        const status = createStatusResponse(ProcessInstanceStatus.Aborted, ProcessTaskStatus.Aborted);
+        status.tasks![0]!.paymentConfirmationAvailable = true;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByRole('button', {name: 'Zahlungsbestätigung als PDF herunterladen'})).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+    });
+
+    it.each([ProcessTaskStatus.DeadlineExceeded, ProcessTaskStatus.Restarted, ProcessTaskStatus.AwaitingPayment,
+        ProcessTaskStatus.Completed])('offers the receipt for a verified payment when the task is %s', async taskStatus => {
+        const status = createStatusResponse(ProcessInstanceStatus.Running, taskStatus);
+        status.tasks![0]!.paymentConfirmationAvailable = true;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+        expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+    });
+
+    it('holds back the payment link until the lock has been lifted', async () => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Locked, ProcessTaskStatus.AwaitingPayment))
+            .mockResolvedValueOnce(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment));
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        expect(await screen.findByText('Der Vorgang ist vorübergehend gesperrt')).toBeVisible();
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Status erneut prüfen'}));
+        expect(await screen.findByRole('link', {name: 'Zur Zahlung'})).toBeVisible();
+    });
+
     it('shows a status error and retries without resubmitting the form', async () => {
         const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockRejectedValueOnce(new Error('offline'))

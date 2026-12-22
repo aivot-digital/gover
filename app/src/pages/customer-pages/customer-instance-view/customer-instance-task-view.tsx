@@ -106,6 +106,14 @@ export function CustomerInstanceTaskView() {
                 return null;
             }
 
+            if (isApiError(error) && error.status === 409 && error.details?.reason === 'instance_blocked') {
+                // A lock or termination can commit between the status request and the task request.
+                // Keep the parent route polling even if this immediate refresh fails.
+                invalidateInstanceTasks();
+                void refreshInstanceStatus().catch(() => { /* The next status poll retries. */ });
+                return null;
+            }
+
             if (isApiError(error) && error.displayableToUser) {
                 dispatch(setErrorMessage({
                     message: error.message,
@@ -120,7 +128,7 @@ export function CustomerInstanceTaskView() {
             setTaskView('failed');
             return null;
         }
-    }, [dispatch, instanceAccessKey, taskAccessKey, taskApi]);
+    }, [dispatch, instanceAccessKey, invalidateInstanceTasks, refreshInstanceStatus, taskAccessKey, taskApi]);
 
     useEffect(() => {
         let active = true;

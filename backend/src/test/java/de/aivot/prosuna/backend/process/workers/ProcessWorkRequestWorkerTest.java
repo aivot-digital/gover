@@ -148,7 +148,7 @@ class ProcessWorkRequestWorkerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessInstanceStatus.class, names = {"Paused", "Failed", "Created"})
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Paused", "Failed", "Created", "Locked"})
     void holdsRequestUntilInstanceRunsAgain(ProcessInstanceStatus status) {
         stored(ProcessWorkRequestEntity.transition(1L, 2L, "next", 4, now));
         task(2L, 1L, 3, ProcessTaskStatus.Completed);

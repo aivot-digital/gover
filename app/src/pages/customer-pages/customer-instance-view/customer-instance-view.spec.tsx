@@ -1,6 +1,6 @@
 import React from 'react';
 import {createTheme, ThemeProvider} from '@mui/material';
-import {act, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ProcessInstanceStatus} from '../../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../../modules/process/enums/process-task-status';
@@ -12,6 +12,7 @@ import {CustomerInstanceView, type CustomerInstanceViewOutletContext} from './cu
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
+    download: vi.fn(),
     navigate: vi.fn(),
     outletContext: undefined as CustomerInstanceViewOutletContext | undefined,
     params: {
@@ -19,6 +20,8 @@ const mocks = vi.hoisted(() => ({
         taskAccessKey: undefined as string | undefined,
     },
 }));
+
+vi.mock('../../../utils/download-utils', () => ({downloadBlobFile: mocks.download}));
 
 vi.mock('../../../hooks/use-app-selector', () => ({
     useAppSelector: () => undefined,
@@ -126,6 +129,82 @@ describe('CustomerInstanceView', () => {
         });
     });
 
+    it.each([
+        [ProcessInstanceStatus.Locked, 'Der Vorgang ist vorübergehend gesperrt'],
+        [ProcessInstanceStatus.Aborted, 'Der Vorgang wurde manuell beendet'],
+    ] as const)('shows a support hint instead of the active task for %s', async (status, title) => {
+        mocks.params.taskAccessKey = 'form-task';
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue({
+            ...createStatus([createTask('form-task', ProcessTaskStatus.AwaitingCustomer)]),
+            status,
+        });
+        render(<CustomerInstanceView/>);
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(title);
+        const reopen = screen.queryByText('Rufen Sie diesen Link nach der Entsperrung erneut auf.', {selector: 'p'});
+        if (status === ProcessInstanceStatus.Locked) {
+            expect(alert).toContainElement(reopen);
+        } else {
+            expect(reopen).not.toBeInTheDocument();
+        }
+        expect(alert).toHaveTextContent('Bei Fragen wenden Sie sich bitte an die zuständige Stelle.');
+        expect(screen.queryByText('Aufgabenansicht')).not.toBeInTheDocument();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [ProcessInstanceStatus.Locked, ProcessTaskStatus.AwaitingPayment],
+        [ProcessInstanceStatus.Aborted, ProcessTaskStatus.Aborted],
+        [ProcessInstanceStatus.Aborted, ProcessTaskStatus.Restarted],
+        [ProcessInstanceStatus.Locked, ProcessTaskStatus.DeadlineExceeded],
+    ] as const)('offers only the receipt for a confirmed payment when %s', async (status, taskStatus) => {
+        mocks.params.taskAccessKey = 'payment-task';
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue({
+            ...createStatus([{...createTask('payment-task', taskStatus), paymentConfirmationAvailable: true}]),
+            status,
+        });
+        const pdf = new Blob(['receipt']);
+        const getPdf = vi.spyOn(CustomerTaskViewApiService.prototype, 'downloadPaymentConfirmation').mockResolvedValue(pdf);
+        render(<CustomerInstanceView/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Zahlungsbestätigung als PDF herunterladen'}));
+        await waitFor(() => expect(mocks.download).toHaveBeenCalledWith('Zahlungsbestätigung.pdf', pdf));
+        expect(getPdf).toHaveBeenCalledWith('instance-key', 'payment-task');
+        expect(screen.queryByText('Aufgabenansicht')).not.toBeInTheDocument();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('retains the payment confirmation after unlocking with an expired payment deadline', async () => {
+        mocks.params.taskAccessKey = 'payment-task';
+        const paid = {...createTask('payment-task', ProcessTaskStatus.AwaitingPayment), paymentConfirmationAvailable: true};
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValueOnce({...createStatus([paid]), status: ProcessInstanceStatus.Locked})
+            .mockResolvedValue(createStatus([{...paid, status: ProcessTaskStatus.DeadlineExceeded}]));
+        const getPdf = vi.spyOn(CustomerTaskViewApiService.prototype, 'downloadPaymentConfirmation').mockResolvedValue(new Blob());
+        vi.useFakeTimers();
+        try {
+            render(<CustomerInstanceView/>);
+            await act(() => vi.advanceTimersByTimeAsync(0));
+            expect(screen.getByText('Der Vorgang ist vorübergehend gesperrt')).toBeVisible();
+            expect(screen.getByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+            await act(() => vi.advanceTimersByTimeAsync(2000));
+            expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
+            await act(async () => fireEvent.click(screen.getByRole('button', {name: /Zahlungsbestätigung/})));
+            expect(getPdf).toHaveBeenCalledWith('instance-key', 'payment-task');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('leaves the confirmation to the normal payment view for a completed task', async () => {
+        mocks.params.taskAccessKey = 'payment-task';
+        const paid = {...createTask('payment-task', ProcessTaskStatus.Completed), paymentConfirmationAvailable: true};
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+            .mockResolvedValue({...createStatus([paid]), status: ProcessInstanceStatus.Locked});
+        render(<CustomerInstanceView/>);
+        expect(await screen.findByText('Aufgabenansicht')).toBeVisible();
+        expect(screen.queryByRole('button', {name: /Zahlungsbestätigung/})).not.toBeInTheDocument();
+    });
+
     it('ignores completed history and opens the first active customer task', async () => {
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(createStatus([
             createTask('completed-task', ProcessTaskStatus.Completed),
@@ -214,13 +293,17 @@ describe('CustomerInstanceView', () => {
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
-    it('refreshes the instance status while retaining the receipt after its task link disappears', async () => {
+    it.each([
+        [ProcessInstanceStatus.Completed, 'Vorgang abgeschlossen'],
+        [ProcessInstanceStatus.Locked, 'Der Vorgang ist vorübergehend gesperrt'],
+        [ProcessInstanceStatus.Aborted, 'Der Vorgang wurde manuell beendet'],
+    ] as const)('retains the read-only handoff receipt after its task link disappears and the instance becomes %s', async (status, notice) => {
         mocks.params.taskAccessKey = 'signing-task';
         const getInstanceStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValueOnce(createStatus([createTask('signing-task', ProcessTaskStatus.AwaitingCustomer)]))
             .mockResolvedValueOnce(createStatus([]))
             .mockResolvedValueOnce(createStatus([]))
-            .mockResolvedValue({...createStatus([]), status: ProcessInstanceStatus.Completed});
+            .mockResolvedValue({...createStatus([]), status});
         const {unmount} = render(<CustomerInstanceView/>);
         expect(await screen.findByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'true');
 
@@ -240,7 +323,7 @@ describe('CustomerInstanceView', () => {
             await act(async () => vi.advanceTimersByTimeAsync(2000));
 
             expect(getInstanceStatus).toHaveBeenLastCalledWith('instance-key', undefined);
-            expect(screen.getByText('Vorgang abgeschlossen')).toBeInTheDocument();
+            expect(screen.getByText(notice)).toBeInTheDocument();
             expect(screen.getByText('Aufgabenansicht')).toHaveAttribute('data-task-is-active', 'false');
             expect(screen.queryByText('Aktuell nichts zu bearbeiten')).not.toBeInTheDocument();
             expect(mocks.navigate).not.toHaveBeenCalled();

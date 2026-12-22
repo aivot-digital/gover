@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNo
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FitConnectSendJsonActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerConfigV1;
@@ -138,6 +139,7 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(SimpleSignatureActionNodeV1.class, "Die Dokumente wurden am 01.10.2026 um 12:00:00 Uhr durch „Ada Beispiel“ einfach elektronisch unterzeichnet."),
                 Arguments.of(SimpleSignatureRequestActionNodeV1.class, "Die Dokumente wurden von den angefragten Beteiligten einfach elektronisch unterzeichnet."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),
+                Arguments.of(ExportProcessInstanceActionNodeV1.class, "Der Vorgangsverlauf wurde am 01.10.2026 um 12:00:00 Uhr exportiert."),
                 Arguments.of(CommunicationMessageActionNodeV1.class, "Die Nachricht wurde am 01.10.2026 um 09:00:00 Uhr versendet."),
                 Arguments.of(EMailActionNodeV1.class, "Die E-Mail wurde am 01.10.2026 um 12:00:00 Uhr versendet."),
                 Arguments.of(FormRequestActionNodeV1.class, "Die Nachricht mit dem Formularlink wurde am 01.10.2026 um 09:00:00 Uhr über E\\-Mail versendet. Die angeforderten Angaben wurden am 01.10.2026 um 11:00:00 Uhr durch die Identität „customer“ übermittelt."),

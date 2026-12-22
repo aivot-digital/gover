@@ -204,13 +204,16 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 extension
         ));
 
+        // A provider can finish writing and then fail when retrieving metadata. Rollback cleanup
+        // needs the UUID-based target even if storeDocument never returns the effective path.
+        entity.setStorageProviderId(defaultStorageProviderId);
+        entity.setStoragePathFromRoot(filePath);
         var doc = storageService
                 .storeDocument(defaultStorageProviderId,
                         filePath,
                         entity.getFileBytes(),
                         StorageItemMetadata.empty()); // TODO: Think of and specify metadata
 
-        entity.setStorageProviderId(defaultStorageProviderId);
         entity.setStoragePathFromRoot(doc.getPathFromRoot());
 
         // endregion

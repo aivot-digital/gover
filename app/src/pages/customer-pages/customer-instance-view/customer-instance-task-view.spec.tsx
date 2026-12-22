@@ -1,3 +1,4 @@
+import {setErrorMessage} from '../../../slices/shell-slice';
 import {literalAuthoredValue} from '../../../models/element-data';
 import React from 'react';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
@@ -113,6 +114,27 @@ describe('CustomerInstanceTaskView', () => {
                 data: {field: literalAuthoredValue('saved')},
                 events: [createEvent('continue', 'Weiter')],
             }));
+    });
+
+    it.each([true, false])('keeps status polling after an intervention during task loading (refresh succeeds: %s)', async succeeds => {
+        vi.mocked(CustomerTaskViewApiService.prototype.getTaskView).mockRejectedValueOnce({
+            status: 409, message: 'Der Vorgang ist vorübergehend gesperrt.', displayableToUser: true,
+            details: {reason: 'instance_blocked'},
+        });
+        if (!succeeds) mocks.refreshInstanceStatus.mockRejectedValueOnce(new Error('offline'));
+        render(<CustomerInstanceTaskView/>);
+        await waitFor(() => expect(mocks.refreshInstanceStatus).toHaveBeenCalledOnce());
+        expect(mocks.invalidateInstanceTasks).toHaveBeenCalledOnce();
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({type: setErrorMessage.type}));
+    });
+
+    it('still reports unrelated conflicts when loading the task', async () => {
+        vi.mocked(CustomerTaskViewApiService.prototype.getTaskView).mockRejectedValueOnce({
+            status: 409, message: 'Konflikt', displayableToUser: true, details: null,
+        });
+        render(<CustomerInstanceTaskView/>);
+        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(setErrorMessage({status: 409, message: 'Konflikt'})));
+        expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
     });
 
     it('shows the configured provider login for an existing identity', async () => {

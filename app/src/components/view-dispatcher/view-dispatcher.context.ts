@@ -16,6 +16,7 @@ export type TaskViewMode = 'staff' | 'customer';
 export interface ViewDispatcherRowScope {
     containerId: string;
     rowKey: string | number;
+    rowIndex?: number;
     authoredElementValues: AuthoredElementValues;
     derivedData: DerivedRuntimeElementData;
 }

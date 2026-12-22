@@ -114,6 +114,9 @@ public class ProcessTaskExecutionService {
             var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
             if (!instanceId.equals(task.getProcessInstanceId())) throw ResponseException.notFound();
             authorization.run();
+            if (instance.getStatus() == ProcessInstanceStatus.Locked || instance.getStatus() == ProcessInstanceStatus.Aborted) {
+                return new Outcome<>(null, instanceBlocked(instance.getStatus()));
+            }
             deadlines.expireIfDue(instance, task);
             if (task.getStatus() == ProcessTaskStatus.DeadlineExceeded) {
                 return new Outcome<>(null, ResponseException.conflictWithDetails(
@@ -126,6 +129,17 @@ public class ProcessTaskExecutionService {
             }
             return new Outcome<>(operation.run(), null);
         });
+    }
+
+    @Nonnull
+    public static ResponseException instanceBlocked(@Nonnull ProcessInstanceStatus status) {
+        return ResponseException.conflictWithDetails(status == ProcessInstanceStatus.Locked
+                ? "Der Vorgang ist vorübergehend gesperrt." : "Der Vorgang wurde manuell beendet.",
+                Map.of("reason", "instance_blocked"));
+    }
+
+    public static boolean isInstanceBlocked(@Nonnull ResponseException exception) {
+        return exception.getDetails() instanceof Map<?, ?> details && "instance_blocked".equals(details.get("reason"));
     }
 
     /** Whether a request was rejected because a hard deadline has ended the task. */

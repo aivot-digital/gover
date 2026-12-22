@@ -4,4 +4,5 @@ export interface ProcessInstanceAttachmentSetEntity {
     dataKey: string;
     processInstanceId: number;
     processInstanceTaskId: number | null;
+    intervention?: {actor: string | null} | null;
 }

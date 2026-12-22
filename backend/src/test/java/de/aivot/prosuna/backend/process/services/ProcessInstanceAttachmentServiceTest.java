@@ -252,8 +252,11 @@ class ProcessInstanceAttachmentServiceTest {
         when(storageService.storeDocument(eq(5), anyString(), any(byte[].class), any(StorageItemMetadata.class)))
                 .thenThrow(new IllegalStateException("Document storage failed"));
 
-        assertThrows(IllegalStateException.class, () -> service.create(attachment()));
+        var attempted = attachment();
+        assertThrows(IllegalStateException.class, () -> service.create(attempted));
 
+        assertEquals(5, attempted.getStorageProviderId());
+        assertEquals("/proc-7/42/attachments/" + attempted.getKey() + ".pdf", attempted.getStoragePathFromRoot());
         verifyNoInteractions(attachmentRepository, eventRepository);
     }
 

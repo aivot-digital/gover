@@ -43,13 +43,14 @@ export function ProcessAssignmentButton({
     const isTask = taskId != null;
     const requiredPermission = isTask ? Permission.PROCESS_INSTANCE_EDIT_TASK : Permission.PROCESS_INSTANCE_REASSIGN;
     const allowed = useHasProcessInstancePermission(instanceId, requiredPermission);
-    const active = isTask
+    const locked = instanceStatus === ProcessInstanceStatus.Locked;
+    const active = !locked && (isTask
         ? taskStatus != null && activeStatuses.has(taskStatus)
         : instanceStatus != null &&
           instanceStatus !== ProcessInstanceStatus.Completed &&
-          instanceStatus !== ProcessInstanceStatus.Aborted;
+          instanceStatus !== ProcessInstanceStatus.Aborted);
     const label = isTask ? 'Aufgabe zuweisen' : 'Vorgang zuweisen';
-    const inactiveReason = isTask
+    const inactiveReason = locked ? 'Der Vorgang ist gesperrt.' : isTask
         ? 'Nur aktive Aufgaben können zugewiesen werden.'
         : 'Die Zuweisung abgeschlossener oder abgebrochener Vorgänge kann nicht mehr geändert werden.';
 

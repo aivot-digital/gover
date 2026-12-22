@@ -1,4 +1,5 @@
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
+import {Permission} from '../../../../data/permissions/permission';
 import {VDepartmentShadowedEntity} from '../../../departments/entities/v-department-shadowed-entity';
 import {ProcessEntity} from '../../entities/process-entity';
 import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
@@ -41,9 +42,11 @@ interface ProcessInstanceAccessControlPresetDraft extends ProcessInstanceAccessC
 const relevantPermissions: string[] = [
     'process_instance.trigger',
     'process_instance.read',
+    Permission.PROCESS_INSTANCE_EXPORT,
     'process_instance.update',
     'process_instance.delete',
     'process_instance.pause_resume',
+    'process_instance.terminate',
     'process_instance.edit_data',
     'process_instance.reassign',
     'process_instance.communication.internal',

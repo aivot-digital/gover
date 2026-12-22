@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
@@ -445,6 +446,10 @@ public class StaffProcessInstanceTaskViewController {
         var instance = processInstanceService
                 .retrieve(task.getProcessInstanceId())
                 .orElseThrow(ResponseException::notFound);
+
+        if (instance.getStatus() == ProcessInstanceStatus.Locked || instance.getStatus() == ProcessInstanceStatus.Aborted) {
+            throw ResponseException.conflict("Der Vorgang ist gesperrt oder wurde manuell beendet.");
+        }
 
         var node = processDefinitionNodeService
                 .retrieve(task.getProcessNodeId())
