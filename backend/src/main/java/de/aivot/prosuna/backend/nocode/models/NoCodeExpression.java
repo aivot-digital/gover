@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.nocode.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.nocode.exceptions.NoCodeException;
 import de.aivot.prosuna.backend.nocode.services.NoCodeOperatorProviderService;
 import de.aivot.prosuna.backend.utils.SpringContext;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -124,6 +125,12 @@ public class NoCodeExpression extends NoCodeOperand {
 
             if (!parameterCountMatched) {
                 thisError = "Alle Parameter des Ausdrucks müssen konfiguriert sein.";
+            } else if (operands != null && operands.size() == parameterCount) {
+                try {
+                    op.validateLiteralArguments(operands);
+                } catch (NoCodeException e) {
+                    thisError = "Prüfen Sie die Funktion „%s“. %s".formatted(op.getLabel(), e.getMessage());
+                }
             }
         }
 
