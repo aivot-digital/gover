@@ -5,20 +5,33 @@
 **Start with [history.pdf](history.pdf).** This report shows when each task was
 handled and what the results were. The first page shows the case number, the
 status and the time of export.
-
-<!-- package-summary -->
-
+[# th:if="${history}"]
+This **history package** lists the attachments in the index.
+The files themselves are not included.
+[/][# th:if="${!history and !hasFiles}"]
+This **case package** contains no attachment files, so there is no
+`attachments/files/` folder.
+[/][# th:if="${hasFiles and selected}"]
+This **case package** includes only the attachments selected for export.
+[/][# th:if="${hasFiles and !selected}"]
+This **case package** includes all attachments that Prosuna can export.
+[/]
 The package captures the case as it stood at the time of export. If Prosuna
 created the package automatically while processing the case, the report ends
 just before the task that triggered the export.
 
 > **Before sharing this package**
 >
-> Check all files for internal notes and personal information. Even if you selected
-> only a few attachments, the package includes data for every task in the report
-> and a complete list of attachments. That list may reveal the names of other
-> documents.
+> Check all files for internal notes and personal information.
+> The attachment index may also contain confidential file names.[# th:if="${selected}"]
+> It also lists attachments you did not select.[/]
+[# th:if="${history}"]
+## Where can I find the list of attachments?
 
+Open the [attachment index](attachments/index.json) in a text editor to search
+for a file name. If you also need the files, export the case as a **case package**
+(Vorgangspaket).
+[/][# th:if="${hasFiles}"]
 ## How do I find an attachment?
 
 1. Extract the ZIP file if you haven't already done so.
@@ -27,12 +40,18 @@ just before the task that triggered the export.
    Each attachment has its own folder so you can keep both files even if
    they have the same name.
 
-**Missing a file?** Open the [attachment index](attachments/index.json) in a
-text editor and search for the file name. For example, “Nicht ausgewählt”
-means the file was left out because it was not selected for export.
-A history package lists attachments without including the files. Prosuna
-also lists earlier ZIP exports of this case without including them again.
-
+**Missing a file?** Look for the file name in the [attachment index](attachments/index.json).
+The `exclusionReason` field explains why the file was omitted.
+Earlier ZIP exports of this case are listed only.
+[/][# th:if="${!history and !hasFiles}"]
+## Why are there no attachment files?
+[# th:if="${hasEntries}"]
+The [attachment index](attachments/index.json) contains only earlier ZIP exports
+of this case. Prosuna lists them without including the files again.
+[/][# th:unless="${hasEntries}"]
+There were no attachments for this package at the time of export.
+The [attachment index](attachments/index.json) is empty.
+[/][/]
 ## How do I find information about a task?
 
 Suppose you want to check where an event was originally going to take place.
@@ -57,12 +76,11 @@ moved from the town hall to the city park.
 
 ## How is the package organized?
 
-This example shows a case package with two tasks and a site plan.
-The numbers and file names in your package may differ. The long folder name
-for the site plan is shortened here. Empty folders are omitted.
+This example shows a package with two tasks. Numbers and file names in your
+package may differ.[# th:if="${hasFiles}"] The folder name for the site plan is shortened here.[/]
 
 ```text
-Vorgangspaket-V-2026-00478.zip
+[# th:if="${history}"]Verlaufspaket[/][# th:unless="${history}"]Vorgangspaket[/]-V-2026-00478.zip
 ├── README.md
 ├── README.en.md
 ├── manifest.json
@@ -82,10 +100,10 @@ Vorgangspaket-V-2026-00478.zip
 │       ├── node-data.json
 │       └── changes.json
 └── attachments/
-    ├── index.json
+[# th:if="${hasFiles}"]    ├── index.json
     └── files/
         └── 7bca9a31…/
-            └── Lageplan.pdf
+            └── Lageplan.pdf[/][# th:unless="${hasFiles}"]    └── index.json[/]
 ```
 
 ## What other files are there?
@@ -99,7 +117,7 @@ Vorgangspaket-V-2026-00478.zip
 
 ## Technical notes for processing the data
 
-You can skip this section if you only need the PDF and the attached files.
+You can skip this section if you only want to read the report.
 
 ### Matching cases and tasks
 
@@ -138,9 +156,9 @@ or changed (`changed`). Lists are compared as a whole.
 
 ### Checking the export scope and attachments
 
-In `manifest.json`, `exportedAt` gives the time of export. The `scope` field
-identifies a history package (`History`) or a case package (`Instance`).
-If `attachmentSelection: true`, attachments were selected individually.
+In `manifest.json`, `exportedAt` gives the time of export.
+The `scope` field identifies this as a [# th:if="${history}"]history package (`History`).[/][# th:unless="${history}"]case package (`Instance`).
+If `attachmentSelection: true`, attachments were selected individually.[/]
 
 In `attachments/index.json`, `key` identifies the attachment and `setId`
 identifies its attachment set, if any. The `path` field gives the location
@@ -150,9 +168,9 @@ provides a stable code (`exclusionCode`) and a German explanation
 
 | Code | Why was the file omitted? |
 | --- | --- |
-| `NOT_SELECTED` | The attachment was not selected for this export. |
-| `HISTORY_ONLY` | A history package lists attachments without including the files. |
-| `PREVIOUS_EXPORT` | The attachment is an earlier ZIP export of this case. |
+[# th:unless="${history}"]| `NOT_SELECTED` | The attachment was not selected for this export. |
+[/][# th:if="${history}"]| `HISTORY_ONLY` | A history package lists attachments without including the files. |
+[/]| `PREVIOUS_EXPORT` | The attachment is an earlier ZIP export of this case. |
 
 Prosuna uses English names for the folders and files it creates for this export.
 The report is in German. Labels, data keys and case details retain their original
@@ -182,8 +200,8 @@ may have no message text.
 Prosuna filters known credential fields such as `password` and `access_token`,
 including those in JSON responses saved as case data. Free text and fields
 with other names may contain confidential information. Pay particular attention
-to responses from other systems and to attachments. The contents of the
-attached files remain unchanged.
+to responses from other systems[# th:if="${hasFiles}"] and to attachments. The contents of the
+attached files remain unchanged[/].
 
 ### Checking files for changes
 

@@ -5,9 +5,17 @@
 **Öffnen Sie zuerst [history.pdf](history.pdf).** Das Protokoll zeigt, wann welche
 Aufgabe bearbeitet wurde und welche Ergebnisse vorliegen. Auf der ersten Seite
 finden Sie die Vorgangskennung, den Status und den Zeitpunkt des Exports.
-
-<!-- package-summary -->
-
+[# th:if="${history}"]
+In diesem **Verlaufspaket** finden Sie eine Übersicht der Anlagen. Die Dateien
+selbst sind nicht beigefügt.
+[/][# th:if="${!history and !hasFiles}"]
+Dieses **Vorgangspaket** enthält keine Anlagen als Dateien.
+Deshalb fehlt der Ordner `attachments/files/`.
+[/][# th:if="${hasFiles and selected}"]
+Dieses **Vorgangspaket** enthält nur die für den Export ausgewählten Anlagen.
+[/][# th:if="${hasFiles and !selected}"]
+Dieses **Vorgangspaket** enthält alle Anlagen, die Prosuna exportieren kann.
+[/]
 Das Paket zeigt den Stand zum Zeitpunkt des Exports. Wenn Prosuna das Paket
 während der Bearbeitung automatisch erstellt hat, endet das Protokoll unmittelbar
 vor der Aufgabe, die den Export ausgelöst hat.
@@ -15,10 +23,15 @@ vor der Aufgabe, die den Export ausgelöst hat.
 > **Bevor Sie das Paket weitergeben**
 >
 > Prüfen Sie alle Dateien auf interne Vermerke und personenbezogene Angaben.
-> Auch wenn Sie nur einzelne Anlagen ausgewählt haben, enthält das Paket die
-> Daten aller aufgeführten Aufgaben und die vollständige Liste der Anlagen.
-> Darin können zum Beispiel die Namen weiterer Dokumente stehen.
+> Auch das Anlagenverzeichnis kann vertrauliche Dateinamen enthalten.[# th:if="${selected}"]
+> Es führt auch die Anlagen auf, die Sie nicht ausgewählt haben.[/]
+[# th:if="${history}"]
+## Wo finde ich die Übersicht der Anlagen?
 
+Öffnen Sie das [Anlagenverzeichnis](attachments/index.json) mit einem Texteditor.
+Dort können Sie nach einem Dateinamen suchen. Wenn Sie auch die Dateien benötigen,
+exportieren Sie den Vorgang als **Vorgangspaket**.
+[/][# th:if="${hasFiles}"]
 ## Wie finde ich eine Anlage?
 
 1. Entpacken Sie die ZIP-Datei, falls Sie das noch nicht getan haben.
@@ -27,12 +40,19 @@ vor der Aufgabe, die den Export ausgelöst hat.
    Jede Anlage liegt in einem eigenen Unterordner. So bleiben auch zwei Dateien
    mit demselben Namen erhalten.
 
-**Eine Datei fehlt?** Öffnen Sie [das Anlagenverzeichnis](attachments/index.json)
-mit einem Texteditor und suchen Sie nach dem Dateinamen. Steht dort zum Beispiel
-„Nicht ausgewählt“, wurde die Datei beim Export ausgelassen. Im Verlaufspaket
-sind die Anlagen grundsätzlich nur aufgelistet. Auch frühere ZIP-Pakete, die
-Prosuna in diesem Vorgang erstellt hat, werden nur aufgelistet.
-
+**Eine Datei fehlt?** Suchen Sie im [Anlagenverzeichnis](attachments/index.json)
+nach dem Dateinamen. Unter `exclusionReason` steht, warum die Datei fehlt.
+Frühere ZIP-Exporte dieses Vorgangs sind nur aufgelistet.
+[/][# th:if="${!history and !hasFiles}"]
+## Warum sind keine Dateien beigefügt?
+[# th:if="${hasEntries}"]
+Das [Anlagenverzeichnis](attachments/index.json) enthält ausschließlich frühere
+ZIP-Exporte dieses Vorgangs. Prosuna listet sie auf und fügt sie dem Paket kein
+zweites Mal bei.
+[/][# th:unless="${hasEntries}"]
+Zum Zeitpunkt des Exports lagen keine Anlagen für dieses Paket vor.
+Das [Anlagenverzeichnis](attachments/index.json) ist daher leer.
+[/][/]
 ## Wie finde ich die Angaben zu einer Aufgabe?
 
 Nehmen wir an, Sie möchten wissen, welcher Veranstaltungsort zuerst vorgesehen war.
@@ -58,12 +78,11 @@ wurde die Veranstaltung vom Rathaus in den Stadtpark verlegt.
 
 ## Wie ist das Paket aufgebaut?
 
-Das Beispiel zeigt ein Vorgangspaket mit zwei Aufgaben und einem Lageplan.
-In Ihrem Paket können die Nummern und Dateinamen anders aussehen. Der lange
-Ordnername für den Lageplan ist hier abgekürzt. Leere Ordner entfallen.
+Das Beispiel zeigt ein Paket mit zwei Aufgaben. Die Nummern und Dateinamen
+in Ihrem Paket können abweichen.[# th:if="${hasFiles}"] Der Ordnername für den Lageplan ist abgekürzt.[/]
 
 ```text
-Vorgangspaket-V-2026-00478.zip
+[# th:if="${history}"]Verlaufspaket[/][# th:unless="${history}"]Vorgangspaket[/]-V-2026-00478.zip
 ├── README.md
 ├── README.en.md
 ├── manifest.json
@@ -83,10 +102,10 @@ Vorgangspaket-V-2026-00478.zip
 │       ├── node-data.json
 │       └── changes.json
 └── attachments/
-    ├── index.json
+[# th:if="${hasFiles}"]    ├── index.json
     └── files/
         └── 7bca9a31…/
-            └── Lageplan.pdf
+            └── Lageplan.pdf[/][# th:unless="${hasFiles}"]    └── index.json[/]
 ```
 
 ## Welche weiteren Dateien gibt es?
@@ -100,7 +119,7 @@ Vorgangspaket-V-2026-00478.zip
 
 ## Technische Hinweise zur Weiterverarbeitung
 
-Für die Arbeit mit dem PDF und den beigefügten Anlagen können Sie diesen Abschnitt überspringen.
+Wenn Sie nur das Protokoll lesen möchten, können Sie diesen Abschnitt überspringen.
 
 ### Vorgang und Aufgaben zuordnen
 
@@ -139,9 +158,9 @@ wurde. Listen werden als Ganzes verglichen.
 
 ### Umfang und Anlagen prüfen
 
-In `manifest.json` steht unter `exportedAt` der Exportzeitpunkt. Das Feld
-`scope` unterscheidet Verlaufspaket (`History`) und Vorgangspaket (`Instance`).
-Bei `attachmentSelection: true` wurden Anlagen einzeln ausgewählt.
+In `manifest.json` steht unter `exportedAt` der Exportzeitpunkt.
+Das Feld `scope` kennzeichnet dieses Paket als [# th:if="${history}"]Verlaufspaket (`History`).[/][# th:unless="${history}"]Vorgangspaket (`Instance`).
+Bei `attachmentSelection: true` wurden Anlagen einzeln ausgewählt.[/]
 
 In `attachments/index.json` kennzeichnet `key` die Anlage und `setId` den
 zugehörigen Anlagensatz, sofern vorhanden. `path` gibt den Speicherort im
@@ -151,9 +170,9 @@ enthält dann einen festen Code (`exclusionCode`) und eine deutsche Erklärung
 
 | Code | Warum fehlt die Datei? |
 | --- | --- |
-| `NOT_SELECTED` | Die Anlage wurde für diesen Export nicht ausgewählt. |
-| `HISTORY_ONLY` | Im Verlaufspaket sind die Anlagen nur aufgelistet. |
-| `PREVIOUS_EXPORT` | Die Anlage ist ein früheres ZIP-Paket aus diesem Vorgang. |
+[# th:unless="${history}"]| `NOT_SELECTED` | Die Anlage wurde für diesen Export nicht ausgewählt. |
+[/][# th:if="${history}"]| `HISTORY_ONLY` | Im Verlaufspaket sind die Anlagen nur aufgelistet. |
+[/]| `PREVIOUS_EXPORT` | Die Anlage ist ein früheres ZIP-Paket aus diesem Vorgang. |
 
 Prosuna gibt den Ordnern und den für den Export erzeugten Dateien im Paket
 englische Namen. Das Protokoll ist auf Deutsch. Bezeichnungen, Datenschlüssel
@@ -184,8 +203,8 @@ Ereignissen kann der Nachrichtentext fehlen.
 Prosuna filtert bekannte Felder für Zugangsdaten, etwa `password` und
 `access_token`, auch in übernommenen JSON-Antworten. In freien Texten oder
 anders benannten Feldern können vertrauliche Angaben stehen. Prüfen Sie
-deshalb besonders die Antworten anderer Systeme und die Anlagen. Die Inhalte
-der beigefügten Dateien bleiben unverändert.
+deshalb besonders die Antworten anderer Systeme[# th:if="${hasFiles}"] und die Anlagen. Die Inhalte
+der beigefügten Dateien bleiben unverändert[/].
 
 ### Dateien auf Veränderungen prüfen
 

@@ -272,7 +272,17 @@ class ProcessInstanceExportServiceTest {
         when(files.findAllByProcessInstanceIdAndRemovedAtIsNull(17L)).thenReturn(List.of(oldPackage));
         var entries = unzip(service.download(actor, 17, full).bytes());
         assertReadmes(entries, "Deshalb fehlt der Ordner `attachments/files/`", "contains no attachment files");
+        assertTrue(new String(entries.get("README.md"), StandardCharsets.UTF_8).contains("ausschließlich frühere"));
+        assertTrue(new String(entries.get("README.en.md"), StandardCharsets.UTF_8).contains("only earlier ZIP exports"));
         assertFalse(entries.keySet().stream().anyMatch(path -> path.startsWith("attachments/files/")));
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void readmesDistinguishAnEmptyIndexFromOmittedFiles() throws Exception {
+        when(files.findAllByProcessInstanceIdAndRemovedAtIsNull(17L)).thenReturn(List.of());
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        assertReadmes(entries, "ist daher leer", "is empty");
         verifyNoInteractions(storage);
     }
 
@@ -578,14 +588,24 @@ class ProcessInstanceExportServiceTest {
         var english = new String(entries.get("README.en.md"), StandardCharsets.UTF_8);
         assertTrue(german.contains(germanSummary) && german.contains("](README.en.md)"));
         assertTrue(english.contains(englishSummary) && english.contains("](README.md)"));
+        var history = "History".equals(json.readTree(entries.get("manifest.json")).get("scope").asText());
+        var hasFiles = entries.keySet().stream().anyMatch(path -> path.startsWith("attachments/files/"));
+        assertEquals(history, german.contains("Wo finde ich die Übersicht der Anlagen?"));
+        assertEquals(history, english.contains("Where can I find the list of attachments?"));
+        assertEquals(hasFiles, german.contains("Eine Datei fehlt?"));
+        assertEquals(hasFiles, english.contains("Missing a file?"));
         for (var readme : List.of(german, english)) {
-            assertFalse(readme.contains("<!-- package-summary -->"));
+            assertFalse(readme.contains("[#") || readme.contains("[/]") || readme.contains("${"));
+            assertTrue(readme.contains(history ? "Verlaufspaket-V-" : "Vorgangspaket-V-"));
+            assertEquals(hasFiles, readme.contains("└── files/"));
+            assertEquals(hasFiles, readme.contains("Lageplan.pdf"));
+            assertEquals(!hasFiles, readme.contains("└── index.json"));
             assertTrue(readme.contains("├── tasks/") && readme.contains("└── attachments/"));
             var links = Pattern.compile("\\]\\(([^)]+)\\)").matcher(readme);
             while (links.find()) assertTrue(entries.containsKey(links.group(1)), links.group(1));
-            for (var code : ExportSnapshot.AttachmentExclusion.values()) {
-                assertTrue(readme.contains(code.name()), code.name());
-            }
+            assertEquals(history, readme.contains("HISTORY_ONLY"));
+            assertEquals(!history, readme.contains("NOT_SELECTED"));
+            assertTrue(readme.contains("PREVIOUS_EXPORT"));
             for (var entry : entries.keySet()) {
                 if (!entry.startsWith("attachments/files/")) {
                     assertTrue(readme.contains(entry.substring(entry.lastIndexOf('/') + 1)), entry);

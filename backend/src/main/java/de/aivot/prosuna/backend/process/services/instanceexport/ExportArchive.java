@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.services.TemplateLoaderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.NumberUtils;
 import jakarta.annotation.Nonnull;
@@ -9,6 +10,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.springframework.util.unit.DataSize;
+import org.thymeleaf.exceptions.TemplateEngineException;
+import org.thymeleaf.templatemode.TemplateMode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
@@ -42,9 +45,13 @@ class ExportArchive {
         var bytes = UnsynchronizedByteArrayOutputStream.builder().get();
         try (var zip = new ZipOutputStream(bytes)) {
             var archive = new Writer(zip);
-            var summary = packageSummary(snapshot);
-            archive.readme("README.md", summary.german());
-            archive.readme("README.en.md", summary.english());
+            var packageInfo = Map.<String, Object>of(
+                    "history", snapshot.instance().scope() == ExportScope.History,
+                    "selected", snapshot.instance().attachmentSelection(),
+                    "hasFiles", !prepared.files().isEmpty(),
+                    "hasEntries", !snapshot.attachments().isEmpty());
+            archive.readme("README.md", packageInfo);
+            archive.readme("README.en.md", packageInfo);
             archive.add("history.pdf", new ByteArrayInputStream(pdf));
             archive.json("process-instance.json", snapshot.instance());
             archive.json("history.json", snapshot.history());
@@ -74,34 +81,10 @@ class ExportArchive {
         } catch (SizeLimit e) {
             var megabytes = NumberUtils.formatGermanNumber(StorageService.toMegabytes(limit), 0, 2);
             throw ResponseException.badRequest("Die unkomprimierten Dateien überschreiten die Exportgrenze von %s MB. Verringern Sie den Exportumfang.", megabytes);
-        } catch (IOException | tools.jackson.core.JacksonException e) {
+        } catch (IOException | tools.jackson.core.JacksonException | TemplateEngineException e) {
             throw ResponseException.internalServerErrorWithDetails(e, "Das Exportpaket konnte nicht erstellt werden.", null);
         }
         return bytes.toByteArray();
-    }
-
-    private record PackageSummary(@Nonnull String german, @Nonnull String english) {}
-
-    @Nonnull
-    private static PackageSummary packageSummary(@Nonnull ExportSnapshot snapshot) {
-        if (snapshot.instance().scope() == ExportScope.History) {
-            return new PackageSummary(
-                    "In diesem **Verlaufspaket** sind die Anlagen nur im Verzeichnis aufgeführt. Die Dateien selbst sind nicht beigefügt.",
-                    "This **history package** lists the attachments in the index. The files themselves are not included.");
-        }
-        if (snapshot.attachments().stream().noneMatch(file -> file.path() != null)) {
-            return new PackageSummary(
-                    "Dieses **Vorgangspaket** enthält keine Anlagen als Dateien. Deshalb fehlt der Ordner `attachments/files/`.",
-                    "This **case package** contains no attachment files, so there is no `attachments/files/` folder.");
-        }
-        if (snapshot.instance().attachmentSelection()) {
-            return new PackageSummary(
-                    "Dieses **Vorgangspaket** enthält nur die für den Export ausgewählten Anlagen. Sie finden sie im Ordner `attachments/files/`.",
-                    "This **case package** includes only the attachments selected for export. You can find them in `attachments/files/`.");
-        }
-        return new PackageSummary(
-                "Dieses **Vorgangspaket** enthält alle Anlagen, die Prosuna exportieren kann. Sie finden sie im Ordner `attachments/files/`.",
-                "This **case package** includes all attachments that Prosuna can export. You can find them in `attachments/files/`.");
     }
 
     private static final class SizeLimit extends RuntimeException {}
@@ -125,9 +108,9 @@ class ExportArchive {
             }
         }
 
-        void readme(@Nonnull String name, @Nonnull String summary) throws IOException {
-            var content = new ClassPathResource("instance-export/" + name).getContentAsString(StandardCharsets.UTF_8)
-                    .replace("<!-- package-summary -->", summary);
+        void readme(@Nonnull String name, @Nonnull Map<String, Object> packageInfo) throws IOException {
+            var template = new ClassPathResource("instance-export/" + name).getContentAsString(StandardCharsets.UTF_8);
+            var content = new TemplateLoaderService().processTemplateContent(template, packageInfo, TemplateMode.TEXT);
             add(name, new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
         }
 
