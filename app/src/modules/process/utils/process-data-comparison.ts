@@ -1,3 +1,22 @@
+import {type ProcessInstanceTaskEntity} from '../entities/process-instance-task-entity';
+import {ProcessTaskStatus} from '../enums/process-task-status';
+
+export function isUnsuccessfulAttempt(status: ProcessTaskStatus) {
+    return status === ProcessTaskStatus.Failed || status === ProcessTaskStatus.Aborted || status === ProcessTaskStatus.Restarted;
+}
+
+/**
+ * The worker initializes each attempt with {}. An unsuccessful attempt can retain that placeholder
+ * or a previously saved intermediate snapshot. The latter is available for inspection, but must
+ * not appear as a result. A completed task can deliberately clear every field.
+ */
+export function getTaskProcessData(task: Pick<ProcessInstanceTaskEntity, 'status' | 'processData'> | undefined,
+                                   mode: 'snapshot' | 'result' = 'snapshot'): Record<string, unknown> | null {
+    if (task == null) return null;
+    if (isUnsuccessfulAttempt(task.status) && (mode === 'result' || Object.keys(task.processData).length === 0)) return null;
+    return task.processData;
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
     return value != null && typeof value === 'object' && !Array.isArray(value);
 }
