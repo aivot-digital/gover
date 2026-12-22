@@ -28,6 +28,7 @@ export interface ProcessInstanceStatusResponse {
 export interface ProcessInstanceTaskStatusResponse {
     accessKey: string;
     status: ProcessTaskStatus;
+    paymentConfirmationAvailable?: boolean;
     statusOverride: string;
 }
 
@@ -137,6 +138,13 @@ export class CustomerTaskViewApiService extends BaseApiService {
             skipAuthCheck: true,
             doNotHandleStatusCodes: true,
         });
+    }
+
+    public async downloadPaymentConfirmation(instanceAccessKey: string, taskAccessKey: string): Promise<Blob> {
+        return this.getBlob(
+            `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/payment-confirmation/`,
+            {skipAuthCheck: true, doNotHandleStatusCodes: true},
+        );
     }
 
     public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string): Promise<Blob> {

@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessSubmissionBindingService;
 import de.aivot.prosuna.backend.process.services.ProcessVersionService;
+import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,6 +56,7 @@ class CustomerProcessInstanceViewControllerTest {
     private ProcessInstanceService processInstanceService;
     private ThemeService themeService;
     private CustomerProcessInstanceViewController controller;
+    private final ProcessTaskPaymentService payments = mock(ProcessTaskPaymentService.class);
 
     @BeforeEach
     void setUp() throws ResponseException {
@@ -116,7 +118,7 @@ class CustomerProcessInstanceViewControllerTest {
                 processService,
                 themeService,
                 assetService,
-                processSubmissionBindingService
+                processSubmissionBindingService, payments
         );
     }
 
@@ -246,5 +248,16 @@ class CustomerProcessInstanceViewControllerTest {
                 null,
                 null
         );
+    }
+
+    @Test
+    void blockedPaymentConfirmationIsAdvertisedOnlyForTheVisibleTask() throws Exception {
+        instance.setStatus(ProcessInstanceStatus.Aborted);
+        var own = createTask(9L, "own").setStatus(ProcessTaskStatus.Aborted);
+        when(processInstanceTaskService.retrieveByProcessInstanceIdAndAccessKey(42L, "own")).thenReturn(Optional.of(own));
+        when(payments.hasPaymentConfirmation(instance, own)).thenReturn(true);
+        assertTrue(controller.retrieve(INSTANCE_ACCESS_KEY, "other", null).tasks().isEmpty());
+        assertTrue(controller.retrieve(INSTANCE_ACCESS_KEY, "own", null).tasks().getFirst().paymentConfirmationAvailable());
+        verify(payments).hasPaymentConfirmation(instance, own);
     }
 }

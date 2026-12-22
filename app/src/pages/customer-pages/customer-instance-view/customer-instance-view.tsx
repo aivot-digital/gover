@@ -1,5 +1,6 @@
 import {getCustomerPageSurfaceColor} from '../../../theming/customer-page-surface';
 import {Typography, Box, ThemeProvider, useTheme} from '@mui/material';
+import {AlertComponent} from '../../../components/alert/alert-component';
 import {Outlet, useNavigate, useParams} from 'react-router-dom';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
@@ -15,6 +16,7 @@ import {LoadingPlaceholder} from '../../../components/loading-placeholder/loadin
 import {setErrorMessage} from '../../../slices/shell-slice';
 import {isApiError} from '../../../models/api-error';
 import {PageWrapper} from '../../../components/page-wrapper/page-wrapper';
+import {PaymentConfirmationDownload} from './payment-confirmation-download';
 import {CustomerInstanceViewHeader} from "./customer-instance-view-header";
 import {SnackbarTheme} from '../../../providers/snackbar-provider';
 import {useAppSelector} from "../../../hooks/use-app-selector";
@@ -26,6 +28,9 @@ import {showDialog} from "../../../slices/app-slice";
 import {ImprintDialog, ImprintDialogId} from "../../../dialogs/imprint-dialog/imprint-dialog";
 import {AccessibilityDialog, AccessibilityDialogId} from "../../../dialogs/accessibility-dialog/accessibility-dialog";
 import {HelpDialog, HelpDialogId} from "../../../dialogs/help-dialog/help.dialog";
+
+import {isProcessInstanceBlocked, ProcessInstanceStatus} from '../../../modules/process/enums/process-instance-status';
+import {ProcessTaskStatus} from '../../../modules/process/enums/process-task-status';
 
 const INSTANCE_POLL_INTERVAL_MS = 2000;
 
@@ -173,6 +178,7 @@ export function CustomerInstanceView() {
         }
 
         const customerTasks = getCustomerTasks(instanceStatus.tasks);
+        if (isProcessInstanceBlocked(instanceStatus.status)) return;
         if (taskAccessKey != null && customerTasks.some((task) => task.accessKey === taskAccessKey)) {
             return;
         }
@@ -197,6 +203,12 @@ export function CustomerInstanceView() {
     }
 
     const selectedTaskExists = selectedTask != null;
+    const receiptTask = taskAccessKey == null ? customerTasks[0] : selectedTask;
+    const blocked = isProcessInstanceBlocked(instanceStatus.status);
+    const locked = instanceStatus.status === ProcessInstanceStatus.Locked;
+    const showTask = selectedTaskExists && (!blocked || selectedTask.status === ProcessTaskStatus.Completed);
+    // The ordinary payment view includes its own download. An expired task only renders the deadline notice.
+    const separateReceipt = !showTask || selectedTask.status === ProcessTaskStatus.DeadlineExceeded;
 
     return (
         <ThemeProvider theme={resolvedTheme}>
@@ -221,24 +233,44 @@ export function CustomerInstanceView() {
                         >
                             {/* PageWrapper owns the horizontal gutters; keep all task states aligned with the header. */}
                             <Box sx={{py: {xs: 3, md: 5}}}>
+                                {blocked && (
+                                    <AlertComponent
+                                        color="info"
+                                        title={locked ? 'Der Vorgang ist vorübergehend gesperrt' : 'Der Vorgang wurde manuell beendet'}
+                                        text={locked
+                                            ? 'Sie können derzeit keine Angaben übermitteln oder Aufgaben zu diesem Vorgang bearbeiten.'
+                                            : 'Sie können keine weiteren Angaben übermitteln oder Aufgaben zu diesem Vorgang bearbeiten.'}
+                                        sx={{mb: 2, textWrap: 'balance'}}
+                                    >
+                                        {locked && <Typography>Rufen Sie diesen Link nach der Entsperrung erneut auf.</Typography>}
+                                        <Typography sx={{mt: 1}}>
+                                            Bei Fragen wenden Sie sich bitte an die zuständige Stelle.
+                                            {instanceStatus.legalSupportDepartmentId != null && instanceStatus.technicalSupportDepartmentId != null &&
+                                                ' Hinweise zur fachlichen Unterstützung finden Sie unter „Hilfe & FAQs“.'}
+                                        </Typography>
+                                    </AlertComponent>
+                                )}
+                                {separateReceipt && receiptTask?.paymentConfirmationAvailable && (
+                                    <PaymentConfirmationDownload instanceAccessKey={instanceAccessKey} taskAccessKey={receiptTask.accessKey}/>
+                                )}
                                 {
-                                    instanceStatus.tasks == null &&
+                                    !blocked && instanceStatus.tasks == null &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && !selectedTaskExists && activeCustomerTasks.length === 0 &&
+                                    !blocked && instanceStatus.tasks != null && !selectedTaskExists && activeCustomerTasks.length === 0 &&
                                     <NoTaskToDoPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !selectedTaskExists &&
+                                    !blocked && instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !selectedTaskExists &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
-                                    instanceStatus.tasks != null && selectedTaskExists &&
-                                    <Outlet context={outletContext}/>
+                                    instanceStatus.tasks != null && showTask &&
+                                    <Outlet key={selectedTask.paymentConfirmationAvailable ? 'paid' : 'task'} context={outletContext}/>
                                 }
                             </Box>
                         </PageWrapper>
