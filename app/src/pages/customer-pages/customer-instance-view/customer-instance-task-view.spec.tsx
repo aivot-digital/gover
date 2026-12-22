@@ -1,6 +1,6 @@
 import {literalAuthoredValue} from '../../../models/element-data';
 import React from 'react';
-import {act, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {createDerivedRuntimeElementData} from '../../../models/element-data';
@@ -46,10 +46,6 @@ vi.mock('../../../hooks/use-app-dispatch', () => ({
     useAppDispatch: () => mocks.dispatch,
 }));
 
-vi.mock('../../../utils/with-delay', () => ({
-    withDelay: (promise: Promise<unknown>) => promise,
-}));
-
 vi.mock('../../../modules/elements/components/element-derivation-context', async () => {
     const {useRemovableFileUploadAttachments} = await import('../../../components/file-upload-field/removable-file-upload-attachments-context');
     const {useFileUploadAttachmentDownload} = await import('../../../components/file-upload-field/file-upload-attachment-download-context');
@@ -69,7 +65,7 @@ vi.mock('../../../modules/elements/components/element-derivation-context', async
                 </button>
                 <button
                     type="button"
-                    onClick={() => void props.onEvent({field: 'inline'}, 'submit')}
+                    onClick={() => void props.onTaskEvent({field: 'inline'}, 'submit', async () => true)}
                 >
                     Inline-Event
                 </button>
@@ -463,13 +459,56 @@ describe('CustomerInstanceTaskView', () => {
             [],
             'submit',
         ));
-        expect(mocks.refreshInstanceStatus).toHaveBeenCalledOnce();
         expect(await screen.findByRole('button', {name: 'Weiter'})).toBeInTheDocument();
-        expectDispatchedAction('shell/setLoadingMessage', {
-            blocking: true,
-            estimatedTime: 500,
-            message: 'Aktion wird verarbeitet: Daten einreichen',
+        expect(mocks.refreshInstanceStatus).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    });
+
+    it('blocks repeated actions from the start of inline validation and releases the form when validation fails', async () => {
+        const validation = Promise.withResolvers<boolean>();
+        render(<CustomerInstanceTaskView/>);
+        const submit = await screen.findByRole('button', {name: 'Daten einreichen'});
+        let submission: Promise<void>;
+        act(() => {
+            submission = mocks.elementDerivationProps.onTaskEvent({}, 'submit', () => validation.promise);
         });
+        expect(screen.getByText('Aktion wird verarbeitet: Daten einreichen…')).toBeInTheDocument();
+        fireEvent.click(submit);
+        fireEvent.click(screen.getByRole('button', {name: 'Inline-Event'}));
+        await act(async () => {
+            validation.resolve(false);
+            await submission;
+        });
+        expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).not.toHaveBeenCalled();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        expect(submit.closest('[inert]')).toBeNull();
+    });
+
+    it('blocks both submission paths while the upload and status refresh are pending', async () => {
+        let finishUpload!: (view: ReadyCustomerTaskView) => void;
+        vi.mocked(ProcessInstanceTaskApiService.prototype.putCustomerTaskView)
+            .mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+        let finishRefresh!: () => void;
+        mocks.refreshInstanceStatus.mockReturnValueOnce(new Promise<void>(resolve => { finishRefresh = resolve; }));
+
+        render(<CustomerInstanceTaskView/>);
+        const submit = await screen.findByRole('button', {name: 'Daten einreichen'});
+        const inline = screen.getByRole('button', {name: 'Inline-Event'});
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        fireEvent.click(submit);
+        expect(screen.getByRole('progressbar')).toBeInTheDocument();
+        expect(screen.getByText('Aktion wird verarbeitet: Daten einreichen…').closest('[role="status"]')).toBeTruthy();
+        expect(submit.closest('[inert]')).toContainElement(inline);
+        fireEvent.click(inline);
+        fireEvent.click(submit);
+        await waitFor(() => expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).toHaveBeenCalledOnce());
+
+        finishUpload(createTaskView());
+        await waitFor(() => expect(mocks.refreshInstanceStatus).toHaveBeenCalledOnce());
+        expect(screen.getByRole('progressbar')).toBeInTheDocument();
+        await act(async () => finishRefresh());
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        expect(submit.closest('[inert]')).toBeNull();
     });
 
     it('lets the upload fields remove the stored uploads of the task after an event keeps it open', async () => {
@@ -510,9 +549,8 @@ describe('CustomerInstanceTaskView', () => {
             [],
             'submit',
         ));
-        expectDispatchedAction('shell/setLoadingMessage', expect.objectContaining({
-            message: 'Aktion wird verarbeitet: Daten einreichen',
-        }));
+        expect(screen.getByText('Aktion wird verarbeitet: Daten einreichen…')).toBeVisible();
+        expect(await screen.findByRole('button', {name: 'Weiter'})).toBeInTheDocument();
     });
 
     it('sends only the files of upload fields that the derivation of the submitted values shows and leaves unlocked', async () => {
@@ -545,7 +583,7 @@ describe('CustomerInstanceTaskView', () => {
 
         render(<CustomerInstanceTaskView/>);
         await screen.findByRole('button', {name: 'Inline-Event'});
-        await act(() => mocks.elementDerivationProps.onEvent(values, 'submit'));
+        await act(() => mocks.elementDerivationProps.onTaskEvent(values, 'submit', async () => true));
 
         expect(deriveTaskView).toHaveBeenCalledWith('instance-key', 'task-key', values, ['ALL']);
         expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).toHaveBeenCalledWith(
@@ -576,7 +614,9 @@ describe('CustomerInstanceTaskView', () => {
         render(<CustomerInstanceTaskView/>);
         await user.click(await screen.findByRole('button', {name: 'Daten einreichen'}));
 
-        expect(await screen.findByTestId('computed-errors')).toHaveTextContent('Dieses Feld ist erforderlich.');
+        expect(screen.getByRole('progressbar')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('computed-errors')).toHaveTextContent('Dieses Feld ist erforderlich.'));
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
         expectSnackbar('Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.');
         expectActionTypeNotDispatched('shell/setErrorMessage');
         expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
@@ -609,7 +649,8 @@ describe('CustomerInstanceTaskView', () => {
 
         await waitFor(() => expectSnackbar('Die Aufgabe konnte nicht verarbeitet werden.'));
         expectActionTypeNotDispatched('shell/setErrorMessage');
-        expect(screen.getByRole('button', {name: 'Daten einreichen'})).toBeInTheDocument();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Daten einreichen'}).closest('[inert]')).toBeNull();
     });
 
     it('reloads identity requirements when an event loses its identity session', async () => {
@@ -629,7 +670,7 @@ describe('CustomerInstanceTaskView', () => {
         expectActionTypeNotDispatched('shell/addSnackbarMessage');
     });
 
-    it('reloads identity requirements when derivation loses its identity session', async () => {
+    it.each(['edit', 'submit'])('reloads identity requirements when derivation loses its identity session during %s', async (step) => {
         vi.mocked(CustomerTaskViewApiService.prototype.getTaskView)
             .mockResolvedValueOnce(createTaskView())
             .mockResolvedValueOnce(createBlockedTaskView({
@@ -640,9 +681,19 @@ describe('CustomerInstanceTaskView', () => {
         const user = userEvent.setup();
 
         render(<CustomerInstanceTaskView/>);
-        await user.click(await screen.findByRole('button', {name: 'Ableiten'}));
+        const derive = await screen.findByRole('button', {name: 'Ableiten'});
+        if (step === 'edit') {
+            await user.click(derive);
+        } else {
+            const {onTaskEvent, onDerive} = mocks.elementDerivationProps;
+            await act(() => onTaskEvent({}, 'submit', async () => {
+                await onDerive({}, {skipErrorsForElementIds: ['ALL']});
+                return true;
+            }));
+        }
 
         expect(await screen.findByRole('link', {name: /Mit „BundID“ anmelden/})).toBeInTheDocument();
+        expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).not.toHaveBeenCalled();
         expectActionTypeNotDispatched('shell/addSnackbarMessage');
     });
 
@@ -665,7 +716,7 @@ describe('CustomerInstanceTaskView', () => {
 
         await waitFor(() => expect(mocks.elementDerivationProps).toBeDefined());
         expect(mocks.elementDerivationProps.readOnly).toBe(true);
-        expect(mocks.elementDerivationProps.onEvent).toBeUndefined();
+        expect(mocks.elementDerivationProps.onTaskEvent).toBeUndefined();
         expect(screen.queryByRole('button', {name: 'Daten einreichen'})).not.toBeInTheDocument();
     });
 
@@ -683,7 +734,7 @@ describe('CustomerInstanceTaskView', () => {
         await waitFor(() => expect(CustomerTaskViewApiService.prototype.getTaskView).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(mocks.elementDerivationProps?.authoredElementValues).toEqual({state: literalAuthoredValue('completed')}));
         expect(mocks.elementDerivationProps.readOnly).toBe(true);
-        expect(mocks.elementDerivationProps.onEvent).toBeUndefined();
+        expect(mocks.elementDerivationProps.onTaskEvent).toBeUndefined();
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
 

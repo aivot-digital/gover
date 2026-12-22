@@ -30,6 +30,7 @@ import {
 } from './process-task-view-page';
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import {dispatchProcessAssignedTaskCountRefreshEvent} from '../../utils/process-assigned-task-count-events';
+import {taskEventLoadingMessage, withTaskEventMinimumDuration} from '../../utils/task-view-event-progress';
 import {getPreviewableAttachmentMediaType} from '../../utils/process-attachment-preview';
 import {isApiError, isApiUnreachableError, isOfflineApiError} from '../../../../models/api-error';
 import {
@@ -90,6 +91,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const pendingOfflineRetryRef = useRef(false);
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
+    const submittingRef = useRef(false);
     const skipChangeBlockerRef = useRef(false);
     const deadlineExceededRef = useRef(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
@@ -435,6 +437,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         inFlightSavePromiseRef.current = null;
         storedFileItemsRef.current = new Map();
         isResolvingBlockedNavigationRef.current = false;
+        submittingRef.current = false;
         setSubmittingEvent(false);
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
@@ -703,59 +706,48 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         [handleDownloadAttachment, handleViewAttachment, isLoadingTaskAttachments, taskAttachmentSets, taskAttachments],
     );
 
-    const handleTaskViewEvent = async (evt: TaskViewEvent, requestedEventPayload: AuthoredElementValues) => {
-        if (item == null || taskView == null || deadlineExceededRef.current) {
+    const handleTaskViewEvent = async (evt: TaskViewEvent, requestedEventPayload: AuthoredElementValues, validate?: () => Promise<boolean>) => {
+        if (item == null || taskView == null || submittingRef.current || deadlineExceededRef.current) {
             return;
         }
 
         let shouldNavigateAway = false;
         const session = taskSessionRef.current;
+        submittingRef.current = true;
         setSubmittingEvent(true);
+        dispatch(setLoadingMessage(taskEventLoadingMessage(evt)));
 
         if (pushUpdateTimeoutRef.current != null) {
             window.clearTimeout(pushUpdateTimeoutRef.current);
             pushUpdateTimeoutRef.current = null;
         }
 
-        if (inFlightSavePromiseRef.current != null) {
-            await inFlightSavePromiseRef.current;
-        }
-
-        if (deadlineExceededRef.current || session !== taskSessionRef.current) return;
-
-        const eventPayload = adoptStoredFileItems(requestedEventPayload);
-        if (manualAssignment && getSelectedRecipient(requestedEventPayload) !== getSelectedRecipient(latestTaskInputDataRef.current)) {
+        let eventPayload = requestedEventPayload;
+        const submit = async () => {
+            if (validate && !(await validate())) return;
+            if (inFlightSavePromiseRef.current) await inFlightSavePromiseRef.current;
+            if (deadlineExceededRef.current || session !== taskSessionRef.current) return;
             // A save that the event waited for may already have cleared this revoked selection.
-            setSubmittingEvent(false);
-            return;
-        }
+            if (manualAssignment && getSelectedRecipient(requestedEventPayload) !== getSelectedRecipient(latestTaskInputDataRef.current)) return;
 
-        dispatch(
-            setLoadingMessage({
-                message: `Aktion wird verarbeitet: ${evt.label}`,
-                blocking: true,
-                estimatedTime: 500,
-            }),
-        );
+            eventPayload = adoptStoredFileItems(requestedEventPayload);
+            latestTaskInputDataRef.current = eventPayload;
+            const files = await collectFileUploads(eventPayload);
+            if (deadlineExceededRef.current || session !== taskSessionRef.current) return;
+            return new ProcessInstanceTaskApiService().putStaffTaskView(
+                item.task.processInstanceId, item.task.id, eventPayload, files, evt.event,
+            );
+        };
 
-        latestTaskInputDataRef.current = eventPayload;
-
-        return withDelay(
-            collectFileUploads(eventPayload).then((files) => new ProcessInstanceTaskApiService().putStaffTaskView(
-                item.task.processInstanceId,
-                item.task.id,
-                eventPayload,
-                files,
-                evt.event,
-            )),
-            500,
-        )
+        return withTaskEventMinimumDuration(submit())
             .then(async (updatedTaskView) => {
+                if (!updatedTaskView || session !== taskSessionRef.current) return;
                 dispatchProcessAssignedTaskCountRefreshEvent();
                 // The update succeeded, so a repeated event must not upload its files again if the status lookup fails.
                 adoptSavedTaskView(eventPayload, updatedTaskView);
 
                 const updatedTask = await new ProcessInstanceTaskApiService().retrieve(item.task.id);
+                if (session !== taskSessionRef.current) return;
 
                 if (updatedTask.status === ProcessTaskStatus.Running || updatedTask.status === ProcessTaskStatus.InProgress ||
                     updatedTask.status === ProcessTaskStatus.AwaitingStaff) {
@@ -805,7 +797,10 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 }
             })
             .finally(() => {
-                if (session === taskSessionRef.current) setSubmittingEvent(false);
+                if (session === taskSessionRef.current) {
+                    submittingRef.current = false;
+                    setSubmittingEvent(false);
+                }
                 if (!shouldNavigateAway && !deadlineExceededRef.current) {
                     skipChangeBlockerRef.current = false;
                 }
@@ -817,13 +812,13 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         await handleTaskViewEvent(evt, latestTaskInputDataRef.current);
     };
 
-    const handleInlineEvent = async (values: AuthoredElementValues, event: string): Promise<void> => {
+    const handleInlineEvent = async (values: AuthoredElementValues, event: string, validate: () => Promise<boolean>): Promise<void> => {
         const evt = taskView?.events.find((taskViewEvent) => taskViewEvent.event === event) ?? {
             label: event,
             event,
         };
 
-        await handleTaskViewEvent(evt, values);
+        await handleTaskViewEvent(evt, values, validate);
     };
 
     const handleAuthoredValuesChange = (authoredValues: AuthoredElementValues) => {
@@ -972,6 +967,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
     return (
         <Box
+            inert={submittingEvent}
             sx={{
                 pt: 1,
             }}
@@ -1001,7 +997,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                                 authoredElementValues={taskInputData}
                                 onAuthoredElementValuesChange={handleAuthoredValuesChange}
                                 computedErrors={computedErrors}
-                                onEvent={handleInlineEvent}
+                                onTaskEvent={handleInlineEvent}
                                 taskViewMode="staff"
                                 showErrorSummary
                                 onDerive={(aev, derivationOptions) => {

@@ -5,6 +5,7 @@ import {useNavigate, useOutletContext, useParams} from 'react-router-dom';
 import {Chip} from '../../../components/chip/chip';
 import {FileUploadAttachmentDownloadProvider} from '../../../components/file-upload-field/file-upload-attachment-download-context';
 import {RemovableFileUploadAttachmentsProvider} from '../../../components/file-upload-field/removable-file-upload-attachments-context';
+import {LoadingProgress} from '../../../components/loading-overlay/loading-progress';
 import {LoadingPlaceholder} from '../../../components/loading-placeholder/loading-placeholder';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {isApiError} from '../../../models/api-error';
@@ -26,6 +27,7 @@ import type {IdentitySelectionApi} from '../../../modules/identity/models/identi
 import type {IdentitySlot} from '../../../modules/identity/models/identity-slot';
 import {TaskViewEventButtons} from '../../../modules/process/components/task-view-event-buttons';
 import {isTaskDeadlineExceededError} from '../../../modules/process/utils/task-deadline-error';
+import {taskEventLoadingMessage, withTaskEventMinimumDuration} from '../../../modules/process/utils/task-view-event-progress';
 import {collectTaskViewFileUploads} from '../../../modules/process/utils/task-view-file-uploads';
 import {
     hasCustomerTaskIdentityRequirements,
@@ -36,9 +38,8 @@ import {
     ProcessInstanceTaskApiService,
     type TaskViewEvent,
 } from '../../../modules/process/services/process-instance-task-api-service';
-import {clearLoadingMessage, setErrorMessage, setLoadingMessage} from '../../../slices/shell-slice';
+import {clearLoadingMessage, setErrorMessage, setLoadingMessage, type ShellLoadingMessage} from '../../../slices/shell-slice';
 import {showApiErrorSnackbar, showErrorSnackbar} from '../../../slices/snackbar-slice';
-import {withDelay} from '../../../utils/with-delay';
 import type {CustomerInstanceViewOutletContext} from './customer-instance-view';
 import {
     buildCustomerInstancePath,
@@ -71,6 +72,8 @@ export function CustomerInstanceTaskView() {
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
     const [editedAuthoredValues, setEditedAuthoredValues] = useState<AuthoredElementValues | null>(null);
     const [derivedErrors, setDerivedErrors] = useState<DerivedRuntimeElementData | null>(null);
+    const [submission, setSubmission] = useState<ShellLoadingMessage>();
+    const submittingRef = useRef(false);
     const latestAuthoredValuesRef = useRef<AuthoredElementValues>({});
     const taskViewLoadGenerationRef = useRef(0);
     const previousTaskStateRef = useRef({instanceAccessKey, taskAccessKey, taskIsActive});
@@ -240,24 +243,28 @@ export function CustomerInstanceTaskView() {
             });
     }, [handleDeadlineExceeded, handleRequiredIdentityAuthentication, instanceAccessKey, taskAccessKey, taskApi]);
 
-    const handleTaskViewEvent = useCallback(async (event: TaskViewEvent, values: AuthoredElementValues): Promise<void> => {
-        dispatch(setLoadingMessage({
-            message: `Aktion wird verarbeitet: ${event.label}`,
-            blocking: true,
-            estimatedTime: 500,
-        }));
+    const handleTaskViewEvent = useCallback(async (event: TaskViewEvent, values: AuthoredElementValues, validate?: () => Promise<boolean>): Promise<void> => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
+        const loadGeneration = taskViewLoadGenerationRef.current;
+        setSubmission(taskEventLoadingMessage(event));
 
         latestAuthoredValuesRef.current = values;
 
         try {
-            const files = taskView != null && taskView !== 'failed' && hasCustomerTaskViewContent(taskView)
-                ? await collectTaskViewFileUploads(taskView.layout, values, (derivableValues) => handleDerive(derivableValues, ['ALL']))
-                : [];
-            const updatedTaskView = await withDelay(
-                new ProcessInstanceTaskApiService()
-                    .putCustomerTaskView(instanceAccessKey, taskAccessKey, values, files, event.event),
-                500,
-            );
+            const submit = async () => {
+                if (validate && !(await validate())) return;
+                // Validation or file derivation may have reloaded the task after the identity session expired.
+                if (loadGeneration !== taskViewLoadGenerationRef.current) return;
+                const files = taskView != null && taskView !== 'failed' && hasCustomerTaskViewContent(taskView)
+                    ? await collectTaskViewFileUploads(taskView.layout, values, (derivableValues) => handleDerive(derivableValues, ['ALL']))
+                    : [];
+                if (loadGeneration !== taskViewLoadGenerationRef.current) return;
+                return new ProcessInstanceTaskApiService()
+                    .putCustomerTaskView(instanceAccessKey, taskAccessKey, values, files, event.event);
+            };
+            const updatedTaskView = await withTaskEventMinimumDuration(submit());
+            if (!updatedTaskView || loadGeneration !== taskViewLoadGenerationRef.current) return;
 
             setTaskView(updatedTaskView);
             setDerivedErrors(null);
@@ -281,7 +288,7 @@ export function CustomerInstanceTaskView() {
                 navigate(buildCustomerInstancePath(instanceAccessKey), {replace: true});
             }
         } catch (error) {
-            if (handleDeadlineExceeded(error) || handleRequiredIdentityAuthentication(error)) {
+            if (loadGeneration !== taskViewLoadGenerationRef.current || handleDeadlineExceeded(error) || handleRequiredIdentityAuthentication(error)) {
                 return;
             }
             if (isApiError(error) && isDerivedRuntimeElementData(error.details)) {
@@ -291,7 +298,8 @@ export function CustomerInstanceTaskView() {
                 dispatch(showApiErrorSnackbar(error, 'Die Aufgabe konnte nicht verarbeitet werden.'));
             }
         } finally {
-            dispatch(clearLoadingMessage());
+            submittingRef.current = false;
+            setSubmission(undefined);
         }
     }, [
         dispatch,
@@ -310,7 +318,7 @@ export function CustomerInstanceTaskView() {
         await handleTaskViewEvent(event, latestAuthoredValuesRef.current);
     }, [handleTaskViewEvent]);
 
-    const handleInlineEvent = useCallback(async (values: AuthoredElementValues, event: string): Promise<void> => {
+    const handleInlineEvent = useCallback(async (values: AuthoredElementValues, event: string, validate: () => Promise<boolean>): Promise<void> => {
         const taskViewEvent = taskView != null && taskView !== 'failed'
             ? taskView.events?.find((candidate) => candidate.event === event)
             : undefined;
@@ -318,7 +326,7 @@ export function CustomerInstanceTaskView() {
         await handleTaskViewEvent(taskViewEvent ?? {
             label: event,
             event,
-        }, values);
+        }, values, validate);
     }, [handleTaskViewEvent, taskView]);
 
     const handleAuthoredValuesChange = useCallback((values: AuthoredElementValues): void => {
@@ -374,31 +382,34 @@ export function CustomerInstanceTaskView() {
     const authoredValues = editedAuthoredValues ?? taskView.data;
 
     return (
-        <Box>
-            <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>
-                <FileUploadAttachmentDownloadProvider value={downloadAttachment}>
-                    <ElementDerivationContext
-                        element={taskView.layout}
-                        authoredElementValues={authoredValues}
-                        onAuthoredElementValuesChange={handleAuthoredValuesChange}
-                        computedErrors={derivedErrors?.elementStates}
-                        onDerive={(values, derivationOptions) => handleDerive(values, derivationOptions.skipErrorsForElementIds)}
-                        onEvent={taskIsActive ? handleInlineEvent : undefined}
-                        taskViewMode="customer"
-                        showErrorSummary
-                        readOnly={!taskIsActive}
-                    />
-                </FileUploadAttachmentDownloadProvider>
-            </RemovableFileUploadAttachmentsProvider>
+        <>
+            <LoadingProgress loadingMessage={submission}/>
+            <Box inert={submission != null}>
+                <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>
+                    <FileUploadAttachmentDownloadProvider value={downloadAttachment}>
+                        <ElementDerivationContext
+                            element={taskView.layout}
+                            authoredElementValues={authoredValues}
+                            onAuthoredElementValuesChange={handleAuthoredValuesChange}
+                            computedErrors={derivedErrors?.elementStates}
+                            onDerive={(values, derivationOptions) => handleDerive(values, derivationOptions.skipErrorsForElementIds)}
+                            onTaskEvent={taskIsActive ? handleInlineEvent : undefined}
+                            taskViewMode="customer"
+                            showErrorSummary
+                            readOnly={!taskIsActive}
+                        />
+                    </FileUploadAttachmentDownloadProvider>
+                </RemovableFileUploadAttachmentsProvider>
 
-            {
-                taskIsActive &&
-                <TaskViewEventButtons
-                    events={taskView.events}
-                    onEvent={handleEventClick}
-                />
-            }
-        </Box>
+                {
+                    taskIsActive &&
+                    <TaskViewEventButtons
+                        events={taskView.events}
+                        onEvent={handleEventClick}
+                    />
+                }
+            </Box>
+        </>
     );
 }
 

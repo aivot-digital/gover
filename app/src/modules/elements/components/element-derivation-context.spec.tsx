@@ -644,6 +644,31 @@ describe('ElementDerivationContext', () => {
         );
     });
 
+    it.each(['invalid', 'unavailable'])('locks the form before inline validation and stops if it is %s', async (failure) => {
+        const onDerive = failure === 'invalid'
+            ? vi.fn().mockResolvedValue(createDerivedRuntimeElementData({elementStates: {field: {error: 'Ungültige Eingabe'}}}))
+            : vi.fn().mockRejectedValue({status: 503, displayableToUser: true, message: 'Nicht erreichbar', details: null});
+        const onTaskEvent = vi.fn(async (_values, _event, validate: () => Promise<boolean>) => {
+            expect(onDerive).not.toHaveBeenCalled();
+            expect(await validate()).toBe(false);
+        });
+        const values = {field: literalAuthoredValue('submitted')};
+        render(
+            <ElementDerivationContext
+                element={createRootElement()}
+                authoredElementValues={values}
+                onAuthoredElementValuesChange={vi.fn()}
+                onDerive={onDerive}
+                onTaskEvent={onTaskEvent}
+                deriveOnMount={false}
+            />,
+        );
+        await act(async () => {
+            await observeViewProps.mock.lastCall?.[0].onEvent(values, 'submit');
+        });
+        expect(onTaskEvent).toHaveBeenCalledWith(values, 'submit', expect.any(Function));
+    });
+
     it('passes the derivation of the submitted values to the event handler', async () => {
         const derivedData = createDerivedRuntimeElementData({
             elementStates: {
