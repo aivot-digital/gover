@@ -4,10 +4,6 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
-import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.models.KeycloakUser;
 import de.aivot.prosuna.backend.user.permissions.UserPermissionProvider;
@@ -28,27 +24,9 @@ import java.util.Optional;
 
 @Service
 public class UserService implements EntityService<UserEntity, String> {
-    private static final List<ProcessTaskStatus> DELETION_BLOCKING_TASK_STATUSES = List.of(
-            ProcessTaskStatus.Running,
-            ProcessTaskStatus.InProgress,
-            ProcessTaskStatus.AwaitingStaff,
-            ProcessTaskStatus.Paused,
-            ProcessTaskStatus.Restarted
-    );
-
-    // Every status that is not finished; failed cases can still be restarted.
-    private static final List<ProcessInstanceStatus> DELETION_BLOCKING_INSTANCE_STATUSES = List.of(
-            ProcessInstanceStatus.Created,
-            ProcessInstanceStatus.Running,
-            ProcessInstanceStatus.Paused,
-            ProcessInstanceStatus.Failed
-    );
-
     private final KeyCloakApiService keyCloakApiService;
     private final ImportedUserSystemRoleService importedUserSystemRoleService;
     private final PermissionService permissionService;
-    private final ProcessInstanceRepository processInstanceRepository;
-    private final ProcessInstanceTaskRepository processInstanceTaskRepository;
     private final UserPurgeService userPurgeService;
     private final UserRepository userRepository;
 
@@ -57,16 +35,12 @@ public class UserService implements EntityService<UserEntity, String> {
             KeyCloakApiService keyCloakApiService,
             ImportedUserSystemRoleService importedUserSystemRoleService,
             PermissionService permissionService,
-            ProcessInstanceRepository processInstanceRepository,
-            ProcessInstanceTaskRepository processInstanceTaskRepository,
             UserPurgeService userPurgeService,
             UserRepository userRepository
     ) {
         this.keyCloakApiService = keyCloakApiService;
         this.importedUserSystemRoleService = importedUserSystemRoleService;
         this.permissionService = permissionService;
-        this.processInstanceRepository = processInstanceRepository;
-        this.processInstanceTaskRepository = processInstanceTaskRepository;
         this.userPurgeService = userPurgeService;
         this.userRepository = userRepository;
     }
@@ -235,21 +209,11 @@ public class UserService implements EntityService<UserEntity, String> {
             throw ResponseException.conflict("Beispieldatensätze können nicht gelöscht werden.");
         }
 
-        var blockingAssignedTaskCount = processInstanceTaskRepository.countByAssignedUserIdAndStatusIn(
-                entity.getId(),
-                DELETION_BLOCKING_TASK_STATUSES
-        );
-
-        if (blockingAssignedTaskCount > 0) {
+        if (userPurgeService.hasOpenTasks(entity.getId())) {
             throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Aufgaben zugewiesen sind.");
         }
 
-        var blockingAssignedInstanceCount = processInstanceRepository.countByAssignedUserIdAndStatusIn(
-                entity.getId(),
-                DELETION_BLOCKING_INSTANCE_STATUSES
-        );
-
-        if (blockingAssignedInstanceCount > 0) {
+        if (userPurgeService.hasOpenInstances(entity.getId())) {
             throw ResponseException.conflict("Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Vorgänge zugewiesen sind.");
         }
 

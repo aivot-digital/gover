@@ -2,6 +2,10 @@ package de.aivot.prosuna.backend.user.services;
 
 import de.aivot.prosuna.backend.config.repositories.UserConfigRepository;
 import de.aivot.prosuna.backend.department.repositories.DepartmentMembershipRepository;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.services.ProcessListService;
 import de.aivot.prosuna.backend.search.repositories.SearchRecentItemRepository;
 import de.aivot.prosuna.backend.teams.repositories.TeamMembershipRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
@@ -12,12 +16,23 @@ import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
 /**
  * Removes all access and settings of a deleted account and masks its name and email address. The row stays, because
  * case history, process changes and attachments keep referencing it, and the masked name keeps them traceable.
+ * Callers must not purge an account that still has open tasks or instances.
  */
 @Service
 public class UserPurgeService {
+    // Every status that is not finished; failed cases can still be restarted.
+    private static final List<ProcessInstanceStatus> OPEN_INSTANCE_STATUSES = List.of(
+            ProcessInstanceStatus.Created,
+            ProcessInstanceStatus.Running,
+            ProcessInstanceStatus.Paused,
+            ProcessInstanceStatus.Failed
+    );
+
     private final UserRepository userRepository;
     private final UserApiKeyRepository userApiKeyRepository;
     private final UserDeputyRepository userDeputyRepository;
@@ -25,6 +40,8 @@ public class UserPurgeService {
     private final DepartmentMembershipRepository departmentMembershipRepository;
     private final UserConfigRepository userConfigRepository;
     private final SearchRecentItemRepository searchRecentItemRepository;
+    private final ProcessInstanceRepository processInstanceRepository;
+    private final ProcessInstanceTaskRepository processInstanceTaskRepository;
 
     public UserPurgeService(
             UserRepository userRepository,
@@ -33,7 +50,9 @@ public class UserPurgeService {
             TeamMembershipRepository teamMembershipRepository,
             DepartmentMembershipRepository departmentMembershipRepository,
             UserConfigRepository userConfigRepository,
-            SearchRecentItemRepository searchRecentItemRepository
+            SearchRecentItemRepository searchRecentItemRepository,
+            ProcessInstanceRepository processInstanceRepository,
+            ProcessInstanceTaskRepository processInstanceTaskRepository
     ) {
         this.userRepository = userRepository;
         this.userApiKeyRepository = userApiKeyRepository;
@@ -42,11 +61,38 @@ public class UserPurgeService {
         this.departmentMembershipRepository = departmentMembershipRepository;
         this.userConfigRepository = userConfigRepository;
         this.searchRecentItemRepository = searchRecentItemRepository;
+        this.processInstanceRepository = processInstanceRepository;
+        this.processInstanceTaskRepository = processInstanceTaskRepository;
+    }
+
+    public boolean hasOpenTasks(@Nonnull String userId) {
+        return processInstanceTaskRepository.countByAssignedUserIdAndStatusIn(userId, ProcessListService.OPEN_TASK_STATUSES) > 0;
+    }
+
+    public boolean hasOpenInstances(@Nonnull String userId) {
+        return processInstanceRepository.countByAssignedUserIdAndStatusIn(userId, OPEN_INSTANCE_STATUSES) > 0;
     }
 
     @Nonnull
     @Transactional
     public UserEntity purge(@Nonnull UserEntity user) {
+        removeAccess(user);
+        user.clearPersonalData();
+        user.setDeletedInIdp(true);
+
+        return userRepository.save(user);
+    }
+
+    /**
+     * Removes all access and settings but keeps the name, so open tasks and instances still show who they belong to.
+     */
+    @Transactional
+    public void revokeAccess(@Nonnull UserEntity user) {
+        removeAccess(user);
+        userRepository.save(user);
+    }
+
+    private void removeAccess(@Nonnull UserEntity user) {
         var userId = user.getId();
 
         userApiKeyRepository.deleteAllByUserId(userId);
@@ -58,11 +104,7 @@ public class UserPurgeService {
         userConfigRepository.deleteAllByUserId(userId);
         searchRecentItemRepository.deleteAllByUserId(userId);
 
-        user.clearPersonalData();
         user.setEnabled(false)
-                .setDeletedInIdp(true)
                 .setSystemRoleId(null);
-
-        return userRepository.save(user);
     }
 }

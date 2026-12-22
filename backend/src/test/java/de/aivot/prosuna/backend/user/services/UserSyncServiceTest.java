@@ -12,6 +12,8 @@ import de.aivot.prosuna.backend.user.services.KeyCloakApiService;
 import de.aivot.prosuna.backend.user.services.UserSyncService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -28,6 +30,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -157,6 +160,69 @@ class UserSyncServiceTest {
         var syncedUsers = (List<?>) metadata.getValue().get("syncedUsers");
         assertEquals(1, syncedUsers.size());
         assertEquals("u******@example.org", ((Map<?, ?>) syncedUsers.getFirst()).get("email"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void syncUsersShouldPurgeAccountsDeletedInKeycloakOnlyWithoutOpenWork(boolean openTasks) throws ResponseException {
+        var auditService = mock(AuditService.class);
+        var scopedAuditService = mock(ScopedAuditService.class);
+        var auditLogPayload = mock(AuditLogPayload.class, RETURNS_SELF);
+        when(auditService.createScopedAuditService(UserSyncService.class, "Mitarbeiter:innen")).thenReturn(scopedAuditService);
+        when(scopedAuditService.create()).thenReturn(auditLogPayload);
+
+        var userRepository = mock(UserRepository.class);
+        var keycloakApiService = mock(KeyCloakApiService.class);
+        var userPurgeService = mock(UserPurgeService.class);
+
+        var removedUser = new UserEntity()
+                .setId("user-1")
+                .setEmail("user@example.org")
+                .setEnabled(true)
+                .setDeletedInIdp(false)
+                .setSystemRoleId(3);
+
+        when(userRepository.findAll()).thenReturn(List.of(removedUser));
+        when(keycloakApiService.listUsers()).thenReturn(List.of());
+        when(keycloakApiService.retrieveUser("user-1")).thenReturn(Optional.empty());
+        when(userPurgeService.hasOpenTasks("user-1")).thenReturn(openTasks);
+        when(userPurgeService.hasOpenInstances("user-1")).thenReturn(!openTasks);
+        doAnswer(invocation -> {
+            removedUser.setEnabled(false).setSystemRoleId(null);
+            return null;
+        }).when(userPurgeService).revokeAccess(removedUser);
+
+        var service = new UserSyncService(
+                auditService,
+                userRepository,
+                keycloakApiService,
+                mock(ImportedUserSystemRoleService.class),
+                userPurgeService,
+                new SimpleMeterRegistry()
+        );
+
+        service.syncUsers();
+        service.syncUsers();
+
+        verify(userPurgeService, times(2)).revokeAccess(removedUser);
+        verify(userPurgeService, never()).purge(any());
+
+        // Only the run that revoked the access is logged, without the email address.
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> metadata = ArgumentCaptor.forClass(Map.class);
+        verify(auditLogPayload).setMetadata(metadata.capture());
+        assertEquals(1, metadata.getValue().get("accessRevokedCount"));
+        assertEquals(0, metadata.getValue().get("deletedInIdpCount"));
+        assertEquals(
+                List.of(Map.of("userId", "user-1", "enabled", false, "deletedInIdp", false, "action", "access_revoked")),
+                metadata.getValue().get("syncedUsers")
+        );
+
+        when(userPurgeService.hasOpenTasks("user-1")).thenReturn(false);
+        when(userPurgeService.hasOpenInstances("user-1")).thenReturn(false);
+        service.syncUsers();
+
+        verify(userPurgeService).purge(removedUser);
     }
 
     @Test
