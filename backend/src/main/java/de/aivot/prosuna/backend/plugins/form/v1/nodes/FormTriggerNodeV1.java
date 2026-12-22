@@ -879,15 +879,8 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         var failureMessage = paymentConfig == null
                 ? null
                 : renderOptionalPaymentMessage(context, paymentConfig.failureMessage());
-        var downloadUrl = prosunaConfig.createUrlWithTrailingSlash(
-                "/api/public/form/",
-                process.getSlug(),
-                config.formSlug,
-                "submit",
-                context.getThisProcessInstance().getAccessKey(),
-                context.getThisTask().getAccessKey(),
-                "payment-confirmation"
-        );
+        var downloadUrl = paymentConfirmationUrl(prosunaConfig, process.getSlug(), config.formSlug,
+                context.getThisProcessInstance().getAccessKey(), context.getThisTask().getAccessKey());
 
         try {
             var layout = new PaymentGroupPreset(
@@ -903,6 +896,13 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         } catch (IOException | WriterException e) {
             throw ResponseException.internalServerErrorWithDetails(e, "Die Zahlungsansicht konnte nicht erstellt werden.", null);
         }
+    }
+
+    @Nonnull
+    public static String paymentConfirmationUrl(@Nonnull ProsunaConfig config, @Nonnull String processSlug,
+                                                @Nonnull String formSlug, @Nonnull String instanceKey, @Nonnull String taskKey) {
+        return config.createUrlWithTrailingSlash("/api/public/form/", processSlug, formSlug,
+                "submit", instanceKey, taskKey, "payment-confirmation");
     }
 
     @Nullable

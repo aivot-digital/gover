@@ -44,6 +44,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FormRequestActionN
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
+import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerConfigV1;
+import de.aivot.prosuna.backend.plugins.form.v1.nodes.FormTriggerNodeV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -130,6 +132,21 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class CustomerProcessInstanceTaskViewControllerTest {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void blockedInstanceHidesTheFormButPreservesCompletedReceipts(ProcessInstanceStatus status) throws ResponseException {
+        var fixture = createFixture(new NoOpCustomerProcessNodeDefinition(), new AuthoredElementValues());
+        fixture.instance().setStatus(status);
+        fixture.task().setStatus(ProcessTaskStatus.AwaitingCustomer);
+        var failure = assertThrows(ResponseException.class, () ->
+                fixture.controller().retrieve(fixture.procAccess(), fixture.taskAccess(), null, null));
+        assertEquals(HttpStatus.CONFLICT, failure.getStatus());
+        assertTrue(ProcessTaskExecutionService.isInstanceBlocked(failure));
+        fixture.task().setStatus(ProcessTaskStatus.Completed);
+        var response = fixture.controller().retrieve(fixture.procAccess(), fixture.taskAccess(), null, null);
+        assertEquals(List.of(), response.events());
+    }
+
     @Test
     void retrieve_AllowsCompletedCustomerTask() throws ResponseException {
         var fixture = createFixture(
@@ -1125,12 +1142,16 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertNull(provider.eventInvokedWith);
     }
 
-    @Test
-    void getPaymentConfirmation_ReturnsPdfForPaidTask() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"Running,AwaitingPayment", "Locked,AwaitingPayment", "Aborted,Aborted", "Running,DeadlineExceeded",
+            "Completed,DeadlineExceeded", "Locked,Restarted", "Aborted,Restarted"})
+    void getPaymentConfirmation_ReturnsPdfForPaidTask(ProcessInstanceStatus status, ProcessTaskStatus taskStatus) throws Exception {
         var logoKey = UUID.randomUUID();
         var fixture = createPaymentConfirmationFixture(Map.of(
                 PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"
         ));
+        fixture.instance().setStatus(status);
+        fixture.task().setStatus(taskStatus);
         var transaction = paymentTransaction(XBezahldienstStatus.PAYED, expectedPaymentRedirectUrl(fixture));
         var process = processEntity();
         var department = new VDepartmentShadowedEntity()
@@ -1174,6 +1195,37 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 eq(logoKey),
                 same(department)
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Locked,AwaitingPayment", "Running,DeadlineExceeded", "Aborted,Restarted"})
+    void formPaymentsUseTheOriginalFormReceiptAfterCheckingOwnership(ProcessInstanceStatus status,
+                                                                    ProcessTaskStatus taskStatus) throws Exception {
+        var provider = mock(FormTriggerNodeV1.class);
+        when(provider.getKey()).thenReturn("form.form");
+        when(provider.getMajorVersion()).thenReturn(1);
+        when(provider.getNodeConfigurationClass()).thenReturn(FormTriggerConfigV1.class);
+        when(provider.getCustomerTaskView(any())).thenReturn(new ProcessNodeCustomerView(
+                new GroupLayoutElement(), List.of(), new AuthoredElementValues(), null));
+        var config = new FormTriggerConfigV1();
+        config.formSlug = "anmeldung";
+        var fixture = createPaymentConfirmationFixture(
+                Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"), provider, config);
+        fixture.instance().setStatus(status);
+        fixture.task().setStatus(taskStatus);
+        when(fixture.processService().retrieve(7)).thenReturn(Optional.of(processEntity()));
+        when(fixture.paymentTransactionService().retrieve("tx-1")).thenReturn(
+                Optional.of(paymentTransaction(XBezahldienstStatus.PAYED, "other")),
+                Optional.of(paymentTransaction(XBezahldienstStatus.PAYED, expectedPaymentRedirectUrl(fixture))));
+
+        var response = new MockHttpServletResponse();
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseException.class, () -> fixture.controller()
+                .getPaymentConfirmation(fixture.procAccess(), fixture.taskAccess(), null, null, response)).getStatus());
+        assertNull(response.getRedirectedUrl());
+        fixture.controller().getPaymentConfirmation(fixture.procAccess(), fixture.taskAccess(), null, null, response);
+        assertEquals("/api/public/form/antrag/anmeldung/submit/instance-access/task-access/payment-confirmation/",
+                response.getRedirectedUrl());
+        verifyNoInteractions(fixture.themeService(), fixture.vDepartmentShadowedService(), fixture.pdfService());
     }
 
     @Test
@@ -1694,6 +1746,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         );
 
         return new CustomerTaskControllerFixture(
+                instance,
                 procAccess,
                 taskAccess,
                 task,
@@ -1710,6 +1763,12 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     private static PaymentConfirmationControllerFixture createPaymentConfirmationFixture(Map<String, Object> runtimeData) {
+        return createPaymentConfirmationFixture(runtimeData, new NoOpCustomerProcessNodeDefinition(), new AuthoredElementValues());
+    }
+
+    private static PaymentConfirmationControllerFixture createPaymentConfirmationFixture(Map<String, Object> runtimeData,
+                                                                                          ProcessNodeDefinition<?> provider,
+                                                                                          Object config) {
         var procAccess = "instance-access";
         var taskAccess = "task-access";
         var now = Instant.now();
@@ -1763,7 +1822,6 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 null
         );
 
-        var provider = new NoOpCustomerProcessNodeDefinition();
         var node = new ProcessNodeEntity()
                 .setId(11)
                 .setProcessId(instance.getProcessId())
@@ -1788,7 +1846,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 new TestProcessInstanceService(instance),
                 new TestProcessInstanceTaskService(task),
                 new ProcessNodeDefinitionService(List.of(provider)),
-                new TestProcessNodeService(node),
+                new TestProcessNodeService(node, config),
                 new ApplyingProcessNodeExecutionResultHandler(),
                 new TestProcessNodeExecutionLoggerFactory(),
                 new TestElementDerivationService(new EffectiveElementValues()),
@@ -1808,7 +1866,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         );
 
         return new PaymentConfirmationControllerFixture(
-                procAccess,
+                instance, task, procAccess,
                 taskAccess,
                 controller,
                 paymentTransactionService,
@@ -1874,6 +1932,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     private record CustomerTaskControllerFixture(
+            ProcessInstanceEntity instance,
             String procAccess,
             String taskAccess,
             ProcessInstanceTaskEntity task,
@@ -1890,6 +1949,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     private record PaymentConfirmationControllerFixture(
+            ProcessInstanceEntity instance, ProcessInstanceTaskEntity task,
             String procAccess,
             String taskAccess,
             CustomerProcessInstanceTaskViewController controller,
@@ -1948,6 +2008,16 @@ class CustomerProcessInstanceTaskViewControllerTest {
         @Override
         public Optional<ProcessNodeEntity> retrieve(@Nonnull Integer id) {
             return Optional.of(node);
+        }
+
+        @Nonnull
+        @Override
+        public <NodeConfig> ProcessConfigurationDetails<NodeConfig> deriveConfiguration(
+                @Nonnull ProcessNodeEntity entity, @Nonnull ProcessNodeDefinition<NodeConfig> provider,
+                UserEntity user, @Nonnull Boolean skipErrors) {
+            assertTrue(skipErrors);
+            return new ProcessConfigurationDetails<>(provider.getNodeConfigurationClass().cast(runtimeConfiguration),
+                    new DerivedRuntimeElementData());
         }
 
         @Nonnull

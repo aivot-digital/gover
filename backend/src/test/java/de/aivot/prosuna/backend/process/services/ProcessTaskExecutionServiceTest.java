@@ -14,6 +14,8 @@ import de.aivot.prosuna.backend.process.workers.ProcessTaskDeadlineResultHandler
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -108,6 +110,42 @@ class ProcessTaskExecutionServiceTest {
                         mock(ProcessInstanceAttachmentService.class)), time,
                         new SimpleMeterRegistry());
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, new DataSourceTransactionManager(source));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void anAdmittedActionFinishesButLaterSubmissionsAndExpiryAreBlocked(ProcessInstanceStatus target) throws Exception {
+        now.set(DEADLINE.minusSeconds(1));
+        jdbc.execute("alter table instances add column status varchar(40) default 'Running'");
+        when(instances.findById(1L)).thenAnswer(call -> Optional.of(new ProcessInstanceEntity().setId(1L)
+                .setStatus(ProcessInstanceStatus.valueOf(jdbc.queryForObject("select status from instances where id = 1", String.class)))));
+        var admitted = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var action = pool.submit(() -> execution.execute(1L, 2L, () -> {}, () -> {
+                admitted.countDown();
+                try { assertTrue(finish.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException exception) { throw new IllegalStateException(exception); }
+                return jdbc.update("update tasks set status = 'AwaitingStaff' where id = 2");
+            }));
+            assertTrue(admitted.await(5, TimeUnit.SECONDS));
+            var intervention = pool.submit(() -> execution.inInstance(1L, () -> {
+                assertEquals("AwaitingStaff", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+                return jdbc.update("update instances set status = ? where id = 1", target.name());
+            }));
+            awaitBlockedSession();
+            finish.countDown();
+            assertEquals(1, action.get(10, TimeUnit.SECONDS));
+            assertEquals(1, intervention.get(10, TimeUnit.SECONDS));
+        } finally {
+            finish.countDown();
+        }
+        now.set(DEADLINE.plusSeconds(1));
+        var exception = assertThrows(ResponseException.class, () -> execution.execute(1L, 2L, () -> {}, () -> fail("blocked")));
+        assertTrue(ProcessTaskExecutionService.isInstanceBlocked(exception));
+        assertFalse(execution.executeBackground(1L, 2L, () -> fail("blocked")));
+        assertEquals("AwaitingStaff", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+        verifyNoInteractions(workRequests, rabbit, logger);
     }
 
     @Test

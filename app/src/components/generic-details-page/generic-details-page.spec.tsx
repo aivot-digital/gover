@@ -299,6 +299,68 @@ describe('Generic details page events', () => {
         expect(page.onRefresh).not.toHaveBeenCalled();
     });
 
+    it.each([401, 403, 404])('stops showing the item when a background refresh returns %i', async status => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const page = renderPage();
+        await waitForInitialLoad(page);
+        page.fetchData.mockRejectedValueOnce({status, message: 'Unavailable', displayableToUser: false});
+
+        await act(async () => page.controlRef.current!.refresh({background: true}));
+
+        expect(screen.queryByLabelText('Draft')).not.toBeInTheDocument();
+        if (status === 404) {
+            expect(screen.getByText('Der Eintrag wurde nicht gefunden')).toBeInTheDocument();
+        } else {
+            expect(screen.getByRole('alert')).toHaveTextContent(`Failure ${status}`);
+        }
+        expect(page.onRefresh).not.toHaveBeenCalled();
+    });
+
+    it('cancels retries when navigating to another item and treats its load as an initial request', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const page = renderPage();
+        await waitForInitialLoad(page);
+        vi.useFakeTimers();
+        try {
+            page.fetchData.mockRejectedValue({status: 503, message: 'Unavailable', displayableToUser: false});
+            await act(async () => page.controlRef.current!.refresh({background: true}));
+            expect(screen.getByRole('alert')).toHaveTextContent('Aktualisierung fehlgeschlagen');
+
+            await act(async () => page.router.navigate('/details/18'));
+            expect(screen.getByRole('alert')).toHaveTextContent('Failure 503');
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(page.fetchData).toHaveBeenCalledTimes(3);
+            expect(page.onRefresh).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('limits automatic retries and allows a manual retry without resetting the draft', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const page = renderPage();
+        await waitForInitialLoad(page);
+        vi.useFakeTimers();
+        try {
+            fireEvent.change(screen.getByLabelText('Draft'), {target: {value: 'Pending'}});
+            page.fetchDetail.mockRejectedValue({status: 504, message: 'Timeout', displayableToUser: false});
+            await act(async () => page.controlRef.current!.refresh({background: true}));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(page.fetchDetail).toHaveBeenCalledTimes(5);
+            expect(page.onRefresh).not.toHaveBeenCalled();
+            expect(page.onUnmount).not.toHaveBeenCalled();
+
+            page.fetchDetail.mockResolvedValue('Recovered');
+            await act(async () => { fireEvent.click(screen.getByRole('button', {name: 'Erneut versuchen'})); });
+            expect(page.getByLabelText('Draft')).toHaveValue('Pending');
+            expect(page.getByLabelText('Detail')).toHaveTextContent('Recovered');
+            expect(page.onRefresh).toHaveBeenCalledOnce();
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps the loaded page usable when a refresh listener fails', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const page = renderPage();

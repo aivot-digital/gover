@@ -54,6 +54,45 @@ import static org.mockito.Mockito.when;
 
 class ProcessWorkerTest {
     @Test
+    void lateFailureKeepsTheLockAndPreventsAutomaticRedispatch() {
+        var instance = runningInstance().setStatus(ProcessInstanceStatus.Locked);
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(instance));
+        var logger = mock(ProcessNodeExecutionLogger.class);
+        var factory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(factory.create(42L, null, null, null)).thenReturn(logger);
+        var worker = createWorker(instances, mock(ProcessInstanceTaskRepository.class), factory, passthrough());
+        worker.recordFailedExecution(42L, null, new UnexpectedRollbackException("rollback"));
+        assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
+        verify(logger).recordFailureWhileLocked();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Aborted", "Completed"})
+    void recordsLateFailureWithoutChangingFinishedInstanceOrTask(ProcessInstanceStatus status) {
+        var instance = runningInstance().setStatus(status);
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(instance));
+        var tasks = mock(ProcessInstanceTaskRepository.class);
+        var events = mock(ProcessInstanceHistoryEventRepository.class);
+        var factory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(factory.create(42L, 100L, null, null)).thenReturn(new ProcessNodeExecutionLogger(42L, 100L, null, null, events));
+        var worker = createWorker(instances, tasks, factory, passthrough());
+
+        worker.recordFailedExecution(42L, 100L, new UnexpectedRollbackException("rollback"));
+
+        var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(42L, event.getValue().getProcessInstanceId());
+        assertEquals(100L, event.getValue().getProcessInstanceTaskId());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertEquals("rollback", event.getValue().getMessage());
+        assertEquals(status, instance.getStatus());
+        verify(instances, never()).save(any());
+        verifyNoInteractions(tasks);
+    }
+
+    @Test
     void recordsFailedInstanceInANewTransaction() throws Exception {
         var instance = runningInstance();
         var instanceRepository = mock(ProcessInstanceRepository.class);
@@ -132,9 +171,10 @@ class ProcessWorkerTest {
     }
 
     @Test
-    void resume_RecordsLateNotification_WhenTheDeadlineHasAlreadyEndedTheTask() throws Exception {
+    void resume_DoesNotAssumeTheNotificationArrivedLateWhenProcessingWasDelayed() throws Exception {
         var task = new ProcessInstanceTaskEntity().setStatus(ProcessTaskStatus.DeadlineExceeded)
-                .setDeadline(Instant.parse("2030-05-01T10:00:00Z")).setDeadlineKey("payment").setAssignedUserId("staff");
+                .setDeadline(Instant.parse("2030-05-01T10:00:00Z")).setDeadlineKey("payment").setAssignedUserId("staff")
+                .setAssignedCustomerIdentityId("applicant");
         var taskRepository = mock(ProcessInstanceTaskRepository.class);
         when(taskRepository.findById(100L)).thenReturn(Optional.of(task));
         var events = mock(ProcessInstanceHistoryEventRepository.class);
@@ -147,7 +187,10 @@ class ProcessWorkerTest {
 
         var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
         verify(events).save(event.capture());
-        assertEquals("Rückmeldung nach Fristablauf", event.getValue().getTitle());
+        assertEquals("Rückmeldung wegen Fristablaufs nicht verarbeitet", event.getValue().getTitle());
+        assertFalse(event.getValue().getMessage().contains("ist eine Rückmeldung zu dieser Aufgabe eingegangen"));
+        assertEquals("applicant", event.getValue().getConcernedIdentityId());
+        assertEquals("applicant", event.getValue().getConcernedIdentityTitle());
         assertEquals(ProcessNodeExecutionLogLevel.Warn, event.getValue().getLevel());
         assertTrue(event.getValue().getHistoryRelevant());
         assertEquals("staff", event.getValue().getConcernedUserId());
@@ -188,8 +231,8 @@ class ProcessWorkerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted"})
-    void queuedWork_DoesNotExecuteForTerminalInstance(ProcessInstanceStatus status) {
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted", "Locked"})
+    void queuedWork_DoesNotExecuteForTerminalOrLockedInstance(ProcessInstanceStatus status) {
         var instance = mock(ProcessInstanceEntity.class);
         when(instance.getStatus()).thenReturn(status);
         var instanceRepository = mock(ProcessInstanceRepository.class);

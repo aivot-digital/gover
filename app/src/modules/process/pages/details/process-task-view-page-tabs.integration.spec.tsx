@@ -9,10 +9,16 @@ import {Permission} from '../../../../data/permissions/permission';
 import {setPermissions, setUser, userReducer} from '../../../../slices/user-slice';
 import {PermissionApiService} from '../../../permissions/permission-api-service';
 import type {PermissionSet} from '../../../permissions/models/permission-set';
+import {ProcessInstanceApiService} from '../../services/process-instance-api-service';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 
+const staff = vi.hoisted(() => ({refresh: () => {}}));
+vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
+    useStaffEvent: ({onEvent}: {onEvent: () => void}) => { staff.refresh = onEvent; },
+}));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
 }));
@@ -48,7 +54,7 @@ async function renderPage(status: ProcessTaskStatus) {
         systemRoleId: null,
     }));
     store.dispatch(setPermissions(permissions));
-    vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions);
+    const getPermissions = vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions);
 
     const details: ProcessTaskDetailsPageItem = {
         assignedUserDeputies: [],
@@ -67,6 +73,7 @@ async function renderPage(status: ProcessTaskStatus) {
     const router = createMemoryRouter([{
         path: '/tasks/:instanceId/:taskId',
         element: <ProcessTaskViewPage />,
+        errorElement: <div>Page unavailable</div>,
         children: [
             {index: true, element: <div>Allgemeine Angaben</div>},
             {path: 'edit', element: <div>Bearbeitungsansicht</div>},
@@ -78,7 +85,7 @@ async function renderPage(status: ProcessTaskStatus) {
         await getDetails.mock.results[0]?.value;
     });
 
-    return {router};
+    return {router, details, getDetails, getPermissions};
 }
 
 // A disabled tab takes its accessible name from the tooltip, so locate it by its visible label.
@@ -91,6 +98,51 @@ function getEditTab(): HTMLElement {
 describe('Task edit tab availability', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('updates the edit tab when the instance is locked and unlocked while open', async () => {
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff);
+        const instance = new ProcessInstanceApiService().initialize();
+        getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Locked}});
+        await act(async () => staff.refresh());
+        expect(getEditTab()).toHaveAttribute('aria-disabled', 'true');
+        getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Running}});
+        await act(async () => staff.refresh());
+        expect(getEditTab()).toHaveAttribute('aria-disabled', 'false');
+    });
+
+    it('honors denied access even if the parallel permission request failed first', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails, getPermissions} = await renderPage(ProcessTaskStatus.AwaitingStaff);
+        const pending = Promise.withResolvers<ProcessTaskDetailsPageItem>();
+        getDetails.mockReturnValueOnce(pending.promise);
+        getPermissions.mockRejectedValueOnce({status: 503, message: 'Unavailable', displayableToUser: false});
+
+        await act(async () => staff.refresh());
+        await act(async () => pending.reject({status: 403, message: 'Forbidden', displayableToUser: false}));
+
+        expect(screen.getByText('Page unavailable')).toBeInTheDocument();
+        expect(screen.queryByText('Allgemeine Angaben')).not.toBeInTheDocument();
+    });
+
+    it('applies a lock on retry after the initial staff event reload timed out', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff);
+        const instance = new ProcessInstanceApiService().initialize();
+        getDetails.mockRejectedValueOnce({status: 504, message: 'Timeout', displayableToUser: false})
+            .mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Locked}});
+        vi.useFakeTimers();
+        try {
+            await act(async () => staff.refresh());
+            expect(screen.getByRole('alert')).toHaveTextContent('Aktualisierung fehlgeschlagen');
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+            expect(getEditTab()).toHaveAttribute('aria-disabled', 'true');
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(getDetails).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it.each([

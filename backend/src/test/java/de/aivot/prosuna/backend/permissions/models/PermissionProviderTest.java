@@ -63,6 +63,19 @@ class PermissionProviderTest {
     }
 
     @Test
+    void allowsDomainRolesToGrantPauseAndTerminationIndependently() {
+        var json = objectMapper.valueToTree(new ProcessInstancePermissionProvider());
+        assertTrue(json.get("supportsDomainRoleAssignment").asBoolean());
+        for (var key : java.util.List.of(ProcessInstancePermissionProvider.PROCESS_INSTANCE_PAUSE_RESUME,
+                ProcessInstancePermissionProvider.PROCESS_INSTANCE_TERMINATE)) {
+            assertTrue(StreamSupport.stream(json.get("permissions").spliterator(), false)
+                    .anyMatch(node -> key.equals(node.get("permission").asText())));
+            assertTrue(StreamSupport.stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
+                    .noneMatch(node -> key.equals(node.asText())));
+        }
+    }
+
+    @Test
     void shouldSerializeDomainRoleAssignmentSupportForDefaultProvider() throws Exception {
         var json = objectMapper.valueToTree(new PermissionSetPermissionProvider());
 

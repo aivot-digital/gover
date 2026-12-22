@@ -78,6 +78,7 @@ export enum Permission {
     PROCESS_INSTANCE_READ = "process_instance.read",
     PROCESS_INSTANCE_REASSIGN = "process_instance.reassign",
     PROCESS_INSTANCE_RESTART_FAILED = "process_instance.restart_failed",
+    PROCESS_INSTANCE_TERMINATE = "process_instance.terminate",
     PROCESS_INSTANCE_TRIGGER = "process_instance.trigger",
     PROCESS_INSTANCE_UPDATE = "process_instance.update",
     SECRET_CREATE = "secret.create",

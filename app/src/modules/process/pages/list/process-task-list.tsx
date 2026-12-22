@@ -19,8 +19,6 @@ import {useProcessListFilters} from '../../components/use-process-list-filters';
 import {processListColumns} from '../../components/process-list-columns';
 import {dispatchProcessAssignedTaskCountRefreshEvent} from '../../utils/process-assigned-task-count-events';
 import {Action} from '../../../../components/actions/actions-props';
-import {useListFilter} from '../../../../components/generic-list/use-list-filter';
-import {ProcessListFilterMenu} from '../../components/process-list-filter-menu';
 import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
 
@@ -57,12 +55,10 @@ const visibility = {
 
 export function ProcessTaskList({instanceId}: {instanceId?: number}) {
     const listRef = useRef<ListControlRef | null>(null);
-    const {assignee, processId, processVersion, refreshOptions, ...filterProps} = useProcessListFilters(
+    const {assignee, processId, processVersion, includeTests, includeLocked, refreshOptions, ...filterProps} = useProcessListFilters(
         true,
         instanceId,
     );
-    const {value: includeTestsValue, setValue: setIncludeTests} = useListFilter('includeTests');
-    const includeTests = includeTestsValue !== 'false';
     const [loadFailed, setLoadFailed] = useState(false);
     const refresh = useCallback(() => {
         listRef.current?.refresh();
@@ -100,6 +96,7 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
                         processVersion,
                         instanceId,
                         includeTests,
+                        includeLocked,
                         search: options.search,
                         view: options.filter,
                     },
@@ -111,7 +108,7 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
                 throw error;
             }
         },
-        [assignee, processId, processVersion, instanceId, includeTests],
+        [assignee, processId, processVersion, instanceId, includeTests, includeLocked],
     );
     const actions: Action[] = [
         ...(instanceId == null
@@ -138,14 +135,6 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
         >
             <GenericListPage<ProcessTaskListEntry>
                 {...filterProps}
-                hasActiveAdditionalFilters={filterProps.hasActiveAdditionalFilters || !includeTests}
-                filterActions={
-                    <ProcessListFilterMenu
-                        tasks
-                        includeTests={includeTests}
-                        onChange={(value) => setIncludeTests(value ? null : 'false')}
-                    />
-                }
                 controlRef={listRef}
                 header={{
                     icon: ModuleIcons.tasks,

@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
@@ -199,6 +200,19 @@ class ProcessInstanceExportServiceTest {
         assertTrue(details.contains("Ende: Noch nicht beendet"));
         assertTrue(details.contains("Frist: 22.12.2026, 11:00:00 Uhr"));
         assertTrue(details.indexOf("Prozessversion: 3") > details.indexOf("Frist:"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Locked, Gesperrt, Noch nicht beendet", "Aborted, Manuell beendet, Nicht dokumentiert"})
+    void reportDistinguishesLockedAndManuallyTerminatedInstances(ProcessInstanceStatus status, String label, String end) throws Exception {
+        instance.setStatus(status);
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        var html = body.getValue();
+        var header = html.substring(0, html.indexOf("<section"));
+        assertTrue(header.contains(">" + label + "<"));
+        assertTrue(header.contains("Ende: " + end));
     }
 
     @Test

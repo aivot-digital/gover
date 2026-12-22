@@ -41,6 +41,7 @@ public class UserService implements EntityService<UserEntity, String> {
             ProcessInstanceStatus.Created,
             ProcessInstanceStatus.Running,
             ProcessInstanceStatus.Paused,
+            ProcessInstanceStatus.Locked,
             ProcessInstanceStatus.Failed
     );
 

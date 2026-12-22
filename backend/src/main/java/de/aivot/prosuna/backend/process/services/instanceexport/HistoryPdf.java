@@ -62,8 +62,9 @@ class HistoryPdf {
             case Created -> "Erstellt";
             case Running -> "Gestartet";
             case Paused -> "Pausiert";
+            case Locked -> "Gesperrt";
             case Completed -> "Abgeschlossen";
-            case Aborted -> "Abgebrochen";
+            case Aborted -> "Manuell beendet";
             case Failed -> "Fehlgeschlagen";
         };
         var sections = new ArrayList<Section>();
