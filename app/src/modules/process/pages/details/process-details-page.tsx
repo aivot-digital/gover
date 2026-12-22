@@ -787,31 +787,22 @@ export function ProcessDetailsPage(): ReactNode {
         return buildProcessInstanceAttachmentSetItems(
             runtimeData.attachmentSets,
             runtimeData.attachments,
-            {includeEmpty: true},
-        ).map((item) => {
-            const task = item.attachmentSet.processInstanceTaskId == null
-                ? runtimeData.tasks.find((candidate) => candidate.processNodeId === runtimeData.instance.initialNodeId)
-                : tasksById.get(item.attachmentSet.processInstanceTaskId);
-            const nodeId = task?.processNodeId ?? (
-                item.attachmentSet.processInstanceTaskId == null ? runtimeData.instance.initialNodeId : null
-            );
-            const node = nodeId == null ? null : nodesById.get(nodeId);
-            const provider = node == null
-                ? null
-                : flowNodeProviderCache[getProcessNodeProviderKey(
-                    node.processNodeDefinitionKey,
-                    node.processNodeDefinitionVersion,
-                )];
-
-            return {
-                ...item,
-                createdByLabel: node == null
-                    ? 'Unbekanntes Prozesselement'
-                    : provider == null
-                        ? (node.name ?? node.processNodeDefinitionKey)
-                        : getNodeName(node, provider),
-            };
-        });
+            {
+                includeEmpty: true,
+                getNodeLabel: (taskId) => {
+                    const nodeId = taskId == null ? runtimeData.instance.initialNodeId : tasksById.get(taskId)?.processNodeId;
+                    const node = nodeId == null ? null : nodesById.get(nodeId);
+                    if (node == null) {
+                        return 'Unbekanntes Prozesselement';
+                    }
+                    const provider = flowNodeProviderCache[getProcessNodeProviderKey(
+                        node.processNodeDefinitionKey,
+                        node.processNodeDefinitionVersion,
+                    )];
+                    return provider == null ? (node.name ?? node.processNodeDefinitionKey) : getNodeName(node, provider);
+                },
+            },
+        );
     }, [flowNodeProviderCache, processFlow, runtimeData]);
 
     const handleOpenAttachmentSetsDialog = useCallback((): void => {
