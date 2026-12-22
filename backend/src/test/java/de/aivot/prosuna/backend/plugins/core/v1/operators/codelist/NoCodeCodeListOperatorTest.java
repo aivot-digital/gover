@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -64,6 +65,20 @@ class NoCodeCodeListOperatorTest {
     }
 
     @Test
+    void shouldReadTheRowWithTheKeyValue() throws NoCodeException {
+        assertEquals(Map.of("code", "01", "name", "Mitte"), evaluate(Mode.ROW, "districts", " 01 "));
+        assertNull(evaluate(Mode.ROW, "districts", "Mitte"));
+        assertNull(evaluate(Mode.ROW, "districts", null));
+    }
+
+    @Test
+    void shouldReadTheCellOfTheRowWithTheKeyValue() throws NoCodeException {
+        assertEquals("Mitte", evaluate(Mode.CELL, "districts", "01", "name"));
+        assertEquals("", evaluate(Mode.CELL, "districts", new BigDecimal("12"), "name"));
+        assertNull(evaluate(Mode.CELL, "districts", "1", "name"));
+    }
+
+    @Test
     void shouldFindValuesInTheKeyColumnOnly() throws NoCodeException {
         assertEquals(true, evaluate(Mode.CONTAINS_KEY, "districts", "01"));
         assertEquals(true, evaluate(Mode.CONTAINS_KEY, "districts", new BigDecimal("12.00")));
@@ -88,7 +103,7 @@ class NoCodeCodeListOperatorTest {
     void shouldRejectUnknownCodeListsAndColumns() {
         for (var mode : Mode.values()) {
             var args = mode == Mode.ALL_COLUMNS ? new Object[]{"unknown"}
-                    : mode == Mode.CONTAINS_VALUE ? new Object[]{"unknown", "name", "Mitte"}
+                    : mode == Mode.CONTAINS_VALUE || mode == Mode.CELL ? new Object[]{"unknown", "name", "name"}
                     : new Object[]{"unknown", "name"};
             var error = assertThrows(NoCodeException.class, () -> evaluate(mode, args));
             assertEquals("Die Codeliste mit dem Schlüssel „unknown“ ist nicht vorhanden.", error.getMessage());
@@ -97,10 +112,14 @@ class NoCodeCodeListOperatorTest {
         var unknownColumn = assertThrows(NoCodeException.class, () -> evaluate(Mode.ONE_COLUMN, "districts", "unknown"));
         assertEquals("Die Spalte „unknown“ ist in der Codeliste „Bezirke“ nicht vorhanden.", unknownColumn.getMessage());
         assertThrows(NoCodeException.class, () -> evaluate(Mode.CONTAINS_VALUE, "districts", "removed", "Mitte"));
+        // A mistyped column is reported even if no row has the key value.
+        assertThrows(NoCodeException.class, () -> evaluate(Mode.CELL, "districts", "99", "unknown"));
 
         codeList.setKeyColumnKey(null);
-        var missingKeyColumn = assertThrows(NoCodeException.class, () -> evaluate(Mode.CONTAINS_KEY, "districts", "01"));
-        assertEquals("Die Codeliste „Bezirke“ hat keine gültige Schlüsselspalte.", missingKeyColumn.getMessage());
+        for (var mode : List.of(Mode.ROW, Mode.CONTAINS_KEY)) {
+            var missingKeyColumn = assertThrows(NoCodeException.class, () -> evaluate(mode, "districts", "01"));
+            assertEquals("Die Codeliste „Bezirke“ hat keine gültige Schlüsselspalte.", missingKeyColumn.getMessage());
+        }
     }
 
     @Test
@@ -111,6 +130,8 @@ class NoCodeCodeListOperatorTest {
                 List.of(
                         "Hole Einträge aus Codeliste (Alle Spalten)",
                         "Hole Einträge aus Codeliste (Eine Spalte)",
+                        "Hole Codelisten Zeile mit Wert-Schlüssel",
+                        "Hole Codelisten Zelle mit Wert-Schlüssel",
                         "Ist Schlüssel-Wert in Codeliste",
                         "Ist Wert in Codeliste (Spalte)"
                 ),

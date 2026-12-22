@@ -62,7 +62,7 @@ public class CodeListOperatorsV1 implements NoCodeOperatorsProvider {
         return """
                 Diese Sammlung stellt Funktionen bereit, mit denen No-Code-Ausdrücke in Prosuna hinterlegte Codelisten abfragen.
 
-                Sie können die Einträge einer Codeliste mit allen Spalten oder nur die Werte einer Spalte lesen und prüfen, ob ein Wert in der Schlüsselspalte oder in einer anderen Spalte vorkommt.
+                Sie können alle Einträge einer Codeliste, nur die Werte einer Spalte oder über den Schlüssel-Wert einen einzelnen Eintrag oder dessen Wert in einer Spalte lesen. Außerdem können Sie prüfen, ob ein Wert in der Schlüsselspalte oder in einer anderen Spalte vorkommt.
                 """;
     }
 
