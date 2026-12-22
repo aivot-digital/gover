@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.services.instanceexport;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -29,7 +30,7 @@ import static de.aivot.prosuna.backend.process.services.instanceexport.ExportSna
 @Component
 class HistoryPdf {
     private static final Pattern DETAIL = Pattern.compile("(?m)^([^\\s>#`~*+\\-][^\\n]*)\\n:   ");
-    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm:ss");
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm:ss 'Uhr'");
     private final PdfService pdf;
     private final ProsunaConfig config;
 
@@ -38,7 +39,7 @@ class HistoryPdf {
         this.config = config;
     }
 
-    private record Section(@Nonnull String title, @Nullable Long taskId, @Nullable String details,
+    private record Section(@Nonnull String title, @Nullable Long taskId, @Nonnull List<String> details,
                            @Nullable String summaryHtml, @Nonnull List<Event> events) {}
 
     @Nonnull
@@ -52,14 +53,14 @@ class HistoryPdf {
                 """.formatted(HtmlUtils.htmlEscape(info.process()));
         var footer = """
                 <div style="width: 100%%; display: flex; align-items: flex-end; padding: 0 18px; font-size: 10px; color: #626262">
-                    <span>%s%s Uhr</span>
-                    <span style="margin-left: 1em; min-width: 0; overflow-wrap: anywhere">Vorgangskennung %s</span>
+                    <span>%s%s</span>
+                    <span style="margin-left: 1em; min-width: 0; overflow-wrap: anywhere">Vorgangskennung: %s</span>
                     <span style="margin-left: auto; white-space: nowrap">Seite <span class="pageNumber"></span> von <span class="totalPages"></span></span>
                 </div>
                 """.formatted(flags, date(info.exportedAt()), HtmlUtils.htmlEscape(info.caseNumber()));
         var status = switch (info.status()) {
             case Created -> "Erstellt";
-            case Running -> "In Bearbeitung";
+            case Running -> "Gestartet";
             case Paused -> "Pausiert";
             case Completed -> "Abgeschlossen";
             case Aborted -> "Abgebrochen";
@@ -69,13 +70,16 @@ class HistoryPdf {
         var instanceEvents = snapshot.events().stream().filter(e -> e.taskId() == null &&
                 (e.manual() || e.historyRelevant() || e.level() == ProcessNodeExecutionLogLevel.Error)).toList();
         if (!instanceEvents.isEmpty()) {
-            sections.add(new Section("Ereignisse des Vorgangs", null, null, null, instanceEvents));
+            sections.add(new Section("Ereignisse des Vorgangs", null, List.of(), null, instanceEvents));
         }
         var steps = snapshot.history();
         for (var step : steps) {
-            var details = status(step.status()) + extra(step.statusOverride()) + " · Prozessversion " + step.processVersion()
-                    + " · Beginn " + date(step.started()) + " · Ende " + date(step.finished())
-                    + (step.deadline() == null ? "" : " · Frist " + date(step.deadline()));
+            var details = new ArrayList<String>();
+            details.add("Status: " + displayStatus(status(step.status()), step.statusOverride()));
+            details.add("Beginn: " + date(step.started()));
+            details.add("Ende: " + end(step.finished(), step.status().isTerminal()));
+            if (step.deadline() != null) details.add("Frist: " + date(step.deadline()));
+            details.add("Prozessversion: " + step.processVersion());
             sections.add(new Section(step.number() + ". " + step.name(), step.taskId(), details,
                     summaryHtml(step.summary()), step.events()));
         }
@@ -89,10 +93,12 @@ class HistoryPdf {
             var content = new TemplateLoaderService().processTemplate("process-instance-history.html", Map.of(
                     "base", Map.of("config", config),
                     "info", info,
-                    "status", status + extra(info.statusOverride()),
+                    "status", displayStatus(status, info.statusOverride()),
                     "started", date(info.started()),
-                    "finished", date(info.finished()),
-                    "exported", date(info.exportedAt()) + " Uhr · " + ApplicationTimeZone.getZoneId().getId(),
+                    "finished", end(info.finished(), info.status() == ProcessInstanceStatus.Completed
+                            || info.status() == ProcessInstanceStatus.Aborted),
+                    "exported", date(info.exportedAt()),
+                    "timezone", ApplicationTimeZone.getZoneIdValue(),
                     "range", range,
                     "sections", sections
             ), TemplateMode.HTML);
@@ -130,26 +136,35 @@ class HistoryPdf {
         return out.toString();
     }
 
-    private static String extra(@Nullable String value) {
-        return value == null || value.isBlank() ? "" : " · " + value;
+    @Nonnull
+    private static String displayStatus(@Nonnull String system, @Nullable String override) {
+        if (override == null || override.isBlank() || system.equals(override.strip())) return system;
+        return override.strip() + " (Systemstatus: " + system + ")";
     }
 
-    private static String date(@Nullable Instant time) {
-        return time == null ? "–" : DATE.format(time.atZone(ApplicationTimeZone.getZoneId()));
+    @Nonnull
+    private static String end(@Nullable Instant time, boolean finished) {
+        if (time != null) return date(time);
+        return finished ? "Nicht dokumentiert" : "Noch nicht beendet";
+    }
+
+    @Nonnull
+    private static String date(@Nonnull Instant time) {
+        return DATE.format(time.atZone(ApplicationTimeZone.getZoneId()));
     }
 
     private static String status(ProcessTaskStatus status) {
         return switch (status) {
-            case Running -> "Wird ausgeführt";
+            case Running -> "Gestartet";
             case Paused -> "Pausiert";
-            case AwaitingPayment -> "Zahlung ausstehend";
+            case AwaitingPayment -> "Wartet auf Zahlungsbestätigung";
             case Completed -> "Abgeschlossen";
             case Aborted -> "Abgebrochen";
             case Failed -> "Fehlgeschlagen";
-            case Restarted -> "Erneut ausgeführt";
+            case Restarted -> "Neu gestartet";
             case InProgress -> "In Bearbeitung";
-            case AwaitingStaff -> "Wartet auf Mitarbeiter:innen";
-            case AwaitingCustomer -> "Wartet auf Beteiligte";
+            case AwaitingStaff -> "Wartet auf Bearbeitung";
+            case AwaitingCustomer -> "Wartet auf Rückmeldung";
             case DeadlineExceeded -> "Frist überschritten";
         };
     }

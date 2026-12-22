@@ -9,17 +9,21 @@
         .overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .overview .input { height: 100%; }
         .overview .input-element + .input-element { margin-left: -1px; }
+        .facts, .details, .event-title { display: flex; flex-wrap: wrap; gap: 0.15rem 1.25rem; }
+        .facts { margin-top: 0.35rem; }
         .details { color: #4b5563; font-size: 0.95rem; }
-        .step h2 { margin-bottom: 0.25rem; }
+        .step h2 { font-size: 1.25rem; margin: 1.1rem 0 0.25rem; }
+        .step h3 { font-size: 1.1rem; margin: 0.85rem 0 0.25rem; }
         /* Only keep headings and short labels with the following content. Long notes can span pages. */
         h1, h2, h3, h4, dt, .details:not(:last-child), .event-title:not(:last-child) { break-after: avoid; }
         h2, dt { break-inside: avoid; }
         p { orphans: 2; widows: 2; }
         dt { font-weight: bold; }
         dd { margin-left: 1.5rem; }
-        .richtext dt p { margin-bottom: 0.25rem; }
+        .richtext dl, .richtext p { margin-block: 0.45rem; }
+        .richtext dt p { margin-bottom: 0.15rem; }
         .richtext dd > :first-child { margin-top: 0; }
-        .event-title { margin-top: 0.75rem; }
+        .event-title { margin-top: 0.55rem; }
         .event-message { margin: 0.25rem 0 0; white-space: pre-wrap; }
     </style>
 </head>
@@ -34,7 +38,7 @@
         </div>
         <div class="input-element">
             <div class="input">
-                <div class="label">Status</div>
+                <div class="label">Vorgangsstatus</div>
                 <div class="content" th:text="${status}"></div>
             </div>
         </div>
@@ -45,8 +49,15 @@
             </div>
         </div>
     </div>
-    <p th:unless="${#lists.isEmpty(info.fileNumbers)}" th:text="|Aktenzeichen ${#strings.listJoin(info.fileNumbers, ', ')}|"></p>
-    <p th:text="|Beginn ${started} · Ende ${finished} · Exportiert am ${exported}|"></p>
+    <div class="facts" th:unless="${#lists.isEmpty(info.fileNumbers)}" th:text="|Aktenzeichen: ${#strings.listJoin(info.fileNumbers, ', ')}|"></div>
+    <div class="facts">
+        <span th:text="|Beginn: ${started}|"></span>
+        <span th:text="|Ende: ${finished}|"></span>
+    </div>
+    <div class="facts">
+        <span th:text="|Exportiert am: ${exported}|"></span>
+        <span th:text="|Zeitzone: ${timezone}|"></span>
+    </div>
     <p>
         <strong th:if="${info.test}">Testvorgang · </strong><strong th:text="${range}"></strong>
         <span th:if="${info.excerpt}"> · Weitere Aufgaben und vorgangsweite Ereignisse sind ausgeblendet.</span>
@@ -54,18 +65,20 @@
 
     <section class="step" th:each="section : ${sections}">
         <h2 th:text="${section.title}"></h2>
-        <div class="details" th:if="${section.details != null}" th:text="${section.details}"></div>
+        <div class="details" th:unless="${#lists.isEmpty(section.details)}">
+            <span th:each="detail : ${section.details}" th:text="${detail}"></span>
+        </div>
         <!--/* Only summaryHtml contains sanitized output from MarkdownRenderer. */-->
         <div class="richtext" th:if="${section.summaryHtml != null}" th:utext="${section.summaryHtml}"></div>
         <h3 th:if="${section.taskId != null && !#lists.isEmpty(section.events)}">Ereignisse und Zwischenergebnisse</h3>
         <div th:each="event : ${section.events}">
             <div class="event-title">
-                <time th:text="${#numberformat.formatInstant(event.timestamp, 'dd.MM.yyyy, HH:mm:ss')}"></time>
-                · <strong th:text="${event.title}"></strong>
-                <span th:if="${event.manual}"> · Manueller Eingriff</span>
-                <span th:if="${event.taskId != section.taskId}"> · Vorheriger Ausführungsversuch</span>
-                <span th:if="${event.actor != null || event.actorId != null}" th:text="| · ${event.actor ?: event.actorId}|"></span>
-                <span th:if="${event.representedUserId != null}" th:text="| in Vertretung für ${event.representedUser ?: event.representedUserId}|"></span>
+                <time th:text="|${#numberformat.formatInstant(event.timestamp, 'dd.MM.yyyy, HH:mm:ss')} Uhr|"></time>
+                <strong th:text="${event.title}"></strong>
+                <span th:if="${event.manual}">Manueller Eingriff</span>
+                <span th:if="${event.taskId != section.taskId}">Vorheriger Ausführungsversuch</span>
+                <span th:if="${event.actor != null || event.actorId != null}" th:text="${event.actor ?: event.actorId}"></span>
+                <span th:if="${event.representedUserId != null}" th:text="|in Vertretung für ${event.representedUser ?: event.representedUserId}|"></span>
             </div>
             <p class="event-message" th:if="${event.message != null}" th:text="${event.message}"></p>
         </div>

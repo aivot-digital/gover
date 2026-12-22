@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
+import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +41,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.zip.ZipInputStream;
@@ -173,6 +175,45 @@ class ProcessInstanceExportServiceTest {
         }
         assertThrows(ResponseException.class, () -> service.forAction(context, ExportScope.Pdf, "other", null));
         verifyNoInteractions(scoped, storage);
+    }
+
+    @Test
+    void reportUsesStaffStatusLabelsAndDistinguishesOpenAndFinishedTasks() throws Exception {
+        var start = LocalDateTime.of(2026, 12, 22, 10, 0).atZone(ApplicationTimeZone.getZoneId()).toInstant();
+        instance.setStarted(start).setAssignedFileNumbers(List.of("AZ-17"));
+        first.setStarted(start).setFinished(start.plusSeconds(10));
+        last.setStarted(start.plusSeconds(10)).setFinished(start.plusSeconds(20));
+        current.setStarted(start.plusSeconds(20)).setStatus(ProcessTaskStatus.AwaitingStaff).setDeadline(start.plusSeconds(3600));
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        var html = body.getValue();
+        assertTrue(html.contains(">Vorgangsstatus<") && html.contains(">Gestartet<"));
+        assertTrue(html.contains("Aktenzeichen: AZ-17"));
+        assertTrue(html.contains("Beginn: 22.12.2026, 10:00:00 Uhr"));
+        assertTrue(html.contains("Ende: 22.12.2026, 10:00:10 Uhr"));
+        assertTrue(html.contains("Exportiert am: ") && html.contains("Zeitzone: " + ApplicationTimeZone.getZoneIdValue()));
+        assertTrue(html.contains("<time>") && html.contains(" Uhr</time>"));
+        var details = html.substring(html.lastIndexOf("class=\"details\""));
+        assertTrue(details.contains("Status: Wartet auf Bearbeitung"));
+        assertTrue(details.contains("Ende: Noch nicht beendet"));
+        assertTrue(details.contains("Frist: 22.12.2026, 11:00:00 Uhr"));
+        assertTrue(details.indexOf("Prozessversion: 3") > details.indexOf("Frist:"));
+    }
+
+    @Test
+    void reportKeepsCustomStatusesAndDoesNotDescribeCompletedCasesAsOpen() throws Exception {
+        instance.setStatus(ProcessInstanceStatus.Completed).setStatusOverride("Bescheid erteilt");
+        current.setStatus(ProcessTaskStatus.Completed).setStatusOverride("Abgeschlossen");
+        last.setStatus(ProcessTaskStatus.AwaitingPayment).setStatusOverride("Gebühr offen");
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        var html = body.getValue();
+        assertTrue(html.contains("Bescheid erteilt (Systemstatus: Abgeschlossen)"));
+        assertTrue(html.contains("Gebühr offen (Systemstatus: Wartet auf Zahlungsbestätigung)"));
+        assertFalse(html.contains("Abgeschlossen (Systemstatus: Abgeschlossen)"));
+        assertTrue(html.substring(0, html.indexOf("<section")).contains("Ende: Nicht dokumentiert"));
     }
 
     @Test
