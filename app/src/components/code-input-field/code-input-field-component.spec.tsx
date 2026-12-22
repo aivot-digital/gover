@@ -13,6 +13,8 @@ vi.mock('../code-editor/code-editor', () => ({
         readOnly?: boolean;
         busy?: boolean;
         height?: string;
+        onChange: (value: string) => void;
+        onBlur?: (value: string) => void;
     }) => (
         <textarea
             id={props.id}
@@ -24,12 +26,36 @@ vi.mock('../code-editor/code-editor', () => ({
             data-read-only={props.readOnly || undefined}
             data-busy={props.busy || undefined}
             data-height={props.height}
-            readOnly
+            readOnly={props.readOnly}
+            onChange={(event) => props.onChange(event.currentTarget.value)}
+            onBlur={(event) => props.onBlur?.(event.currentTarget.value)}
         />
     ),
 }));
 
 describe('CodeInputFieldComponent', () => {
+    it.each([
+        [false, null],
+        [true, '  \n'],
+    ] as const)('uses the whitespace policy %s for editing and saving', (preserveWhitespace, expected) => {
+        const onChange = vi.fn();
+        const onBlur = vi.fn();
+        render(<CodeInputFieldComponent
+            label="Text"
+            value=" "
+            onChange={onChange}
+            onBlur={onBlur}
+            preserveWhitespace={preserveWhitespace}
+        />);
+        const editor = screen.getByRole('textbox', {name: /Text/});
+
+        fireEvent.change(editor, {target: {value: '  \n'}});
+        fireEvent.blur(editor, {target: {value: '  \n'}});
+
+        expect(onChange).toHaveBeenLastCalledWith(expected);
+        expect(onBlur).toHaveBeenLastCalledWith(expected);
+    });
+
     it('keeps the field label, helper and expand action accessible', () => {
         render(
             <CodeInputFieldComponent

@@ -3,6 +3,7 @@ import {Link, useLocation, useSearchParams} from 'react-router-dom';
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import OpenInNew from '@aivot/mui-material-symbols-400-n25-outlined/OpenInNew';
 import {activeHistoryTaskStatuses, resolveHistoryTaskTarget} from '../../utils/process-history-navigation';
+import {getTaskProcessData} from '../../utils/process-data-comparison';
 import {isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
 import {ProcessHistoryEventSection} from '../../components/process-history-event-section';
 import {ProcessHistoryPagination} from '../../components/process-history-pagination';
@@ -527,7 +528,7 @@ async function fetchHistory(processId: number, processInstanceId: number, initia
             eventsLoadFailed: eventPage == null,
             failureEvent: failureEvents.get(task.id)?.event ?? null,
             failureLoadFailed: failureEvents.get(task.id)?.loadFailed ?? false,
-            previousProcessData: task.previousProcessInstanceTaskId == null ? {} : tasksById.get(task.previousProcessInstanceTaskId)?.processData ?? null,
+            previousProcessData: task.previousProcessInstanceTaskId == null ? {} : getTaskProcessData(tasksById.get(task.previousProcessInstanceTaskId)),
         };
     }));
     return {tasks: tasksWithNodes, page: tasks.page, preview};

@@ -8,7 +8,7 @@ import {
     ToggleButton,
     ToggleButtonGroup,
 } from '@mui/material';
-import {Fragment} from 'react';
+import {formFieldHelperTextSx} from '../../theming/form-field-tokens';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
 import {type SelectFieldComponentOption} from '../select-field/select-field-component-option';
 import {
@@ -140,28 +140,49 @@ export function RadioFieldComponent(props: RadioFieldComponentProps) {
                         />
                     )}
 
-                    {(options ?? []).map((option) => (
-                        <Fragment key={option.value}>
+                    {(options ?? []).map((option, index) => {
+                        const hasSubLabel = !isStringNullOrEmpty(option.subLabel);
+                        const optionId = `${fieldContext.groupId}-option-${index}`;
+                        const labelId = `${optionId}-label`;
+                        const descriptionId = `${optionId}-description`;
+
+                        return (
                             <FormControlLabel
+                                key={option.value}
                                 value={option.value}
-                                control={<Radio/>}
-                                label={option.label}
+                                control={(
+                                    <Radio
+                                        slotProps={hasSubLabel ? {
+                                            input: {'aria-labelledby': labelId, 'aria-describedby': descriptionId},
+                                        } : undefined}
+                                    />
+                                )}
+                                label={hasSubLabel ? (
+                                    <>
+                                        <span id={labelId}>{option.label}</span>
+                                        <FormHelperText
+                                            component="span"
+                                            id={descriptionId}
+                                            disabled={isInteractionDisabled}
+                                            sx={{...formFieldHelperTextSx, display: 'block', mt: 0.25}}
+                                        >
+                                            {option.subLabel}
+                                        </FormHelperText>
+                                    </>
+                                ) : option.label}
                                 disabled={isInteractionDisabled}
                                 sx={{
                                     ...(displayInline ? {mr: 3} : {}),
+                                    ...(hasSubLabel ? {alignItems: 'flex-start', minWidth: 0} : {}),
                                     '& .MuiFormControlLabel-label': {
+                                        ...(hasSubLabel ? {py: 1, minWidth: 0} : {}),
                                         wordBreak: 'break-word',
                                         whiteSpace: 'normal',
                                     },
                                 }}
                             />
-                            {option.subLabel != null && (
-                                <FormHelperText>
-                                    {option.subLabel}
-                                </FormHelperText>
-                            )}
-                        </Fragment>
-                    ))}
+                        );
+                    })}
                 </RadioGroup>
             )}
         </FormFieldGroup>
