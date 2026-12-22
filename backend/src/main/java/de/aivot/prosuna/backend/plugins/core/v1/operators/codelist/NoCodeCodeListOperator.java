@@ -1,0 +1,278 @@
+package de.aivot.prosuna.backend.plugins.core.v1.operators.codelist;
+
+import de.aivot.prosuna.backend.codeLists.entities.CodeListEntity;
+import de.aivot.prosuna.backend.codeLists.entities.CodeListItemEntity;
+import de.aivot.prosuna.backend.codeLists.models.CodeListColumnMapping;
+import de.aivot.prosuna.backend.codeLists.services.CodeListService;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.nocode.enums.NoCodeDataType;
+import de.aivot.prosuna.backend.nocode.exceptions.NoCodeException;
+import de.aivot.prosuna.backend.nocode.models.NoCodeOperator;
+import de.aivot.prosuna.backend.nocode.models.NoCodeParameter;
+import de.aivot.prosuna.backend.nocode.models.NoCodeResult;
+import de.aivot.prosuna.backend.nocode.models.NoCodeSignatur;
+import de.aivot.prosuna.backend.utils.StringUtils;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Reads the rows of a code list or checks whether a value occurs in them. Columns are referenced by their keys. An
+ * unknown code list or column is an error, since an empty result would hide a mistyped key.
+ */
+public class NoCodeCodeListOperator extends NoCodeOperator {
+    public enum Mode {
+        ALL_COLUMNS,
+        ONE_COLUMN,
+        CONTAINS_KEY,
+        CONTAINS_VALUE,
+    }
+
+    private final Mode mode;
+    private final CodeListService codeListService;
+
+    public NoCodeCodeListOperator(@Nonnull Mode mode, @Nonnull CodeListService codeListService) {
+        this.mode = mode;
+        this.codeListService = codeListService;
+    }
+
+    @Override
+    public String getIdentifier() {
+        return switch (mode) {
+            case ALL_COLUMNS -> "code-list-items";
+            case ONE_COLUMN -> "code-list-column-values";
+            case CONTAINS_KEY -> "code-list-contains-key";
+            case CONTAINS_VALUE -> "code-list-contains-value";
+        };
+    }
+
+    @Override
+    public String getLabel() {
+        return switch (mode) {
+            case ALL_COLUMNS -> "Hole Einträge aus Codeliste (Alle Spalten)";
+            case ONE_COLUMN -> "Hole Einträge aus Codeliste (Eine Spalte)";
+            case CONTAINS_KEY -> "Ist Schlüssel-Wert in Codeliste";
+            case CONTAINS_VALUE -> "Ist Wert in Codeliste (Spalte)";
+        };
+    }
+
+    @Override
+    public String getAbstract() {
+        return switch (mode) {
+            case ALL_COLUMNS -> "Liest alle Einträge einer Codeliste mit den Werten aller Spalten.";
+            case ONE_COLUMN -> "Liest die Werte einer Spalte aus allen Einträgen einer Codeliste.";
+            case CONTAINS_KEY -> "Prüft, ob ein Wert in der Schlüsselspalte einer Codeliste vorkommt.";
+            case CONTAINS_VALUE -> "Prüft, ob ein Wert in einer bestimmten Spalte einer Codeliste vorkommt.";
+        };
+    }
+
+    @Override
+    public String getDescription() {
+        var columnInput = "- **Spaltenschlüssel:** Der Spaltenschlüssel aus den Spalten der Codeliste, nicht der Anzeigename.\n";
+        var valueNotes = "Groß- und Kleinschreibung werden unterschieden, Leerzeichen am Anfang und Ende nicht beachtet. Text wird genau verglichen, `1` und `01` sind also verschieden. Eine Zahl, etwa aus einem Zahlenfeld, wird nach ihrem Zahlenwert verglichen. Ein fehlender oder leerer Wert ergibt `Falsch`.";
+        return """
+                # Wofür verwenden Sie diese Funktion?
+
+                %s
+
+                # Welche Werte werden benötigt?
+
+                - **Codelisten-Schlüssel:** Der Schlüssel der Codeliste aus dem Bereich **„Codelisten“**, nicht ihr Name.
+                %s
+                Sie können die Werte frei eingeben oder aus einer anderen Wertquelle beziehungsweise Funktion übernehmen. Eine Auswahl von Codelisten oder Spalten wird hier nicht angeboten.
+
+                # Welches Ergebnis erhalten Sie?
+
+                %s
+
+                # Beispiel im No-Code-Editor
+
+                Die Codeliste `laender` hat die Schlüsselspalte `code` und die Spalte `name` mit den Einträgen `DE`, `Deutschland` und `FR`, `Frankreich`.
+
+                1. Wählen Sie **„%s“**.
+                2. %s
+
+                Zugeklappt und in der Vorschau lesen Sie: `%s`. Das Ergebnis ist `%s`.
+
+                # Was ist zu beachten?
+
+                %s Ist die Codeliste oder die benötigte Spalte nicht vorhanden, erhalten Sie eine Fehlermeldung.
+                """.formatted(
+                switch (mode) {
+                    case ALL_COLUMNS -> "Lesen Sie die vollständigen Einträge einer Codeliste, beispielsweise um sie mit Listenfunktionen weiterzuverarbeiten.";
+                    case ONE_COLUMN -> "Lesen Sie nur die Werte einer Spalte einer Codeliste, beispielsweise alle Ländernamen.";
+                    case CONTAINS_KEY -> "Prüfen Sie, ob ein Wert einen Eintrag einer Codeliste identifiziert, beispielsweise ob ein Ländercode gültig ist.";
+                    case CONTAINS_VALUE -> "Prüfen Sie, ob ein Wert in einer bestimmten Spalte einer Codeliste vorkommt, beispielsweise ein Ländername.";
+                },
+                switch (mode) {
+                    case ALL_COLUMNS -> "";
+                    case ONE_COLUMN -> columnInput;
+                    case CONTAINS_KEY -> "- **Schlüssel-Wert:** Der Wert, der in der Schlüsselspalte gesucht wird.\n";
+                    case CONTAINS_VALUE -> columnInput + "- **Gesuchter Wert:** Der Wert, der in dieser Spalte gesucht wird.\n";
+                },
+                switch (mode) {
+                    case ALL_COLUMNS -> "Eine Liste mit einem Objekt je Eintrag. Jedes Objekt enthält die Werte der Spalten unter ihrem Spaltenschlüssel. Hat die Codeliste keine Einträge, ist die Liste leer.";
+                    case ONE_COLUMN -> "Eine Liste mit einem Text je Eintrag. Hat die Codeliste keine Einträge, ist die Liste leer.";
+                    case CONTAINS_KEY, CONTAINS_VALUE -> "`Wahr`, wenn der Wert in mindestens einem Eintrag vorkommt; andernfalls `Falsch`.";
+                },
+                getLabel(),
+                switch (mode) {
+                    case ALL_COLUMNS -> "Geben Sie als **„Codelisten-Schlüssel“** `laender` ein.";
+                    case ONE_COLUMN -> "Geben Sie als **„Codelisten-Schlüssel“** `laender` und als **„Spaltenschlüssel“** `name` ein.";
+                    case CONTAINS_KEY -> "Geben Sie als **„Codelisten-Schlüssel“** `laender` und als **„Schlüssel-Wert“** `DE` ein.";
+                    case CONTAINS_VALUE -> "Geben Sie als **„Codelisten-Schlüssel“** `laender`, als **„Spaltenschlüssel“** `name` und als **„Gesuchter Wert“** `Frankreich` ein.";
+                },
+                getHumanReadableTemplate()
+                        .replace("#0", "„laender“")
+                        .replace("#1", mode == Mode.CONTAINS_KEY ? "„DE“" : "„name“")
+                        .replace("#2", "„Frankreich“"),
+                switch (mode) {
+                    case ALL_COLUMNS -> "[{\"code\": \"DE\", \"name\": \"Deutschland\"}, {\"code\": \"FR\", \"name\": \"Frankreich\"}]";
+                    case ONE_COLUMN -> "[\"Deutschland\", \"Frankreich\"]";
+                    case CONTAINS_KEY, CONTAINS_VALUE -> "Wahr";
+                },
+                switch (mode) {
+                    case ALL_COLUMNS -> "Alle Werte sind Texte. Spalten ohne zugeordnete Quellspalte sind nicht enthalten.";
+                    case ONE_COLUMN -> "Alle Werte sind Texte. Leere und mehrfach vorkommende Werte bleiben erhalten.";
+                    case CONTAINS_KEY -> "Welche Spalte die Schlüsselspalte ist, legen Sie in der Codeliste fest. " + valueNotes;
+                    case CONTAINS_VALUE -> valueNotes;
+                }
+        );
+    }
+
+    @Override
+    public String getSentenceLead() {
+        return switch (mode) {
+            case ALL_COLUMNS -> "ergibt alle Einträge";
+            case ONE_COLUMN -> "ergibt die Werte";
+            case CONTAINS_KEY, CONTAINS_VALUE -> "ergibt wahr";
+        };
+    }
+
+    @Override
+    public NoCodeSignatur[] getSignatures() {
+        var codeList = new NoCodeParameter(
+                NoCodeDataType.String,
+                "Codelisten-Schlüssel",
+                "Der Schlüssel der Codeliste aus dem Bereich „Codelisten“."
+        ).withSentence(switch (mode) {
+            case ALL_COLUMNS, ONE_COLUMN -> "aus der Codeliste";
+            case CONTAINS_KEY, CONTAINS_VALUE -> "wenn die Codeliste";
+        });
+        var column = new NoCodeParameter(
+                NoCodeDataType.String,
+                "Spaltenschlüssel",
+                "Der Spaltenschlüssel aus den Spalten der Codeliste."
+        ).withSentence(mode == Mode.ONE_COLUMN ? "für die Spalte" : "in der Spalte");
+
+        return NoCodeSignatur.of(switch (mode) {
+            case ALL_COLUMNS -> NoCodeSignatur.of(NoCodeDataType.List, codeList);
+            case ONE_COLUMN -> NoCodeSignatur.of(NoCodeDataType.List, codeList, column);
+            case CONTAINS_KEY -> NoCodeSignatur.of(
+                    NoCodeDataType.Boolean,
+                    codeList,
+                    new NoCodeParameter(
+                            NoCodeDataType.Runtime,
+                            "Schlüssel-Wert",
+                            "Der Wert, der in der Schlüsselspalte der Codeliste gesucht werden soll."
+                    ).withSentence("den Schlüssel-Wert", "enthält")
+            );
+            case CONTAINS_VALUE -> NoCodeSignatur.of(
+                    NoCodeDataType.Boolean,
+                    codeList,
+                    column,
+                    new NoCodeParameter(
+                            NoCodeDataType.Runtime,
+                            "Gesuchter Wert",
+                            "Der Wert, der in der Spalte der Codeliste gesucht werden soll."
+                    ).withSentence("den Wert", "enthält")
+            );
+        });
+    }
+
+    @Nonnull
+    @Override
+    public String getHumanReadableTemplate() {
+        return switch (mode) {
+            case ALL_COLUMNS -> "Einträge der Codeliste #0";
+            case ONE_COLUMN -> "Werte der Spalte #1 aus der Codeliste #0";
+            case CONTAINS_KEY -> "Codeliste #0 enthält den Schlüssel-Wert #1";
+            case CONTAINS_VALUE -> "Codeliste #0 enthält in der Spalte #1 den Wert #2";
+        };
+    }
+
+    @Override
+    public NoCodeResult performEvaluation(DerivedRuntimeElementData data, Object... args) throws NoCodeException {
+        var codeListKey = castToString(args[0]).trim();
+        var codeList = codeListService
+                .retrieve(codeListKey)
+                .orElseThrow(() -> new NoCodeException(
+                        "Die Codeliste mit dem Schlüssel " + StringUtils.quote(codeListKey) + " ist nicht vorhanden."
+                ));
+
+        return new NoCodeResult(switch (mode) {
+            case ALL_COLUMNS -> listRows(codeList);
+            case ONE_COLUMN -> listCells(codeList, castToString(args[1]).trim());
+            case CONTAINS_KEY -> containsValue(listCells(codeList, codeList.getKeyColumnKey()), args[1]);
+            case CONTAINS_VALUE -> containsValue(listCells(codeList, castToString(args[1]).trim()), args[2]);
+        });
+    }
+
+    @Nonnull
+    private List<Map<String, String>> listRows(@Nonnull CodeListEntity codeList) throws NoCodeException {
+        return listItems(codeList)
+                .stream()
+                .map(item -> {
+                    Map<String, String> row = new LinkedHashMap<>();
+                    for (var mapping : codeList.getColumnMappings()) {
+                        if (mapping.index() != null) {
+                            row.put(mapping.key(), item.cellAt(mapping.index()).trim());
+                        }
+                    }
+                    return row;
+                })
+                .toList();
+    }
+
+    /** Cells are trimmed like the options of input elements, so a selected option is found in its code list. */
+    @Nonnull
+    private List<String> listCells(@Nonnull CodeListEntity codeList, @Nullable String columnKey) throws NoCodeException {
+        int index = codeList
+                .findColumnMapping(columnKey)
+                .map(CodeListColumnMapping::index)
+                .orElseThrow(() -> new NoCodeException(mode == Mode.CONTAINS_KEY
+                        ? "Die Codeliste " + StringUtils.quote(codeList.getName()) + " hat keine gültige Schlüsselspalte."
+                        : "Die Spalte " + StringUtils.quote(columnKey) + " ist in der Codeliste " + StringUtils.quote(codeList.getName()) + " nicht vorhanden."
+                ));
+
+        return listItems(codeList)
+                .stream()
+                .map(item -> item.cellAt(index).trim())
+                .toList();
+    }
+
+    // shortcut: every evaluation reads all rows, query the database for the checks if large code lists become slow.
+    @Nonnull
+    private List<CodeListItemEntity> listItems(@Nonnull CodeListEntity codeList) throws NoCodeException {
+        try {
+            return codeListService.listAllItems(codeList);
+        } catch (ResponseException e) {
+            throw new NoCodeException("Die Einträge der Codeliste " + StringUtils.quote(codeList.getName()) + " konnten nicht gelesen werden.");
+        }
+    }
+
+    private boolean containsValue(@Nonnull List<String> cells, @Nullable Object value) {
+        var searched = value instanceof String text ? text.trim() : value;
+        if (searched == null || "".equals(searched)) {
+            return false;
+        }
+
+        return cells
+                .stream()
+                .anyMatch(cell -> isEqualToReference(searched, cell));
+    }
+}
