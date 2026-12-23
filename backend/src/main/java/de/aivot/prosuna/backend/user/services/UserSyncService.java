@@ -85,8 +85,12 @@ public class UserSyncService {
                         .findById(keycloakUser.getId())
                         .orElse(null);
 
-                // The list can predate a deletion that committed since, and restoring the account would undo its purge.
-                if (existingUser != null && Boolean.TRUE.equals(existingUser.getDeletedInIdp())
+                // The list can predate a deletion that committed since, and restoring the account would undo its purge or
+                // the revocation of its access. A revoked account that still has open work is not marked as deleted yet,
+                // but it is disabled and has no system role, unlike accounts that are only disabled in Keycloak.
+                if (existingUser != null
+                        && (Boolean.TRUE.equals(existingUser.getDeletedInIdp())
+                        || !Boolean.TRUE.equals(existingUser.getEnabled()) && existingUser.getSystemRoleId() == null)
                         && keycloakApiService.retrieveUser(existingUser.getId()).isEmpty()) {
                     seenUserIds.add(existingUser.getId());
                     continue;

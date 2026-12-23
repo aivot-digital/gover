@@ -221,8 +221,10 @@ class UserSyncServiceTest {
         verify(userPurgeService).purge(removedUser);
     }
 
-    @Test
-    void syncUsersShouldRestoreDeletedAccountsOnlyIfKeycloakStillHasThem() throws ResponseException {
+    // An account that is not marked as deleted yet lost its access and waits for its open work to be reassigned.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void syncUsersShouldRestoreDeletedAccountsOnlyIfKeycloakStillHasThem(boolean deletedInIdp) throws ResponseException {
         var auditService = mock(AuditService.class);
         var scopedAuditService = mock(ScopedAuditService.class);
         when(auditService.createScopedAuditService(UserSyncService.class, "Mitarbeiter:innen")).thenReturn(scopedAuditService);
@@ -238,20 +240,30 @@ class UserSyncServiceTest {
                 .setId("user-1")
                 .setEmail("u******@example.org")
                 .setEnabled(false)
-                .setDeletedInIdp(true);
+                .setDeletedInIdp(deletedInIdp);
         // Marked as deleted earlier, but still present in Keycloak.
         var returnedUser = new UserEntity()
                 .setId("user-2")
                 .setEmail("r******@example.org")
                 .setEnabled(false)
-                .setDeletedInIdp(true);
+                .setDeletedInIdp(deletedInIdp);
+        // Only disabled in Keycloak, so it needs no extra request.
+        var disabledUser = new UserEntity()
+                .setId("user-3")
+                .setEmail("disabled@example.org")
+                .setEnabled(false)
+                .setVerified(true)
+                .setDeletedInIdp(false)
+                .setSystemRoleId(3);
 
         when(userRepository.findAll()).thenReturn(List.of());
         when(userRepository.findById("user-1")).thenReturn(Optional.of(deletedUser));
         when(userRepository.findById("user-2")).thenReturn(Optional.of(returnedUser));
+        when(userRepository.findById("user-3")).thenReturn(Optional.of(disabledUser));
         when(keycloakApiService.listUsers()).thenReturn(List.of(
                 new KeycloakUser().setId("user-1").setEmail("user@example.org").setEnabled(true).setEmailVerified(true),
-                new KeycloakUser().setId("user-2").setEmail("returned@example.org").setEnabled(true).setEmailVerified(true)
+                new KeycloakUser().setId("user-2").setEmail("returned@example.org").setEnabled(true).setEmailVerified(true),
+                new KeycloakUser().setId("user-3").setEmail("disabled@example.org").setEnabled(false).setEmailVerified(true)
         ));
         when(keycloakApiService.retrieveUser("user-1")).thenReturn(Optional.empty());
         when(keycloakApiService.retrieveUser("user-2")).thenReturn(Optional.of(new KeycloakUser().setId("user-2")));
@@ -269,12 +281,16 @@ class UserSyncServiceTest {
         ).syncUsers();
 
         verify(userRepository, never()).save(deletedUser);
-        assertEquals(true, deletedUser.getDeletedInIdp());
+        assertEquals(false, deletedUser.getEnabled());
+        assertEquals(deletedInIdp, deletedUser.getDeletedInIdp());
         assertEquals("u******@example.org", deletedUser.getEmail());
         assertNull(deletedUser.getSystemRoleId());
         verify(userRepository).save(returnedUser);
+        assertEquals(true, returnedUser.getEnabled());
+        assertEquals(3, returnedUser.getSystemRoleId());
         assertEquals(false, returnedUser.getDeletedInIdp());
         assertEquals("returned@example.org", returnedUser.getEmail());
+        verify(keycloakApiService, never()).retrieveUser("user-3");
         verify(userPurgeService, never()).purge(any());
     }
 }
