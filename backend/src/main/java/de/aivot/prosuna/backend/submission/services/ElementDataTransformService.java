@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
@@ -282,7 +283,7 @@ public class ElementDataTransformService {
                             editable && !Boolean.TRUE.equals(list.getDisabled()) && !Boolean.TRUE.equals(list.getTechnical())));
                 }
             } else if (runtimeElement instanceof LayoutElement<?> layoutElement) {
-                collectLists(layoutElement.getChildren(), scope, editable, lists);
+                collectLists(layoutElement.getChildren(), scope, editable && !(layoutElement instanceof SummaryLayoutElement), lists);
             }
         }
     }
@@ -377,7 +378,7 @@ public class ElementDataTransformService {
             return rows;
         }
         if (alignment.conflicts() != null && list.editable() && list.state() != null && list.state().isAuthoredValueAdopted()
-                && hasChangedRows(rows, currentRows, order.indices())) {
+                && hasChangedRows(list.element(), list.state(), rows, currentRows, order.indices())) {
             alignment.conflicts().add(new RowConflict(list.element(), list.state(), order.list().element()));
         }
         return arrangeRows(rows, currentIndices, order.indices());
@@ -425,14 +426,41 @@ public class ElementDataTransformService {
     }
 
     /** Whether someone added, removed or moved rows of the list, or changed a row that is missing in the other order. */
-    private boolean hasChangedRows(@Nonnull List<?> rows,
+    private boolean hasChangedRows(@Nonnull ReplicatingContainerLayoutElement list,
+                                   @Nonnull ComputedElementState state,
+                                   @Nonnull List<?> rows,
                                    @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
                                    @Nonnull List<Integer> order) {
         if (!findRowIndices(rows, currentRows).equals(IntStream.range(0, currentRows.size()).boxed().toList())) {
             return true;
         }
         return IntStream.range(0, rows.size()).anyMatch(index -> !order.contains(index)
-                && !Objects.equals(ComparableElementValue.of(rows.get(index)), ComparableElementValue.of(currentRows.get(index))));
+                && resolveReplicatingContainerItemValues(rows.get(index)) instanceof Map<String, Object> values
+                && hasChangedInputs(list.getChildren(), values, resolveReplicatingContainerItemStates(state, rows.get(index), index),
+                        Objects.requireNonNullElseGet(currentRows.get(index).getValues(), AuthoredElementValues::new)));
+    }
+
+    /** Whether someone changed an input. Computed and hidden ones can differ from the process data without that. */
+    private boolean hasChangedInputs(@Nonnull List<? extends BaseElement> elements,
+                                     @Nonnull Map<String, Object> values,
+                                     @Nonnull ComputedElementStates states,
+                                     @Nonnull AuthoredElementValues currentValues) {
+        return elements.stream().anyMatch(element -> {
+            var state = states.get(element.getId());
+            var runtimeElement = resolveRuntimeElement(element, state);
+            if (!(runtimeElement instanceof BaseInputElement<?> input)) {
+                return runtimeElement instanceof LayoutElement<?> layoutElement && hasChangedInputs(layoutElement.getChildren(), values, states, currentValues);
+            }
+            if (state == null || !state.isAuthoredValueAdopted()) {
+                return false;
+            }
+            var value = values.get(input.getId());
+            var currentValue = currentValues.getLiteral(input.getId());
+            return input instanceof ReplicatingContainerLayoutElement nestedList
+                    ? hasChangedRows(nestedList, state, value instanceof List<?> rows ? rows : List.of(),
+                            Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(currentValue), List.of()), List.of())
+                    : !Objects.equals(comparableValue(input, value), comparableValue(input, currentValue));
+        });
     }
 
     /**

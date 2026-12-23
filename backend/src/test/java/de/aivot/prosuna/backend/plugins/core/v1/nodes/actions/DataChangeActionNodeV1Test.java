@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
@@ -1104,6 +1105,54 @@ class DataChangeActionNodeV1Test {
 
         assertEquals(List.of(Map.of("name", "Bob", "age", 41, "label", "Alter: 41"), Map.of("name", "Ada", "age", 33, "label", "Alter: 33")),
                 node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members"));
+    }
+
+    @Test
+    void aSummaryDoesNotDecideTheRowsOfAListThatPeopleCanEdit() throws Exception {
+        var shownName = new TextInputElement();
+        shownName.setId("shownName");
+        shownName.setDestinationKey("name");
+        var shownMembers = new ReplicatingContainerLayoutElement();
+        shownMembers.setId("shownMembers");
+        shownMembers.setDestinationKey("members");
+        shownMembers.setChildren(List.of(shownName));
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(shownMembers));
+        var context = staffContext(configuration(List.of(summary, ListRowTestSupport.membersList()), null), ListRowTestSupport.PROCESS_DATA);
+        var inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(1, -1), "memberName", "Dana"));
+
+        assertEquals(List.of(Map.of("name", "Bob", "age", 41), Map.of("name", "Dana")),
+                node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members"));
+    }
+
+    @Test
+    void rowsCanBeRemovedInTheFirstListIfOnlyComputedOrHiddenFieldsDifferInTheSecond() throws Exception {
+        var greeting = new TextInputElement();
+        greeting.setId("greeting");
+        greeting.setDestinationKey("greeting");
+        greeting.setDisabled(true);
+        greeting.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("'Hallo'")));
+        var hidden = new TextInputElement();
+        hidden.setId("hiddenNote");
+        hidden.setDestinationKey("note");
+        hidden.setVisibility(ElementVisibilityFunctions.of(new NoCodeProcessDataReference("showNote")));
+        var age = new TextInputElement();
+        age.setId("ageAsText");
+        age.setDestinationKey("age");
+        var roles = ListRowTestSupport.rolesList();
+        roles.setChildren(List.of(roles.getChildren().getFirst(), greeting, hidden, age));
+        var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), roles), null), Map.of("showNote", false, "members", List.of(
+                Map.of("name", "Ada", "age", 33, "role", "Kasse", "note", "Vertraulich"), Map.of("name", "Bob", "age", 41, "role", "Vorstand", "note", "Vertraulich"))));
+        var inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(1), "memberName", ""));
+
+        assertEquals(List.of(Map.of("name", "Bob", "age", "41", "role", "Vorstand", "note", "Vertraulich", "greeting", "Hallo")),
+                node.onEventFromStaffTaskView(context, inputs.clone(), "complete").orElseThrow().getProcessData().get("members"));
+
+        ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral("rolesList")).getFirst().getValues().putLiteral("ageAsText", "34");
+        assertNotNull(rejectedStates(context, inputs).get("rolesList").getError());
     }
 
     @Test
