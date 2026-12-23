@@ -1076,7 +1076,7 @@ class FormRequestActionNodeV1Test {
             FormRequestActionNodeV1.NodeConfig configuration, ProcessInstanceEntity instance) {
         return new ProcessNodeExecutionContextUICustomer<>(
                 new ProcessNodeExecutionLogger(PROCESS_INSTANCE_ID, PROCESS_INSTANCE_TASK_ID, null, RECIPIENT_IDENTITY_ID, historyRepository),
-                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null);
+                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null, new ProcessExecutionData());
     }
 
     private ProcessInstanceEventEntity captureHistoryEvent() {

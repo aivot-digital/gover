@@ -7,9 +7,12 @@ import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
+import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.enums.TableColumnDataType;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
@@ -1020,7 +1023,7 @@ class DataReviewActionNodeV1Test {
         var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Doppelt");
         rows(update).removeFirst();
         othersCorrect(update);
-        for (var field : DataReviewForm.rowFields(configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow())) {
+        for (var field : DataReviewForm.rowFields(configuration.dataDefinition.findChild("children", ReplicatingContainerLayoutElement.class).orElseThrow(), new ComputedElementStates())) {
             putInRow(update, 0, choice(field.getId()), "correct");
         }
         staffEvent(EVENT_REQUEST_CORRECTION, update);
@@ -1843,6 +1846,190 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anUnchangedReviewKeepsTheValuesOfFieldsThatADynamicStructureAdds() throws Exception {
+        configuration.dataDefinition = group("data", dynamic("person", "[{...element.children[0], id: 'name', destinationKey: 'name'}]",
+                text("placeholder", "Platzhalter")), text("city", "Ort"));
+        configuration.internalInformation = group("internal", dynamic("notes", "[{...element.children[0], id: 'note', destinationKey: 'untouched'}]",
+                text("notePlaceholder", "Platzhalter", null)));
+        var processData = Map.copyOf(task.getProcessData());
+
+        assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
+        assertEquals("bleibt", staffView().data().getLiteral("note"));
+        requestCityCorrection();
+        assertEquals("Ida Mustr", DataReviewState.from(task.getNodeData()).values().get("name"));
+        assertEquals("bleibt", DataReviewState.from(task.getNodeData()).internalValues().get("note"));
+
+        var view = participantView();
+        assertEquals("Ida Mustr", view.data().getLiteral("name"));
+        assertFalse(view.data().containsKey("note"));
+        assertEquals("Ida Mustr", deriveLikeTheController(view, view.data()).getEffectiveValues().get("name"));
+        participantEvent(view, view.data().putLiteral(choice("city"), "kept").putLiteral(note("city"), "Stimmt so"));
+        assertTrue(DataReviewState.from(task.getNodeData()).history().stream().allMatch(entry -> entry.changes().isEmpty()));
+
+        assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
+        var result = staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals(processData, result.getProcessData());
+        assertEquals(Map.of("name", "Ida Mustr", "city", "Musterstadt"), result.getNodeData().get("data"));
+    }
+
+    @Test
+    void anUnchangedReviewKeepsTheValuesOfDynamicStructuresInRows() throws Exception {
+        useChildren();
+        var pets = """
+                {type: %d, id: 'pets', label: 'Haustiere', destinationKey: 'pets', children: [{...element.children[0], id: 'petName', destinationKey: 'petName'}]}
+                """.formatted(ElementType.ReplicatingContainerLayout.getKey());
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setChildren(List.of(
+                text("firstName", "Vorname"),
+                dynamic("details", "ctx.effectiveValues.firstName === 'Robin' ? [%s] : [{...element.children[0], id: 'school', destinationKey: 'school'}]".formatted(pets),
+                        text("placeholder", "Platzhalter", null))));
+        // The chip has no field, so it must stay with its row.
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Bello", "chip", 21), Map.of("petName", "Mia", "chip", 22))),
+                Map.of("firstName", "Kim", "school", "Musterschule")));
+        var children = task.getProcessData().get("children");
+
+        var data = staffView().data();
+        rows(data).forEach(row -> List.of("firstName", "details").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+        assertEquals("Musterschule", rows(data).get(1).getValues().getLiteral("school"));
+        staffEvent(EVENT_REQUEST_CORRECTION, data.putLiteral(choice("children"), "correct")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so"));
+
+        var next = staffView().data();
+        assertEquals("Musterschule", rows(next).get(1).getValues().getLiteral("school"));
+        var result = staffEvent(EVENT_ACCEPT, next.putLiteral(choice("name"), "correct"));
+
+        assertEquals(json(Map.of("children", children)).get("children"), json(result.getProcessData()).get("children"));
+    }
+
+    @Test
+    void fieldsThatAppearInADynamicStructureThroughACorrectionKeepTheirProcessData() throws Exception {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("address",
+                "ctx.effectiveValues.city === 'Neustadt' ? [...element.children, {...element.children[0], id: 'district', label: 'Ortsteil', destinationKey: 'district'}] : element.children",
+                text("street", "Straße")));
+        task.setProcessData(new HashMap<>(Map.of("city", "Musterstadt", "street", "Weg 1", "district", "Nord")));
+
+        // The form got no value for the new field, so it cannot send one.
+        var update = staffView().data().putLiteral("city", "Neustadt").putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Umgezogen")
+                .putLiteral("street", "Weg 2").putLiteral(choice("address"), "corrected").putLiteral(note("address"), "Umgezogen");
+        assertFalse(update.containsKey("district"));
+        assertEquals("Nord", deriveStaffInputs(staffView(), update.clone()).getEffectiveValues().get("district"));
+        assertEquals(Map.of("city", "Neustadt", "street", "Weg 2", "district", "Nord"),
+                staffEventResult(EVENT_ACCEPT, update.clone()).getProcessData());
+        // Clearing the field is a change like any other.
+        assertNull(staffEventResult(EVENT_ACCEPT, update.clone().putLiteral("district", null)).getProcessData().get("district"));
+
+        requestCityCorrection();
+        var view = participantView();
+        participantEvent(view, changeCity(view).putLiteral("street", "Weg 2").putLiteral(choice("address"), "changed"));
+        assertEquals(Map.of("city", "Neustadt", "street", "Weg 2", "district", "Nord"), DataReviewState.from(task.getNodeData()).values());
+    }
+
+    @Test
+    void ratesListsThatADynamicStructureLocksAsAWhole() throws Exception {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, disabled: ctx.effectiveValues.name !== 'Frei'})")));
+
+        var displayed = deriveStaffInputs(staffView(), staffView().data());
+        var frame = assertInstanceOf(ReviewFrameLayoutElement.class, displayed.getElementStates().get(choice("children")).getOverride());
+        assertEquals(List.of("correct", "correction_needed"), frame.getOptions().stream().map(ReviewFrameStatus::value).toList());
+        assertNull(frame.getInstruction());
+        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
+                displayed.getElementStates().get("children").getOverride()).getChildren().getFirst(), "The form would disable choices inside the list");
+
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("children"), "correct")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+
+        var view = participantView();
+        var states = deriveLikeTheController(view, view.data()).getElementStates();
+        assertEquals(List.of("kept"), assertInstanceOf(ReviewFrameLayoutElement.class, states.get(choice("children")).getOverride())
+                .getOptions().stream().map(ReviewFrameStatus::value).toList());
+        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
+                states.get("children").getOverride()).getChildren().getFirst());
+        participantEvent(view, view.data().putLiteral("name", "Ida Muster").putLiteral(choice("name"), "changed").putLiteral(choice("children"), "kept"));
+
+        assertEquals(Set.of("name", "children"), DataReviewState.from(task.getNodeData()).fields().stream()
+                .map(DataReviewState.Field::elementId).collect(Collectors.toSet()));
+        var result = staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")), result.getProcessData().get("children"));
+    }
+
+    @Test
+    void ratesTheRowsOfAListAsSoonAsItsDynamicStructureUnlocksIt() throws Exception {
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setDisabled(true)
+                .setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, disabled: ctx.effectiveValues.name !== 'Frei'})")));
+
+        var update = staffView().data().putLiteral("name", "Frei").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Neu")
+                .putLiteral(choice("children"), "correct");
+        assertEquals(2, unratedRows(update).size());
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 1, choice("firstName"), "corrected");
+        putInRow(update, 1, note("firstName"), "Tippfehler");
+        putInRow(update, 1, "firstName", "Robyn");
+        var states = deriveStaffInputs(staffView(), update.clone()).getElementStates().get("children").getSubStates();
+        assertTrue(states.getFirst().getStates().get("firstName").getDisabled());
+        assertFalse(states.getLast().getStates().get("firstName").getDisabled());
+
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robyn")),
+                staffEvent(EVENT_ACCEPT, update).getProcessData().get("children"));
+    }
+
+    @Test
+    void ratesListsInsideRowsAsAWholeWhereADynamicStructureLocksThem() throws Exception {
+        usePets();
+        element(configuration.dataDefinition, "pets", ReplicatingContainerLayoutElement.class)
+                .setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, disabled: ctx.effectiveValues.firstName === 'Robin'})")));
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Bello"))),
+                Map.of("firstName", "Kim", "pets", List.of(Map.of("petName", "Mia")))));
+
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        rateRows(update, "correct");
+        var rows = deriveStaffInputs(staffView(), update.clone()).getElementStates().get("children").getSubStates();
+        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
+                rows.getFirst().getStates().get("pets").getOverride()).getChildren().getFirst());
+        assertInstanceOf(ReviewFrameLayoutElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
+                rows.getLast().getStates().get("pets").getOverride()).getChildren().getFirst());
+
+        assertEquals(List.of(rows(update).get(1).getId()), unratedRows(update).stream().map(ComputedElementSubState::getId).toList());
+        ratePets(update, 1, "correct");
+        staffEvent(EVENT_ACCEPT, update);
+    }
+
+    @Test
+    void fieldsThatAListOnlyAddsToItsRowsAtRuntimeCannotChangeWithoutARating() throws Exception {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setOverride(new ElementOverrideFunctions()
+                .setJavascriptCode(JavascriptCode.of("({...element, children: [...element.children, {type: %d, id: 'school', label: 'Schule', destinationKey: 'school'}]})"
+                        .formatted(ElementType.Text.getKey()))));
+        task.getProcessData().put("children", List.of(Map.of("firstName", "Kim", "school", "Musterschule")));
+
+        var update = staffView().data().putLiteral(choice("children"), "correct")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen");
+        assertEquals("Musterschule", rows(update).getFirst().getValues().getLiteral("school"));
+        putInRow(update, 0, choice("firstName"), "correct");
+        putInRow(update, 0, "school", "Unbemerkt");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var view = participantView();
+        var input = view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so").putLiteral(choice("children"), "kept");
+        putInRow(input, 0, choice("firstName"), "kept");
+        putInRow(input, 0, "school", "Unbemerkt");
+        participantEvent(view, input);
+
+        var accept = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
+        putInRow(accept, 0, choice("firstName"), "correct");
+        assertEquals(List.of(Map.of("firstName", "Kim", "school", "Musterschule")),
+                staffEvent(EVENT_ACCEPT, accept).getProcessData().get("children"));
+    }
+
+    @Test
     void framesEachFieldWithWhatIsLeftToDoAndKeepsTheHistoryInItsDialog() throws Exception {
         var staffFrame = frame(staffView().layout(), "city");
         assertEquals("Nicht bewertet", staffFrame.getPending().label());
@@ -2209,6 +2396,36 @@ class DataReviewActionNodeV1Test {
         configuration.dataDefinition = group("data", upload("document"), rows);
     }
 
+    @Test
+    void keepsTheFilesOfDynamicStructures() throws Exception {
+        configuration.dataDefinition = group("data", text("city", "Ort"),
+                dynamic("proofs", "[{...element.children[0], id: 'proof', destinationKey: 'proof'}]", upload("placeholder")));
+        configuration.internalInformation = group("internal",
+                dynamic("notes", "[{...element.children[0], id: 'evidence', destinationKey: 'evidence'}]", upload("internalPlaceholder")));
+        var submitted = UUID.randomUUID();
+        var byStaff = UUID.randomUUID();
+        var internal = UUID.randomUUID();
+        task.getProcessData().put("proof", List.of(file(submitted, "antrag.pdf")));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral("evidence", List.of(file(internal, "intern.pdf")))
+                .putLiteral("proof", List.of(file(byStaff, "neu.pdf"))).putLiteral(choice("proofs"), "corrected").putLiteral(note("proofs"), "Aktueller")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        verify(attachmentService).retain(17L, Set.of(byStaff));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byStaff, internal), Map.of());
+        clearInvocations(attachmentService);
+
+        var view = participantView();
+        assertFalse(json(Map.of("view", view)).toString().contains(internal.toString()));
+        participantEvent(view, changeCity(view).putLiteral(choice("proofs"), "kept"));
+        verify(attachmentService).retain(17L, Set.of(byStaff));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byStaff, internal), Map.of());
+
+        var result = staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+        assertEquals(Set.of(byStaff), FileUploadMultipartInputService.findAttachmentKeys(result.getProcessData().get("proof")));
+        assertEquals(Set.of(internal), FileUploadMultipartInputService.findAttachmentKeys(result.getProcessData().get("evidence")));
+        verify(attachmentService).replace(17L, List.of(submitted));
+    }
+
     private static FileUploadInputElement upload(String id) {
         var upload = new FileUploadInputElement();
         upload.setId(id);
@@ -2443,6 +2660,13 @@ class DataReviewActionNodeV1Test {
         states.values().forEach(state -> assertNotNull(state.getError()));
     }
 
+    /** The rows of the list "children" with missing ratings, provided that nothing else is wrong. */
+    private List<ComputedElementSubState> unratedRows(AuthoredElementValues update) {
+        var states = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, update).getDetails()).getElementStates();
+        assertEquals(Set.of("children"), states.keySet());
+        return states.get("children").getSubStates().stream().filter(row -> !row.getStates().isEmpty()).toList();
+    }
+
     private Map<String, List<String>> validateConfiguration() {
         return node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 nodeEntity, configuration, new DerivedRuntimeElementData(), ProcessNodeConfigurationValidationPhase.Authoring));
@@ -2479,7 +2703,7 @@ class DataReviewActionNodeV1Test {
     }
 
     private ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> participantContext() {
-        return new ProcessNodeExecutionContextUICustomer<>(logger(), nodeEntity, instance, task, null, IDENTITY_ID, configuration, null);
+        return new ProcessNodeExecutionContextUICustomer<>(logger(), nodeEntity, instance, task, null, IDENTITY_ID, configuration, null, executionData());
     }
 
     private ProcessNodeExecutionLogger logger() {
@@ -2502,6 +2726,14 @@ class DataReviewActionNodeV1Test {
         var group = new GroupLayoutElement();
         group.setId(id);
         List.of(children).forEach(group::addChild);
+        return group;
+    }
+
+    /** @param children the JavaScript expression for the children that the structure has at runtime */
+    private static GroupLayoutElement dynamic(String id, String children, BaseFormElement... placeholders) {
+        var group = group(id, placeholders);
+        group.setName(id);
+        group.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, children: " + children + "})")));
         return group;
     }
 

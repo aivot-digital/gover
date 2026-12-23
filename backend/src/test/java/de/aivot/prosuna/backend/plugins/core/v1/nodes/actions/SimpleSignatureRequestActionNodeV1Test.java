@@ -321,7 +321,7 @@ class SimpleSignatureRequestActionNodeV1Test {
     }
 
     private ProcessNodeExecutionContextUICustomer<SimpleSignatureRequestActionNodeV1Config> customerContext() {
-        return new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null, configuration, null);
+        return new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null, configuration, null, new ProcessExecutionData());
     }
 
     private Object sign(String name) throws Exception {

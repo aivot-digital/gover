@@ -328,7 +328,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * depending on other inputs. This applies while staff edit the view and when they trigger an event.
      *
      * @param context The context for the view.
-     * @param inputs  The current inputs of the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
      * @param options The options to change.
      */
     default void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
@@ -458,7 +458,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * customer edits the view, when inputs are saved and when an event is triggered.
      *
      * @param context The context for the view.
-     * @param inputs  The current inputs of the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
      * @param options The options to change.
      */
     default void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,

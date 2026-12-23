@@ -246,6 +246,34 @@ class ElementStreamUtilsTest {
         assertFalse(visitedIds.contains("nested"));
     }
 
+    @Test
+    void collectRuntimeInputsNamesTheInputsOfDynamicStructuresAndTheOnesTheyLeaveOut() {
+        var definition = group("root",
+                text("first"),
+                group("dynamic", text("placeholder")),
+                replicating("rows", group("rowGroup", text("rowPlaceholder"))));
+        var states = new ComputedElementStates();
+        states.put("dynamic", new ComputedElementState().setOverride(group("dynamic", group("nested", text("added")))));
+        states.put("rows", new ComputedElementState().setSubStates(new LinkedList<>(List.of(
+                rowState("row-1", group("rowGroup", text("onlyInFirstRow"))),
+                rowState("row-2", group("rowGroup", replicating("inner", text("onlyInSecondRow"))))
+        ))));
+
+        var inputs = ElementStreamUtils.collectRuntimeInputs(definition, states);
+
+        assertEquals(List.of("first", "added", "placeholder", "rows"), ids(inputs.getChildren()));
+        var rows = inputs.findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow();
+        assertEquals(List.of("onlyInFirstRow", "rowPlaceholder", "inner"), ids(rows.getChildren()));
+        assertEquals(List.of("onlyInSecondRow"), ids(rows.findChild("inner", ReplicatingContainerLayoutElement.class).orElseThrow().getChildren()));
+        assertEquals(List.of("rowGroup"), ids(definition.findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow().getChildren()));
+    }
+
+    private static ComputedElementSubState rowState(String rowId, GroupLayoutElement structure) {
+        var states = new ComputedElementStates();
+        states.put(structure.getId(), new ComputedElementState().setOverride(structure));
+        return ComputedElementSubState.of(rowId, states);
+    }
+
     private static ComputedElementState state(String error) {
         return ComputedElementState.create().setError(error);
     }

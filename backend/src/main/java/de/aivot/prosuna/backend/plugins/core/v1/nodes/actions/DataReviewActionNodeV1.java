@@ -84,8 +84,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
@@ -571,7 +574,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return messageView(context);
         }
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        var data = staffData(context, state);
+        var states = lockStaffInputs(context, new AuthoredElementValues(), new ElementDerivationOptions());
+        var data = staffData(context, state, states);
 
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("staff-view"));
@@ -591,11 +595,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var section = reviewSection(state.round(), instructions, null);
         layout.addChild(section);
-        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
-            // The derivation replaces these frames in the rows that the review knows.
-            DataReviewForm.frameRows(field, rowField -> staffFrame(context, state, rowField, null));
-            return staffFrame(context, state, field, field.getId());
-        }));
+        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition),
+                field -> staffFrame(context, state, field)));
         if (configuration.internalInformation != null) {
             layout.addChild(headline("internal-headline", "Interne Zusatzinformationen"));
             layout.addChild(configuration.internalInformation);
@@ -615,7 +616,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         layout.addChild(notice);
 
         data.putLiteral(REMARK_FIELD_ID, state.remark());
-        putCorrectRatings(DataReviewForm.fields(configuration.dataDefinition), "", state, data);
+        putCorrectRatings(DataReviewForm.fields(configuration.dataDefinition, states), "", state, data, states);
 
         return withRevision(context, ProcessNodeStaffView.of(
                 context,
@@ -628,6 +629,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 ),
                 data
         ));
+    }
+
+    /** Frames a field outside rows and the fields in its rows. The derivation replaces the frames in the rows that the review knows. */
+    @Nonnull
+    private static ReviewFrameLayoutElement staffFrame(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                       @Nonnull DataReviewState state,
+                                                       @Nonnull BaseFormElement field) {
+        DataReviewForm.frameRows(field, rowField -> staffFrame(context, state, rowField, null));
+        return staffFrame(context, state, field, field.getId());
     }
 
     /**
@@ -671,12 +681,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static void putCorrectRatings(@Nonnull List<BaseFormElement> fields,
                                           @Nonnull String keyPrefix,
                                           @Nonnull DataReviewState state,
-                                          @Nonnull AuthoredElementValues data) {
+                                          @Nonnull AuthoredElementValues data,
+                                          @Nonnull ComputedElementStates states) {
         for (var field : fields) {
             if (state.rating(keyPrefix + field.getId()) == Action.Correct) {
                 data.putLiteral(DataReviewForm.choiceId(field), Action.Correct.key());
             }
-            forEachRow(field, keyPrefix, data, (rowFields, rowId, key, values) -> putCorrectRatings(rowFields, key, state, values));
+            forEachRow(field, keyPrefix, data, states, (rowFields, rowId, key, values, rowStates) ->
+                    putCorrectRatings(rowFields, key, state, values, rowStates));
         }
     }
 
@@ -718,15 +730,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return corrected;
     }
 
-    /** The data without anything that staff entered since the last hand-over. */
+    /**
+     * The data without anything that staff entered since the last hand-over.
+     *
+     * @param states decide which inputs the dynamic structures contain
+     */
     @Nonnull
     private AuthoredElementValues staffData(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
-                                            @Nonnull DataReviewState state) {
+                                            @Nonnull DataReviewState state,
+                                            @Nonnull ComputedElementStates states) {
         var configuration = context.getConfigurationOfExecutingNode();
         var processData = context.getThisTask().getProcessData();
-        var data = initialData(configuration.dataDefinition, processData, state.values());
+        var data = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.dataDefinition, states), processData, state.values());
         if (configuration.internalInformation != null) {
-            data.putAll(initialData(configuration.internalInformation, processData, state.internalValues()));
+            data.putAll(initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state.internalValues()));
         }
         return data;
     }
@@ -793,33 +810,44 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         lockStaffInputs(context, inputs, options);
     }
 
-    /** Staff only edit the fields that they chose to correct themselves, and the internal information. */
-    private void lockStaffInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
-                                 @Nonnull AuthoredElementValues inputs,
-                                 @Nonnull ElementDerivationOptions options) {
+    /**
+     * Staff only edit the fields that they chose to correct themselves, and the internal information.
+     *
+     * @return the states of the dynamic structures, see {@link #resolveDynamicStructures}
+     */
+    @Nonnull
+    private ComputedElementStates lockStaffInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                  @Nonnull AuthoredElementValues inputs,
+                                                  @Nonnull ElementDerivationOptions options) {
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        var trusted = staffData(context, state);
-        // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-        var locked = DataReviewForm.lockedElementIds(configuration.dataDefinition,
-                field -> DataReviewForm.rowContainer(field) != null
-                        || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
-        options.setLockedElementIds(locked.collect(Collectors.toSet()))
-                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
-                .setTrustedAuthoredValues(trusted);
-        lockRows(context, state, inputs, options, trusted);
-        addDefaultRows(context, state, inputs, options, trusted);
+        var layout = staffLayout(configuration.dataDefinition, configuration.internalInformation);
+        return resolveDynamicStructures(layout, inputs, options, context.getCurrentProcessExecutionData(), states -> {
+            var trusted = staffData(context, state, states);
+            putMissingInputs(layout, states, trusted, inputs);
+            // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
+            var locked = DataReviewForm.lockedElementIds(DataReviewForm.withDisplayedLocks(configuration.dataDefinition, states),
+                    field -> DataReviewForm.rowContainer(field) != null
+                            || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
+            options.setLockedElementIds(locked.collect(Collectors.toSet()))
+                    .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                    .setTrustedAuthoredValues(trusted)
+                    .setReplacedElements(replacedFrames(configuration.dataDefinition, states, field -> staffFrame(context, state, field)));
+            lockRows(context, state, inputs, options, trusted, states);
+            addDefaultRows(context, state, inputs, options, trusted, states);
+        });
     }
 
     private static void lockRows(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                  @Nonnull DataReviewState state,
                                  @Nonnull AuthoredElementValues inputs,
                                  @Nonnull ElementDerivationOptions options,
-                                 @Nonnull AuthoredElementValues trusted) {
-        var fields = DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition);
+                                 @Nonnull AuthoredElementValues trusted,
+                                 @Nonnull ComputedElementStates states) {
+        var fields = DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition, states);
         options.setFixedRowContainerIds(fixedRowContainerIds(fields, "", inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice)))
-                .setRowOptions(rowOptions(fields, "", trusted, inputs,
+                .setRowOptions(rowOptions(fields, "", trusted, inputs, states,
                         (key, choice) -> Action.Corrected.key().equals(choice),
                         (field, key) -> staffFrame(context, state, field, key)));
     }
@@ -833,50 +861,55 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                 @Nonnull DataReviewState state,
                                 @Nonnull AuthoredElementValues inputs,
                                 @Nonnull ElementDerivationOptions options,
-                                @Nonnull AuthoredElementValues trusted) {
+                                @Nonnull AuthoredElementValues trusted,
+                                @Nonnull ComputedElementStates states) {
         var definition = context.getConfigurationOfExecutingNode().dataDefinition;
-        var fields = DataReviewForm.fields(definition);
-        if (!hasDefaultLists(fields, trusted)) {
+        var fields = DataReviewForm.fields(definition, states);
+        if (!hasDefaultLists(fields, trusted, states)) {
             return;
         }
         var inputsWithoutLists = inputs.clone();
-        removeDefaultLists(fields, trusted, inputsWithoutLists);
+        removeDefaultLists(fields, trusted, inputsWithoutLists, states);
         putDefaultRows(fields, elementDerivationService.derive(new ElementDerivationRequest(
-                definition, inputsWithoutLists, options, context.getCurrentProcessExecutionData())).getEffectiveValues(), trusted);
-        lockRows(context, state, inputs, options, trusted);
+                definition, inputsWithoutLists, options, context.getCurrentProcessExecutionData())).getEffectiveValues(), trusted, states);
+        lockRows(context, state, inputs, options, trusted, states);
     }
 
-    private static boolean hasDefaultLists(@Nonnull List<BaseFormElement> fields, @Nonnull AuthoredElementValues trusted) {
+    private static boolean hasDefaultLists(@Nonnull List<BaseFormElement> fields, @Nonnull AuthoredElementValues trusted,
+                                           @Nonnull ComputedElementStates states) {
         var found = new AtomicBoolean();
         for (var field : fields) {
             if (takesDefaultRows(field, trusted)) {
                 return true;
             }
-            forEachRow(field, "", trusted, (rowFields, rowId, key, values) -> found.compareAndSet(false, hasDefaultLists(rowFields, values)));
+            forEachRow(field, "", trusted, states, (rowFields, rowId, key, values, rowStates) ->
+                    found.compareAndSet(false, hasDefaultLists(rowFields, values, rowStates)));
         }
         return found.get();
     }
 
     private static void removeDefaultLists(@Nonnull List<BaseFormElement> fields,
                                            @Nonnull AuthoredElementValues trusted,
-                                           @Nonnull AuthoredElementValues inputs) {
+                                           @Nonnull AuthoredElementValues inputs,
+                                           @Nonnull ComputedElementStates states) {
         for (var field : fields) {
             if (takesDefaultRows(field, trusted)) {
                 inputs.remove(field.getId());
             } else {
-                forEachRow(field, "", trusted, (rowFields, rowId, key, values) ->
-                        changeRow(inputs, field.getId(), rowId, rowInputs -> removeDefaultLists(rowFields, values, rowInputs)));
+                forEachRow(field, "", trusted, states, (rowFields, rowId, key, values, rowStates) ->
+                        changeRow(inputs, field.getId(), rowId, rowInputs -> removeDefaultLists(rowFields, values, rowInputs, rowStates)));
             }
         }
     }
 
     private void putDefaultRows(@Nonnull List<BaseFormElement> fields,
                                 @Nonnull Map<String, Object> values,
-                                @Nonnull AuthoredElementValues trusted) {
+                                @Nonnull AuthoredElementValues trusted,
+                                @Nonnull ComputedElementStates states) {
         for (var field : fields) {
             if (!takesDefaultRows(field, trusted)) {
-                forEachRow(field, "", trusted, (rowFields, rowId, key, rowValues) ->
-                        putDefaultRows(rowFields, DataReviewForm.rowValues(values.get(field.getId()), rowId), rowValues));
+                forEachRow(field, "", trusted, states, (rowFields, rowId, key, rowValues, rowStates) ->
+                        putDefaultRows(rowFields, DataReviewForm.rowValues(values.get(field.getId()), rowId), rowValues, rowStates));
             } else if (values.get(field.getId()) instanceof List<?> rows) {
                 trusted.putLiteral(field.getId(), authoredInputValueService.toLiteralReplicatingContainerRows(
                         Objects.requireNonNull(DataReviewForm.rowContainer(field)), rows));
@@ -1037,9 +1070,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 var review = reviewByStaff(context, update);
                 var draft = update.clone();
                 var options = new ElementDerivationOptions();
-                lockStaffInputs(context, update, options);
-                keepKnownRows(DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition),
-                        Objects.requireNonNull(options.getTrustedAuthoredValues()), draft);
+                var states = lockStaffInputs(context, update, options);
+                keepKnownRows(DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition, states),
+                        Objects.requireNonNull(options.getTrustedAuthoredValues()), draft, states);
                 var openProposals = openProposals(context.getConfigurationOfExecutingNode(), review.state());
                 review.fields().stream()
                         .filter(field -> field.choice() == null && field.errors().isEmpty() && !openProposals.contains(field.id()))
@@ -1054,7 +1087,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /** The form shows every known row of a list with fixed rows, also one that staff removed before. */
     private static void keepKnownRows(@Nonnull List<BaseFormElement> fields,
                                       @Nonnull AuthoredElementValues known,
-                                      @Nonnull AuthoredElementValues draft) {
+                                      @Nonnull AuthoredElementValues draft,
+                                      @Nonnull ComputedElementStates states) {
         for (var field : fields) {
             // A value for a hidden list would replace its default once the list appears.
             if (DataReviewForm.rowContainer(field) == null || !known.containsKey(field.getId())) {
@@ -1064,8 +1098,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 draft.putLiteral(field.getId(), ReplicatingContainerLayoutElement.keepKnownRows(
                         known.getLiteral(field.getId()), draft.getLiteral(field.getId())));
             }
-            forEachRow(field, "", draft, (rowFields, rowId, key, values) ->
-                    keepKnownRows(rowFields, rowInputs(known, field.getId(), rowId), values));
+            forEachRow(field, "", draft, states, (rowFields, rowId, key, values, rowStates) ->
+                    keepKnownRows(rowFields, rowInputs(known, field.getId(), rowId), values, rowStates));
         }
     }
 
@@ -1123,7 +1157,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return null;
         }
         var values = new LinkedHashMap<>(derived.getEffectiveValues());
-        values.keySet().retainAll(elementIds(configuration.internalInformation).keySet());
+        values.keySet().retainAll(elementIds(runtimeInputs(configuration.internalInformation, derived)).keySet());
         values.keySet().removeIf(filter.negate());
         return values;
     }
@@ -1167,7 +1201,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         // The rows of the form are based on these values, so that rows keep the data that the form does not show.
         var earlierData = context.getThisTask().getProcessData();
-        var earlierValues = literals(definition, elementDataTransformService.buildEffectiveValues(definition, earlierData));
+        var inputs = runtimeInputs(definition, derived);
+        var earlierValues = literals(inputs, elementDataTransformService.buildEffectiveValues(inputs, earlierData));
 
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
@@ -1177,26 +1212,28 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         // Fields without a data key have their files only here. The process data also cover hidden fields and data keys
         // outside the review, which may reference the same file.
-        var currentFiles = attachmentKeys(definition, derived.getEffectiveValues());
+        var currentFiles = attachmentKeys(inputs, derived.getEffectiveValues());
+        GroupLayoutElement internalInputs = null;
         // The reviewed data come first, so that they win where the internal information uses the same data key.
         var definitions = new ArrayList<>(List.of(definition));
         var values = new EffectiveElementValues();
         var states = new ComputedElementStates();
         if (internalDefinition != null) {
-            currentFiles.addAll(attachmentKeys(internalDefinition, internalValues));
+            currentFiles.addAll(attachmentKeys(runtimeInputs(internalDefinition, internalDerived), internalValues));
             DataReviewForm.removeSummaries(internalDefinition);
             DataReviewForm.removeSummaries(internalDerived.getElementStates());
+            internalInputs = runtimeInputs(internalDefinition, internalDerived);
             definitions.add(internalDefinition);
             values.putAll(internalValues);
             states.putAll(internalDerived.getElementStates());
-            earlierValues.putAll(literals(internalDefinition, elementDataTransformService.buildEffectiveValues(internalDefinition, earlierData)));
+            earlierValues.putAll(literals(internalInputs, elementDataTransformService.buildEffectiveValues(internalInputs, earlierData)));
         }
         values.putAll(derived.getEffectiveValues());
         states.putAll(derived.getElementStates());
         var processData = elementDataTransformService.buildUpdatedProcessData(definitions,
                 new DerivedRuntimeElementData(values, states), earlierData, earlierValues);
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
-        fileUploadMultipartInputService.replaceAttachments(staffLayout(definition, internalDefinition),
+        fileUploadMultipartInputService.replaceAttachments(staffLayout(inputs, internalInputs),
                 context.getThisProcessInstance().getId(), context.getThisTask().getId(),
                 FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(earlierData)), currentFiles);
 
@@ -1220,17 +1257,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /**
      * Keeps the files that one side hands over to the other, so that every version stays available in a dispute. Files
      * that someone removed before choosing to leave the field as it is are in use again.
+     *
+     * @param derived the derived data that is handed over
      */
     private void handOverFiles(@Nonnull ProcessNodeExecutionContextBase context,
                                @Nonnull DataReviewActionNodeV1Config configuration,
-                               @Nonnull DataReviewState state) throws ResponseException {
+                               @Nonnull DataReviewState state,
+                               @Nonnull DerivedRuntimeElementData derived) throws ResponseException {
         var instanceId = context.getThisProcessInstance().getId();
-        var files = attachmentKeys(configuration.dataDefinition, Objects.requireNonNullElse(state.values(), Map.of()));
+        var inputs = runtimeInputs(configuration.dataDefinition, derived);
+        var files = attachmentKeys(inputs, Objects.requireNonNullElse(state.values(), Map.of()));
         var currentFiles = new HashSet<>(files);
-        if (configuration.internalInformation != null && state.internalValues() != null) {
-            currentFiles.addAll(attachmentKeys(configuration.internalInformation, state.internalValues()));
-        }
-        fileUploadMultipartInputService.replaceAttachments(staffLayout(configuration.dataDefinition, configuration.internalInformation),
+        // The dynamic structure of the internal information is unknown while participants answer, but not its files.
+        currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(state.internalValues())));
+        fileUploadMultipartInputService.replaceAttachments(staffLayout(inputs, configuration.internalInformation),
                 instanceId, context.getThisTask().getId(), Set.of(), currentFiles);
         processInstanceAttachmentService.retain(instanceId, files);
     }
@@ -1250,13 +1290,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
+        var internalDerived = configuration.internalInformation == null ? null : deriveInternalInformation(context, update);
         // Computed values are left out, so that they follow the corrections of the participant in the next round.
-        var known = staffData(context, review.state());
-        var internalValues = internalValues(configuration,
-                configuration.internalInformation == null ? null : deriveInternalInformation(context, update),
-                id -> known.containsKey(id) || update.containsKey(id));
+        var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
+        var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
         var state = recordStaffReview(context, update, review, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
-        handOverFiles(context, configuration, state);
+        handOverFiles(context, configuration, state, review.derived());
 
         var markdown = content;
         if (state.notice() != null) {
@@ -1328,7 +1367,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(task.getNodeData());
-        var data = initialData(configuration.dataDefinition, task.getProcessData(), state.values())
+        var data = participantData(context, state, lockParticipantInputs(context, new AuthoredElementValues(), new ElementDerivationOptions()))
                 .putLiteral(REVISION_FIELD_ID, revision(context));
 
         var layout = new GroupLayoutElement();
@@ -1345,11 +1384,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var section = reviewSection(state.round(), instructions, state.notice());
         layout.addChild(section);
-        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition), field -> {
-            // The derivation replaces these frames in the rows that the review knows.
-            DataReviewForm.frameRows(field, rowField -> participantFrame(configuration, state, rowField, null, true));
-            return participantFrame(configuration, state, field, field.getId(), false);
-        }));
+        section.addChild(DataReviewForm.mapFields(DataReviewForm.copy(configuration.dataDefinition),
+                field -> participantFrame(configuration, state, field)));
         return ProcessNodeCustomerView.of(
                 context,
                 layout,
@@ -1363,6 +1399,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context) {
         return receipt("Die Prüfung ist abgeschlossen", "Für diese Aufgabe sind keine weiteren Korrekturen möglich.");
+    }
+
+    /** Frames a field outside rows and the fields in its rows. The derivation replaces the frames in the rows that the review knows. */
+    @Nonnull
+    private static BaseFormElement participantFrame(@Nonnull DataReviewActionNodeV1Config configuration,
+                                                    @Nonnull DataReviewState state,
+                                                    @Nonnull BaseFormElement field) {
+        DataReviewForm.frameRows(field, rowField -> participantFrame(configuration, state, rowField, null, true));
+        return participantFrame(configuration, state, field, field.getId(), false);
     }
 
     /**
@@ -1440,19 +1485,48 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (context.getThisTask().getStatus() == ProcessTaskStatus.AwaitingCustomer) {
             requireCurrentRevision(context, inputs);
         }
+        lockParticipantInputs(context, inputs, options);
+    }
+
+    /** @return the states of the dynamic structures, see {@link #resolveDynamicStructures} */
+    @Nonnull
+    private ComputedElementStates lockParticipantInputs(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                                        @Nonnull AuthoredElementValues inputs,
+                                                        @Nonnull ElementDerivationOptions options) {
         var configuration = context.getConfigurationOfExecutingNode();
+        var definition = configuration.dataDefinition;
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-        options.setLockedElementIds(DataReviewForm.lockedElementIds(configuration.dataDefinition,
-                        field -> DataReviewForm.rowContainer(field) != null
-                                || isUnlocked(configuration, state, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
-                .collect(Collectors.toSet()))
-                .setFixedRowContainerIds(fixedRowContainerIds(DataReviewForm.fields(configuration.dataDefinition), "", inputs,
-                        (key, choice) -> isUnlocked(configuration, state, key, choice)))
-                .setRowOptions(rowOptions(DataReviewForm.fields(configuration.dataDefinition), "",
-                        initialData(configuration.dataDefinition, context.getThisTask().getProcessData(), state.values()), inputs,
-                        (key, choice) -> isUnlocked(configuration, state, key, choice),
-                        (field, key) -> participantFrame(configuration, state, field, key, true)));
+        return resolveDynamicStructures(definition, inputs, options, context.getCurrentProcessExecutionData(), states -> {
+            var trusted = participantData(context, state, states);
+            putMissingInputs(definition, states, trusted, inputs);
+            var fields = DataReviewForm.fields(definition, states);
+            // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
+            options.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.withDisplayedLocks(definition, states),
+                            field -> DataReviewForm.rowContainer(field) != null
+                                    || isUnlocked(configuration, state, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
+                    .collect(Collectors.toSet()))
+                    .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                    .setTrustedAuthoredValues(trusted)
+                    .setReplacedElements(replacedFrames(definition, states, field -> participantFrame(configuration, state, field)))
+                    .setFixedRowContainerIds(fixedRowContainerIds(fields, "", inputs,
+                            (key, choice) -> isUnlocked(configuration, state, key, choice)))
+                    .setRowOptions(rowOptions(fields, "", trusted, inputs, states,
+                            (key, choice) -> isUnlocked(configuration, state, key, choice),
+                            (field, key) -> participantFrame(configuration, state, field, key, true)));
+        });
+    }
+
+    /**
+     * The data without anything that the participant entered since the last hand-over.
+     *
+     * @param states decide which inputs the dynamic structures contain
+     */
+    @Nonnull
+    private AuthoredElementValues participantData(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
+                                                  @Nonnull DataReviewState state,
+                                                  @Nonnull ComputedElementStates states) {
+        return initialData(ElementStreamUtils.collectRuntimeInputs(context.getConfigurationOfExecutingNode().dataDefinition, states),
+                context.getThisTask().getProcessData(), state.values());
     }
 
     private static boolean canAnswer(@Nonnull DataReviewActionNodeV1Config configuration,
@@ -1601,7 +1675,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
                 review.derived().getEffectiveValues(), review.state().internalValues(), fields, entries);
-        handOverFiles(context, configuration, state);
+        handOverFiles(context, configuration, state, review.derived());
 
         // The request cleared the assignment, so staff chose an assigned person while the task was waiting.
         var preferredReviewerId = Optional.ofNullable(context.getThisTask().getAssignedUserId())
@@ -1719,32 +1793,109 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * The values of the last hand-over or, in the first round, the process data. Rows keep their IDs from one hand-over
-     * to the next, so that their ratings and history stay with them when rows are removed or moved.
+     * Applies the locks until the dynamic structures no longer change. Which inputs a structure contains and disables
+     * decides which stored values they take and what is locked, and a structure can depend on both.
+     *
+     * @param lock changes the options and the inputs for the states of the structures that are known so far
+     * @return the last of these states, which are empty without a dynamic structure
      */
     @Nonnull
-    private AuthoredElementValues initialData(@Nonnull GroupLayoutElement definition,
-                                              @Nonnull Map<String, Object> processData,
-                                              @Nullable Map<String, Object> lastValues) {
-        var processValues = literals(definition, elementDataTransformService.buildEffectiveValues(definition, processData));
-        if (lastValues == null) {
-            return processValues;
+    private ComputedElementStates resolveDynamicStructures(@Nonnull GroupLayoutElement layout,
+                                                           @Nonnull AuthoredElementValues inputs,
+                                                           @Nonnull ElementDerivationOptions options,
+                                                           @Nonnull ProcessExecutionData processExecutionData,
+                                                           @Nonnull Consumer<ComputedElementStates> lock) {
+        var states = new ComputedElementStates();
+        lock.accept(states);
+        if (!ElementStreamUtils.hasDynamicStructure(layout)) {
+            return states;
         }
-        var data = authoredInputValueService.toLiteralAuthoredElementValues(definition, lastValues);
-        putHiddenValues(DataReviewForm.fields(definition), processValues, data);
-        return data;
+        // shortcut: ten steps, so structures that depend on each other in a longer chain or a circle can miss stored values; raise it if a process needs more.
+        for (var step = 0; step < 10; step++) {
+            var next = elementDerivationService.derive(new ElementDerivationRequest(layout, inputs, options, processExecutionData)).getElementStates();
+            if (next.equals(states)) {
+                break;
+            }
+            states = next;
+            lock.accept(states);
+        }
+        return states;
     }
 
     /**
-     * Fields that were hidden at the last hand-over have no value there. They take the one from the process data, which
-     * would otherwise be lost without a trace once they appear again.
+     * Fills inputs that a dynamic structure only adds after a change. The form never got their values, so it cannot send
+     * them, and an unlocked field would lose them. Someone who clears a field sends an empty value instead.
      */
-    private static void putHiddenValues(@Nonnull List<BaseFormElement> fields,
-                                        @Nonnull AuthoredElementValues processValues,
-                                        @Nonnull AuthoredElementValues data) {
-        processValues.forEach(data::putIfAbsent);
-        fields.forEach(field -> forEachRow(field, "", data, (rowFields, rowId, key, values) ->
-                putHiddenValues(rowFields, rowInputs(processValues, field.getId(), rowId), values)));
+    private static void putMissingInputs(@Nonnull GroupLayoutElement layout,
+                                         @Nonnull ComputedElementStates states,
+                                         @Nonnull AuthoredElementValues trusted,
+                                         @Nonnull AuthoredElementValues inputs) {
+        if (!states.isEmpty()) {
+            putMissingValues(ElementStreamUtils.collectRuntimeInputs(layout, states).getChildren(), trusted.clone(), inputs);
+        }
+    }
+
+    /** The frames of the fields that a dynamic structure disables or enables, because the layout only has frames for the definition. */
+    @Nonnull
+    private static Map<String, BaseElement> replacedFrames(@Nonnull GroupLayoutElement definition,
+                                                           @Nonnull ComputedElementStates states,
+                                                           @Nonnull UnaryOperator<BaseFormElement> frame) {
+        var defined = DataReviewForm.fields(definition);
+        var displayed = DataReviewForm.fields(definition, states);
+        return IntStream.range(0, defined.size())
+                .filter(index -> !defined.get(index).equals(displayed.get(index)))
+                .mapToObj(index -> frame.apply(displayed.get(index)))
+                .collect(Collectors.toMap(BaseElement::getId, Function.identity()));
+    }
+
+    /** The inputs of a definition with the ones that its dynamic structures contain in the derived data. */
+    @Nonnull
+    private static GroupLayoutElement runtimeInputs(@Nonnull GroupLayoutElement definition, @Nonnull DerivedRuntimeElementData derived) {
+        return ElementStreamUtils.collectRuntimeInputs(definition, derived.getElementStates());
+    }
+
+    /**
+     * The values of the last hand-over or, in the first round, the process data. Rows keep their IDs from one hand-over
+     * to the next, so that their ratings and history stay with them when rows are removed or moved.
+     *
+     * @param inputs the inputs of the definition, see {@link ElementStreamUtils#collectRuntimeInputs}
+     */
+    @Nonnull
+    private AuthoredElementValues initialData(@Nonnull GroupLayoutElement inputs,
+                                              @Nonnull Map<String, Object> processData,
+                                              @Nullable Map<String, Object> lastValues) {
+        var processValues = literals(inputs, elementDataTransformService.buildEffectiveValues(inputs, processData));
+        if (lastValues == null) {
+            return processValues;
+        }
+        var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, lastValues);
+        // Fields that were hidden at the last hand-over have no value there. They take the one from the process data,
+        // which would otherwise be lost without a trace once they appear again.
+        putMissingValues(inputs.getChildren(), processValues, data);
+        return data;
+    }
+
+    /** Adds the known values of the inputs that the data do not contain, also in the rows of lists. */
+    private static void putMissingValues(@Nonnull List<BaseFormElement> inputs,
+                                         @Nonnull AuthoredElementValues known,
+                                         @Nonnull AuthoredElementValues data) {
+        for (var input : inputs) {
+            var id = input.getId();
+            if (!data.containsKey(id)) {
+                if (known.containsKey(id)) {
+                    data.put(id, known.get(id));
+                }
+            } else if (input instanceof ReplicatingContainerLayoutElement list
+                    && ReplicatingContainerLayoutElement._formatValue(data.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                for (var row : rows) {
+                    if (row.getValues() == null) {
+                        row.setValues(new AuthoredElementValues());
+                    }
+                    putMissingValues(list.getChildren(), rowInputs(known, id, row.getId()), row.getValues());
+                }
+                data.putLiteral(id, rows);
+            }
+        }
     }
 
     @Nonnull
@@ -1764,7 +1915,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                  @Nonnull List<Action> choices,
                                  @Nonnull Inputs inputs) {
         var fields = new ArrayList<ReviewedField>();
-        collectFields(fields, DataReviewForm.fields(configuration.dataDefinition), null, state, before, derived, choices, inputs);
+        collectFields(fields, DataReviewForm.fields(configuration.dataDefinition, derived.getElementStates()), null, state, before, derived, choices, inputs);
         return new Review(state, derived, fields);
     }
 
@@ -1792,12 +1943,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             if (subStates == null || subStates.size() != rows.size()) {
                 continue;
             }
-            var rowFields = DataReviewForm.rowFields(container);
             for (var index = 0; index < rows.size(); index++) {
                 var rowId = rows.get(index).getId();
                 collectFields(
                         fields,
-                        rowFields,
+                        DataReviewForm.rowFields(container, subStates.get(index).getStates()),
                         new Row(row, container.getId(), rowId, rowKey(reviewed.id(), rowId, index),
                                 reviewed.label() + " › " + DataReviewForm.rowLabel(container, index) + " › "),
                         state,
@@ -1891,8 +2041,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /**
      * Calls the action for every row of a list, with the fields, the key prefix and the values of the row, which it may
      * change. Other fields have no rows.
+     *
+     * @param states decide per row which of its fields are disabled, see {@link DataReviewForm#withDisplayedLocks}
      */
-    private static void forEachRow(@Nonnull BaseFormElement field, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues data, @Nonnull RowAction action) {
+    private static void forEachRow(@Nonnull BaseFormElement field, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues data,
+                                   @Nonnull ComputedElementStates states, @Nonnull RowAction action) {
         if (!(DataReviewForm.rowContainer(field) instanceof ReplicatingContainerLayoutElement container)) {
             return;
         }
@@ -1900,20 +2053,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (rows == null) {
             return;
         }
-        var rowFields = DataReviewForm.rowFields(container);
+        var definedFields = DataReviewForm.rowFields(container, new ComputedElementStates());
         for (var index = 0; index < rows.size(); index++) {
             var row = rows.get(index);
             if (row.getValues() == null) {
                 row.setValues(new AuthoredElementValues());
             }
-            action.accept(rowFields, row.getId(), rowKey(keyPrefix + container.getId(), row.getId(), index), row.getValues());
+            var rowStates = DataReviewForm.rowStates(states, container.getId(), row.getId());
+            action.accept(rowStates.isEmpty() ? definedFields : DataReviewForm.rowFields(container, rowStates),
+                    row.getId(), rowKey(keyPrefix + container.getId(), row.getId(), index), row.getValues(), rowStates);
         }
         data.putLiteral(container.getId(), rows);
     }
 
     @FunctionalInterface
     private interface RowAction {
-        void accept(@Nonnull List<BaseFormElement> rowFields, @Nullable String rowId, @Nonnull String key, @Nonnull AuthoredElementValues values);
+        void accept(@Nonnull List<BaseFormElement> rowFields, @Nullable String rowId, @Nonnull String key, @Nonnull AuthoredElementValues values,
+                    @Nonnull ComputedElementStates rowStates);
     }
 
     /** The lists whose rows can be neither added, removed nor moved, because the choice for the list does not allow it. */
@@ -1940,31 +2096,38 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             @Nonnull String keyPrefix,
             @Nonnull AuthoredElementValues known,
             @Nonnull AuthoredElementValues inputs,
+            @Nonnull ComputedElementStates states,
             @Nonnull BiPredicate<String, Object> isUnlocked,
             @Nonnull BiFunction<BaseFormElement, String, BaseFormElement> frame) {
         var options = new HashMap<String, Map<String, ElementDerivationOptions.RowOptions>>();
-        fields.forEach(list -> forEachRow(list, keyPrefix, known, (rowFields, rowId, key, values) -> {
+        fields.forEach(list -> forEachRow(list, keyPrefix, known, states, (rowFields, rowId, key, values, rowStates) -> {
             if (rowId == null) {
                 return;
             }
             var choices = rowInputs(inputs, list.getId(), rowId);
-            var row = DataReviewForm.copy((ReplicatingContainerLayoutElement) list);
+            var elements = DataReviewForm.rowElements((ReplicatingContainerLayoutElement) list, rowStates);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-            var locked = row.getChildren().stream()
+            var locked = elements.stream()
                     .flatMap(child -> DataReviewForm.lockedElementIds(child, field -> DataReviewForm.rowContainer(field) != null
                             || isUnlocked.test(key + field.getId(), choices.getLiteral(DataReviewForm.choiceId(field)))))
                     .collect(Collectors.toSet());
+            // Fields that only the dynamic structure of the list adds have no choice, so nobody could trace their changes.
+            var definedIds = elements.stream().map(BaseElement::getId).collect(Collectors.toSet());
+            ElementStreamUtils.findRuntimeChildren((ReplicatingContainerLayoutElement) list, states).stream()
+                    .map(BaseElement::getId)
+                    .filter(id -> !definedIds.contains(id))
+                    .forEach(locked::add);
             var replaced = new HashMap<String, BaseElement>();
-            DataReviewForm.mapRowFields(row, field -> {
+            elements.forEach(element -> DataReviewForm.mapFields(element, field -> {
                 DataReviewForm.frameRows(field, rowField -> frame.apply(rowField, null));
                 var framed = frame.apply(field, key + field.getId());
                 replaced.put(framed.getId(), framed);
                 return framed;
-            });
+            }));
             options.computeIfAbsent(list.getId(), id -> new HashMap<>())
                     .put(rowId, new ElementDerivationOptions.RowOptions(locked, replaced,
                             fixedRowContainerIds(rowFields, key, choices, isUnlocked),
-                            rowOptions(rowFields, key, values, choices, isUnlocked, frame)));
+                            rowOptions(rowFields, key, values, choices, rowStates, isUnlocked, frame)));
         }));
         return options;
     }

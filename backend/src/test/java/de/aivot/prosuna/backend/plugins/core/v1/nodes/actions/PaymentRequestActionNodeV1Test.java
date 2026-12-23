@@ -1015,7 +1015,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig, "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
         var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
@@ -1041,7 +1042,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         ));
 
         var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();

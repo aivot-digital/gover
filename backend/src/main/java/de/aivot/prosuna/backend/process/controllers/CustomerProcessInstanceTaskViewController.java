@@ -997,7 +997,8 @@ public class CustomerProcessInstanceTaskViewController {
                 new ProcessTestClaimEntity(), // TODO: Get Test Claim
                 identitySessionId,
                 taskViewData.nodeConfig(),
-                queryParameters
+                queryParameters,
+                taskViewData.processExecutionData()
         );
     }
 
