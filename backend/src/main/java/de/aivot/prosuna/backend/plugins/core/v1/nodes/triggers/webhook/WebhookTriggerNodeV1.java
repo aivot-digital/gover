@@ -92,7 +92,6 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             "{ method: string; headers: Record<string, Array<string>>; queryParameters: Record<string, Array<string>>; }";
 
     // The testing view never shows the value of a stored secret.
-    private static final String PASSWORD_PLACEHOLDER = "<Passwort>";
     private static final String TOKEN_PLACEHOLDER = "<Token>";
 
     private final PublicUrlService publicUrlService;
@@ -927,7 +926,8 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
                 sb.appendLine("");
                 if (legacyCredential(config.authToken, auth.authTokenSecretKey) == null) {
                     sb.appendLine(
-                            "Die Testadresse enthält den Parameter `%s`. Ersetzen Sie dort `%s` durch den Wert %s.",
+                            "Die Testadresse enthält den Parameter `%s`. Ersetzen Sie dort `%s` durch den Wert %s. "
+                                    + "Der Wert muss URL-kodiert sein, zum Beispiel `%%2B` anstelle von `+`.",
                             WebhookTriggerControllerV1.AUTH_TOKEN_QUERY_PARAM,
                             TOKEN_PLACEHOLDER,
                             describeSecret(auth.authTokenSecretKey)
@@ -941,15 +941,12 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
             } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(auth.authMethod)) {
                 sb.appendLine("");
                 sb.appendLine("Senden Sie zusätzlich die für diesen Webhook eingerichteten Zugangsdaten als Basic Auth mit.");
-                if (legacyCredential(config.authPassword, auth.authPasswordSecretKey) == null) {
-                    sb.appendLine(
-                            "Ersetzen Sie im folgenden Beispiel `%s` durch den Wert %s; curl bildet daraus den Authorization-Header.",
-                            PASSWORD_PLACEHOLDER,
-                            describeSecret(auth.authPasswordSecretKey)
-                    );
-                } else {
-                    sb.appendLine("Das folgende Beispiel enthält den passenden Authorization-Header.");
-                }
+                sb.appendLine(
+                        "Das folgende Beispiel enthält den Benutzernamen. Geben Sie %s ein, wenn curl nach dem Passwort fragt.",
+                        legacyCredential(config.authPassword, auth.authPasswordSecretKey) == null
+                                ? "den Wert " + describeSecret(auth.authPasswordSecretKey)
+                                : "das bisherige Passwort"
+                );
             } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(auth.authMethod)) {
                 sb.appendLine("");
                 sb.appendLine("Senden Sie zusätzlich das für diesen Webhook eingerichtete Token im Header `Authorization: Bearer …` mit.");
@@ -995,10 +992,8 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
         if (Boolean.TRUE.equals(config.authRequired) && config.authConfig != null) {
             var auth = config.authConfig;
             if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC.equals(auth.authMethod)) {
-                var legacyPassword = legacyCredential(config.authPassword, auth.authPasswordSecretKey);
-                curlLines.add(legacyPassword == null
-                        ? "--user '" + (auth.authUsername + ":" + PASSWORD_PLACEHOLDER).replace("'", "'\\''") + "'"
-                        : "--header 'Authorization: Basic " + StringUtils.encodeBase64String(auth.authUsername + ":" + legacyPassword) + "'");
+                // Without a password curl asks for it, so it needs no quoting and stays out of the shell history.
+                curlLines.add("--user '" + String.valueOf(auth.authUsername).replace("'", "'\\''") + "'");
             } else if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(auth.authMethod)) {
                 var legacyToken = legacyCredential(config.authToken, auth.authTokenSecretKey);
                 curlLines.add("--header 'Authorization: Bearer " + (legacyToken == null ? TOKEN_PLACEHOLDER : legacyToken) + "'");

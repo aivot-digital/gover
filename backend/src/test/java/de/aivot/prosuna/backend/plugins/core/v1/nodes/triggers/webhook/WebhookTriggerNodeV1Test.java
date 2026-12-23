@@ -310,8 +310,8 @@ class WebhookTriggerNodeV1Test {
             assertFalse(content.contains("Für JSON ist ein Objekt erforderlich"), content);
         }
         if ("basic".equals(authentication)) {
-            assertTrue(content.contains("Authorization: Basic dXNlcjpwYXNzd29yZA=="), content);
-            assertTrue(content.contains("Das folgende Beispiel enthält den passenden Authorization-Header."), content);
+            assertTrue(content.contains("--user 'user'"), content);
+            assertTrue(content.contains("Geben Sie das bisherige Passwort ein, wenn curl nach dem Passwort fragt."), content);
         } else if ("query_param".equals(authentication)) {
             assertTrue(content.contains("Die Testadresse enthält bereits den für diesen Webhook eingerichteten Parameter `token`."), content);
         }
@@ -593,7 +593,7 @@ class WebhookTriggerNodeV1Test {
 
     @ParameterizedTest
     @CsvSource({"basic", "bearer", "query_param"})
-    void testingHelpShowsPlaceholdersInsteadOfStoredSecrets(String authentication) throws Exception {
+    void testingHelpNeverShowsStoredSecrets(String authentication) throws Exception {
         var secretService = mock(SecretService.class);
         var config = bodyConfig(WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_JSON);
         config.slug = "eingang";
@@ -611,8 +611,8 @@ class WebhookTriggerNodeV1Test {
 
         switch (authentication) {
             case "basic" -> {
-                assertTrue(content.contains("--user 'o'\\''brien:<Passwort>'"), content);
-                assertTrue(content.contains("Ersetzen Sie im folgenden Beispiel `<Passwort>` durch den Wert des Geheimnisses „Webhook-Passwort“"), content);
+                assertTrue(content.contains("--user 'o'\\''brien'"), content);
+                assertTrue(content.contains("Geben Sie den Wert des Geheimnisses „Webhook-Passwort“ ein, wenn curl nach dem Passwort fragt."), content);
             }
             case "bearer" -> {
                 assertTrue(content.contains("--header 'Authorization: Bearer <Token>'"), content);
@@ -620,7 +620,8 @@ class WebhookTriggerNodeV1Test {
             }
             default -> {
                 assertTrue(content.contains("?test-claim=test-session&token=<Token>\n```"), content);
-                assertTrue(content.contains("Ersetzen Sie dort `<Token>` durch den Wert des Geheimnisses „Webhook-Token“."), content);
+                assertTrue(content.contains("Ersetzen Sie dort `<Token>` durch den Wert des Geheimnisses „Webhook-Token“. "
+                        + "Der Wert muss URL-kodiert sein, zum Beispiel `%2B` anstelle von `+`."), content);
             }
         }
         assertFalse(content.contains("secret-"), content);
