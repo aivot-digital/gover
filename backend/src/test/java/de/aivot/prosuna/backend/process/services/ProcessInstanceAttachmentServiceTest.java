@@ -237,6 +237,42 @@ class ProcessInstanceAttachmentServiceTest {
         verify(storageService, never()).requireWithinMaxFileSize(any(), anyLong());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            TransactionSynchronization.STATUS_COMMITTED + ", 0",
+            TransactionSynchronization.STATUS_ROLLED_BACK + ", 1",
+    })
+    void deleteFileAfterRollback_DeletesTheStoredFileOnlyIfTheTransactionRollsBack(int status, int deletions) throws Exception {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            var attachment = attachment();
+            service.deleteFileAfterRollback(attachment);
+            service.create(attachment);
+            TransactionSynchronizationManager.getSynchronizations().forEach(synchronization -> synchronization.afterCompletion(status));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(storageService, times(deletions)).deleteDocument(5, "/proc-7/42/attachments/file.pdf");
+    }
+
+    @Test
+    void deleteFileAfterRollback_IgnoresAnAttachmentThatWasNeverStored() {
+        when(systemConfigRepository.findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)).thenReturn(Optional.empty());
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            var attachment = attachment();
+            service.deleteFileAfterRollback(attachment);
+            assertThrows(ResponseException.class, () -> service.create(attachment));
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(synchronization -> synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verifyNoInteractions(storageService);
+    }
+
     @Test
     void create_DoesNotLogSuccessWhenAttachmentPersistenceFails() {
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))

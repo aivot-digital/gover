@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
@@ -13,6 +14,8 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -321,6 +324,7 @@ class FileUploadMultipartInputServiceTest {
 
         var stored = attachmentService.createdAttachments();
         assertEquals(List.of("a.pdf", "b.pdf"), stored.stream().map(ProcessInstanceAttachmentEntity::getOriginalFileName).toList());
+        assertEquals(stored, attachmentService.rollbackCleanups, "The files must not outlive a request that is rejected later");
         assertNull(normalized.getLiteral("placeholder"));
         var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, deriveStates(layout, normalized));
         assertEquals(stored.stream().map(ProcessInstanceAttachmentEntity::getKey).collect(Collectors.toSet()),
@@ -328,6 +332,19 @@ class FileUploadMultipartInputServiceTest {
         // Removing the file later flags it, so the sets of the dynamic upload fields must be known.
         assertEquals(attachmentSetService.createdSets().stream().map(ProcessInstanceAttachmentSetEntity::getId).toList(),
                 attachmentService.removedUploadUpdates().getLast().attachmentSetIds());
+    }
+
+    @Test
+    void requireStoredFiles_RejectsFilesThatWereNotStored() throws Exception {
+        var stored = Map.<String, Object>of("proof", List.of(new FileUploadInputElementItem().setName("a.pdf").setUri("process-instance-attachment:1")));
+        FileUploadMultipartInputService.requireStoredFiles(stored);
+
+        var row = new EffectiveReplicatingContainerLayoutElementValue();
+        row.setValues(new EffectiveElementValues());
+        row.getValues().put("proof", List.of(new FileUploadInputElementItem().setName("b.pdf").setUri("blob:b")));
+        var error = assertThrows(ResponseException.class, () -> FileUploadMultipartInputService.requireStoredFiles(Map.of("rows", List.of(row))));
+
+        assertTrue(error.getMessage().contains("„b.pdf“"), error.getMessage());
     }
 
     @Test
@@ -1501,6 +1518,7 @@ class FileUploadMultipartInputServiceTest {
         private final List<ProcessInstanceAttachmentEntity> createdAttachments = new ArrayList<>();
         private final List<RemovedUploadUpdate> removedUploadUpdates = new ArrayList<>();
         private final List<UUID> replacedKeys = new ArrayList<>();
+        private final List<ProcessInstanceAttachmentEntity> rollbackCleanups = new ArrayList<>();
 
         private TestProcessInstanceAttachmentService() {
             super(null, null, null, null);
@@ -1514,6 +1532,11 @@ class FileUploadMultipartInputServiceTest {
                     .setStoragePathFromRoot("/attachments/" + entity.getFileName());
             createdAttachments.add(createdAttachment);
             return createdAttachment;
+        }
+
+        @Override
+        public void deleteFileAfterRollback(ProcessInstanceAttachmentEntity attachment) {
+            rollbackCleanups.add(attachment);
         }
 
         private List<ProcessInstanceAttachmentEntity> createdAttachments() {

@@ -225,6 +225,36 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return savedEntity;
     }
 
+    /**
+     * Deletes the file of an attachment again if the current transaction rolls back, because external storage does not
+     * participate in it. Call this before {@link #create}, which can also fail after it stored the file.
+     */
+    public void deleteFileAfterRollback(@Nonnull ProcessInstanceAttachmentEntity attachment) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK || attachment.getStoragePathFromRoot() == null) {
+                    return;
+                }
+                try {
+                    Objects.requireNonNull(fileDeletionTransaction).executeWithoutResult(transaction -> {
+                        try {
+                            storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                        } catch (ResponseException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    logger.warn("Failed to delete the file of the rolled back attachment {}.", attachment.getKey(), e);
+                }
+            }
+        });
+    }
+
     private void logAttachmentCreationEvent(@Nonnull ProcessInstanceAttachmentEntity attachment) {
         if (processNodeExecutionLoggerFactory == null) {
             return;

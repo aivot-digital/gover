@@ -673,6 +673,9 @@ public class CustomerProcessInstanceTaskViewController {
         var options = new ElementDerivationOptions();
         var derivedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, options);
         requireAuthorizedAttachments(taskViewData, layout, inputs, derivedElementData, options);
+        if (cleanEvent != null) {
+            FileUploadMultipartInputService.requireStoredFiles(derivedElementData.getEffectiveValues());
+        }
         taskViewData.provider.validateCustomerTaskViewInputs(context, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;

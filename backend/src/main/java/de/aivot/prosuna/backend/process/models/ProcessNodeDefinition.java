@@ -343,11 +343,12 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Checks the inputs of a staff task event before their files are stored and the event is handled. The default
-     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     * Checks the inputs of a staff task event before their files are stored, and again with the stored files before the
+     * event is handled, because other inputs can depend on the names of the files. The default rejects every invalid
+     * input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
-     * @param update  The submitted task view data. Its uploads are not stored yet.
+     * @param update  The submitted task view data. At first its uploads are not stored yet.
      * @param derived The derived runtime element data for the submitted task view data.
      * @param event   The event that triggered the update.
      * @throws ResponseException If the event must not be handled with these inputs.
@@ -467,8 +468,9 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Checks the inputs of a customer task view before their files are stored and the update is handled. The default
-     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     * Checks the inputs of a customer task view before their files are stored, and again with the stored files before
+     * the update is handled, because other inputs can depend on the names of the files. The default rejects every
+     * invalid input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
      * @param derived The derived runtime element data for the submitted task view data.

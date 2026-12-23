@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -69,6 +70,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -357,6 +359,41 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertFalse(provider.eventInvoked);
         assertFalse(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
         assertNull(fixture.fileUploadMultipartInputService().receivedElementStates);
+    }
+
+    @Test
+    void update_ValidatesAnEventAgainWithTheNamesOfTheStoredFiles() {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+        var storedInputs = new AuthoredElementValues().putLiteral("upload", "Beleg.pdf");
+        fixture.fileUploadMultipartInputService().normalizedInputs = storedInputs;
+        // The stored name makes a required field visible.
+        elementDerivationService.results.put(storedInputs, new DerivedRuntimeElementData()
+                .putError("requiredField", "Dieses Feld ist ein Pflichtfeld und darf nicht leer sein."));
+
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"upload\":{\"type\":\"Literal\",\"value\":\"scan.pdf\"}}", null, null, "complete", null));
+
+        assertEquals(Set.of("requiredField"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().keySet());
+        assertFalse(provider.eventInvoked);
+    }
+
+    @Test
+    void update_RejectsAnEventWithFilesThatWereNotStoredButSavesTheDraft() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.acceptsInvalidInputs = true;
+        var elementDerivationService = new TestElementDerivationService();
+        elementDerivationService.result.getEffectiveValues().put("proof", List.of(new FileUploadInputElementItem().setName("scan.pdf").setUri("blob:scan")));
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "complete", null));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertFalse(provider.eventInvoked);
     }
 
     @Test
@@ -906,6 +943,7 @@ class StaffProcessInstanceTaskViewControllerTest {
     private static final class TestElementDerivationService extends ElementDerivationService {
         private ElementDerivationRequest lastRequest;
         private DerivedRuntimeElementData result = new DerivedRuntimeElementData(new EffectiveElementValues(), new ComputedElementStates());
+        private final Map<AuthoredElementValues, DerivedRuntimeElementData> results = new HashMap<>();
 
         private TestElementDerivationService() {
             super(null, null, null, null, null, null, null);
@@ -914,7 +952,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         @Override
         public DerivedRuntimeElementData derive(ElementDerivationRequest request) {
             lastRequest = request;
-            return result;
+            return results.getOrDefault(request.authoredElementValues(), result);
         }
 
         @Override
@@ -930,6 +968,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean storedValidatedFiles;
         private ComputedElementStates receivedElementStates;
         private AuthoredElementValues receivedTrustedData;
+        private AuthoredElementValues normalizedInputs;
         private List<UUID> removableAttachmentKeys = List.of();
         private Long removableAttachmentsTaskId;
 
@@ -955,7 +994,7 @@ class StaffProcessInstanceTaskViewControllerTest {
             storedValidatedFiles = validatedFiles;
             receivedElementStates = elementStates;
             receivedTrustedData = trustedData;
-            return new NormalizationResult(inputs, List.of());
+            return new NormalizationResult(normalizedInputs == null ? inputs : normalizedInputs, List.of());
         }
 
         @Override

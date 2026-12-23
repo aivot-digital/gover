@@ -264,6 +264,13 @@ public class StaffProcessInstanceTaskViewController {
                 taskViewData.provider.retiresReplacedFiles() ? derivationOptions.getTrustedAuthoredValues() : null
         ).inputs();
 
+        if (cleanEvent != null) {
+            // The stored files can have other names, and other fields can depend on them.
+            var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
+            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData.getEffectiveValues());
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
+        }
+
         Optional<ProcessNodeExecutionResult> res;
         try {
             if (cleanEvent == null) {

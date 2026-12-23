@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
@@ -398,6 +399,29 @@ public class FileUploadMultipartInputService {
     }
 
     /**
+     * Rejects values with a file that was not stored. Storing the files can change values such as the file names, and
+     * an upload field that only appears through this change could not store its file.
+     *
+     * @param effectiveValues the derived values after the files were stored
+     */
+    public static void requireStoredFiles(@Nonnull Map<String, Object> effectiveValues) throws ResponseException {
+        for (var value : effectiveValues.values()) {
+            if (!(value instanceof List<?> items)) {
+                continue;
+            }
+            for (var item : items) {
+                if (item instanceof FileUploadInputElementItem file && requiresUpload(file)) {
+                    throw ResponseException.badRequest("Die Datei „%s“ wurde noch nicht gespeichert. Prüfen Sie Ihre Angaben und laden Sie die Datei erneut hoch.",
+                            resolveDisplayName(file));
+                }
+                if (item instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                    requireStoredFiles(row.getValues());
+                }
+            }
+        }
+    }
+
+    /**
      * Removes the transient items of an upload field whose value the derivation does not take, so the inputs keep no
      * reference to a file that is not stored. Items of attachments stored before stay unchanged and remain referenced.
      */
@@ -418,7 +442,7 @@ public class FileUploadMultipartInputService {
             }
         }
 
-        if (items.stream().noneMatch(this::requiresUpload)) {
+        if (items.stream().noneMatch(FileUploadMultipartInputService::requiresUpload)) {
             return;
         }
 
@@ -542,6 +566,7 @@ public class FileUploadMultipartInputService {
             var attachmentSet = resolveAttachmentSet(element, attachmentSetDataKey, processInstanceId, processInstanceTaskId, attachmentSetsByDataKey);
             attachment.setAttachmentSetId(attachmentSet.getId());
 
+            processInstanceAttachmentService.deleteFileAfterRollback(attachment);
             var createdAttachment = processInstanceAttachmentService.create(attachment);
             createdAttachments.add(createdAttachment);
             referencedAttachmentKeys.add(createdAttachment.getKey());
@@ -1025,7 +1050,7 @@ public class FileUploadMultipartInputService {
         return filesByUri;
     }
 
-    private boolean requiresUpload(@Nonnull FileUploadInputElementItem item) {
+    private static boolean requiresUpload(@Nonnull FileUploadInputElementItem item) {
         var itemUri = item.getUri();
         return itemUri != null && itemUri.startsWith("blob:");
     }
@@ -1047,7 +1072,7 @@ public class FileUploadMultipartInputService {
     }
 
     @Nonnull
-    private String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
+    private static String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
         var itemName = item.getName();
         return itemName == null || itemName.isBlank() ? "Unbenannte Datei" : itemName;
     }
