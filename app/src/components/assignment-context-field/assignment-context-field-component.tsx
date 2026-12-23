@@ -1,7 +1,7 @@
 import {Box, Stack, Typography} from '@mui/material';
 import {alpha} from '@mui/material/styles';
-import {useCallback, useMemo, useState} from 'react';
-import {DomainUserSelectFieldComponent} from '../domain-user-select-field/domain-user-select-field-component';
+import {type ReactNode, useMemo, useState} from 'react';
+import {DomainUserSelectFieldComponent, type DomainUserSelectFieldComponentProps} from '../domain-user-select-field/domain-user-select-field-component';
 import {
     AssignmentContextValue,
     GeneralAssigneePreference,
@@ -115,55 +115,17 @@ function formatEmptyEligibleUserDomainLabels(options: DomainAndUserSelectOption[
     return `${visibleLabels} und ${hiddenCount} weitere`;
 }
 
-export function AssignmentContextFieldComponent(props: AssignmentContextFieldComponentProps) {
-    const [domainAndUserOptions, setDomainAndUserOptions] = useState<DomainAndUserSelectOption[]>(props.options ?? []);
+type AssignmentContextGroupProps = Pick<AssignmentContextFieldComponentProps,
+    'title' | 'description' | 'disableAssignmentContextRepeatExecutionAssigneePreferenceOptions'> & {children: ReactNode};
+
+export function AssignmentContextGroup(props: AssignmentContextGroupProps) {
     const generatedId = useNormalizedReactId();
     const titleId = `assignment-context-title-${generatedId}`;
     const descriptionId = `assignment-context-description-${generatedId}`;
-    const warningId = `assignment-context-warning-${generatedId}`;
-    const currentValue: AssignmentContextValue = {
-        domainAndUserSelection: props.value?.domainAndUserSelection,
-        generalAssigneePreference: props.value == null
-            ? 'none'
-            : resolveGeneralAssigneePreference(props.value),
-        repeatExecutionAssigneePreference: props.value == null
-            ? 'none'
-            : resolveRepeatExecutionAssigneePreference(props.value),
-    };
-    const generalAssigneePreference = resolveGeneralAssigneePreference(currentValue);
-    const repeatExecutionAssigneePreference = resolveRepeatExecutionAssigneePreference(currentValue);
-    const unavailableGeneralPreference = props.disableProcessInstanceAssigneeOption === true &&
-        generalAssigneePreference === 'processInstanceAssignee';
     const assignmentLogicSummary = ASSIGNMENT_LOGIC_SUMMARY;
 
     const headlineText = props.title != null && props.title.trim().length > 0 ? props.title : DEFAULT_HEADLINE;
     const descriptionText = props.description != null && props.description.trim().length > 0 ? props.description : DEFAULT_TEXT;
-
-    const handleOptionsChange = useCallback((options: DomainAndUserSelectOption[]) => {
-        setDomainAndUserOptions(options);
-    }, []);
-
-    const emptyEligibleUserDomainOptions = useMemo(() => {
-        const optionLookup = new Map(
-            domainAndUserOptions.map((option) => [option.key, option]),
-        );
-
-        return (currentValue.domainAndUserSelection ?? [])
-            .filter((item) => item.type === 'orgUnit' || item.type === 'team')
-            .map((item) => optionLookup.get(createDomainAndUserSelectValueKey(item)))
-            .filter((option): option is DomainAndUserSelectOption => option != null && option.eligibleUserCount === 0);
-    }, [currentValue.domainAndUserSelection, domainAndUserOptions]);
-
-    const emptyEligibleUserDomainLabels = useMemo(() => {
-        return formatEmptyEligibleUserDomainLabels(emptyEligibleUserDomainOptions);
-    }, [emptyEligibleUserDomainOptions]);
-
-    const patchValue = (patch: Partial<AssignmentContextValue>) => {
-        props.onChange(normalizeValue({
-            ...currentValue,
-            ...patch,
-        }));
-    };
 
     return (
         <Stack
@@ -240,69 +202,127 @@ export function AssignmentContextFieldComponent(props: AssignmentContextFieldCom
                 />
             </Box>
 
-            <Stack
-                spacing={1}
-                sx={{
-                    pb: emptyEligibleUserDomainOptions.length > 0 ? 0.5 : 0,
-                }}
-            >
-                <DomainUserSelectFieldComponent
-                    label={props.domainAndUserSelectionLabel ?? 'Personenkreis'}
-                    value={currentValue.domainAndUserSelection}
-                    onChange={(nextDomainAndUserSelection) => {
-                        patchValue({
-                            domainAndUserSelection: nextDomainAndUserSelection,
-                        });
-                    }}
-                    placeholder={props.domainAndUserSelectionPlaceholder}
-                    hint={props.domainAndUserSelectionHint}
-                    error={props.domainAndUserSelectionError}
-                    disabled={props.disabled}
-                    busy={props.busy}
-                    readOnly={props.readOnly}
-                    required={props.required}
-                    ariaDescribedBy={emptyEligibleUserDomainOptions.length > 0 ? warningId : undefined}
-                    margin="none"
-                    options={props.options}
-                    onOptionsChange={handleOptionsChange}
-                    allowedTypes={props.allowedTypes}
-                    processAccessConstraint={props.processAccessConstraint}
-                />
+            {props.children}
+        </Stack>
+    );
+}
 
-                {
-                    emptyEligibleUserDomainOptions.length > 0 &&
-                    <Box
-                        id={warningId}
-                        role="status"
+export function AssignmentSelectionField(props: Omit<DomainUserSelectFieldComponentProps, 'onOptionsChange'>) {
+    const [domainAndUserOptions, setDomainAndUserOptions] = useState<DomainAndUserSelectOption[]>(props.options ?? []);
+    const generatedId = useNormalizedReactId();
+    const warningId = `assignment-context-warning-${generatedId}`;
+    const emptyEligibleUserDomainOptions = useMemo(() => {
+        const optionLookup = new Map(
+            domainAndUserOptions.map((option) => [option.key, option]),
+        );
+
+        return (props.value ?? [])
+            .filter((item) => item.type === 'orgUnit' || item.type === 'team')
+            .map((item) => optionLookup.get(createDomainAndUserSelectValueKey(item)))
+            .filter((option): option is DomainAndUserSelectOption => option != null && option.eligibleUserCount === 0);
+    }, [props.value, domainAndUserOptions]);
+
+    const emptyEligibleUserDomainLabels = useMemo(() => {
+        return formatEmptyEligibleUserDomainLabels(emptyEligibleUserDomainOptions);
+    }, [emptyEligibleUserDomainOptions]);
+
+    return (
+        <Stack
+            spacing={1}
+            sx={{
+                pb: emptyEligibleUserDomainOptions.length > 0 ? 0.5 : 0,
+            }}
+        >
+            <DomainUserSelectFieldComponent
+                {...props}
+                ariaDescribedBy={[props.ariaDescribedBy, emptyEligibleUserDomainOptions.length > 0 && warningId].filter(Boolean).join(' ') || undefined}
+                onOptionsChange={setDomainAndUserOptions}
+            />
+
+            {
+                emptyEligibleUserDomainOptions.length > 0 &&
+                <Box
+                    id={warningId}
+                    role="status"
+                    sx={{
+                        px: 1.25,
+                        py: 1,
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 1,
+                        borderRadius: 1,
+                        border: (theme) => `1px solid ${alpha(theme.palette.warning.main, 0.24)}`,
+                        bgcolor: (theme) => alpha(theme.palette.warning.main, 0.06),
+                        color: 'text.primary',
+                    }}
+                >
+                    <WarningAmberOutlinedIcon
                         sx={{
-                            px: 1.25,
-                            py: 1,
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: 1,
-                            borderRadius: 1,
-                            border: (theme) => `1px solid ${alpha(theme.palette.warning.main, 0.24)}`,
-                            bgcolor: (theme) => alpha(theme.palette.warning.main, 0.06),
-                            color: 'text.primary',
+                            mt: '1px',
+                            fontSize: 18,
+                            color: 'warning.main',
+                            flexShrink: 0,
                         }}
-                    >
-                        <WarningAmberOutlinedIcon
-                            sx={{
-                                mt: '1px',
-                                fontSize: 18,
-                                color: 'warning.main',
-                                flexShrink: 0,
-                            }}
-                        />
-                        <Typography variant="body2" sx={{lineHeight: 1.45}}>
-                            <Box component="span" sx={{display: 'block', fontWeight: 600}}>
-                                Hinweis zur aktuellen Zuweisung:
-                            </Box>
-                            Für die {pluralize(emptyEligibleUserDomainOptions.length, 'Domäne', 'Domänen')} {emptyEligibleUserDomainLabels} gibt es derzeit keine Person mit den erforderlichen Berechtigungen. Diese Auswahl kann gespeichert werden, trägt aktuell aber keine Personen zur automatischen Zuweisung bei.
-                        </Typography>
-                    </Box>
-                }
-            </Stack>
+                    />
+                    <Typography variant="body2" sx={{lineHeight: 1.45}}>
+                        <Box component="span" sx={{display: 'block', fontWeight: 600}}>
+                            Hinweis zur aktuellen Zuweisung:
+                        </Box>
+                        Für die {pluralize(emptyEligibleUserDomainOptions.length, 'Domäne', 'Domänen')} {emptyEligibleUserDomainLabels} gibt es derzeit keine Person mit den erforderlichen Berechtigungen. Diese Auswahl kann gespeichert werden, trägt aktuell aber keine Personen zur automatischen Zuweisung bei.
+                    </Typography>
+                </Box>
+            }
+        </Stack>
+    );
+}
+
+export function AssignmentContextFieldComponent(props: AssignmentContextFieldComponentProps) {
+    const currentValue: AssignmentContextValue = {
+        domainAndUserSelection: props.value?.domainAndUserSelection,
+        generalAssigneePreference: props.value == null
+            ? 'none'
+            : resolveGeneralAssigneePreference(props.value),
+        repeatExecutionAssigneePreference: props.value == null
+            ? 'none'
+            : resolveRepeatExecutionAssigneePreference(props.value),
+    };
+    const generalAssigneePreference = resolveGeneralAssigneePreference(currentValue);
+    const repeatExecutionAssigneePreference = resolveRepeatExecutionAssigneePreference(currentValue);
+    const unavailableGeneralPreference = props.disableProcessInstanceAssigneeOption === true &&
+        generalAssigneePreference === 'processInstanceAssignee';
+    const patchValue = (patch: Partial<AssignmentContextValue>) => {
+        props.onChange(normalizeValue({
+            ...currentValue,
+            ...patch,
+        }));
+    };
+
+    return (
+        <AssignmentContextGroup
+            title={props.title}
+            description={props.description}
+            disableAssignmentContextRepeatExecutionAssigneePreferenceOptions={props.disableAssignmentContextRepeatExecutionAssigneePreferenceOptions}
+        >
+            <AssignmentSelectionField
+                label={props.domainAndUserSelectionLabel ?? 'Personenkreis'}
+                value={currentValue.domainAndUserSelection}
+                onChange={(nextDomainAndUserSelection) => {
+                    patchValue({
+                        domainAndUserSelection: nextDomainAndUserSelection,
+                    });
+                }}
+                placeholder={props.domainAndUserSelectionPlaceholder}
+                hint={props.domainAndUserSelectionHint}
+                error={props.domainAndUserSelectionError}
+                disabled={props.disabled}
+                busy={props.busy}
+                readOnly={props.readOnly}
+                required={props.required}
+                margin="none"
+                options={props.options}
+                allowedTypes={props.allowedTypes}
+                processAccessConstraint={props.processAccessConstraint}
+            />
 
             <Stack spacing={2}>
                 <SelectFieldComponent
@@ -344,6 +364,6 @@ export function AssignmentContextFieldComponent(props: AssignmentContextFieldCom
                     />
                 )}
             </Stack>
-        </Stack>
+        </AssignmentContextGroup>
     );
 }

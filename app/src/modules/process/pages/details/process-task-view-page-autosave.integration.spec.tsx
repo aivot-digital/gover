@@ -36,6 +36,10 @@ vi.mock('../../../../utils/with-delay', () => ({
 }));
 const mocks = vi.hoisted(() => ({
     removableAttachmentKeys: undefined as ReadonlySet<string> | undefined,
+    staffEvent: () => {},
+}));
+vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
+    useStaffEvent: ({onEvent}: {onEvent: () => void}) => { mocks.staffEvent = onEvent; },
 }));
 vi.mock('../../../elements/components/element-derivation-context', async () => {
     const {useRemovableFileUploadAttachments} = await import('../../../../components/file-upload-field/removable-file-upload-attachments-context');
@@ -90,7 +94,7 @@ async function renderPage(
         systemRoleId: null,
     }));
     store.dispatch(setPermissions(permissions));
-    vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions);
+    const getPermissions = vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions);
 
     let details: ProcessTaskDetailsPageItem = {
         assignedUserDeputies: [],
@@ -143,7 +147,7 @@ async function renderPage(
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-07T12:00:00Z'));
 
-    return {getDetails, getView, putView, getSavedDetails: () => details};
+    return {getDetails, getPermissions, getView, putView, getSavedDetails: () => details};
 }
 
 async function changeAndSave(subject: string) {
@@ -188,6 +192,48 @@ describe('Task timestamps after autosave', () => {
 
         expect(putView).toHaveBeenLastCalledWith(10, 20, {subject: literalAuthoredValue('Second draft')}, []);
         expect(screen.getByRole('row', {name: /Zuletzt aktualisiert/})).toHaveTextContent('07.10.2026 um 08:27 Uhr');
+    });
+
+    it.each(['details', 'permissions'])('keeps the pending autosave when a staff event fails to reload %s', async source => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails, getPermissions, getView, putView} = await renderPage(ProcessTaskStatus.InProgress);
+        const input = screen.getByRole('textbox', {name: 'Betreff'});
+        fireEvent.change(input, {target: {value: 'Pending draft'}});
+        const request = source === 'details' ? getDetails : getPermissions;
+        request.mockRejectedValueOnce({status: 503, message: 'Unavailable', displayableToUser: false});
+
+        await act(async () => mocks.staffEvent());
+
+        expect(screen.getByRole('alert')).toHaveTextContent('Die angezeigten Daten sind möglicherweise veraltet.');
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Pending draft');
+        expect(putView).not.toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(putView).toHaveBeenCalledWith(10, 20, {subject: literalAuthoredValue('Pending draft')}, []);
+        expect(screen.getByText('Eingaben wurden zwischengespeichert')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(getView).toHaveBeenCalledOnce();
+    });
+
+    it('saves an offline draft after a failed background read and its successful retry', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails, getView, putView} = await renderPage(ProcessTaskStatus.InProgress);
+        const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Offline draft'}});
+        expect(screen.getByText('Warten auf Verbindung')).toBeInTheDocument();
+
+        getDetails.mockRejectedValueOnce(new TypeError('Connection interrupted'));
+        await act(async () => mocks.staffEvent());
+        expect(screen.getByRole('alert')).toHaveTextContent('Aktualisierung fehlgeschlagen');
+        await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Offline draft');
+        expect(getView).toHaveBeenCalledOnce();
+        expect(putView).not.toHaveBeenCalled();
+
+        online.mockReturnValue(true);
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+        expect(putView).toHaveBeenCalledWith(10, 20, {subject: literalAuthoredValue('Offline draft')}, []);
+        expect(screen.getByText('Eingaben wurden zwischengespeichert')).toBeInTheDocument();
     });
 
     it('preserves newer inputs while task details are being refreshed', async () => {

@@ -5,9 +5,12 @@ import {SelectFieldComponent} from '../../../components/select-field/select-fiel
 import {SelectFieldPresentation} from '../../../models/elements/form/input/select-field-presentation';
 import {ProcessListApiService} from '../services/process-list-api-service';
 import {ProcessListOptions} from '../entities/process-list';
+import {ProcessListFilterMenu} from './process-list-filter-menu';
 
 export function useProcessListFilters(tasks: boolean, instanceId?: number) {
     const [params, setParams] = useSearchParams();
+    const includeTests = params.get('includeTests') !== 'false';
+    const includeLocked = params.get('includeLocked') !== 'false';
     const defaultAssignee = tasks && instanceId == null ? 'mine' : 'all';
     const assignee = params.get('assignee') || defaultAssignee;
     const processId = params.get('processId') || undefined;
@@ -86,8 +89,18 @@ export function useProcessListFilters(tasks: boolean, instanceId?: number) {
         assignee,
         processId: processId == null ? undefined : Number(processId),
         processVersion: processVersion == null ? undefined : Number(processVersion),
+        includeTests,
+        includeLocked,
         refreshOptions,
-        hasActiveAdditionalFilters: assignee !== defaultAssignee || processId != null || processVersion != null,
+        hasActiveAdditionalFilters: assignee !== defaultAssignee || processId != null || processVersion != null || !includeTests || !includeLocked,
+        filterActions: (
+            <ProcessListFilterMenu
+                tasks={tasks}
+                includeTests={includeTests}
+                includeLocked={includeLocked}
+                onChange={(key, include) => change(key, include ? null : 'false')}
+            />
+        ),
         preSearchElements: [
             <SelectFieldComponent<string>
                 key="assignee"

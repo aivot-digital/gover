@@ -21,7 +21,7 @@ export function ProcessInstanceStatusIcon(props: ProcessInstanceStatusIconProps)
     } = props;
 
 
-    if (statusOverride != null) {
+    if (statusOverride != null && status !== ProcessInstanceStatus.Locked) {
         return (
             <Tooltip
                 arrow

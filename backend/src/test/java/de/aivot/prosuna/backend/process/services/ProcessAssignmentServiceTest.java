@@ -71,6 +71,19 @@ class ProcessAssignmentServiceTest {
     }
 
     @Test
+    void rejectsBothInstanceAndTaskReassignmentDuringALock() {
+        grant("actor", PROCESS_INSTANCE_REASSIGN);
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        instance.setStatus(ProcessInstanceStatus.Locked);
+        when(instances.existsByIdAndStatus(17L, ProcessInstanceStatus.Locked)).thenReturn(true);
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> service.reassignInstance(actor, 17L, null)).getStatus());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> service.reassignTask(actor, 5L, "recipient")).getStatus());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> service.taskOptions("actor", 5L)).getStatus());
+        verifyNoInteractions(audit, events);
+        verify(tasks, never()).saveAndFlush(any());
+    }
+
+    @Test
     void assignsWithinScopeAndAuditsOldAndNewAssignee() throws Exception {
         grant("actor", PROCESS_INSTANCE_REASSIGN);
         grant("recipient", PROCESS_INSTANCE_READ);

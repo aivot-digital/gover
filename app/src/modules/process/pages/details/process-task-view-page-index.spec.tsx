@@ -7,6 +7,7 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {GenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
 import {ProcessInstanceApiService} from '../../services/process-instance-api-service';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {type User} from '../../../users/models/user';
 import {UsersApiService} from '../../../users/users-api-service';
@@ -117,6 +118,20 @@ describe('ProcessTaskViewPageIndex metadata', () => {
         if (typeLabel.trim() === 'Prüfung' || !typeLabel) expect(row).not.toHaveTextContent('·');
     });
 
+    it('explains the lock and shows its author and note above the task details', () => {
+        const item = createItem();
+        item.instance!.status = ProcessInstanceStatus.Locked;
+        item.task.status = ProcessTaskStatus.AwaitingStaff;
+        item.currentLock = {id: 42, timestamp: '2026-10-01T08:00:00Z', actor: 'Kim Müller', message: 'Vermerk: Rückfrage'};
+        renderItem(item, true);
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(/Vorgang gesperrt am .* durch Kim Müller/);
+        expect(alert).toHaveTextContent('Sie können diese Aufgabe während der Sperre nicht bearbeiten.');
+        expect(alert).toHaveTextContent('Vermerk: Rückfrage');
+        expect(screen.getByRole('link', {name: 'Aufgabe bearbeiten'})).toHaveAttribute('aria-disabled', 'true');
+    });
+
     it('groups instance metadata, task information and task progress consistently', () => {
         const item = createItem();
         item.instance!.createdForTestClaimId = 9;
@@ -157,6 +172,7 @@ describe('ProcessTaskViewPageIndex metadata', () => {
         renderItem(item, true);
 
         const edit = screen.getByRole('link', {name: 'Aufgabe bearbeiten'});
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(edit).toHaveAttribute('href', '/edit');
         expect(edit).not.toHaveAttribute('aria-disabled');
     });
@@ -344,8 +360,13 @@ describe('ProcessTaskViewPageIndex metadata', () => {
         renderItem(item);
         await user.click(screen.getByRole('button', {name: 'Vorgangskennung kopieren'}));
         expect(copyToClipboardText).toHaveBeenLastCalledWith('V-2026-17');
-        await user.click(screen.getByRole('button', {name: 'Aktenzeichen AZ-42 kopieren'}));
+        const first = screen.getByRole('button', {name: 'Aktenzeichen AZ-42 kopieren'});
+        await user.hover(first);
+        expect(await screen.findByRole('tooltip', {name: 'Aktenzeichen kopieren'})).toBeInTheDocument();
+        await user.click(first);
         expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-42');
+        await user.click(screen.getByRole('button', {name: 'Aktenzeichen AZ-43 kopieren'}));
+        expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-43');
         expect(screen.getByRole('link', {name: 'V-2026-17'})).toHaveAttribute('target', '_blank');
     });
 

@@ -7,6 +7,7 @@ import Replay from '@aivot/mui-material-symbols-400-n25-outlined/Replay';
 import TimerOff from '@aivot/mui-material-symbols-400-n25-outlined/TimerOff';
 import {PageWrapper} from '../../../../components/page-wrapper/page-wrapper';
 import {GenericDetailsPage} from '../../../../components/generic-details-page/generic-details-page';
+import {isRetryableReadError} from '../../../../models/api-error';
 import {Chip} from '../../../../components/chip/chip';
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
@@ -23,6 +24,10 @@ import {type SvgIconComponent} from '../../../../types/svg-icon-component';
 import {useParams} from 'react-router-dom';
 import {useRefreshPermissionSet} from '../../../permissions/hooks/use-permissions';
 import {Permission} from '../../../../data/permissions/permission';
+import {type GenericDetailsPageControlRef} from '../../../../components/generic-details-page/generic-details-page-props';
+import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
+import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 
 export type ProcessTaskDetailsPageItem = ProcessTaskDetails;
 
@@ -135,6 +140,13 @@ function buildProcessTaskHeaderBadges(item?: ProcessTaskDetailsPageItem): ReactN
         />,
     ];
 
+    if (item.instance?.status === ProcessInstanceStatus.Locked || item.instance?.status === ProcessInstanceStatus.Aborted) {
+        badges.push(
+            <Chip key="instance-status" color="warning" mode="soft" size="small"
+                label={item.instance.status === ProcessInstanceStatus.Locked ? 'Vorgang gesperrt' : 'Vorgang manuell beendet'} />,
+        );
+    }
+
     if (item.instance?.createdForTestClaimId != null) {
         badges.push(
             <Chip
@@ -150,8 +162,21 @@ function buildProcessTaskHeaderBadges(item?: ProcessTaskDetailsPageItem): ReactN
     return badges;
 }
 
+// A transient failure must not mask a concurrent access denial or a missing task.
+function deferRetryableError(error: unknown) {
+    if (!isRetryableReadError(error)) throw error;
+    return {error};
+}
+
 export function ProcessTaskViewPage() {
-    const {taskId} = useParams();
+    const {instanceId, taskId} = useParams();
+    const controlRef = React.useRef<GenericDetailsPageControlRef>(null);
+    useStaffEvent({
+        type: PROCESS_INSTANCE_STAFF_EVENT_TYPE,
+        scope: instanceId,
+        enabled: instanceId != null,
+        onEvent: () => controlRef.current?.refresh({background: true}),
+    });
     const refreshPermissionSet = useRefreshPermissionSet();
     return (
         <PageWrapper
@@ -161,6 +186,7 @@ export function ProcessTaskViewPage() {
         >
             <GenericDetailsPage<ProcessTaskDetailsPageItem, string, undefined>
                 key={taskId}
+                controlRef={controlRef}
                 header={(item) => {
                     return {
                         icon: <Task />,
@@ -228,9 +254,9 @@ export function ProcessTaskViewPage() {
                         requiredPermission: {
                             permission: Permission.PROCESS_INSTANCE_EDIT_TASK,
                         },
-                        isDisabled: (item) => !isProcessTaskEditableByStaff(item?.task.status),
+                        isDisabled: (item) => !isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status),
                         // Without a loaded item, the missing-permission tooltip remains the relevant explanation.
-                        disabledTooltip: (item) => item != null && !isProcessTaskEditableByStaff(item.task.status)
+                        disabledTooltip: (item) => item != null && !isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)
                             ? PROCESS_TASK_NOT_EDITABLE_MESSAGE
                             : undefined,
                     },
@@ -244,10 +270,12 @@ export function ProcessTaskViewPage() {
                 initializeItem={() => createEmptyProcessTaskDetailsPageItem()}
                 fetchData={async (_, taskId) => {
                     // Task actions depend on instance permissions, which may have changed since list loading.
-                    const [details] = await Promise.all([
-                        new ProcessInstanceTaskApiService().retrieveDetails(Number(taskId)),
-                        refreshPermissionSet(),
+                    const [details, permissions] = await Promise.all([
+                        new ProcessInstanceTaskApiService().retrieveDetails(Number(taskId)).catch(deferRetryableError),
+                        refreshPermissionSet().catch(deferRetryableError),
                     ]);
+                    if ('error' in details) throw details.error;
+                    if (permissions != null && 'error' in permissions) throw permissions.error;
                     return details;
                 }}
                 getTabTitle={(item) => getProcessTaskName(item)}

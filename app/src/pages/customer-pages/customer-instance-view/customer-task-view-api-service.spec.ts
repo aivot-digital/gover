@@ -24,6 +24,15 @@ describe('CustomerTaskViewApiService', () => {
         });
     });
 
+    it('downloads the confirmation scoped to the customer task link', async () => {
+        const get = vi.spyOn(BaseApiService.prototype, 'getBlob').mockResolvedValue(new Blob());
+        await new CustomerTaskViewApiService().downloadPaymentConfirmation('case+a', 'task+a');
+        expect(get).toHaveBeenCalledWith('/api/public/processes/case%2Ba/tasks/task%2Ba/payment-confirmation/', {
+            skipAuthCheck: true,
+            doNotHandleStatusCodes: true,
+        });
+    });
+
     it('requests the instance status for the task of the customer link', async () => {
         const get = vi
             .spyOn(BaseApiService.prototype, 'get')

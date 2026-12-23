@@ -1,7 +1,17 @@
 package de.aivot.prosuna.backend.elements.services;
 
 import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
+import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DurationInputElement;
@@ -70,6 +80,10 @@ import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.SpringContext;
 import org.mockito.Mockito;
+import de.aivot.prosuna.backend.process.entities.ProcessEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -96,6 +110,201 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ElementDerivationServiceTest {
     private static final String DEPENDENT_SELECT_MISMATCH_ERROR =
             "Die ausgewählte Option passt nicht zur Auswahl im übergeordneten Auswahlfeld. Wählen Sie eine passende Option aus.";
+
+    @Test
+    void assignmentBindingKeepsPreferencesLiteralAndDefersOnlyTheSelection() throws Exception {
+        var previousContext = (ApplicationContext) ReflectionTestUtils.getField(SpringContext.class, "context");
+        try (var context = new StaticApplicationContext()) {
+            context.getBeanFactory().registerSingleton("noCodeOperatorProviderService",
+                    new NoCodeOperatorProviderService(List.of(new CommonOperatorsV1(null, null, null))));
+            new SpringContext().setApplicationContext(context);
+            var preset = assignmentPreset();
+            var root = createRoot(List.of(preset));
+            var id = AssignmentContextPreset.selectionId(preset.getId());
+            var processData = new ProcessExecutionData()
+                    .addProcessData("group", List.of(Map.of("type", "team", "id", "17")))
+                    .addProcessData("targetType", "team")
+                    .addProcessData("targetId", 17);
+            for (var mode : List.of(
+                    new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "group", null)),
+                    new NoCodeAuthoredInputValue(NoCodeExpression.of("assignment-selection",
+                            NoCodeStaticValue.of("team"), NoCodeStaticValue.of("17"))),
+                    new NoCodeAuthoredInputValue(NoCodeExpression.of("assignment-selection",
+                            new NoCodeProcessDataReference("targetType"), new NoCodeProcessDataReference("targetId"))),
+                    new LowCodeAuthoredInputValue("[{type: 'team', id: '17'}]")
+            )) {
+                var values = new AuthoredElementValues().putLiteral(AssignmentContextPreset.generalId(preset.getId()), "uninvolvedUser");
+                values.put(id, mode);
+                var draft = derive(root, values, new ElementDerivationOptions(), processData, InputModeEvaluationContext.Authoring);
+                assertFalse(draft.hasAnyError(), mode.toString());
+                assertTrue(draft.getElementStates().get(id).isInputValueDeferred());
+                assertNull(ElementPOJOMapper.mapToPOJO(draft.getEffectiveValues(), ManualActionNodeV1Config.class).assignmentContext);
+
+                var runtime = derive(root, values, new ElementDerivationOptions(), processData, InputModeEvaluationContext.Runtime);
+                assertFalse(runtime.hasAnyError(), mode + " " + runtime.getElementStates().get(id).getError());
+                var assignment = ElementPOJOMapper.mapToPOJO(runtime.getEffectiveValues(), ManualActionNodeV1Config.class).assignmentContext;
+                assertTrue(assignment.prefersUninvolvedUser());
+                assertNull(assignment.getRepeatExecutionAssigneePreference());
+                assertEquals(List.of(new DomainAndUserSelectInputElementValue("team", "17")), assignment.getDomainAndUserSelection());
+
+                var result = ProcessNodeExecutionResultTaskAssigned.of("person");
+                result.setRuntimeData(Map.of("other", "kept"));
+                TaskAssignmentSelection.capture(values, assignment, result);
+                var mapper = JsonMapperTestUtils.createMapper();
+                var task = new ProcessInstanceTaskEntity().setRuntimeData(mapper.readValue(
+                        mapper.writeValueAsString(result.getRuntimeData()), new tools.jackson.core.type.TypeReference<>() {}));
+                assertEquals("kept", task.getRuntimeData().get("other"));
+                assertEquals(assignment.getDomainAndUserSelection(), TaskAssignmentSelection.read(task).orElseThrow().getDomainAndUserSelection());
+                var forView = values.clone();
+                forView.put(id, new LowCodeAuthoredInputValue("missingFunction()"));
+                TaskAssignmentSelection.apply(task, preset, forView);
+                var view = derive(root, forView, new ElementDerivationOptions(), new ProcessExecutionData(), InputModeEvaluationContext.Runtime);
+                assertFalse(view.hasAnyError());
+                assertEquals(assignment, ElementPOJOMapper.mapToPOJO(view.getEffectiveValues(), ManualActionNodeV1Config.class).assignmentContext);
+                assertSame(mode, values.get(id));
+            }
+        } finally {
+            new SpringContext().setApplicationContext(previousContext);
+        }
+    }
+
+    @Test
+    void assignmentChecksKnownNoCodeArgumentsDuringAuthoringWithoutEvaluatingReferences() throws Exception {
+        var previousContext = (ApplicationContext) ReflectionTestUtils.getField(SpringContext.class, "context");
+        try (var context = new StaticApplicationContext()) {
+            context.getBeanFactory().registerSingleton("noCodeOperatorProviderService",
+                    new NoCodeOperatorProviderService(List.of(new CommonOperatorsV1(null, null, null))));
+            new SpringContext().setApplicationContext(context);
+            var preset = assignmentPreset();
+            var root = createRoot(List.of(preset));
+            var id = AssignmentContextPreset.selectionId(preset.getId());
+            var type = new NoCodeProcessDataReference("targetType");
+            var target = new NoCodeProcessDataReference("targetId");
+            var team = NoCodeStaticValue.of("team");
+            var invalidTeam = NoCodeExpression.of("assignment-selection", team, NoCodeStaticValue.of("0"));
+            var dynamic = NoCodeExpression.of("assignment-selection", type, target);
+            var values = new AuthoredElementValues();
+            for (var invalid : List.of(
+                    invalidTeam,
+                    NoCodeExpression.of("list-concat", dynamic, invalidTeam),
+                    NoCodeExpression.of("assignment-selection", NoCodeStaticValue.of("orgUnit"), NoCodeStaticValue.of("abc")),
+                    NoCodeExpression.of("assignment-selection", NoCodeStaticValue.of("user"), NoCodeStaticValue.of(17)),
+                    NoCodeExpression.of("assignment-selection", NoCodeStaticValue.of("unknown"), target),
+                    NoCodeExpression.of("assignment-selection", type, NoCodeStaticValue.of(" ")),
+                    NoCodeExpression.of("assignment-selection", type, NoCodeStaticValue.of(null)))) {
+                values.put(id, new NoCodeAuthoredInputValue(invalid));
+                var draft = derive(root, values, new ElementDerivationOptions(), new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
+                assertTrue(draft.hasAnyError(), invalid.toString());
+                assertFalse(draft.getElementStates().get(id).isInputValueDeferred());
+                assertTrue(draft.getElementStates().get(id).getError().contains("Personenkreis erstellen"));
+            }
+            for (var valid : List.of(dynamic, NoCodeExpression.of("assignment-selection", team, target),
+                    NoCodeExpression.of("assignment-selection", type, NoCodeStaticValue.of("anna")))) {
+                values.put(id, new NoCodeAuthoredInputValue(valid));
+                var draft = derive(root, values, new ElementDerivationOptions(), new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
+                assertFalse(draft.hasAnyError());
+                assertTrue(draft.getElementStates().get(id).isInputValueDeferred());
+            }
+        } finally {
+            new SpringContext().setApplicationContext(previousContext);
+        }
+    }
+
+    @Test
+    void invalidDynamicAssignmentCannotSilentlyNarrowTheGroup() throws Exception {
+        var preset = assignmentPreset();
+        var id = AssignmentContextPreset.selectionId(preset.getId());
+        var valid = Map.of("type", "user", "id", "anna");
+        for (var invalid : List.of("anna", valid, List.of(), List.of(valid, "other"),
+                List.of(valid, Map.of("type", "role", "id", "17")), List.of(Map.of("type", "team", "id", "-1")),
+                List.of(Map.of("type", "team", "id", 1)), List.of(Map.of("type", "user", "id", " ")))) {
+            var values = new AuthoredElementValues();
+            values.put(id, new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "group", null)));
+            var runtime = derive(createRoot(List.of(preset)), values, new ElementDerivationOptions(),
+                    new ProcessExecutionData().addProcessData("group", invalid), InputModeEvaluationContext.Runtime);
+            assertTrue(runtime.hasAnyError(), invalid.toString());
+            assertNull(runtime.getEffectiveValues().get(id));
+        }
+    }
+
+    @Test
+    void assignmentPreferencesRejectDynamicValuesAndRestrictedChoices() throws Exception {
+        var preset = assignmentPreset();
+        var values = new AuthoredElementValues().putLiteral(AssignmentContextPreset.selectionId(preset.getId()),
+                List.of(Map.of("type", "team", "id", "3")));
+        var general = AssignmentContextPreset.generalId(preset.getId());
+        values.put(general, new LowCodeAuthoredInputValue("'uninvolvedUser'"));
+        var data = derive(createRoot(List.of(preset)), values, new ElementDerivationOptions(),
+                new ProcessExecutionData(), InputModeEvaluationContext.Runtime);
+        assertNotNull(data.getElementStates().get(general).getError());
+
+        ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(InstanceAssignmentActionNodeV1.Config.class,
+                new ProcessNodeDefinitionConfigurationLayoutContext(null, new ProcessEntity().setId(42),
+                        new ProcessVersionEntity().setProcessVersion(3), new ProcessNodeEntity().setProcessId(42).setProcessVersion(3)));
+        var id = InstanceAssignmentActionNodeV1.Config.MANUAL_CONTEXT_FIELD_ID;
+        var restricted = layout.findChild(id, AssignmentContextPreset.class).orElseThrow();
+        var stale = new AuthoredElementValues().putLiteral(id, Map.of(
+                "domainAndUserSelection", List.of(Map.of("type", "team", "id", "3")),
+                "repeatExecutionAssigneePreference", "previousIterationAssignee"));
+        var result = derive(createRoot(List.of(restricted)), stale, new ElementDerivationOptions(),
+                new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
+        assertNotNull(result.getElementStates().get(AssignmentContextPreset.generalId(id)).getError());
+    }
+
+    @Test
+    void assignmentBindingReadsOldDraftsAndPreservesExplicitEdits() throws Exception {
+        var preset = assignmentPreset();
+        var json = JsonMapperTestUtils.createMapper().valueToTree(preset);
+        assertEquals("StaffTask", json.get("assignmentPurpose").asString());
+        assertEquals(3, json.get("children").size());
+        var root = createRoot(List.of(preset));
+        var values = new AuthoredElementValues().putLiteral(preset.getId(), Map.of(
+                "domainAndUserSelection", List.of(Map.of("type", "orgUnit", "id", "23")),
+                "generalAssigneePreference", "processInstanceAssignee",
+                "repeatExecutionAssigneePreference", "previousIterationAssignee"));
+        var data = derive(root, values, new ElementDerivationOptions(), new ProcessExecutionData(), InputModeEvaluationContext.Authoring);
+        assertFalse(data.hasAnyError());
+        assertEquals(1, values.size());
+        var assignment = ElementPOJOMapper.mapToPOJO(data.getEffectiveValues(), ManualActionNodeV1Config.class).assignmentContext;
+        assertTrue(assignment.prefersProcessInstanceAssignee());
+        assertTrue(assignment.prefersPreviousIterationAssignee());
+        assertEquals("23", assignment.getDomainAndUserSelection().getFirst().getId());
+        var result = ProcessNodeExecutionResultTaskAssigned.of("person");
+        TaskAssignmentSelection.capture(values, assignment, result);
+        assertTrue(TaskAssignmentSelection.read(new ProcessInstanceTaskEntity().setRuntimeData(result.getRuntimeData())).isEmpty());
+
+        var selectionId = AssignmentContextPreset.selectionId(preset.getId());
+        values.putLiteral(selectionId, null);
+        preset.expandLegacyValue(values);
+        assertFalse(values.containsKey(preset.getId()));
+        assertNull(values.getLiteral(selectionId));
+        assertEquals("previousIterationAssignee", values.getLiteral(AssignmentContextPreset.repeatId(preset.getId())));
+        assertTrue(derive(root, values, new ElementDerivationOptions()).hasAnyError());
+        AssignmentContextPreset.removeForExport(values, preset.getId());
+        assertTrue(values.isEmpty());
+    }
+
+    private static AssignmentContextPreset assignmentPreset() throws Exception {
+        ConfigLayoutElement layout = ElementPOJOMapper.createFromPOJO(ManualActionNodeV1Config.class, new ProcessNodeDefinitionConfigurationLayoutContext(
+                null, new ProcessEntity().setId(42), new ProcessVersionEntity().setProcessVersion(3),
+                new ProcessNodeEntity().setProcessId(42).setProcessVersion(3)));
+        return layout.findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextPreset.class).orElseThrow();
+    }
+
+    @Test
+    void codeInputsPreserveSurroundingWhitespaceOnlyWhenConfigured() {
+        var standard = new CodeInputElement();
+        standard.setId("standard");
+        var verbatim = new CodeInputElement().setPreserveWhitespace(true);
+        verbatim.setId("verbatim");
+        var text = "  erste Zeile\r\nzweite Zeile\r\n";
+        var values = new AuthoredElementValues().putLiteral("standard", text).putLiteral("verbatim", text);
+
+        var result = derive(createRoot(List.of(standard, verbatim)), values, new ElementDerivationOptions());
+
+        assertEquals(text.trim(), result.getEffectiveValues().get("standard"));
+        assertEquals(text, result.getEffectiveValues().get("verbatim"));
+    }
 
     @Test
     void derivesDependentRadioPresentationFromAnotherRadioSelection() {
@@ -410,6 +619,29 @@ class ElementDerivationServiceTest {
         assertFalse(result.getElementStates().get("variable").isInputValueDeferred());
         assertFalse(result.getElementStates().get("noCode").isInputValueDeferred());
         assertFalse(result.getElementStates().get("lowCode").isInputValueDeferred());
+    }
+
+    @Test
+    void onlyOptedInTextFieldsAcceptEmptyExpressionResultsAtRuntime() {
+        var data = new ProcessExecutionData().addProcessData("region", null);
+        for (var input : List.of(
+                new VariableAuthoredInputValue(new InputVariableReference(InputVariableSource.ProcessData, "region", null)),
+                new NoCodeAuthoredInputValue(new NoCodeProcessDataReference("region")),
+                new LowCodeAuthoredInputValue("$.region"),
+                new LiteralAuthoredInputValue("{{ $.region ?? '' }}"))) {
+            var field = dynamicTextField();
+            field.setRequired(true);
+            var values = new AuthoredElementValues();
+            values.put("field", input);
+            var root = createRoot(List.of(field));
+            assertTrue(derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime)
+                    .hasAnyError(), input.type());
+            field.setAllowEmptyResolvedValue(true);
+            var result = derive(root, values, new ElementDerivationOptions(), data, InputModeEvaluationContext.Runtime);
+            assertFalse(result.hasAnyError(), input.type());
+            assertFalse(result.getElementStates().get("field").isInputValueDeferred());
+            assertTrue(field.getRequired());
+        }
     }
 
     @Test

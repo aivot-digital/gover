@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.entities;
 
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 
 @Entity
+@EntityListeners(ProcessInstanceStaffEventListener.class)
 @Table(name = "process_instance_events")
 public class ProcessInstanceEventEntity {
     private static final String ID_SEQUENCE_NAME = "process_instance_events_id_seq";
@@ -31,6 +33,11 @@ public class ProcessInstanceEventEntity {
 
     @Nullable
     private Long processInstanceTaskId;
+
+    @Nullable
+    @Enumerated(EnumType.STRING)
+    @Column(length = 32)
+    private ProcessInstanceEventType eventType;
 
     @Nonnull
     @NotNull(message = "Die Stufe des Ereignisses muss angegeben werden.")
@@ -92,6 +99,16 @@ public class ProcessInstanceEventEntity {
     private String concernedIdentityTitle;
 
 
+    @Nullable
+    public ProcessInstanceEventType getEventType() {
+        return eventType;
+    }
+
+    public ProcessInstanceEventEntity setEventType(@Nullable ProcessInstanceEventType eventType) {
+        this.eventType = eventType;
+        return this;
+    }
+
     // region Constructors
 
     // Default constructor for JPA
@@ -141,12 +158,12 @@ public class ProcessInstanceEventEntity {
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) return false;
         ProcessInstanceEventEntity that = (ProcessInstanceEventEntity) o;
-        return Objects.equals(id, that.id) && Objects.equals(processInstanceId, that.processInstanceId) && Objects.equals(processInstanceTaskId, that.processInstanceTaskId) && level == that.level && Objects.equals(isTechnical, that.isTechnical) && Objects.equals(isAudit, that.isAudit) && Objects.equals(isHistoryRelevant, that.isHistoryRelevant) && Objects.equals(title, that.title) && Objects.equals(message, that.message) && Objects.equals(details, that.details) && Objects.equals(timestamp, that.timestamp) && Objects.equals(triggeringUserId, that.triggeringUserId) && Objects.equals(concernedUserId, that.concernedUserId) && Objects.equals(concernedIdentityId, that.concernedIdentityId) && Objects.equals(concernedIdentityTitle, that.concernedIdentityTitle);
+        return Objects.equals(id, that.id) && Objects.equals(processInstanceId, that.processInstanceId) && Objects.equals(processInstanceTaskId, that.processInstanceTaskId) && eventType == that.eventType && level == that.level && Objects.equals(isTechnical, that.isTechnical) && Objects.equals(isAudit, that.isAudit) && Objects.equals(isHistoryRelevant, that.isHistoryRelevant) && Objects.equals(title, that.title) && Objects.equals(message, that.message) && Objects.equals(details, that.details) && Objects.equals(timestamp, that.timestamp) && Objects.equals(triggeringUserId, that.triggeringUserId) && Objects.equals(concernedUserId, that.concernedUserId) && Objects.equals(concernedIdentityId, that.concernedIdentityId) && Objects.equals(concernedIdentityTitle, that.concernedIdentityTitle);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, processInstanceId, processInstanceTaskId, level, isTechnical, isAudit, isHistoryRelevant, title, message, details, timestamp, triggeringUserId, concernedUserId, concernedIdentityId, concernedIdentityTitle);
+        return Objects.hash(id, eventType, processInstanceId, processInstanceTaskId, level, isTechnical, isAudit, isHistoryRelevant, title, message, details, timestamp, triggeringUserId, concernedUserId, concernedIdentityId, concernedIdentityTitle);
     }
 
     // endregion

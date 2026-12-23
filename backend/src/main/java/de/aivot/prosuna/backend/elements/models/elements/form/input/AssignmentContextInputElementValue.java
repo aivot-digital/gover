@@ -15,6 +15,10 @@ public class AssignmentContextInputElementValue implements Serializable {
     public static final String REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_PREVIOUS_ITERATION_ASSIGNEE = "previousIterationAssignee";
     public static final String REPEAT_EXECUTION_ASSIGNEE_PREFERENCE_DIFFERENT_FROM_PREVIOUS_ITERATION_ASSIGNEE = "differentFromPreviousIterationAssignee";
 
+    // Runtime binding metadata only. The same configuration may contain more than one Personenkreis.
+    @Nullable
+    private transient String selectionFieldId;
+
     @Nullable
     private List<DomainAndUserSelectInputElementValue> domainAndUserSelection;
 
@@ -23,6 +27,17 @@ public class AssignmentContextInputElementValue implements Serializable {
 
     @Nullable
     private String repeatExecutionAssigneePreference;
+
+    @JsonIgnore
+    @Nullable
+    public String getSelectionFieldId() {
+        return selectionFieldId;
+    }
+
+    public AssignmentContextInputElementValue setSelectionFieldId(@Nullable String selectionFieldId) {
+        this.selectionFieldId = selectionFieldId;
+        return this;
+    }
 
     @JsonIgnore
     public boolean isEmpty() {

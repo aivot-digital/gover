@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.*;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.attachmediafiles.AttachMediaFilesActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.createtextfile.CreateTextFileActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.IfFlowControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
@@ -84,9 +85,11 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(AttachMediaFilesActionNodeV1.class),
                 mixedAutomatic(CommunicationMessageActionNodeV1.class),
                 automatic(CounterActionNodeV1.class),
+                automatic(CreateTextFileActionNodeV1.class),
                 manual(DataChangeActionNodeV1.class),
                 automatic(DataMappingActionNodeV1.class),
                 mixedAutomatic(EMailActionNodeV1.class),
+                automatic(ExportProcessInstanceActionNodeV1.class),
                 automaticOrManual(FileNumberAssignmentActionNodeV1.class),
                 automatic(HttpActionNodeV1.class),
                 automatic(LowCodeActionNodeV1.class),
@@ -94,6 +97,8 @@ class ProcessNodeDefinitionExecutionTypeTest {
                 automatic(NoCodeActionNodeV1.class),
                 mixedAutomatic(PaymentRequestActionNodeV1.class),
                 automatic(PdfActionNodeV1.class),
+                manual(SimpleSignatureActionNodeV1.class),
+                mixedAutomatic(SimpleSignatureRequestActionNodeV1.class),
                 automatic(WriteExternalStorageActionNodeV1.class),
                 automatic(DataTypeValidationControlNodeV1.class),
                 automatic(IfFlowControlNodeV1.class),

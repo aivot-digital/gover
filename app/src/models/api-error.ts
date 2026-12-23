@@ -80,6 +80,14 @@ export function isApiError(error: any): error is ApiError {
     );
 }
 
+/** A connection can also drop while reading a successful response body, before an ApiError is available. */
+export function isRetryableReadError(error: unknown): boolean {
+    if (isApiError(error)) {
+        return error.status === 408 || error.status === 429 || error.status >= 500;
+    }
+    return error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError');
+}
+
 function hasApiErrorReason(error: any, reason: string): boolean {
     return (
         isApiError(error) &&
