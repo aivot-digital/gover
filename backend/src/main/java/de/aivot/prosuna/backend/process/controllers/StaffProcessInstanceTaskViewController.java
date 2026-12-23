@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementReferenceUtils;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -240,7 +241,14 @@ public class StaffProcessInstanceTaskViewController {
         // A page that was opened before an update still sends the random row IDs of the earlier version.
         var unmatchedLists = staffView.prefilledValues() == null ? List.<AuthoredInputValueService.UnmatchedList>of()
                 : AuthoredInputValueService.adoptPrefilledRowIds(rootLayout, inputs, staffView.prefilledValues());
-        if (cleanEvent != null && !unmatchedLists.isEmpty()) {
+        if (!unmatchedLists.isEmpty()) {
+            if (cleanEvent == null) {
+                // The draft would lose the changes to these lists while the page still shows them as saved.
+                throw ResponseException.conflictWithDetails(
+                        "Die Datensätze einer Liste konnten nicht zugeordnet werden. Ihre letzten Eingaben wurden deshalb nicht zwischengespeichert. "
+                                + "Laden Sie die Seite neu und nehmen Sie die Änderungen erneut vor.",
+                        LockVersioned.CONFLICT_DETAILS);
+            }
             // The page finds the errors in rows by the IDs that it sent.
             var submittedElementData = deriveStaffInputs(taskViewData, context, staffView, parseInputs(rawInputs), new ElementDerivationOptions());
             unmatchedLists.forEach(list -> putUnmatchedListError(submittedElementData.getElementStates(), list));

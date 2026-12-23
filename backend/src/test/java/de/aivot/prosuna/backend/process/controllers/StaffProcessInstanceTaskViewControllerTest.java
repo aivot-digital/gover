@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -370,14 +371,15 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
-    void update_RejectsEventsWithUnmatchedRowsBeforeStoringFilesButKeepsTheDraft() throws ResponseException {
+    void update_RejectsUnmatchedRowsBeforeStoringFiles() throws ResponseException {
         var provider = new EventValidatedStaffProcessNodeDefinition();
         provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
                 new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues()),
                 new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues())));
         var elementDerivationService = new TestElementDerivationService();
         var fixture = createFixture(provider, elementDerivationService);
-        var inputs = "{\"list\":{\"type\":\"Literal\",\"value\":[{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}]}}";
+        var row = "{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}";
+        var inputs = "{\"list\":{\"type\":\"Literal\",\"value\":[" + row + "]}}";
 
         var exception = assertThrows(ResponseException.class, () -> fixture.controller().update(
                 fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, "complete", null));
@@ -388,13 +390,20 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertFalse(provider.eventInvoked);
         assertFalse(fixture.fileUploadMultipartInputService().validatedFiles);
 
-        elementDerivationService.result = new DerivedRuntimeElementData();
-        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, null, null);
-        assertTrue(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
-        assertSame(provider.prefilledValues, elementDerivationService.lastRequest.derivationOptions().getPrefilledValues());
+        // The page offers to reload it for this kind of conflict, and the saved draft stays as it was.
+        var conflict = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, null, null));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals(LockVersioned.CONFLICT_DETAILS, conflict.getDetails());
+        assertFalse(fixture.fileUploadMultipartInputService().validatedFiles);
+        assertFalse(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
 
-        fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), new AuthoredElementValues(), null);
-        assertSame(provider.prefilledValues, elementDerivationService.lastRequest.derivationOptions().getPrefilledValues());
+        // As long as no row was removed, the rows still match and the draft is saved, also with invalid inputs.
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                inputs.replace(row, row + "," + row.replace("7a01", "7a02")), null, null, null, null);
+        var draft = assertInstanceOf(AuthoredElementValues.class, fixture.task().getRuntimeData().get(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
+        assertEquals(List.of("first", "second"), ReplicatingContainerLayoutElement._formatValue(draft.getLiteral("list")).stream()
+                .map(ReplicatingContainerLayoutElementValue::getId).toList());
     }
 
     @Test
