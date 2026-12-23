@@ -819,10 +819,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             return bundle;
         } catch (ProcessNodeExecutionException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (Exception ignored) {
+            // Not kept as the cause: Spring's message quotes a secret or file without complete PEM markers.
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    e,
-                    "%s",
                     "Das Client-Zertifikat konnte nicht gelesen werden. Prüfen Sie die Datei und das gewählte Geheimnis mit dem Passwort oder privaten Schlüssel."
             );
         }

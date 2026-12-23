@@ -1179,6 +1179,17 @@ class HttpActionNodeV1Test {
     }
 
     @Test
+    void init_ShouldNotQuoteASecretThatIsNoPrivateKeyOfAPemCertificate() throws Exception {
+        var certificate = pem("CERTIFICATE", selfSignedCertificate(keyPair()).getEncoded());
+        var configuration = certificateConfig(certificate, storedSecret("geheimes-passwort"));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context(configuration)));
+
+        assertNoMessageContains("geheimes-passwort", exception);
+    }
+
+    @Test
     void init_ShouldReportAClientCertificateThatIsNotAPrivateAsset() throws Exception {
         var configuration = baseConfig("GET", "https://prosuna.test/api", "text", "200");
         configuration.clientCertificateAssetKey = UUID.randomUUID().toString();
