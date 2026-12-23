@@ -3,6 +3,7 @@ import {ElementType} from '../data/element-type/element-type';
 import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue} from '../models/element-data';
 import {
     applyElementErrorSuppressions,
+    cleanAuthoredElementValues,
     collectChangedElementErrorSuppressionTargets,
     collectTransientFileUploadItems,
     mapAuthoredElementValues,
@@ -1120,5 +1121,29 @@ describe('collectTransientFileUploadItems', () => {
         });
 
         expect(collectTransientFileUploadItems(disabledUpload, authoredValues, derivedData)).toEqual([transientFile]);
+    });
+});
+
+describe('cleanAuthoredElementValues', () => {
+    it('should remove the files of upload fields that only a dynamic structure contains, also in rows', () => {
+        const file = {name: 'scan.pdf', size: 1, uri: 'blob:scan'};
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                {id: 'dynamic', type: ElementType.GroupLayout, children: [{id: 'placeholder', type: ElementType.FileUpload}]},
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [{id: 'name', type: ElementType.Text}]},
+            ],
+        } as AnyElement;
+
+        expect(cleanAuthoredElementValues(layout, {
+            placeholder: literalAuthoredValue([file]),
+            proof: literalAuthoredValue([file]),
+            rows: literalAuthoredValue([
+                {id: 'row-1', values: {name: literalAuthoredValue('Kim'), rowProof: literalAuthoredValue([file])}},
+            ]),
+        })).toEqual({
+            rows: literalAuthoredValue([{id: 'row-1', values: {name: literalAuthoredValue('Kim')}}]),
+        });
     });
 });

@@ -503,17 +503,18 @@ export function walkAuthoredElementValues(
  * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
  * the layout does not contain the upload fields that a dynamic structure adds.
  *
- * @param callback receives the items of an upload field and its path, which contains the index of each row
+ * @param callback receives the items of an upload field and its path, which contains the index of each row. Without a
+ * return value, the field is left out.
  */
 export function mapFileUploadItems(
     authoredElementValues: AuthoredElementValues,
-    callback: (items: unknown[], path: string) => unknown[],
+    callback: (items: unknown[], path: string) => unknown[] | undefined,
     parentPath = '',
 ): AuthoredElementValues {
-    return Object.fromEntries(Object.entries(authoredElementValues).map(([id, authoredValue]) => {
+    return Object.fromEntries(Object.entries(authoredElementValues).flatMap(([id, authoredValue]) => {
         const value = getLiteralAuthoredValue(authoredValue);
         if (!Array.isArray(value)) {
-            return [id, authoredValue];
+            return [[id, authoredValue]];
         }
 
         const path = parentPath + id;
@@ -522,7 +523,7 @@ export function mapFileUploadItems(
             : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
                 ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
                 : row);
-        return [id, {type: InputMode.Literal, value: mappedValue}];
+        return mappedValue === undefined ? [] : [[id, {type: InputMode.Literal, value: mappedValue}]];
     }));
 }
 
@@ -801,9 +802,8 @@ export function filterEffectiveElementValues(
 }
 
 export function cleanAuthoredElementValues(rootElement: AnyElement, authoredElementValues: AuthoredElementValues): AuthoredElementValues {
-    const cleanedElementValues = {
-        ...authoredElementValues,
-    };
+    // The layout does not contain the upload fields that a dynamic structure adds, so the values show where files are.
+    const cleanedElementValues = mapFileUploadItems(authoredElementValues, () => undefined);
 
     delete cleanedElementValues[IdentityCustomerInputKey];
 
