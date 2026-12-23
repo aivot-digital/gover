@@ -72,6 +72,7 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
+import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
@@ -113,6 +114,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
@@ -200,9 +202,7 @@ class DataReviewActionNodeV1Test {
                 new InputVariableResolver(),
                 new AssetSelectionValidationService(mock(AssetRepository.class))
         );
-        node = new DataReviewActionNodeV1(assigneeResolver, assignmentService, new ElementDataTransformService(),
-                derivationService, authoredInputValueService, mock(VDepartmentShadowedService.class), prosunaConfig,
-                new FileUploadMultipartInputService(attachmentService, mock(ProcessInstanceAttachmentSetService.class), null), attachmentService);
+        node = createNode(assigneeResolver);
 
         var identities = new IdentityDataMap();
         identities.put(IDENTITY_ID, new IdentityData("session", IDENTITY_ID, IdentityType.Email, null, null, null,
@@ -218,8 +218,7 @@ class DataReviewActionNodeV1Test {
         configuration.messageConfig.automaticContent.subject = "Bitte korrigieren";
         configuration.messageConfig.automaticContent.content = "<p>Bitte prüfen Sie Ihre Angaben.</p>";
         configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"));
-        configuration.assignmentContext = new AssignmentContextInputElementValue()
-                .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("team", "7")));
+        configuration.assignmentContext = selection("team", "7");
 
         when(prosunaConfig.createUrl(anyString(), any(Object[].class))).thenReturn("https://prosuna.example/task");
         resolveAssignee("staff-2");
@@ -361,6 +360,32 @@ class DataReviewActionNodeV1Test {
         resolveAssignee(null);
 
         assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext()));
+    }
+
+    @Test
+    void assignsExplicitlySelectedReviewersWithoutADefinitionLevelAccessRow() throws Exception {
+        // The real resolver finds no access rows, because the reviewer only has system permissions.
+        node = createNode(new AssignmentContextAssigneeResolverService(mock(VPotentialProcessInstanceAccessRepository.class),
+                mock(ProcessInstanceTaskRepository.class), assignmentService));
+        when(assignmentService.runtimeInstanceOptions(17L, List.of("process_instance.edit_task"))).thenReturn(List.of(
+                new ProcessAssignmentOptionDTO("staff-1", "Ada Beispiel", null), new ProcessAssignmentOptionDTO("deputy", "Kim Muster", null)));
+        when(assignmentService.canReceiveInstanceAssignment(anyString(), anyLong(), any())).thenReturn(true);
+
+        // The rights of a deputy do not suffice for a task, and a team still needs a membership.
+        for (var selection : List.of(selection("user", "unknown"), selection("user", "deputy"), selection("team", "7"))) {
+            configuration.assignmentContext = selection;
+            assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext()));
+        }
+
+        configuration.assignmentContext = selection("user", "staff-1");
+        assertEquals("staff-1", assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, node.init(initContext())).getAssignedUserId());
+
+        // The task also returns to them. Without other options, only the check of the previous reviewer can find them.
+        requestCityCorrection();
+        when(assignmentService.runtimeInstanceOptions(anyLong(), any())).thenReturn(List.of());
+        var view = participantView();
+        assertEquals("staff-1", assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class,
+                participantEvent(view, changeCity(view))).getAssignedUserId());
     }
 
     @Test
@@ -535,7 +560,7 @@ class DataReviewActionNodeV1Test {
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class, participantEvent(view, changeCity(view)));
 
         assertEquals("staff-2", result.getAssignedUserId());
-        verify(assigneeResolver).resolveAssignee(eq(2), eq(3), eq(17L), eq(1), eq(5L), any(), any(), eq(configuration.assignmentContext), any());
+        verify(assigneeResolver).resolveAssignee(eq(2), eq(3), eq(17L), eq(1), eq(5L), any(), any(), eq(configuration.assignmentContext), any(), any(), eq(true));
     }
 
     @Test
@@ -2685,6 +2710,17 @@ class DataReviewActionNodeV1Test {
 
     // region Helpers
 
+    private DataReviewActionNodeV1 createNode(AssignmentContextAssigneeResolverService resolver) {
+        return new DataReviewActionNodeV1(resolver, assignmentService, new ElementDataTransformService(),
+                derivationService, new AuthoredInputValueService(JsonMapperTestUtils.createMapper()), mock(VDepartmentShadowedService.class), prosunaConfig,
+                new FileUploadMultipartInputService(attachmentService, mock(ProcessInstanceAttachmentSetService.class), null), attachmentService);
+    }
+
+    private static AssignmentContextInputElementValue selection(String type, String id) {
+        return new AssignmentContextInputElementValue()
+                .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue(type, id)));
+    }
+
     private void proposeName(String name) throws Exception {
         staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("name", name)
                 .putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")));
@@ -3097,7 +3133,7 @@ class DataReviewActionNodeV1Test {
     }
 
     private void resolveAssignee(String userId) {
-        when(assigneeResolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(), any(), any(), any(), any()))
+        when(assigneeResolver.resolveAssignee(anyInt(), anyInt(), anyLong(), anyInt(), anyLong(), any(), any(), any(), any(), any(), eq(true)))
                 .thenReturn(Optional.ofNullable(userId));
     }
 

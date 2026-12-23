@@ -50,6 +50,7 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Action;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Change;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Entry;
+import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -529,13 +530,32 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private ProcessNodeExecutionResult assignReviewer(@Nonnull ProcessNodeExecutionContextBase context,
                                                       @Nonnull DataReviewActionNodeV1Config configuration,
                                                       @Nullable String preferredReviewerId) throws ProcessNodeExecutionException {
+        return ProcessNodeExecutionResultTaskAssigned
+                .of(preferredReviewerId != null && canReturnToReviewer(context, configuration, preferredReviewerId)
+                        ? preferredReviewerId
+                        : resolveReviewer(context, configuration))
+                .setNewDeadlineKey(REVIEW_DEADLINE.key())
+                // Drafts of the previous round must not replace the current values.
+                .setRuntimeData(Map.of());
+    }
+
+    @Nonnull
+    private String resolveReviewer(@Nonnull ProcessNodeExecutionContextBase context,
+                                   @Nonnull DataReviewActionNodeV1Config configuration) throws ProcessNodeExecutionException {
         var node = context.getThisNode();
         var instance = context.getThisProcessInstance();
         var task = context.getThisTask();
-        var reviewerId = preferredReviewerId != null
-                && canReturnToReviewer(context, configuration, preferredReviewerId)
-                ? preferredReviewerId
-                : assigneeResolverService
+
+        Set<String> eligibleUserIds;
+        try {
+            eligibleUserIds = processAssignmentService.runtimeInstanceOptions(instance.getId(), REVIEW_PERMISSIONS).stream()
+                    .map(ProcessAssignmentOptionDTO::id)
+                    .collect(Collectors.toSet());
+        } catch (ResponseException e) {
+            throw new ProcessNodeExecutionExceptionInvalidAssignment(e, "Die für die Prüfung verfügbaren Personen konnten nicht ermittelt werden.");
+        }
+
+        return assigneeResolverService
                 .resolveAssignee(
                         node.getProcessId(),
                         node.getProcessVersion(),
@@ -545,18 +565,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         task.getPreviousProcessInstanceTaskId(),
                         instance.getAssignedUserId(),
                         configuration.assignmentContext,
-                        REVIEW_PERMISSIONS
+                        REVIEW_PERMISSIONS,
+                        eligibleUserIds,
+                        true
                 )
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
                         "Für %s konnte keine zuständige Person ermittelt werden. Prüfen Sie, ob Personen im Personenkreis den Vorgang anzeigen und die Aufgabe bearbeiten dürfen.",
                         StringUtils.quote(resolveNodeName(node))
                 ));
-
-        return ProcessNodeExecutionResultTaskAssigned
-                .of(reviewerId)
-                .setNewDeadlineKey(REVIEW_DEADLINE.key())
-                // Drafts of the previous round must not replace the current values.
-                .setRuntimeData(Map.of());
     }
 
     private boolean canReturnToReviewer(@Nonnull ProcessNodeExecutionContextBase context,
