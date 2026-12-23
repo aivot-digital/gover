@@ -34,6 +34,7 @@
 * **Payment:** Let GiroCheckout connections start payments on a payment page („Bezahlseite“), where payers choose between several payment methods, or with a single payment method („Bezahlart“) as before. The settings use the GiroCheckout 2.0 terms „Kundennummer“, „Bezahlart-ID“ and „Bezahlseiten-ID“; saved connections keep their values and use „Bezahlart“.
 * **Payment:** Stop naming the payment service provider in the payment notes shown to participants, e.g. „ePayBL“, which payers do not know as the operator of the payment.
 * **App:** Let staff save the settings of payment, communication and storage providers and data objects when a required field keeps its preselected value.
+* **System:** Run AI elements without holding a database connection and the lock on their process instance. Slow AI requests no longer delay other process work, and staff can lock or terminate the instance meanwhile. The history shows the running element as „Wird ausgeführt“. If the backend stops during a request, the task fails with „Ergebnis unbekannt“ instead of being repeated automatically. Allow the API container at least 30 seconds to stop.
 * **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)

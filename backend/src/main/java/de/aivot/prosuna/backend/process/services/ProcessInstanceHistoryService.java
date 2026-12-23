@@ -25,7 +25,7 @@ public class ProcessInstanceHistoryService {
     private static final Sort ORDER = Sort.by("started", "id");
     private static final List<ProcessTaskStatus> ACTIVE = List.of(ProcessTaskStatus.Running,
             ProcessTaskStatus.InProgress, ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused,
-            ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
+            ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Executing);
     private final ProcessInstanceTaskRepository tasks;
     private final PermissionService permissions;
 

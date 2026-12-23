@@ -229,6 +229,9 @@ public class ProcessService implements EntityService<ProcessEntity, Integer> {
                     && instance.getKeepUntil().isAfter(now)))) {
             throw ResponseException.conflict("Der Prozess enthält gesperrte Vorgänge oder manuell beendete Vorgänge mit laufender Aufbewahrungsfrist.");
         }
+        if (processInstanceRepository.hasExecutingTaskOfProcess(id)) {
+            throw ResponseException.conflict("Der Prozess kann nicht gelöscht werden, solange automatische Aufgaben seiner Vorgänge ausgeführt werden.");
+        }
         var deletedInstances = 0;
         for (var instance : instances) {
             try {

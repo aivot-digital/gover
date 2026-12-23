@@ -34,6 +34,7 @@ Nothing else. No views, no deadlines, no assignment context.
 ## Pitfalls
 
 - External calls run inside the worker. Respect timeouts, and never log or store secrets in `nodeData` or the summary.
+- A node that waits for an external service returns `true` from `runsOutsideTransaction()`, so it holds neither the instance lock nor a database connection. Read „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md) for the contract. `AiCompletionActionNodeV1` is the example.
 - Do not create a staff task "just in case". If a person must confirm, use the staff-task recipe.
 
 ## Tests

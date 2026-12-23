@@ -22,7 +22,8 @@ if [ "$1" = "serve" ]; then
 
   # GraalJS/Truffle loads native code; JDK 24+ warns about this and a future release will block it without the grant.
   # The manifest attribute Enable-Native-Access only applies to `java -jar`, so the grant must be passed here.
-  java \
+  # The JVM must replace this shell to receive the stop signal; otherwise running work is cut off without notice.
+  exec java \
     --enable-native-access=ALL-UNNAMED \
     -cp /app/prosuna.jar \
     -Dloader.path="${PROSUNA_PLUGINS_DIR}" \

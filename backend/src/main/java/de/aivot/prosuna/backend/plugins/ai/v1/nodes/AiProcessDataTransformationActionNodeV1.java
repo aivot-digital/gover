@@ -74,6 +74,11 @@ public class AiProcessDataTransformationActionNodeV1 implements ProcessNodeDefin
         return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public String getName() {

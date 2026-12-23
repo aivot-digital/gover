@@ -67,6 +67,11 @@ public class AiCompletionActionNodeV1 implements ProcessNodeDefinition<AiComplet
         return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public String getName() {

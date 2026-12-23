@@ -168,6 +168,7 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
 
         switch (associatedTask.status) {
             case ProcessTaskStatus.Running:
+            case ProcessTaskStatus.Executing:
                 return theme.palette.info.main;
             case ProcessTaskStatus.InProgress:
                 return theme.palette.primary.main;

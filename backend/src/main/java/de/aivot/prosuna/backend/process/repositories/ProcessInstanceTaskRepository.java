@@ -9,9 +9,12 @@ import de.aivot.prosuna.backend.process.projections.ProcessTaskStatusCountProjec
 import jakarta.annotation.Nonnull;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.data.domain.Pageable;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -153,9 +156,24 @@ public interface ProcessInstanceTaskRepository extends JpaRepository<ProcessInst
             SELECT task.status AS status, COUNT(*) AS total
             FROM process_instance_tasks task
             JOIN process_instances instance ON instance.id = task.process_instance_id
-            WHERE task.status IN (0, 1, 6, 7, 8, 9)
+            WHERE task.status IN (0, 1, 6, 7, 8, 9, 11)
               AND instance.created_for_test_claim_id IS NULL
             GROUP BY task.status
             """, nativeQuery = true)
     List<ProcessTaskStatusCountProjection> countOpenTasksOfRealInstancesByStatus();
+
+    /** Reports that the calling backend still runs these tasks. */
+    @Modifying
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Query(value = "UPDATE process_instance_tasks SET execution_heartbeat = :now WHERE id IN (:ids) AND status = 11", nativeQuery = true)
+    void renewExecutionHeartbeats(@Nonnull @Param("ids") Collection<Long> ids, @Nonnull @Param("now") Instant now);
+
+    /** The status is a literal for the partial index, see {@link #countOpenTasksOfRealInstancesByStatus}. */
+    @Nonnull
+    @Query(value = """
+            SELECT id FROM process_instance_tasks
+            WHERE status = 11 AND COALESCE(execution_heartbeat, started) < :lastExpectedHeartbeat
+            ORDER BY id
+            """, nativeQuery = true)
+    List<Long> findInterruptedExecutionIds(@Nonnull @Param("lastExpectedHeartbeat") Instant lastExpectedHeartbeat);
 }

@@ -96,6 +96,12 @@ public class ProcessInstanceTaskEntity {
     @Column(columnDefinition = "interval", insertable = false, updatable = false)
     private Duration runtime;
 
+    // Only renewed by a bulk update while the task has the status Executing. Saving the task must not reset it.
+    @Nullable
+    @JsonIgnore
+    @Column(columnDefinition = "timestamp with time zone", insertable = false, updatable = false)
+    private Instant executionHeartbeat;
+
     @Nonnull
     @NotNull(message = "Die Laufzeitdaten dürfen nicht null sein.")
     @Column(columnDefinition = "jsonb")
@@ -392,6 +398,12 @@ public class ProcessInstanceTaskEntity {
     public ProcessInstanceTaskEntity setFinished(@Nullable Instant finished) {
         this.finished = finished;
         return this;
+    }
+
+    /** Whether the backend that runs this task has not reported since the given time, e.g. after a crash. */
+    public boolean isExecutionInterrupted(@Nonnull Instant lastExpectedHeartbeat) {
+        return status == ProcessTaskStatus.Executing
+                && (executionHeartbeat == null ? started : executionHeartbeat).isBefore(lastExpectedHeartbeat);
     }
 
     @Nullable

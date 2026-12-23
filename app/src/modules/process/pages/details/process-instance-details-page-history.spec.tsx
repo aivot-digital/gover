@@ -1032,6 +1032,7 @@ describe('Process instance history preview', () => {
 
     it.each([
         [ProcessTaskStatus.Running, 'Dieses Prozesselement wird derzeit ausgeführt.'],
+        [ProcessTaskStatus.Executing, 'Dieses Prozesselement wird derzeit automatisch ausgeführt.'],
         [ProcessTaskStatus.InProgress, 'Dieses Prozesselement wird derzeit bearbeitet.'],
         [ProcessTaskStatus.AwaitingStaff, 'Dieses Prozesselement wartet auf Bearbeitung durch Mitarbeiter:innen.'],
         [ProcessTaskStatus.AwaitingPayment, 'Dieses Prozesselement wartet auf die Zahlungsbestätigung.'],
@@ -1143,7 +1144,7 @@ describe('Process instance history preview', () => {
 
         it.each([
             ProcessTaskStatus.Running, ProcessTaskStatus.InProgress, ProcessTaskStatus.AwaitingStaff,
-            ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment,
+            ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Executing,
         ])('shows wall-clock time since the start for %s', async status => {
             vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-01T12:00:25Z'));
             await renderHistory([node(1, 'Prüfung')], [], [{...task(1, 1, status), started}]);

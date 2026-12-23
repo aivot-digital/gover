@@ -51,6 +51,19 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
 
     boolean existsByProcessId(Integer processId);
 
+    /** Whether an element of the instance currently runs outside a transaction, so the instance lock does not cover it. */
+    @Query("""
+            select count(task) > 0 from ProcessInstanceTaskEntity task
+            where task.processInstanceId = :id and task.status = de.aivot.prosuna.backend.process.enums.ProcessTaskStatus.Executing
+            """)
+    boolean hasExecutingTask(@Nonnull @Param("id") Long id);
+
+    @Query("""
+            select count(task) > 0 from ProcessInstanceTaskEntity task
+            where task.processId = :processId and task.status = de.aivot.prosuna.backend.process.enums.ProcessTaskStatus.Executing
+            """)
+    boolean hasExecutingTaskOfProcess(@Nonnull @Param("processId") Integer processId);
+
     long countAllByStatusIn(Collection<ProcessInstanceStatus> statuses);
 
     long countByAssignedUserIdAndStatusIn(String assignedUserId, Collection<ProcessInstanceStatus> statuses);

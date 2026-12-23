@@ -154,6 +154,8 @@ public class AiChatService {
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        // The provider may process and charge the request even if its answer never arrives.
+        context.recordNodeData(AiChatResponse.requestData(config.prompt, snapshot));
         try {
             var response = AiProviderHttp.send(http, outgoing, properties.getMaxResponseBytes());
             if (response.statusCode() / 100 != 2) {

@@ -25,7 +25,8 @@ class ProcessTaskStatusConverterTest {
                 Map.entry(ProcessTaskStatus.Restarted, 5),
                 Map.entry(ProcessTaskStatus.InProgress, 8),
                 Map.entry(ProcessTaskStatus.AwaitingStaff, 9),
-                Map.entry(ProcessTaskStatus.DeadlineExceeded, 10)
+                Map.entry(ProcessTaskStatus.DeadlineExceeded, 10),
+                Map.entry(ProcessTaskStatus.Executing, 11)
         );
 
         assertEquals(ProcessTaskStatus.values().length, expectedValues.size());

@@ -642,6 +642,7 @@ const activeTaskNotices: Partial<Record<ProcessTaskStatus, string>> = {
     [ProcessTaskStatus.Paused]: 'Die Ausführung dieses Prozesselements ist pausiert.',
     [ProcessTaskStatus.AwaitingCustomer]: 'Dieses Prozesselement wartet auf eine Rückmeldung der zugewiesenen Person.',
     [ProcessTaskStatus.AwaitingPayment]: 'Dieses Prozesselement wartet auf die Zahlungsbestätigung.',
+    [ProcessTaskStatus.Executing]: 'Dieses Prozesselement wird derzeit automatisch ausgeführt.',
 };
 
 interface TimelineItemProps extends TimelineLabelProps {

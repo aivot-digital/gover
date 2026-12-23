@@ -5,10 +5,13 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+
+import java.util.Map;
 
 public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExecutionContextBase {
     /**
@@ -29,6 +32,9 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      */
     @Nonnull
     private final EffectiveElementValues effectiveConfigurationValuesOfExecutingNode;
+
+    @Nonnull
+    private final NodeDataRecorder nodeDataRecorder;
 
     public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
                                            @Nonnull ProcessNodeEntity thisNode,
@@ -57,10 +63,33 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                            @Nonnull ProcessExecutionData currentProcessExecutionData,
                                            @Nonnull NodeConfig configurationOfExecutingNode,
                                            @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode) {
+        this(
+                logger,
+                thisNode,
+                thisProcessInstance,
+                thisTask,
+                testClaim,
+                currentProcessExecutionData,
+                configurationOfExecutingNode,
+                effectiveConfigurationValuesOfExecutingNode,
+                nodeData -> {}
+        );
+    }
+
+    public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
+                                           @Nonnull ProcessNodeEntity thisNode,
+                                           @Nonnull ProcessInstanceEntity thisProcessInstance,
+                                           @Nonnull ProcessInstanceTaskEntity thisTask,
+                                           @Nullable ProcessTestClaimEntity testClaim,
+                                           @Nonnull ProcessExecutionData currentProcessExecutionData,
+                                           @Nonnull NodeConfig configurationOfExecutingNode,
+                                           @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode,
+                                           @Nonnull NodeDataRecorder nodeDataRecorder) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
         this.currentProcessExecutionData = currentProcessExecutionData;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.effectiveConfigurationValuesOfExecutingNode = effectiveConfigurationValuesOfExecutingNode;
+        this.nodeDataRecorder = nodeDataRecorder;
     }
 
     @Nonnull
@@ -76,5 +105,21 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     @Nonnull
     public EffectiveElementValues getEffectiveConfigurationValuesOfExecutingNode() {
         return effectiveConfigurationValuesOfExecutingNode;
+    }
+
+    /**
+     * Stores element data right before an external call of an element that runs outside a transaction, so the request
+     * stays traceable if the call fails or its outcome is lost. The result replaces this data. Fails if the task has
+     * ended meanwhile, e.g. because staff terminated the instance, so the call is not made in vain.
+     *
+     * <p>Elements that run within the transaction cannot store anything early, so this does nothing for them.
+     */
+    public void recordNodeData(@Nonnull Map<String, Object> nodeData) throws ProcessNodeExecutionException {
+        nodeDataRecorder.record(nodeData);
+    }
+
+    @FunctionalInterface
+    public interface NodeDataRecorder {
+        void record(@Nonnull Map<String, Object> nodeData) throws ProcessNodeExecutionException;
     }
 }

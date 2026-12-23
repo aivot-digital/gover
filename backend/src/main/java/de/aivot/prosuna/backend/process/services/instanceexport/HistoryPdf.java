@@ -167,6 +167,7 @@ class HistoryPdf {
             case AwaitingStaff -> "Wartet auf Bearbeitung";
             case AwaitingCustomer -> "Wartet auf Rückmeldung";
             case DeadlineExceeded -> "Frist überschritten";
+            case Executing -> "Wird ausgeführt";
         };
     }
 }

@@ -193,7 +193,7 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
         }
 
         if (task.getStatus() != ProcessTaskStatus.Running && task.getStatus() != ProcessTaskStatus.InProgress &&
-                task.getStatus() != ProcessTaskStatus.AwaitingStaff) {
+                task.getStatus() != ProcessTaskStatus.AwaitingStaff && task.getStatus() != ProcessTaskStatus.Executing) {
             throw new IllegalStateException("Anlagensätze können für diese Aufgabe derzeit nicht geändert werden. Aufgaben-ID: " + processInstanceTaskId);
         }
     }

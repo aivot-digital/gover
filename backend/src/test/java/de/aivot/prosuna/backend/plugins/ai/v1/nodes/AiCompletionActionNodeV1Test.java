@@ -77,6 +77,26 @@ class AiCompletionActionNodeV1Test {
     }
 
     @Test
+    void recordsTheRequestBeforeSendingItAndSendsNothingIfTheTaskHasEnded() throws Exception {
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, nodeData -> {
+            throw ended;
+        }))));
+        verify(f.http, never()).sendAsync(any(), any());
+
+        var recorded = new HashMap<String, Object>();
+        var result = node.init(f.context(config, nodeData -> {
+            verify(f.http, never()).sendAsync(any(), any());
+            recorded.putAll(nodeData);
+        }));
+        assertEquals(Set.of("prompt", "request"), recorded.keySet());
+        assertEquals(result.getNodeData().get("prompt"), recorded.get("prompt"));
+        assertEquals(result.getNodeData().get("request"), recorded.get("request"));
+        assertTrue(node.runsOutsideTransaction());
+    }
+
+    @Test
     void ignoresPreviouslySelectedContextAndAttachmentsAfterTheyAreDeselected() throws Exception {
         request.contextMode = "none";
         var stale = new AiRequestConfig.ContextField();

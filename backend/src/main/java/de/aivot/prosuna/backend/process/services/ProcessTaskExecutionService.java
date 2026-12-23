@@ -124,7 +124,7 @@ public class ProcessTaskExecutionService {
                         Map.of("reason", TASK_DEADLINE_EXCEEDED_REASON)));
             }
             if (instance.getStatus() != ProcessInstanceStatus.Running || task.getStatus().isTerminal()
-                    || task.getStatus() == ProcessTaskStatus.Paused) {
+                    || task.getStatus() == ProcessTaskStatus.Paused || task.getStatus() == ProcessTaskStatus.Executing) {
                 return new Outcome<>(null, ResponseException.conflict("Diese Aufgabe kann derzeit nicht bearbeitet werden."));
             }
             return new Outcome<>(operation.run(), null);

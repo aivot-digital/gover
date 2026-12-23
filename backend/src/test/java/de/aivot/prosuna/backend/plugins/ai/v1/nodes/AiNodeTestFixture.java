@@ -77,8 +77,12 @@ final class AiNodeTestFixture {
     }
 
     <T> ProcessNodeExecutionInitContext<T> context(T config) {
+        return context(config, nodeData -> {});
+    }
+
+    <T> ProcessNodeExecutionInitContext<T> context(T config, ProcessNodeExecutionInitContext.NodeDataRecorder recorder) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), node, instance, task, null,
-                data, config, new EffectiveElementValues());
+                data, config, new EffectiveElementValues(), recorder);
     }
 
     <T> ProcessNodeConfigurationValidationContext<T> validation(T config, ProcessNodeConfigurationValidationPhase phase) {
