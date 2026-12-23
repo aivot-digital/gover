@@ -191,6 +191,8 @@ public class DataChangeActionNodeV1 implements ProcessNodeDefinition<DataChangeA
 
                 Wenn Sie ein Feld leeren, bleibt der Datenschlüssel mit einem leeren Wert in den Vorgangsdaten erhalten. Ob das Feld leer bleiben darf, bestimmen seine Eingaberegeln. Um den Datenschlüssel vollständig zu entfernen, verwenden Sie das Prozesselement **„Datenfelder kopieren, verschieben oder löschen“**.
 
+                Berechnet eine gesperrte **„Feldgruppe für mehrere Einträge“** ihre Einträge aus den Vorgangsdaten, die sie beim Abschluss ändert, bleiben auch die Angaben erhalten, die sie nicht anzeigt. Dafür muss die Berechnung zu jedem Eintrag die angezeigten Angaben unverändert oder die `id` aus den Vorgangsdaten zurückgeben. Lassen sich die Einträge nicht eindeutig zuordnen und gingen dadurch Angaben verloren, kann die Aufgabe nicht abgeschlossen werden.
+
                 Eine Bevorzugung bei der Zuweisung garantiert keine bestimmte Person und keinen verbindlichen Ausschluss einer zuvor beteiligten Person.
 
                 Ohne automatische Beendigung bleibt die Aufgabe nach Fristüberschreitung bearbeitbar. Mit automatischer Beendigung wird die Bearbeitung ohne Übernahme des Entwurfs beendet. Dieser Fristablauf ist kein regulärer Abschluss der Datenbearbeitung.

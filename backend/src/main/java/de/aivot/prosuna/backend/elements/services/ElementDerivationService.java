@@ -191,7 +191,7 @@ public class ElementDerivationService {
                 javascriptEngine,
                 request.element(),
                 request.element(),
-                new ValueScope(null, null, effectiveElementValues, computedElementStates),
+                new ValueScope(null, null, effectiveElementValues, computedElementStates, request.derivationOptions().getPrefilledValues()),
                 selectDependencies,
                 request.processExecutionData(),
                 request.authoredElementValues(),
@@ -207,9 +207,32 @@ public class ElementDerivationService {
 
         checkDeferredSelectDependencies(selectDependencies);
 
-        return new DerivedRuntimeElementData(
+        var derivedData = new DerivedRuntimeElementData(
                 effectiveElementValues,
                 computedElementStates
+        );
+        checkComputedRows(request, derivedData);
+        return derivedData;
+    }
+
+    /** Rows of the process data would silently lose data if their computed rows were stored as new ones. */
+    private void checkComputedRows(@Nonnull ElementDerivationRequest request, @Nonnull DerivedRuntimeElementData derivedData) {
+        var options = request.derivationOptions();
+        if (options.getPrefilledValues() == null || options.containsSkipErrors(request.element().getId())) {
+            return;
+        }
+
+        elementDataTransformService.findAmbiguousComputedRows(
+                List.of(request.element()),
+                derivedData,
+                request.processExecutionData().getProcessData(),
+                options.getPrefilledValues(),
+                (list, state) -> {
+                    if (state.getError() == null && !options.containsSkipErrors(list.getId())) {
+                        state.setError("Die berechneten Datensätze lassen sich den vorhandenen Vorgangsdaten nicht eindeutig zuordnen. "
+                                + "Damit keine Angaben verloren gehen, kann die Aufgabe nicht abgeschlossen werden. Die Berechnung muss im Prozess angepasst werden.");
+                    }
+                }
         );
     }
 
@@ -461,9 +484,13 @@ public class ElementDerivationService {
 
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
+                    var claimedPrefilledRowIds = new HashSet<String>();
+                    var prefilledRows = scope.prefilledValues() == null
+                            ? null
+                            : scope.prefilledValues().getLiteral(replicatingContainer.getId());
                     // Computed rows often lack an ID, but views and callers match rows by it in later requests.
                     if (childRowValuesAlreadyResolved) {
-                        AuthoredInputValueService.assignComputedRowIds(replicatingContainer.getId(), effectiveChildDataSetList);
+                        AuthoredInputValueService.assignComputedRowIds(replicatingContainer, effectiveChildDataSetList, prefilledRows);
                     }
                     // Iterate through the list of all child data sets.
                     for (var itemIndex = 0; itemIndex < effectiveChildDataSetList.size(); itemIndex++) {
@@ -484,20 +511,21 @@ public class ElementDerivationService {
 
                             var rowOptions = childOptions.copyForUseInRow(replicatingContainer.getId(), effectiveChildDataSet.getId());
                             if (childOptions.getTrustedAuthoredValues() != null) {
-                                rowOptions.setTrustedAuthoredValues(findTrustedRowValues(
+                                rowOptions.setTrustedAuthoredValues(findRowValues(
                                         childOptions.getTrustedAuthoredValues().getLiteral(replicatingContainer.getId()),
                                         effectiveChildDataSet.getId(),
                                         claimedTrustedRowIds
                                 ));
                             }
 
+                            var rowScope = new ValueScope(scope, replicatingContainer.getId(), childEffectiveElementValues, childItemElementStates,
+                                    findRowValues(prefilledRows, effectiveChildDataSet.getId(), claimedPrefilledRowIds));
                             for (var currentChildElement : replicatingContainer.getChildren()) {
                                 derive(
                                         javascriptEngine,
                                         rootElement,
                                         currentChildElement,
-                                        new ValueScope(scope, replicatingContainer.getId(), childEffectiveElementValues,
-                                                childItemElementStates),
+                                        rowScope,
                                         selectDependencies,
                                         rowProcessExecutionData,
                                         childAuthoredElementValues,
@@ -827,21 +855,21 @@ public class ElementDerivationService {
     }
 
     /**
-     * Finds the trusted values of a replicating container row by its ID, so they stay with their row when the customer
-     * removes or reorders rows. A row without a trusted counterpart, for example one the customer added, gets none.
-     * Only the first row with an ID gets its trusted values. The browser never sends a row ID twice, so later rows with
+     * Finds the trusted or prefilled values of a replicating container row by its ID, so they stay with their row when the
+     * customer removes or reorders rows. A row without a counterpart, for example one the customer added, gets none.
+     * Only the first row with an ID gets its values. The browser never sends a row ID twice, so later rows with
      * the same ID are copies made to repeat protected values, such as an approved amount, and are treated as added rows.
      */
     @Nonnull
-    private static AuthoredElementValues findTrustedRowValues(@Nullable Object trustedRows,
-                                                              @Nullable String rowId,
-                                                              @Nonnull Set<String> claimedRowIds) {
-        if (rowId != null && trustedRows instanceof List<?> rows && claimedRowIds.add(rowId)) {
+    private static AuthoredElementValues findRowValues(@Nullable Object knownRows,
+                                                       @Nullable String rowId,
+                                                       @Nonnull Set<String> claimedRowIds) {
+        if (rowId != null && knownRows instanceof List<?> rows && claimedRowIds.add(rowId)) {
             for (var row : rows) {
-                if (row instanceof ReplicatingContainerLayoutElementValue trustedRow
-                        && rowId.equals(trustedRow.getId())
-                        && trustedRow.getValues() != null) {
-                    return trustedRow.getValues();
+                if (row instanceof ReplicatingContainerLayoutElementValue knownRow
+                        && rowId.equals(knownRow.getId())
+                        && knownRow.getValues() != null) {
+                    return knownRow.getValues();
                 }
             }
         }
@@ -1403,13 +1431,15 @@ public class ElementDerivationService {
     /**
      * The derived values and element states of the form level or of one replicating container row.
      *
-     * @param parent      the scope that contains this one, or {@code null} for the form level
-     * @param containerId the ID of the replicating container of the row, or {@code null} for the form level
+     * @param parent          the scope that contains this one, or {@code null} for the form level
+     * @param containerId     the ID of the replicating container of the row, or {@code null} for the form level
+     * @param prefilledValues the {@link ElementDerivationOptions#getPrefilledValues() prefilled values} of this level
      */
     private record ValueScope(@Nullable ValueScope parent,
                               @Nullable String containerId,
                               @Nonnull EffectiveElementValues effectiveValues,
-                              @Nonnull ComputedElementStates elementStates) {
+                              @Nonnull ComputedElementStates elementStates,
+                              @Nullable AuthoredElementValues prefilledValues) {
     }
 
     /**

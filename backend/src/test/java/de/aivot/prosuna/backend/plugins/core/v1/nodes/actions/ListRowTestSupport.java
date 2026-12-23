@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +29,14 @@ final class ListRowTestSupport {
         members.setId("membersList");
         members.setDestinationKey("members");
         members.setChildren(List.of(name));
+        return members;
+    }
+
+    /** A list that nobody can edit, because a script computes its rows. */
+    static ReplicatingContainerLayoutElement computedMembersList(String code) {
+        var members = membersList();
+        members.setDisabled(true);
+        members.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
         return members;
     }
 

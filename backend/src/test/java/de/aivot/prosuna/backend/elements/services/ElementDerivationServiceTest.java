@@ -1561,6 +1561,48 @@ class ElementDerivationServiceTest {
         assertFalse(AuthoredInputValueService.isAddedRowId("own-id"));
     }
 
+    @Test
+    void shouldMatchComputedRowsWithPrefilledRowsThatStillShowTheSame() {
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setDestinationKey("name");
+        var country = new TextInputElement();
+        country.setId("country");
+        country.setDestinationKey("country");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setDestinationKey("people");
+        rows.setDisabled(true);
+        rows.setChildren(List.of(name, country));
+        rows.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("$.people.concat($.others ?? []).map(person => ({...person, name: person.name}))")));
+        var ada = Map.of("name", "Ada", "country", "DE", "age", 33);
+        var unnamed = Map.of("country", "AT", "age", 41);
+        var root = createRoot(List.of(rows));
+
+        assertEquals(List.of("first", "second"), rowIdsOfCustomer(root, Map.of("people", List.of(ada, unnamed))));
+        // A row that also shows a name is not the unnamed one.
+        rows.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("[$.people[0], {...$.people[1], name: 'Bob'}]")));
+        var ids = rowIdsOfCustomer(root, Map.of("people", List.of(ada, unnamed)));
+        assertEquals("first", ids.getFirst());
+        assertTrue(AuthoredInputValueService.isGeneratedRowId(ids.getLast()));
+        rows.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "[{id: 'a-1', values: {name: 'Ada B.', country: 'DE'}}, {...$.people[1], name: 'Bob'}]")));
+        ids = rowIdsOfCustomer(root, Map.of("people", List.of(ada, unnamed)));
+        assertEquals("first", ids.getFirst());
+        assertTrue(AuthoredInputValueService.isGeneratedRowId(ids.getLast()));
+    }
+
+    /** Derives like a customer task: the prefilled rows are also the trusted values of the locked list. */
+    private static List<String> rowIdsOfCustomer(FormLayoutElement root, Map<String, Object> processData) {
+        var prefilledRows = new AuthoredElementValues().putLiteral("rows", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setSourceId("a-1").setValues(new AuthoredElementValues().putLiteral("name", "Ada").putLiteral("country", "DE")),
+                new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues().putLiteral("name", null).putLiteral("country", "AT"))));
+        var options = new ElementDerivationOptions().setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(prefilledRows).setPrefilledValues(prefilledRows);
+        return derive(root, new AuthoredElementValues(), options, new ProcessExecutionData().addProcessData(processData), InputModeEvaluationContext.Runtime)
+                .getElementStates().get("rows").getSubStates().stream().map(ComputedElementSubState::getId).toList();
+    }
+
     private List<String> computedRowIds(List<? extends Map<String, ?>> computedRows) {
         var name = new TextInputElement();
         name.setId("name");

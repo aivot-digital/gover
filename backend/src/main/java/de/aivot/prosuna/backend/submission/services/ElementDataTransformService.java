@@ -13,6 +13,8 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import jakarta.annotation.Nonnull;
@@ -20,6 +22,7 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.function.BiConsumer;
 
 /**
  * Builds the outbound destination payload from authored element values and the element tree.
@@ -145,9 +148,9 @@ public class ElementDataTransformService {
         // A copy, because lists that share an array get the same rows.
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var elementStates = derivedRuntimeData.getElementStates();
-        var rowOrders = new HashMap<List<String>, List<Integer>>();
+        var alignment = new RowAlignment(new HashMap<>(), null);
         for (var rootElement : rootElements) {
-            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, List.of(), rowOrders);
+            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, List.of(), alignment);
         }
         for (var rootElement : rootElements.reversed()) {
             processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
@@ -156,12 +159,38 @@ public class ElementDataTransformService {
     }
 
     /**
+     * Finds the lists for which {@link #buildUpdatedProcessData} would remove data that they do not show, although one of
+     * their computed rows can be the changed row that these data belong to.
+     *
+     * @param onAmbiguousRows gets each of these lists with its state
+     */
+    public void findAmbiguousComputedRows(@Nonnull List<? extends BaseElement> rootElements,
+                                          @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+                                          @Nonnull Map<String, Object> currentProcessData,
+                                          @Nonnull AuthoredElementValues currentValues,
+                                          @Nonnull BiConsumer<ReplicatingContainerLayoutElement, ComputedElementState> onAmbiguousRows) {
+        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
+        var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
+        var alignment = new RowAlignment(new HashMap<>(), onAmbiguousRows);
+        for (var rootElement : rootElements) {
+            alignRows(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, List.of(), currentValues, List.of(), alignment);
+        }
+    }
+
+    /**
+     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
+     *                        the process data, with -1 for new rows
+     * @param onAmbiguousRows gets the lists with ambiguous computed rows, or is {@code null} if nobody asks for them
+     */
+    private record RowAlignment(@Nonnull Map<List<String>, List<Integer>> rowOrders,
+                                @Nullable BiConsumer<ReplicatingContainerLayoutElement, ComputedElementState> onAmbiguousRows) {
+    }
+
+    /**
      * Brings the rows in the payload into the order of the form, because values are written to rows by position.
      *
      * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
      * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
-     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
-     *                        the process data, with -1 for new rows
      */
     private void alignRows(@Nonnull BaseElement element,
                            @Nonnull Map<String, Object> effectiveValues,
@@ -170,13 +199,13 @@ public class ElementDataTransformService {
                            @Nonnull List<String> payloadPath,
                            @Nonnull AuthoredElementValues currentValues,
                            @Nonnull List<Integer> replicationIndices,
-                           @Nonnull Map<List<String>, List<Integer>> rowOrders) {
+                           @Nonnull RowAlignment alignment) {
         var elementState = computedElementStates.get(element.getId());
         var runtimeElement = resolveRuntimeElement(element, elementState);
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
             if (runtimeElement instanceof LayoutElement<?> layoutElement) {
                 for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, rowOrders);
+                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignment);
                 }
             }
             return;
@@ -201,7 +230,7 @@ public class ElementDataTransformService {
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
         var sharedOrder = rowListSegments.stream()
-                .map(segments -> rowOrders.get(append(payloadPath, segments)))
+                .map(segments -> alignment.rowOrders().get(append(payloadPath, segments)))
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
@@ -210,8 +239,14 @@ public class ElementDataTransformService {
             currentIndices = sharedOrder;
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
+        // Where another list decides the rows, they keep their data anyway. A list that people can edit starts with the rows
+        // of the process data instead of computed ones.
+        if (alignment.onAmbiguousRows() != null && sharedOrder == null && elementState != null && !elementState.isAuthoredValueAdopted()
+                && hasAmbiguousRows(replicatingContainer, elementState, rows, currentIndices, rowListSegments, payload, replicationIndices)) {
+            alignment.onAmbiguousRows().accept(replicatingContainer, elementState);
+        }
         for (var segments : rowListSegments) {
-            if (rowOrders.putIfAbsent(append(payloadPath, segments), currentIndices) == null
+            if (alignment.rowOrders().putIfAbsent(append(payloadPath, segments), currentIndices) == null
                     && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {
@@ -246,10 +281,87 @@ public class ElementDataTransformService {
                                 : payloadPath,
                         currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
                         appendReplicationIndex(replicationIndices, rowIndex),
-                        rowOrders
+                        alignment
                 );
             }
         }
+    }
+
+    /**
+     * Whether a row of the process data is missing in the computed rows and has data that the list does not show, while one
+     * of the new rows can be this row with other values. A computation that does not read the rows returns different ones
+     * on purpose. The same applies to a row with another ID than the one in the process data.
+     */
+    private boolean hasAmbiguousRows(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                     @Nonnull ComputedElementState elementState,
+                                     @Nonnull List<?> rows,
+                                     @Nonnull List<Integer> currentIndices,
+                                     @Nonnull Set<List<String>> rowListSegments,
+                                     @Nonnull Map<String, Object> payload,
+                                     @Nonnull List<Integer> replicationIndices) {
+        var newRows = new ArrayList<Object>();
+        for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            if (currentIndices.get(rowIndex) < 0) {
+                newRows.add(rows.get(rowIndex));
+            }
+        }
+        for (var segments : rowListSegments) {
+            if (newRows.isEmpty() || !computationReads(replicatingContainer, segments)
+                    || !(readPayloadValue(payload, segments, 0) instanceof List<?> items)) {
+                continue;
+            }
+
+            for (var itemIndex = 0; itemIndex < items.size(); itemIndex++) {
+                if (currentIndices.contains(itemIndex) || !(items.get(itemIndex) instanceof Map<?, ?> item)) {
+                    continue;
+                }
+                var hasOwnId = resolveReplicatingContainerItemId(item) != null;
+                var changedRow = newRows.stream()
+                        .filter(row -> !hasOwnId || AuthoredInputValueService.isGeneratedRowId(resolveReplicatingContainerItemId(row)))
+                        .findFirst();
+                if (changedRow.isPresent()
+                        && hasOtherData(replicatingContainer, elementState, item, changedRow.get(), segments, replicationIndices)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether the function that computes the rows can read the array that they are written to. */
+    private boolean computationReads(@Nonnull ReplicatingContainerLayoutElement replicatingContainer, @Nonnull List<String> segments) {
+        var function = replicatingContainer.getValue();
+        if (function == null) {
+            // The rows are part of a computed row that could be matched.
+            return true;
+        }
+
+        var javascriptCode = function.getJavascriptCode();
+        var source = javascriptCode != null && javascriptCode.isNotEmpty()
+                ? javascriptCode.getCode()
+                : JsonMapperFactory.getInstance().writeValueAsString(function.getNoCode());
+        // shortcut: misses code that reads the array without its key, such as Object.values($), analyse the code if that matters
+        return segments.reversed().stream()
+                .filter(segment -> !isArraySegment(segment))
+                .findFirst()
+                .map(source::contains)
+                .orElse(true);
+    }
+
+    /** Whether the item of the process data has data that a row of the list would not write to a new item. */
+    private boolean hasOtherData(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                 @Nonnull ComputedElementState elementState,
+                                 @Nonnull Map<?, ?> item,
+                                 @Nonnull Object row,
+                                 @Nonnull List<String> segments,
+                                 @Nonnull List<Integer> replicationIndices) {
+        var effectiveValues = Map.<String, Object>of(replicatingContainer.getId(), List.of(row));
+        var changedItem = new LinkedHashMap<String, Object>();
+        writePayloadValue(changedItem, segments, 0, List.of(JsonMapperFactory.Utils.convertToMapPreservingNulls(item)));
+        var newItem = new LinkedHashMap<String, Object>();
+        mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, changedItem, replicationIndices, elementState);
+        mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, newItem, replicationIndices, elementState);
+        return !Objects.equals(ComparableElementValue.of(changedItem), ComparableElementValue.of(newItem));
     }
 
     /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */

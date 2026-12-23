@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.input.AuthoredInputValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -19,9 +20,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Converts ordinary values into authored envelopes using the element tree to identify nested container rows.
@@ -291,17 +296,19 @@ public class AuthoredInputValueService {
     }
 
     /**
-     * Gives computed rows without an ID one that belongs to their contents, so that callers can match a row in the next
-     * derivation, also after other rows were added, removed or moved. A row with other contents could belong to someone
-     * else, so it gets another ID. The same applies to rows with equal contents as soon as anything in the list changes,
-     * because nobody can tell which one of them was removed or moved.
+     * Gives computed rows that come from a prefilled row the ID of that row, so that they keep its other data. All others
+     * without an ID get one that belongs to their contents, so that callers can match a row in the next derivation, also
+     * after other rows were added, removed or moved. A row with other contents could belong to someone else, so it gets
+     * another ID. The same applies to rows with equal contents as soon as anything in the list changes, because nobody can
+     * tell which one of them was removed or moved.
      * <p>
-     * IDs that the computation returns are kept, such as those of the rows of another container, unless they are empty
-     * or repeated and therefore match no single row.
+     * Other IDs that the computation returns are kept, such as those of the rows of another container, unless they are
+     * empty or repeated and therefore match no single row.
      * <p>
      * shortcut: rows whose contents differ in each derivation, such as the current time, never match. The computation has to return IDs then.
      */
-    static void assignComputedRowIds(@Nonnull String containerId, @Nonnull List<?> rows) {
+    static void assignComputedRowIds(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<?> rows, @Nullable Object prefilledRows) {
+        assignPrefilledRowIds(list, rows, prefilledRows);
         var contents = rows.stream().map(ComparableElementValue::toJson).toList();
         var computedIds = rows.stream().map(row -> row instanceof ReplicatingContainerLayoutElementValue value ? value.getId() : null).toList();
         var listId = rowId(contents.toString());
@@ -311,9 +318,112 @@ public class AuthoredInputValueService {
                     && (StringUtils.isNullOrEmpty(computedId) || Collections.frequency(computedIds, computedId) > 1)) {
                 var content = contents.get(index);
                 var isUnique = Collections.frequency(contents, content) == 1;
-                row.setId(rowId("computed/" + containerId + "/" + (isUnique ? content : index + "/" + listId)));
+                row.setId(rowId("computed/" + list.getId() + "/" + (isUnique ? content : index + "/" + listId)));
             }
         }
+    }
+
+    /**
+     * Gives computed rows the ID of the prefilled row that they come from, because expressions see the rows of the process
+     * data without the IDs of the form. A computed row belongs to a prefilled row if the computation returns the ID that
+     * the process data have for it, or else if it still shows the same values. Rows that could belong to several rows are
+     * left out.
+     */
+    private static void assignPrefilledRowIds(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<?> rows, @Nullable Object prefilledRows) {
+        var openRows = openRows(rows);
+        var openPrefilledRows = openRows(prefilledRows);
+        var allPrefilledRows = List.copyOf(openPrefilledRows);
+        for (var row : List.copyOf(openRows)) {
+            var prefilledRow = findPrefilledRow(allPrefilledRows, row.getId());
+            if (prefilledRow != null && openRows.stream().noneMatch(other -> other != row && row.getId().equals(other.getId()))) {
+                row.setId(prefilledRow.getId());
+                openRows.remove(row);
+                openPrefilledRows.remove(prefilledRow);
+            }
+        }
+
+        var contents = new HashMap<ReplicatingContainerLayoutElementValue, Map<String, Object>>();
+        Stream.concat(openRows.stream(), allPrefilledRows.stream()).forEach(row -> contents.put(row, visibleContents(list, row)));
+        // Fields that no prefilled row has filled in can get their first value from the computation.
+        var filledFields = allPrefilledRows.stream().flatMap(row -> contents.get(row).keySet().stream()).collect(Collectors.toSet());
+        var filledFieldsWithoutLists = new HashSet<>(filledFields);
+        ElementStreamUtils.applyAction(list, element -> {
+            if (element instanceof ReplicatingContainerLayoutElement) {
+                filledFieldsWithoutLists.remove(element.getId());
+            }
+        });
+        // The computation can also change the rows of nested lists, so the second attempt leaves these lists out.
+        for (var fields : List.of(filledFields, filledFieldsWithoutLists)) {
+            var rowsByContents = openRows.stream().collect(Collectors.groupingBy(row -> only(contents.get(row), fields)));
+            var prefilledRowsByContents = openPrefilledRows.stream().collect(Collectors.groupingBy(row -> only(contents.get(row), fields)));
+            prefilledRowsByContents.forEach((values, originals) -> {
+                var candidates = rowsByContents.getOrDefault(values, List.of());
+                // Rows with equal contents can take each other's place as long as none is missing: each prefilled row is
+                // then still there with all its data.
+                if (!values.isEmpty() && candidates.size() >= originals.size()
+                        && candidates.stream().map(contents::get).distinct().count() == 1
+                        && originals.stream().map(contents::get).distinct().count() == 1) {
+                    for (var index = 0; index < originals.size(); index++) {
+                        var row = candidates.get(index);
+                        var original = originals.get(index);
+                        // Contents and IDs contradict each other, so the row must not count as a certainly different one either.
+                        row.setId(hasIdOfOtherRow(row, original) ? null : original.getId());
+                        openRows.remove(row);
+                        openPrefilledRows.remove(original);
+                    }
+                }
+            });
+        }
+    }
+
+    /** Whether the computation returned another ID for the row than the process data have for the prefilled row. */
+    private static boolean hasIdOfOtherRow(@Nonnull ReplicatingContainerLayoutElementValue row, @Nonnull ReplicatingContainerLayoutElementValue prefilledRow) {
+        // shortcut: a UUIDv4 in the process data counts as no ID, because rows without one get it, track these rows if that matters
+        return StringUtils.isNotNullOrEmpty(row.getId()) && prefilledRow.getSourceId() != null
+                && !isUuidOfVersion(prefilledRow.getSourceId(), '4') && !row.getId().equals(prefilledRow.getSourceId());
+    }
+
+    @Nonnull
+    private static List<ReplicatingContainerLayoutElementValue> openRows(@Nullable Object rows) {
+        var openRows = new ArrayList<ReplicatingContainerLayoutElementValue>();
+        if (rows instanceof List<?> list) {
+            list.forEach(row -> {
+                if (row instanceof ReplicatingContainerLayoutElementValue value) {
+                    openRows.add(value);
+                }
+            });
+        }
+        return openRows;
+    }
+
+    /** The filled in {@link ComparableElementValue comparable values} that a list shows. Computed rows can contain others, such as whole rows of the process data. */
+    @Nonnull
+    private static Map<String, Object> visibleContents(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull ReplicatingContainerLayoutElementValue row) {
+        var contents = new HashMap<String, Object>();
+        for (var child : list.getChildren()) {
+            addVisibleContents(child, row, contents);
+        }
+        return contents;
+    }
+
+    private static void addVisibleContents(@Nonnull BaseElement element, @Nonnull ReplicatingContainerLayoutElementValue row, @Nonnull Map<String, Object> contents) {
+        var value = row.getValues() == null ? null : row.getValues().getLiteral(element.getId());
+        if (element instanceof ReplicatingContainerLayoutElement nestedList) {
+            value = openRows(value).stream().map(nestedRow -> visibleContents(nestedList, nestedRow)).toList();
+        } else if (element instanceof LayoutElement<?> layoutElement) {
+            layoutElement.getChildren().forEach(child -> addVisibleContents(child, row, contents));
+        }
+        var comparableValue = ComparableElementValue.of(value);
+        if (comparableValue != null) {
+            contents.put(element.getId(), comparableValue);
+        }
+    }
+
+    @Nonnull
+    private static Map<String, Object> only(@Nonnull Map<String, Object> contents, @Nonnull Set<String> fields) {
+        var filtered = new HashMap<>(contents);
+        filtered.keySet().retainAll(fields);
+        return filtered;
     }
 
     /**
@@ -321,8 +431,17 @@ public class AuthoredInputValueService {
      * their computation returns the ID of an added row.
      */
     public static boolean isAddedRowId(@Nullable String id) {
+        return isUuidOfVersion(id, '7');
+    }
+
+    /** Whether the ID of a computed row only follows from its contents, because the computation returned none. */
+    public static boolean isGeneratedRowId(@Nullable String id) {
+        return isUuidOfVersion(id, '3');
+    }
+
+    private static boolean isUuidOfVersion(@Nullable String id, char version) {
         // The version is the first digit of the third group.
-        return id != null && id.length() == 36 && id.charAt(14) == '7';
+        return id != null && id.length() == 36 && id.charAt(14) == version;
     }
 
     @Nonnull

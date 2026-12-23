@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -690,6 +691,111 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void computedListRowsKeepTheOtherDataOfTheRowsThatTheyShow() throws Exception {
+        var ada = Map.of("name", "Ada", "age", 33);
+        var bob = Map.of("name", "Bob", "age", 41);
+        var dana = Map.of("name", "Dana");
+        var expectedMembers = Map.of(
+                "$.members.map(member => ({memberName: member.name}))", List.of(ada, bob),
+                "[...$['members']].reverse().map(member => ({memberName: member.name}))", List.of(bob, ada),
+                "$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))", List.of(bob),
+                "[{memberName: 'Dana'}, ...$.members.map(member => ({memberName: member.name}))]", List.of(dana, ada, bob),
+                // The IDs of the computation name no row of the process data.
+                "$.members.map(member => ({id: member.name, values: {memberName: member.name}}))", List.of(ada, bob),
+                // All rows are different ones, and none of them can be a changed member.
+                "[{memberName: 'Dana'}]", List.of(dana)
+        );
+
+        for (var entry : expectedMembers.entrySet()) {
+            var completed = complete(ListRowTestSupport.computedMembersList(entry.getKey()), ListRowTestSupport.PROCESS_DATA);
+            assertEquals(entry.getValue(), completed.getProcessData().get("members"), entry.getKey());
+        }
+    }
+
+    @Test
+    void computedListRowsKeepTheirOtherDataWhenTheyShowFurtherValues() throws Exception {
+        var label = new TextInputElement();
+        label.setId("memberLabel");
+        label.setDestinationKey("label");
+        var members = ListRowTestSupport.computedMembersList(
+                "$.members.map(member => ({memberName: member.name, memberLabel: member.name + ' (' + member.age + ')'}))");
+        members.setChildren(List.of(members.getChildren().getFirst(), label));
+
+        assertEquals(List.of(Map.of("name", "Ada", "age", 33, "label", "Ada (33)"), Map.of("name", "Bob", "age", 41, "label", "Bob (41)")),
+                complete(members, ListRowTestSupport.PROCESS_DATA).getProcessData().get("members"));
+    }
+
+    @Test
+    void nestedComputedListRowsKeepTheirOtherData() throws Exception {
+        var members = ListRowTestSupport.membersListWithPets();
+        members.setDisabled(true);
+        members.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "[...$.members].reverse().map(member => ({memberName: member.name, petsList: member.pets.map(pet => ({petName: pet.name}))}))")));
+        var ada = Map.of("name", "Ada", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2)));
+        var bob = Map.of("name", "Bob", "age", 41, "pets", List.of(Map.of("name", "Kim", "chip", 3)));
+
+        assertEquals(List.of(bob, ada), complete(members, Map.of("members", List.of(ada, bob))).getProcessData().get("members"));
+    }
+
+    @Test
+    void computedListRowsWithEqualContentsOnlyKeepTheirOtherDataIfNoneIsMissing() throws Exception {
+        var adas = List.of(Map.of("name", "Ada", "age", 33), Map.of("name", "Ada", "age", 41));
+        var unchanged = ListRowTestSupport.computedMembersList("$.members.map(member => ({memberName: member.name}))");
+        assertEquals(adas, complete(unchanged, Map.of("members", adas)).getProcessData().get("members"));
+
+        assertAmbiguousRows("$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))", adas);
+        // The computation returns another ID than the one of the row with the same name.
+        assertAmbiguousRows("$.members.map(member => ({id: 'c-3', values: {memberName: member.name}}))",
+                List.of(Map.of("id", "a-1", "name", "Ada", "age", 33)));
+    }
+
+    @Test
+    void nestedComputedListsKeepTheOtherDataOfTheRowsThatTheyLeaveIn() throws Exception {
+        var members = ListRowTestSupport.membersListWithPets();
+        members.setDisabled(true);
+        members.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "$.members.map(member => ({memberName: member.name, petsList: member.pets.slice(1).map(pet => ({petName: pet.name}))}))")));
+        var rex = Map.of("name", "Rex", "chip", 2);
+        var processData = Map.<String, Object>of("members", List.of(
+                Map.of("name", "Ada", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), rex))));
+
+        assertEquals(List.of(Map.of("name", "Ada", "age", 33, "pets", List.of(rex))),
+                complete(members, processData).getProcessData().get("members"));
+    }
+
+    @Test
+    void aListThatCanBeEditedStartsWithTheRowsOfTheProcessDataInsteadOfComputedOnes() throws Exception {
+        var members = ListRowTestSupport.computedMembersList("$.members.map(member => ({memberName: member.name.toUpperCase()}))");
+        members.setDisabled(false);
+
+        assertEquals(ListRowTestSupport.PROCESS_DATA.get("members"),
+                complete(members, ListRowTestSupport.PROCESS_DATA).getProcessData().get("members"));
+    }
+
+    @Test
+    void computedListRowsWithOtherContentsAreOnlyRejectedIfDataWouldBeLost() throws Exception {
+        var code = "$.members.map(member => ({memberName: member.name.toUpperCase()}))";
+        assertAmbiguousRows(code, List.of(Map.of("name", "Ada", "age", 33), Map.of("name", "Bob", "age", 41)));
+
+        // The list shows everything that the process data contain.
+        assertEquals(List.of(Map.of("name", "ADA")),
+                complete(ListRowTestSupport.computedMembersList(code), Map.of("members", List.of(Map.of("name", "Ada")))).getProcessData().get("members"));
+
+        // The computation tells which row it has changed, and that another row is new.
+        var members = List.of(Map.of("id", "a-1", "name", "Ada", "age", 33), Map.of("id", "b-2", "name", "Bob", "age", 41));
+        var withIds = ListRowTestSupport.computedMembersList(
+                "[{id: 'c-3', values: {memberName: 'Dana'}}, {id: $.members[1].id, values: {memberName: $.members[1].name.toUpperCase()}}]");
+        assertEquals(List.of(Map.of("name", "Dana"), Map.of("id", "b-2", "name", "BOB", "age", 41)),
+                complete(withIds, Map.of("members", members)).getProcessData().get("members"));
+    }
+
+    private void assertAmbiguousRows(String code, List<?> members) throws Exception {
+        var error = assertThrows(ResponseException.class, () -> complete(ListRowTestSupport.computedMembersList(code), Map.of("members", members)));
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails());
+        assertTrue(details.getElementStates().get("membersList").getError().startsWith("Die berechneten Datensätze"));
+    }
+
+    @Test
     void draftsWithTheRowIdsOfTheProcessDataKeepTheirRows() throws Exception {
         // Earlier versions prefilled rows with their own IDs, which can look like those of rows that someone added.
         var ada = Map.<String, Object>of("id", "019b0000-0000-7000-8000-0000000000a1", "name", "Ada", "age", 33);
@@ -731,6 +837,12 @@ class DataChangeActionNodeV1Test {
                 Map.of("name", "Ada L.", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
                 Map.of("name", "Bob B.", "age", 41, "pets", List.of(Map.of("name", "Kimi", "chip", 3)))
         ), result.getProcessData().get("members"));
+    }
+
+    private ProcessNodeExecutionResultTaskCompleted complete(ReplicatingContainerLayoutElement list, Map<String, Object> processData) throws Exception {
+        var context = staffContext(configuration(List.of(list), null), processData);
+        return assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                node.onEventFromStaffTaskView(context, node.getStaffTaskView(context).data(), "complete").orElseThrow());
     }
 
     private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> draftContext(AuthoredElementValues configuration,
