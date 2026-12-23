@@ -2621,6 +2621,22 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void computedListsKeepTheOtherDataOfTheRowsThatTheyRead() throws Exception {
+        useChildren();
+        var children = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        children.setDisabled(true);
+        children.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript)
+                .setJavascriptCode(JavascriptCode.of("[...$.children].reverse().map(child => ({firstName: child.firstName}))")));
+        var kim = Map.of("firstName", "Kim", "ref", 1);
+        var robin = Map.of("firstName", "Robin", "ref", 2);
+        task.getProcessData().put("children", List.of(kim, robin));
+
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals(List.of(robin, kim), task.getProcessData().get("children"));
+    }
+
+    @Test
     void reviewedListsWithTheSameDataKeyDoNotMixTheirRows() throws Exception {
         useChildren();
         var streets = new ReplicatingContainerLayoutElement();

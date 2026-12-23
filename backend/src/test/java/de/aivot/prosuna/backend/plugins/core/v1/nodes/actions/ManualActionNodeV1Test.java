@@ -643,7 +643,7 @@ class ManualActionNodeV1Test {
         assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
 
         var changed = staffContextWithList(ListRowTestSupport.computedMembersList(
-                "$.members.map(member => ({memberName: member.name + '!'}))"));
+                "[...$.members].reverse().map(member => ({memberName: member.name + '!'}))"));
         var inputs = node.getStaffTaskView(changed).data();
         assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(changed, inputs, "complete"));
     }
