@@ -766,6 +766,23 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void nestedComputedListsOnlyKeepTheirPlaceIfTheyDoNotMoveOrLookUpRows() throws Exception {
+        assertEquals(List.of(Map.of("name", "Ada!", "order", List.of(2, 1), "pets", List.of(Map.of("name", "aiM", "chip", 1), Map.of("name", "xeR", "chip", 2)))),
+                completePets("member.pets"));
+        assertThrows(ResponseException.class, () -> completePets("[...member.pets].reverse()"));
+        assertThrows(ResponseException.class, () -> completePets("member.order.map(chip => member.pets.find(pet => pet.chip === chip))"));
+    }
+
+    private Object completePets(String pets) throws Exception {
+        var members = ListRowTestSupport.membersListWithPets();
+        members.setDisabled(true);
+        members.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "$.members.map(member => ({memberName: member.name + '!', petsList: " + pets + ".map(pet => ({petName: pet.name.split('').reverse().join('')}))}))")));
+        return complete(members, Map.of("members", List.of(Map.of("name", "Ada", "order", List.of(2, 1), "pets",
+                List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2)))))).getProcessData().get("members");
+    }
+
+    @Test
     void aListThatCanBeEditedStartsWithTheRowsOfTheProcessDataInsteadOfComputedOnes() throws Exception {
         var members = ListRowTestSupport.computedMembersList("$.members.map(member => ({memberName: member.name.toUpperCase()}))");
         members.setDisabled(false);
@@ -1015,6 +1032,32 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void computedRowsFromOtherDataKeepTheirPlaceIfTheyShowNothingElse() throws Exception {
+        var processData = Map.<String, Object>of("levels", List.of("Kasse", "Vorstand"), "members", ListRowTestSupport.PROCESS_DATA.get("members"),
+                "application", Map.of("members", List.of(Map.of("role", "Kasse"), Map.of("role", "Vorstand"))));
+        for (var code : List.of(
+                "$.levels.map(level => ({memberRole: level}))",
+                "[...$.levels].sort().map(level => ({memberRole: level}))",
+                "[{memberRole: 'Kasse'}, {memberRole: 'Vorstand'}]",
+                "$.application.members.map(member => ({memberRole: member.role}))")) {
+            var roles = ListRowTestSupport.rolesList();
+            roles.setDisabled(true);
+            roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
+            assertEquals(List.of(Map.of("name", "Ada", "age", 33, "role", "Kasse"), Map.of("name", "Bob", "age", 41, "role", "Vorstand")),
+                    complete(roles, processData).getProcessData().get("members"), code);
+        }
+
+        // The returned IDs show the original rows, also if they are random ones.
+        var ada = Map.<String, Object>of("id", UUID.randomUUID().toString(), "name", "Ada");
+        var bob = Map.<String, Object>of("id", UUID.randomUUID().toString(), "name", "Bob");
+        var roles = ListRowTestSupport.rolesList();
+        roles.setDisabled(true);
+        roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("$.order.map(id => ({id, values: {memberRole: 'Rolle von ' + id}}))")));
+        assertEquals(List.of(Map.of("id", bob.get("id"), "name", "Bob", "role", "Rolle von " + bob.get("id")), Map.of("id", ada.get("id"), "name", "Ada", "role", "Rolle von " + ada.get("id"))),
+                complete(roles, Map.of("order", List.of(bob.get("id"), ada.get("id")), "members", List.of(ada, bob))).getProcessData().get("members"));
+    }
+
+    @Test
     void computedRowsInTheOrderOfOtherDataKeepTheirOtherData() throws Exception {
         var processData = Map.<String, Object>of("order", List.of("Bob", "Ada"), "members", ListRowTestSupport.PROCESS_DATA.get("members"));
         for (var code : List.of(
@@ -1032,7 +1075,18 @@ class DataChangeActionNodeV1Test {
         for (var code : List.of(
                 "$.order.map(name => ({memberName: $.members.find(member => member.name === name).name.toUpperCase()}))",
                 "$.order.map(name => $.members.find(member => member.name === name)).map(member => ({memberName: member.name + ' (Mitglied)'}))",
-                "const rows = []; for (const name of $.order) { rows.push({memberName: 'Mitglied ' + $.members.find(member => member.name === name).name}); } rows")) {
+                "const rows = []; for (const name of $.order) { rows.push({memberName: 'Mitglied ' + $.members.find(member => member.name === name).name}); } rows",
+                "$.order.map((name, index) => ({memberName: [...$.members].reverse()[index].name + '!'}))",
+                "$.members.map((member, index) => ({memberName: [...$.members].reverse()[index].name + '!'}))",
+                "$.members.map((member, index) => $.members.find(other => other.name === $.order[index])).map(member => ({memberName: member.name + '!'}))",
+                "const rows = []; for (const member of $.members) { rows.push({memberName: $.members.find(other => other.name === $.order[rows.length]).name + '!'}); } rows",
+                "$.members.map(member => ({memberName: member.name + '!'})).reverse()",
+                "$.members.map(member => ({memberName: '(' + member.name})).reverse().map(member => ({memberName: member.memberName + ')'}))",
+                "$.members.map(member => member.name === 'Ada' ? 1 : 0).map(index => ({memberName: $.members[index].name + '!'}))",
+                // These functions move rows that they have stored in a variable or grouped before.
+                "const list = $.members; const rows = []; rows.push(...[...list].reverse().map(member => ({memberName: member.name + '!'}))); rows",
+                "const list = [...$.members]; const rows = []; while (list.length) { rows.push({memberName: list.pop().name + '!'}); } rows",
+                "$.order.map(name => $.members.filter(member => member.name === name)).map(group => group.sort()).flat().map(member => ({memberName: member.name + '!'}))")) {
             assertThrows(ResponseException.class, () -> complete(ListRowTestSupport.computedMembersList(code), processData), code);
         }
     }
@@ -1052,6 +1106,12 @@ class DataChangeActionNodeV1Test {
                 "// Sort later\nconst members = $.members || []; members.map(member => ({memberName: member.name + '!'}))",
                 "(() => { return $.members.map(member => ({memberName: member.name + '!'})); })()",
                 "const rows = []; for (const member of $.members) { rows.push({memberName: member.name + '!'}); } rows",
+                // These functions change the values of one row and not the rows.
+                "$.members.map(member => ({memberName: member.geburtsort.split('').reverse().join('')}))",
+                "const rows = []; for (const member of $.members) { rows.push({memberName: member.geburtsort.split('').reverse().join('')}); } rows",
+                "$.members.map(member => ({memberName: member.geburtsort.split('').sort().join(', ')}))",
+                "$.members.map(member => ({memberName: [...member.geburtsort].filter(letter => letter !== 'n').join('')}))",
+                "[...$.members].map(member => ({memberName: member.name.slice(0, 1)}))",
                 "Object.values($).find(value => value[0].age).map(member => ({memberName: member.name + '!'}))")) {
             var members = assertInstanceOf(List.class, complete(ListRowTestSupport.computedMembersList(code), processData).getProcessData().get("members"));
             assertEquals(List.of(33, 41), members.stream().map(member -> ((Map<?, ?>) member).get("age")).toList(), code);

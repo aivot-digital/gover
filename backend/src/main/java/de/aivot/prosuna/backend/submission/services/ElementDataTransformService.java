@@ -319,7 +319,9 @@ public class ElementDataTransformService {
             currentIndices = findRowIndices(rows, currentRows);
         } else {
             var readsRows = computationReadsRows(list);
-            currentIndices = findComputedRowIndices(list, rows, currentRows, readsRows && rows.size() == currentRows.size());
+            currentIndices = !readsRows && canKeepPositions(list, rows, currentRows)
+                    ? IntStream.range(0, rows.size()).boxed().toList()
+                    : findComputedRowIndices(list, rows, currentRows, readsRows && rows.size() == currentRows.size());
             if (alignment.conflicts() != null && readsRows && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments)) {
                 alignment.conflicts().add(new RowConflict(element, list.state(), null));
             }
@@ -542,6 +544,14 @@ public class ElementDataTransformService {
         return indices;
     }
 
+    /** Whether rows from elsewhere can belong to the original ones, because they have no IDs of these and none shows another value. */
+    private boolean canKeepPositions(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        return rows.size() == originalRows.size()
+                && findSourceIds(rows, originalRows).stream().allMatch(Objects::isNull)
+                && IntStream.range(0, rows.size()).noneMatch(index ->
+                        contradicts(visibleContents(list.element(), rows.get(index)), visibleContents(list.element(), originalRows.get(index))));
+    }
+
     /** Whether both rows show a different value in a field. A field can be hidden in other rows, which leaves it out there. */
     private static boolean contradicts(@Nonnull Map<String, Object> contents, @Nonnull Map<String, Object> originalContents) {
         return contents.entrySet().stream().anyMatch(entry -> !(entry.getValue() instanceof List<?>)
@@ -686,11 +696,47 @@ public class ElementDataTransformService {
      */
     private boolean rearrangesRows(@Nonnull ScopedList list) {
         // shortcut: only knows the usual functions, not code that moves rows in a loop, analyse the code if that matters
-        var code = computationCode(list.computedBy());
+        var code = codeOutsideRows(list);
         return MOVES_ROWS.matcher(code).find()
                 || REMOVES_ROWS.matcher(code).find() && ADDS_ROWS.matcher(code).find()
                 || findKeyPatterns(list).anyMatch(key -> Pattern.compile("(?U)(?<!\\w)" + key + "['\"\\]]*\\s*(\\?\\.)?(\\[|\\s*\\.?\\s*(find|findLast|at)\\s*\\()")
                         .matcher(code).find());
+    }
+
+    /**
+     * The code of the function that computes the rows of a list, without the part that runs for each row of the array and
+     * only concerns its values, such as {@code member.name.split(' ').reverse()}. A part that reads the array again can
+     * take another row, and any other use of map or push can handle several rows at once, such as those of a group.
+     */
+    @Nonnull
+    private String codeOutsideRows(@Nonnull ScopedList list) {
+        var code = computationCode(list.computedBy());
+        var keys = "(?:" + findKeyPatterns(list).collect(Collectors.joining("|")) + ")";
+        var array = (list.scope().computedBy() == null ? "\\$" : ":\\s*\\w+") + "\\W{1,4}" + keys + "\\W+";
+        // Such as $.members.map( or for (const member of $.members) { rows.push(
+        var call = Pattern.compile("(?U)" + array + "map\\s*\\(|\\bof\\s+" + array + "\\w+\\.push\\s*\\((?!\\s*\\.\\.\\.)").matcher(code);
+        var end = call.find() ? findClosingBracket(code, call.end() - 1) : -1;
+        return end < 0 || Pattern.compile("(?U)(?<!\\w)" + keys + "(?!\\w)").matcher(code.substring(call.end(), end)).find()
+                ? code : code.substring(0, call.end()) + code.substring(end);
+    }
+
+    /** @return the position, or -1 if the brackets do not match, such as with a single one in a text */
+    private static int findClosingBracket(@Nonnull String code, int start) {
+        var open = new ArrayDeque<Character>();
+        for (var index = start; index < code.length(); index++) {
+            var character = code.charAt(index);
+            if ("([{".indexOf(character) >= 0) {
+                open.push(character);
+            } else if (")]}".indexOf(character) >= 0) {
+                if ("([{".indexOf(open.pop()) != ")]}".indexOf(character)) {
+                    return -1;
+                }
+                if (open.isEmpty()) {
+                    return index;
+                }
+            }
+        }
+        return -1;
     }
 
     /** Expressions that find the array of a list in the code of a function. */
