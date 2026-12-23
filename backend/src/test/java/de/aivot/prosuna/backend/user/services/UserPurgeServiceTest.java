@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
@@ -155,6 +156,33 @@ class UserPurgeServiceTest {
         assertEquals(false, revoked.getEnabled());
         assertEquals(false, revoked.getDeletedInIdp());
         assertEquals(null, revoked.getSystemRoleId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "update users set enabled = true where id = 'bare'",
+            "update users set system_role_id = 1 where id = 'bare'",
+            "insert into user_api_keys values (3, 'bare', 'Fachsystem', now(), now(), 'c')",
+            "insert into user_deputies values (4, 'bare', 'kept', current_date, null, 0)",
+            "insert into user_deputies values (4, 'kept', 'bare', current_date, null, 0)",
+            "insert into team_memberships values (3, 6, 'bare', now(), now(), 0)",
+            "insert into department_memberships values (3, 5, 'bare', now(), now(), 0)"
+    })
+    void revokeAccessReportsWhetherTheAccountStillHadAccess(String grantAccess) {
+        sql("insert into users values ('bare', 'kim@example.org', 'Kim', 'Muster', 'Kim Muster', false, true, false, null, 0)");
+        sql("insert into user_configs values ('bare', 'theme', 'dark', false)");
+        assertEquals(false, revokeAccessOfBare());
+
+        sql(grantAccess);
+        assertEquals(true, revokeAccessOfBare());
+        assertEquals(false, revokeAccessOfBare());
+    }
+
+    private boolean revokeAccessOfBare() {
+        var hadAccess = service.revokeAccess(users.findById("bare").orElseThrow());
+        em.flush();
+        em.clear();
+        return hadAccess;
     }
 
     @ParameterizedTest

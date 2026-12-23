@@ -179,18 +179,14 @@ class UserSyncServiceTest {
                 .setId("user-1")
                 .setEmail("user@example.org")
                 .setEnabled(true)
-                .setDeletedInIdp(false)
-                .setSystemRoleId(3);
+                .setDeletedInIdp(false);
 
         when(userRepository.findAll()).thenReturn(List.of(removedUser));
         when(keycloakApiService.listUsers()).thenReturn(List.of());
         when(keycloakApiService.retrieveUser("user-1")).thenReturn(Optional.empty());
         when(userPurgeService.hasOpenTasks("user-1")).thenReturn(openTasks);
         when(userPurgeService.hasOpenInstances("user-1")).thenReturn(!openTasks);
-        doAnswer(invocation -> {
-            removedUser.setEnabled(false).setSystemRoleId(null);
-            return null;
-        }).when(userPurgeService).revokeAccess(removedUser);
+        when(userPurgeService.revokeAccess(removedUser)).thenReturn(true, false);
 
         var service = new UserSyncService(
                 auditService,

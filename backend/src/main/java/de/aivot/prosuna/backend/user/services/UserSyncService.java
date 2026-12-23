@@ -173,13 +173,8 @@ public class UserSyncService {
                 // Open work needs an identifiable assignee until it is reassigned. The account is not marked as deleted
                 // yet, so later runs check it again and finish the deletion.
                 if (userPurgeService.hasOpenTasks(localUser.getId()) || userPurgeService.hasOpenInstances(localUser.getId())) {
-                    // Imported accounts always have a system role, so only the first revocation finds one.
-                    var isFirstRevocation = localUser.getSystemRoleId() != null;
-
-                    userPurgeService
-                            .revokeAccess(localUser);
-
-                    if (isFirstRevocation) {
+                    // Later runs usually find nothing left to revoke and must not log the revocation again.
+                    if (userPurgeService.revokeAccess(localUser)) {
                         accessRevokedCount++;
 
                         // Without the email address, which is still unmasked here.

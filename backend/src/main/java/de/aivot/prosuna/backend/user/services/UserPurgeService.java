@@ -86,26 +86,34 @@ public class UserPurgeService {
 
     /**
      * Removes all access and settings but keeps the name, so open tasks and instances still show who they belong to.
+     *
+     * @return whether the account still had any access; settings do not count
      */
     @Transactional
-    public void revokeAccess(@Nonnull UserEntity user) {
-        removeAccess(user);
+    public boolean revokeAccess(@Nonnull UserEntity user) {
+        var hadAccess = removeAccess(user);
         userRepository.save(user);
+
+        return hadAccess;
     }
 
-    private void removeAccess(@Nonnull UserEntity user) {
+    private boolean removeAccess(@Nonnull UserEntity user) {
         var userId = user.getId();
 
-        userApiKeyRepository.deleteAllByUserId(userId);
+        var removedGrants = userApiKeyRepository.deleteAllByUserId(userId);
         // The permission views pass a represented user's roles on to deputies, so both directions must go.
-        userDeputyRepository.deleteAllByOriginalUserIdOrDeputyUserId(userId, userId);
+        removedGrants += userDeputyRepository.deleteAllByOriginalUserIdOrDeputyUserId(userId, userId);
         // The database cascade removes the domain role assignments of these memberships.
-        teamMembershipRepository.deleteAllByUserId(userId);
-        departmentMembershipRepository.deleteAllByUserId(userId);
+        removedGrants += teamMembershipRepository.deleteAllByUserId(userId);
+        removedGrants += departmentMembershipRepository.deleteAllByUserId(userId);
         userConfigRepository.deleteAllByUserId(userId);
         searchRecentItemRepository.deleteAllByUserId(userId);
 
+        var hadAccess = removedGrants > 0 || Boolean.TRUE.equals(user.getEnabled()) || user.getSystemRoleId() != null;
+
         user.setEnabled(false)
                 .setSystemRoleId(null);
+
+        return hadAccess;
     }
 }
