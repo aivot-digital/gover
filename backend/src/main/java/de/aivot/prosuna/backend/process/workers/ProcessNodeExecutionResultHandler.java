@@ -36,6 +36,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.utils.DatabaseFailureUtils;
+import de.aivot.prosuna.backend.utils.MapUtils;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
@@ -1655,8 +1656,9 @@ public class ProcessNodeExecutionResultHandler {
                                                                         @Nonnull Map<String, String> outputMappings,
                                                                         @Nonnull Map<String, Object> nodeData,
                                                                         @Nonnull Map<String, Object> processData) {
+        // Nested writes would otherwise change the stored data of earlier tasks, the initial payload or the node data.
         var executionData = new ProcessExecutionData()
-                .addProcessData(new HashMap<>(processData));
+                .addProcessData(MapUtils.deepCopy(processData));
 
         for (var nodeProviderOutput : provider.getOutputs()) {
             var targetFieldPath = StringUtils.toNullableTrimmedString(outputMappings.get(nodeProviderOutput.key()));
@@ -1664,7 +1666,7 @@ public class ProcessNodeExecutionResultHandler {
                 continue;
             }
 
-            var outputValue = nodeData.get(nodeProviderOutput.key());
+            var outputValue = MapUtils.deepCopyValue(nodeData.get(nodeProviderOutput.key()));
             try {
                 if (ProcessDataValueUtils.hasWildcardSegment(targetFieldPath)) {
                     var wildcardBindings = ProcessDataValueUtils
