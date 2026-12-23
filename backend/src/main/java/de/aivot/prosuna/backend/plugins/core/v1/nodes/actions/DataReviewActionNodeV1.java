@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
@@ -74,6 +75,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -144,6 +146,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
     /** Tells the requests apart that staff prepare one after another, so that no message is sent with another request. */
     private static final String REQUEST_ID_RUNTIME_KEY = "dataReviewRequestId";
+    /** The {@link Reviewer} of such a request, because someone else can send its message. */
+    private static final String REQUEST_REVIEWER_RUNTIME_KEY = "dataReviewRequestReviewer";
 
     private static final List<ReviewFrameStatus> PARTICIPANT_CHOICES = List.of(
             new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
@@ -1129,7 +1133,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     yield new ProcessNodeExecutionResultTaskUpdated()
                             .setRuntimeData(Map.of(
                                     REQUEST_RUNTIME_KEY, update,
-                                    REQUEST_ID_RUNTIME_KEY, UUID.randomUUID().toString()))
+                                    REQUEST_ID_RUNTIME_KEY, UUID.randomUUID().toString(),
+                                    REQUEST_REVIEWER_RUNTIME_KEY, Reviewer.of(context.getCallingUser())))
                             .setNodeData(new LinkedHashMap<>(task.getNodeData()))
                             .setProcessData(task.getProcessData())
                             .asOptional();
@@ -1138,7 +1143,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                             "Für die Nachricht an Beteiligte ist keine gültige Versandart eingerichtet.");
                 }
-                yield Optional.of(requestCorrection(context, update, reviewByStaff(context, update),
+                yield Optional.of(requestCorrection(context, update, reviewByStaff(context, update), Reviewer.of(context.getCallingUser()),
                         messageConfig.automaticContent.subject, messageConfig.automaticContent.content));
             }
             case EVENT_SEND_MESSAGE -> {
@@ -1146,8 +1151,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 if (inputs == null) {
                     throw unavailableStaffTaskEvent(event, update);
                 }
+                // Requests that were prepared before their reviewer was stored count as reviewed by the sender.
+                var reviewer = task.getRuntimeData().containsKey(REQUEST_REVIEWER_RUNTIME_KEY)
+                        ? JsonMapperFactory.getInstance().convertValue(task.getRuntimeData().get(REQUEST_REVIEWER_RUNTIME_KEY), Reviewer.class)
+                        : Reviewer.of(context.getCallingUser());
                 // The inputs were validated when staff requested the correction, and nobody else can change this task meanwhile.
-                yield Optional.of(requestCorrection(context, inputs, reviewByStaff(context, inputs),
+                yield Optional.of(requestCorrection(context, inputs, reviewByStaff(context, inputs), reviewer,
                         trimmed(update.getLiteral(MESSAGE_SUBJECT_FIELD_ID)), trimmed(update.getLiteral(MESSAGE_CONTENT_FIELD_ID))));
             }
             case EVENT_BACK_TO_REVIEW -> {
@@ -1255,18 +1264,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     @Nonnull
-    private DataReviewState recordStaffReview(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
-                                              @Nonnull AuthoredElementValues update,
-                                              @Nonnull Review review,
-                                              @Nullable Map<String, Object> internalValues,
-                                              boolean recordUnrated,
-                                              @Nullable String notice) {
-        var user = context.getCallingUser();
-        var now = Instant.now().toString();
+    private static DataReviewState recordStaffReview(@Nonnull AuthoredElementValues update,
+                                                     @Nonnull Review review,
+                                                     @Nonnull Reviewer reviewer,
+                                                     @Nullable Map<String, Object> internalValues,
+                                                     boolean recordUnrated,
+                                                     @Nullable String notice) {
         var entries = review.fields().stream()
                 .filter(field -> !field.changes().isEmpty()
                         || (field.choice() == null ? recordUnrated : field.choice() != field.previousRating()))
-                .map(field -> field.entry(review.state().round(), now, true, user.getId(), user.getFullName(), field.rating()))
+                .map(field -> field.entry(review.state().round(), reviewer.at(), true, reviewer.userId(), reviewer.name(), field.rating()))
                 .toList();
         var fields = review.fields().stream()
                 .map(field -> new DataReviewState.Field(field.id(), field.label(), field.rating(), field.note()))
@@ -1287,7 +1294,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var internalValues = internalValues(configuration, internalDerived, id -> true);
         var internalDefinition = internalDerived == null ? null : withoutSummaries(configuration.internalInformation, internalDerived);
         var accepted = PORT_ACCEPTED.equals(port);
-        var state = recordStaffReview(context, update, review, internalValues, !accepted, null);
+        var state = recordStaffReview(update, review, Reviewer.of(context.getCallingUser()), internalValues, !accepted, null);
 
         // The rows of the form are based on these values, so that rows keep the data that the form does not show.
         var earlierData = context.getThisTask().getProcessData();
@@ -1397,6 +1404,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private ProcessNodeExecutionResult requestCorrection(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
                                                          @Nonnull AuthoredElementValues update,
                                                          @Nonnull Review review,
+                                                         @Nonnull Reviewer reviewer,
                                                          @Nonnull String subject,
                                                          @Nullable String content) throws ResponseException, ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
@@ -1406,7 +1414,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Computed values are left out, so that they follow the corrections of the participant in the next round.
         var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
         var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
-        var state = recordStaffReview(context, update, review, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
+        var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
         handOverFiles(context, configuration, state, review.derived());
 
         var markdown = content;
@@ -1446,12 +1454,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 context.getCallingUser().getId(), configuration.participantIdentityId, participant,
                 "Korrektur angefordert",
                 details,
-                "In Runde %d hat %s eine Rückmeldung von %s angefordert.%s%s",
+                "In Runde %d hat %s eine Rückmeldung von %s angefordert.%s%s%s",
                 state.round(),
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
                 StringUtils.quote(participant),
                 requested.isEmpty() ? "" : " Für " + count(requested.size(), "Feld", "Felder") + " ist eine Korrektur nötig.",
-                proposed.isEmpty() ? "" : " " + count(proposed.size(), "Feld wurde", "Felder wurden") + " zur Einigung vorgelegt."
+                proposed.isEmpty() ? "" : " " + count(proposed.size(), "Feld wurde", "Felder wurden") + " zur Einigung vorgelegt.",
+                reviewer.userId().equals(context.getCallingUser().getId()) ? ""
+                        : " Die Bewertungen stammen von " + StringUtils.quote(ProcessHistoryLabels.nameOrId(reviewer.userId(), reviewer.name())) + "."
         );
 
         return ProcessNodeExecutionResultTaskAssignedCustomer.of(configuration.participantIdentityId)
@@ -2348,6 +2358,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         richText.setId(DataReviewForm.id(id));
         richText.setContent(content);
         return richText;
+    }
+
+    /** @param at when they rated the data, which can be before the message is sent */
+    private record Reviewer(@Nonnull String userId, @Nullable String name, @Nonnull String at) {
+        @Nonnull
+        static Reviewer of(@Nonnull UserEntity user) {
+            return new Reviewer(user.getId(), user.getFullName(), Instant.now().toString());
+        }
     }
 
     private record Review(@Nonnull DataReviewState state, @Nonnull DerivedRuntimeElementData derived, @Nonnull List<ReviewedField> fields) {

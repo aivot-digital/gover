@@ -137,6 +137,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -1053,6 +1054,41 @@ class DataReviewActionNodeV1Test {
         assertOutdated(() -> staffSave(outdatedTab.clone()));
         var sent = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_SEND_MESSAGE, staffView().data()));
         assertEquals("Bitte anpassen", sent.getCommunicationRequest().message().subject());
+    }
+
+    @Test
+    void ratingsBelongToTheirReviewerIfSomeoneElseSendsTheMessage() throws Exception {
+        useManualMessage();
+        requestCityCorrection();
+        var reviewed = Instant.now();
+        reviewer.setId("staff-3").setFullName("Kim Muster");
+        staffEvent(EVENT_SEND_MESSAGE, staffView().data());
+
+        var history = DataReviewState.from(task.getNodeData()).history();
+        assertEquals(Set.of("staff-1 Ada Beispiel"), history.stream()
+                .map(entry -> entry.personId() + " " + entry.personName()).collect(Collectors.toSet()));
+        assertTrue(history.stream().noneMatch(entry -> Instant.parse(entry.at()).isAfter(reviewed)));
+        verify(events).save(argThat(event -> "Korrektur angefordert".equals(event.getTitle())
+                && "staff-3".equals(event.getConcernedUserId())
+                && event.getMessage().startsWith("In Runde 1 hat „Kim Muster“ eine Rückmeldung")
+                && event.getMessage().endsWith(" Die Bewertungen stammen von „Ada Beispiel“.")));
+
+        var view = participantView();
+        assertEquals("staff-1", assertInstanceOf(ProcessNodeExecutionResultTaskAssigned.class,
+                participantEvent(view, changeCity(view))).getAssignedUserId());
+    }
+
+    @Test
+    void sendsRequestsThatWereStoredWithoutTheirReviewer() throws Exception {
+        useManualMessage();
+        requestCityCorrection();
+        task.setRuntimeData(new HashMap<>(Map.of("dataReviewRequest", task.getRuntimeData().get("dataReviewRequest"))));
+
+        staffSave(staffView().data());
+        staffEvent(EVENT_SEND_MESSAGE, staffView().data());
+
+        assertEquals("staff-1", DataReviewState.from(task.getNodeData()).history().getFirst().personId());
+        verify(events).save(argThat(event -> "Korrektur angefordert".equals(event.getTitle()) && !event.getMessage().contains("Bewertungen")));
     }
 
     @Test
