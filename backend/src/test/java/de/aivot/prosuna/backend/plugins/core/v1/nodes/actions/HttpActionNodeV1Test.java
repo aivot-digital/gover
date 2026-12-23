@@ -41,6 +41,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
@@ -988,7 +989,8 @@ class HttpActionNodeV1Test {
     void init_ShouldRecordTheRequestWithoutItsContents() throws Exception {
         stubOkResponse(HttpMethod.POST);
         var configuration = jsonConfig("person");
-        configuration.url = "https://nutzer:passwort@prosuna.test/api?token=geheim-in-url";
+        // Webhook addresses often carry their credential in the path.
+        configuration.url = "https://nutzer:passwort@prosuna.test:8443/hooks/geheim-im-pfad?token=geheim-in-url";
         configuration.queryParameters = List.of(Map.of("name", "aktenzeichen", "value", "AZ-1"));
         configuration.authMethod = "bearer";
         configuration.bearerAuthConfig = new HttpActionNodeV1Config.BearerAuthConfig();
@@ -996,16 +998,37 @@ class HttpActionNodeV1Test {
 
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context(configuration)));
 
-        @SuppressWarnings("unchecked")
-        var request = (Map<String, Object>) result.getNodeData().get("request");
+        var request = recordedRequest(result);
         assertEquals("POST", request.get("method"));
-        assertEquals("https://prosuna.test/api", request.get("url"));
+        assertEquals("https://prosuna.test:8443", request.get("origin"));
         assertEquals(List.of("token", "aktenzeichen"), request.get("queryParameterNames"));
         assertEquals(List.of("Authorization", "Content-Type"), request.get("headerNames"));
         assertEquals("application/json", request.get("contentType"));
         assertEquals(18, request.get("bodySizeBytes"));
         assertFalse(request.toString().contains("geheim"), request.toString());
         assertFalse(request.toString().contains("Anna"), request.toString());
+    }
+
+    @Test
+    void init_ShouldRecordTheContentTypeOfTheBodyConfigurationInsteadOfASecretHeader() throws Exception {
+        stubOkResponse(HttpMethod.POST);
+        var configuration = jsonConfig("person");
+        configuration.requestData.requestBodyContentType = "application/fhir+json";
+        configuration.additionalSettings = new HttpActionNodeV1Config.AdditionalSettings();
+        configuration.additionalSettings.secretHeaders = List.of(secretHeader("content-type", storedSecret("geheim/typ")));
+
+        var withBody = recordedRequest(node.init(context(configuration)));
+
+        assertEquals("application/fhir+json", withBody.get("contentType"));
+        assertFalse(withBody.toString().contains("geheim"), withBody.toString());
+
+        configuration.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL;
+
+        var withoutBody = recordedRequest(node.init(context(configuration)));
+
+        assertNull(withoutBody.get("contentType"));
+        assertEquals(List.of("content-type"), withoutBody.get("headerNames"));
+        assertFalse(withoutBody.toString().contains("geheim"), withoutBody.toString());
     }
 
     @Test
@@ -1163,6 +1186,11 @@ class HttpActionNodeV1Test {
         var cleaned = node.cleanConfigurationForExport(configuration);
 
         assertEquals(List.of("url"), List.copyOf(cleaned.keySet()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> recordedRequest(ProcessNodeExecutionResult result) {
+        return (Map<String, Object>) result.getNodeData().get("request");
     }
 
     private void stubOkResponse(HttpMethod method) throws Exception {

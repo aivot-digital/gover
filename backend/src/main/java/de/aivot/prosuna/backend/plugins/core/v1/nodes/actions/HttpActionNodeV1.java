@@ -341,7 +341,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 In den Elementdaten stehen der HTTP-Statuscode und die Antwortheader bereit; Set-Cookie-Header speichert Prosuna nicht. Bei JSON-, XML- und Textantworten stehen dort zusätzlich der Antworttext und die Antwortdaten. Bei einer Datei stehen stattdessen Angaben zur gespeicherten Anlage und ein Dateiverweis bereit.
 
-                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Adresse ohne Parameter, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können.
+                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Protokoll, Host und Port der Adresse, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Den Pfad der Adresse, die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können.
 
                 Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt den Endpunkt, Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
 
@@ -568,7 +568,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                                            @Nonnull HttpServiceHeaders headers) throws Exception {
         var requestData = configuration.requestData;
         if (!BODY_METHODS.contains(method) || requestData == null) {
-            return prepared(method, uri, null, headers, List.of(), List.of());
+            return prepared(method, uri, null, headers, null, List.of(), List.of());
         }
 
         var requestContentType = normalizeRequestContentType(requestData.requestContentType);
@@ -583,57 +583,54 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_JSON -> {
                 var contentType = resolveBodyContentType(requestData, HttpServiceHeaders.APPLICATION_JSON);
                 var payload = encodeText(buildJsonBody(context, requestData), contentType);
-                yield prepared(method, uri, payload, withContentType(headers, contentType), List.of(), List.of());
+                yield prepared(method, uri, payload, headers, contentType, List.of(), List.of());
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FORMURLENCODED -> {
                 var payload = buildFormUrlEncodedBody(context, requestData);
-                var requestHeaders = withContentType(headers, MediaType.parseMediaType(HttpServiceHeaders.APPLICATION_X_WWW_FORM_URLENCODED));
-                yield prepared(method, uri, payload, requestHeaders, List.of(), List.of());
+                yield prepared(method, uri, payload, headers, MediaType.APPLICATION_FORM_URLENCODED, List.of(), List.of());
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA -> {
                 var formFields = buildFormFields(context, requestData);
                 var attachments = new ArrayList<Map<String, Object>>();
                 var payload = buildMultipartBody(context, requestData, formFields, attachments).build();
-                var requestHeaders = withContentType(headers, MediaType.MULTIPART_FORM_DATA);
-                yield prepared(method, uri, payload, requestHeaders, attachments, List.copyOf(formFields.keySet()));
+                yield prepared(method, uri, payload, headers, MediaType.MULTIPART_FORM_DATA, attachments, List.copyOf(formFields.keySet()));
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT -> {
                 var contentType = resolveBodyContentType(requestData, DEFAULT_FREE_BODY_CONTENT_TYPE);
                 var payload = encodeText(buildFreeBody(context, requestData), contentType);
-                yield prepared(method, uri, payload, withContentType(headers, contentType), List.of(), List.of());
+                yield prepared(method, uri, payload, headers, contentType, List.of(), List.of());
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MANUELL ->
-                    prepared(method, uri, null, headers, List.of(), List.of());
+                    prepared(method, uri, null, headers, null, List.of(), List.of());
             default -> throw new ProcessNodeExecutionExceptionInvalidConfiguration("Der Datentyp für ausgehende Daten ist ungültig.");
         };
     }
 
     /**
-     * Records the request without its contents: header values, query values, the user info of the URL and the body can
-     * hold credentials or personal data. The body is described by its size, form fields and attachments by their names.
+     * Records the request without its contents: header values, the body and every part of the URL except its origin
+     * can hold credentials or personal data. The body is described by its size, form fields and attachments by their names.
+     *
+     * @param contentType the type from the configuration of the body, or {@code null} without a body. A header can
+     *                    also set a Content-Type, but its value may come from a secret, so it is not recorded.
      */
     @Nonnull
     private static PreparedRequest prepared(@Nonnull String method,
                                             @Nonnull URI uri,
                                             @Nullable Object body,
                                             @Nonnull HttpServiceHeaders headers,
+                                            @Nullable MediaType contentType,
                                             @Nonnull List<Map<String, Object>> attachments,
                                             @Nonnull List<String> formFieldNames) {
+        var requestHeaders = contentType == null ? headers : withContentType(headers, contentType);
         var headerNames = new ArrayList<String>();
-        var contentType = new String[1];
-        headers.forEach((name, value) -> {
-            headerNames.add(name);
-            if (org.springframework.http.HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(name)) {
-                contentType[0] = value;
-            }
-        });
+        requestHeaders.forEach((name, value) -> headerNames.add(name));
 
         var snapshot = new LinkedHashMap<String, Object>();
         snapshot.put("method", method);
-        snapshot.put("url", urlWithoutQuery(uri));
+        snapshot.put("origin", origin(uri));
         snapshot.put("queryParameterNames", queryParameterNames(uri));
         snapshot.put("headerNames", headerNames);
-        snapshot.put("contentType", contentType[0]);
+        snapshot.put("contentType", contentType == null ? null : contentType.toString());
         if (body instanceof byte[] bytes) {
             snapshot.put("bodySizeBytes", bytes.length);
         } else if (body instanceof String text) {
@@ -643,7 +640,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
         snapshot.put("formFieldNames", formFieldNames);
         snapshot.put("attachments", attachments);
-        return new PreparedRequest(body, headers, snapshot);
+        return new PreparedRequest(body, requestHeaders, snapshot);
     }
 
     @Nonnull
@@ -703,9 +700,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
     }
 
     @Nullable
-    private static String urlWithoutQuery(@Nonnull URI uri) {
+    private static String origin(@Nonnull URI uri) {
         try {
-            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath(), null, null).toString();
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), null, null, null).toString();
         } catch (Exception e) {
             return null;
         }
