@@ -343,7 +343,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Protokoll, Host und Port der Adresse, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Den Pfad der Adresse, die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können.
 
-                Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt den Endpunkt, Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
+                Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt als Endpunkt Protokoll, Host und Port der Adresse, außerdem Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
 
                 # Wie sieht ein Beispiel aus?
 
@@ -547,8 +547,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
 
         var result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
+        // The history shows this address, so it leaves out the path, which can hold the credential of a webhook.
         result.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(result.getRuntimeData(),
-                Map.of("endpoint", safeUrl(uri))));
+                Map.of("endpoint", safeUrl(origin(uri)))));
         return result;
     }
 
@@ -736,6 +737,10 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
         var names = new ArrayList<String>();
         for (var parameter : rawQuery.split("&")) {
+            // Without "=", the parameter can itself be the credential of a webhook address.
+            if (!parameter.contains("=")) {
+                continue;
+            }
             var rawName = parameter.split("=", 2)[0];
             try {
                 names.add(URLDecoder.decode(rawName, StandardCharsets.UTF_8));
@@ -954,15 +959,19 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             for (var parameter : queryParameters) {
                 builder.queryParam(encodeQueryComponent(parameter.getKey()), encodeQueryComponent(parameter.getValue()));
             }
-            return builder
+            var uri = builder
                     .build(true)
                     .toUri();
-        } catch (Exception e) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    e,
-                    "Die Zieladresse (URL) für den HTTP-Aufruf ist ungültig."
-            );
+            // The JDK client rejects an address without a valid host name with a message that quotes the whole URL.
+            if (uri.getHost() != null) {
+                return uri;
+            }
+        } catch (Exception ignored) {
+            // Not kept as the cause: its message quotes the path or the query, which can hold credentials.
         }
+        throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                "Die Zieladresse (URL) für den HTTP-Aufruf ist ungültig. Prüfen Sie Protokoll und Hostnamen und ob Leerzeichen und Sonderzeichen kodiert sind."
+        );
     }
 
     @Nonnull

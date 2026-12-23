@@ -51,6 +51,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.storage.services.StorageService;
@@ -84,6 +85,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
+import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -358,16 +360,30 @@ class HttpActionNodeV1Test {
         verifyNoInteractions(processInstanceAttachmentSetService);
     }
 
-    @Test
-    void init_ShouldReportInvalidUriWithoutExposingTheOriginalUrl() {
-        var configuration = baseConfig("GET", "https://user:private-password@prosuna.test/bad path?token=private-token", "text", "200");
-
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://user:private-password@prosuna.test/private path?token=private-token",
+            "https://user:private-password@prosuna.test/private-path?token=private token",
+            // The JDK client accepts no underscore in a host name.
+            "http://user:private-password@fach_system:9/private-path?token=private-token"
+    })
+    void init_ShouldReportInvalidUriWithoutExposingTheOriginalUrl(String url) {
         var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
-                () -> node.init(context(configuration)));
+                () -> nodeWithRealHttpService().init(context(baseConfig("GET", url, "text", "200"))));
 
-        assertEquals("Die Zieladresse (URL) für den HTTP-Aufruf ist ungültig.", exception.getMessage());
-        assertNotNull(exception.getCause());
-        verifyNoInteractions(httpService);
+        assertEquals("Die Zieladresse (URL) für den HTTP-Aufruf ist ungültig. Prüfen Sie Protokoll und Hostnamen und ob Leerzeichen und Sonderzeichen kodiert sind.", exception.getMessage());
+        assertNoMessageContains("private", exception);
+    }
+
+    @Test
+    void init_ShouldReportConnectionFailuresWithoutTheUrl() {
+        var configuration = baseConfig("GET", "http://user:private-password@127.0.0.1:9/private-path?token=private-token", "text", "200");
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                () -> nodeWithRealHttpService("127.0.0.1").init(context(configuration)));
+
+        assertInstanceOf(ConnectException.class, exception.getCause().getCause());
+        assertNoMessageContains("private", exception);
     }
 
     @Test
@@ -976,7 +992,7 @@ class HttpActionNodeV1Test {
         stubOkResponse(HttpMethod.POST);
         var configuration = jsonConfig("person");
         // Webhook addresses often carry their credential in the path.
-        configuration.url = "https://nutzer:passwort@prosuna.test:8443/hooks/geheim-im-pfad?token=geheim-in-url";
+        configuration.url = "https://nutzer:passwort@prosuna.test:8443/hooks/geheim-im-pfad?token=geheim-in-url&geheim-ohne-namen";
         configuration.queryParameters = List.of(Map.of("name", "aktenzeichen", "value", "AZ-1"));
         configuration.authMethod = "bearer";
         configuration.bearerAuthConfig = new HttpActionNodeV1Config.BearerAuthConfig();
@@ -993,6 +1009,7 @@ class HttpActionNodeV1Test {
         assertEquals(18, request.get("bodySizeBytes"));
         assertFalse(request.toString().contains("geheim"), request.toString());
         assertFalse(request.toString().contains("Anna"), request.toString());
+        assertEquals(ExecutionSummaryMarkdown.withMetadata(null, Map.of("endpoint", "https://prosuna\\.test:8443")), result.getRuntimeData());
     }
 
     @Test
@@ -1026,9 +1043,7 @@ class HttpActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionException.class,
                 () -> nodeWithRealHttpService().init(context(configuration)));
 
-        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
-            assertFalse(String.valueOf(cause.getMessage()).contains("geheim"), cause.toString());
-        }
+        assertNoMessageContains("geheim", exception);
         assertEquals("Der Wert des HTTP-Headers „X-API-Key“ enthält Zeichen, die in HTTP-Headern nicht zulässig sind. Prüfen Sie den Wert oder das gewählte Geheimnis.", exception.getMessage());
     }
 
@@ -1189,8 +1204,16 @@ class HttpActionNodeV1Test {
         assertEquals(List.of("url"), List.copyOf(cleaned.keySet()));
     }
 
-    private HttpActionNodeV1 nodeWithRealHttpService() {
+    /** The history stores the message of the cause, the application log those of the whole chain. */
+    private static void assertNoMessageContains(String secret, Throwable exception) {
+        for (var cause = exception; cause != null; cause = cause.getCause()) {
+            assertFalse(String.valueOf(cause.getMessage()).contains(secret), cause.toString());
+        }
+    }
+
+    private HttpActionNodeV1 nodeWithRealHttpService(String... allowedAddresses) {
         var properties = new HttpServiceProperties();
+        properties.setAllowedAddresses(List.of(allowedAddresses));
         properties.setConnectionTimeoutSeconds(2);
         properties.setReadTimeoutSeconds(2);
         return new HttpActionNodeV1(

@@ -24,6 +24,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -463,6 +464,9 @@ public class HttpService {
                         .headers(response.getHeaders())
                         .body(content);
             });
+        } catch (ResourceAccessException e) {
+            // Its message quotes the URL with user info and path, which can hold credentials; the cause names the failure.
+            throw new HttpConnectionException(e.getCause());
         } catch (RestClientException | FilteredHostException e) {
             throw new HttpConnectionException(e);
         }
