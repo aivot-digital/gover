@@ -1,9 +1,10 @@
 import {describe, expect, it} from 'vitest';
 import {ElementType} from '../../../data/element-type/element-type';
-import {type GroupLayout} from '../../../models/elements/form/layout/group-layout';
+import {AssignmentPurpose, type GroupLayout} from '../../../models/elements/form/layout/group-layout';
 import {literalAuthoredValue} from '../../../models/element-data';
 import {InputMode, InputVariableSource} from '../../../models/input-mode';
 import {type MergeChoices, threeWayMerge} from '../../../utils/three-way-merge';
+import {prepareEditorDraftRecovery} from '../../../utils/editor-save-rebase';
 import {type ProcessNodeEntity} from '../entities/process-node-entity';
 import {createProcessNodeMergeSpec, getExternallyEditedFields} from './process-node-merge-spec';
 
@@ -44,6 +45,54 @@ function node(overrides: Partial<ProcessNodeEntity>): ProcessNodeEntity {
 
 describe('createProcessNodeMergeSpec', () => {
     const spec = createProcessNodeMergeSpec(layout);
+
+    const assignmentLayout = {
+        ...layout,
+        children: [{...layout, id: 'assignment_context', assignmentPurpose: AssignmentPurpose.StaffTask, children: []}],
+    };
+    const team = (id: string) => ({type: 'team', id});
+
+    it('does not reintroduce a removed team when a concurrent rename migrates the old Personenkreis', () => {
+        const base = node({configuration: {assignment_context: literalAuthoredValue({
+            domainAndUserSelection: [team('17')],
+            generalAssigneePreference: 'uninvolvedUser',
+            repeatExecutionAssigneePreference: 'previousIterationAssignee',
+        })}});
+        const mine = {...base, configuration: {...base.configuration, assignment_context_selection: literalAuthoredValue([team('18')])}};
+        const stored = node({name: 'Umbenannt', lockVersion: 2, configuration: {
+            assignment_context_selection: literalAuthoredValue([team('17')]),
+            assignment_context_general_preference: literalAuthoredValue('uninvolvedUser'),
+            assignment_context_repeat_preference: literalAuthoredValue('previousIterationAssignee'),
+        }});
+        const expected = {...stored, configuration: {...stored.configuration, assignment_context_selection: mine.configuration.assignment_context_selection}};
+        const mergeSpec = createProcessNodeMergeSpec(assignmentLayout, stored);
+        expect(threeWayMerge(base, mine, stored, mergeSpec)).toEqual({merged: expected, conflicts: []});
+        expect(prepareEditorDraftRecovery({base, mine}, stored, mergeSpec, {})).toMatchObject({value: expected, conflicts: [], changed: true});
+        expect(Object.keys(base.configuration)).toEqual(['assignment_context']);
+    });
+
+    it('merges an edit from a pre-migration draft with a newer preference from the server', () => {
+        const base = node({configuration: {assignment_context: literalAuthoredValue([team('17')])}});
+        const mine = node({configuration: {assignment_context: literalAuthoredValue({domainAndUserSelection: [team('18')]})}});
+        const stored = node({lockVersion: 2, configuration: {
+            assignment_context_selection: literalAuthoredValue([team('17')]),
+            assignment_context_general_preference: literalAuthoredValue('uninvolvedUser'),
+        }});
+        const result = prepareEditorDraftRecovery({base, mine}, stored, createProcessNodeMergeSpec(assignmentLayout, stored), {});
+        expect(result.conflicts).toEqual([]);
+        expect(result.value.configuration).toEqual({...stored.configuration, assignment_context_selection: literalAuthoredValue([team('18')])});
+    });
+
+    it('respects explicit clears and dynamic selections when restoring an older draft', () => {
+        const base = node({configuration: {assignment_context: literalAuthoredValue('team:17')}});
+        const stored = node({lockVersion: 2, configuration: {assignment_context_selection: literalAuthoredValue([team('17')])}});
+        for (const selection of [literalAuthoredValue(null), {type: InputMode.LowCode, code: '$.group'} as const]) {
+            const mine = {...base, configuration: {...base.configuration, assignment_context_selection: selection}};
+            const result = prepareEditorDraftRecovery({base, mine}, stored, createProcessNodeMergeSpec(assignmentLayout, stored), {});
+            expect(result.conflicts).toEqual([]);
+            expect(result.value.configuration).toEqual({assignment_context_selection: selection});
+        }
+    });
 
     it('resolves each inline UI definition independently and preserves other saved changes', () => {
         const schema = {...layout, children: ['form', 'other', 'external'].map((id) => ({

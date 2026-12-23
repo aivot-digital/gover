@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessTaskAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
@@ -22,7 +23,7 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 
 /**
  * Lists the people a staff task can be reassigned to, with the members of the Personenkreis that the task's process
- * node currently configures first. The Personenkreis only groups the options and never restricts them.
+ * node defines first. Dynamic groups use the references from assignment time. The Personenkreis only groups the options and never restricts them.
  * <p>
  * Kept apart from {@link ProcessAssignmentService} because process nodes depend on the assignee resolver, which
  * depends on that service.
@@ -77,7 +78,11 @@ public class ProcessTaskAssignmentOptionService {
             var task = taskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
             var node = processNodeService.retrieve(task.getProcessNodeId()).orElseThrow(ResponseException::notFound);
             var definition = processNodeDefinitionService.getProcessNodeDefinition(node).orElseThrow(ResponseException::notFound);
-            return currentAssignmentContext(node, definition)
+            var contextForTask = TaskAssignmentSelection.read(task);
+            if (contextForTask.isEmpty()) {
+                contextForTask = currentAssignmentContext(node, definition);
+            }
+            return contextForTask
                     .map(context -> assigneeResolverService.filterToAssignmentContext(
                             node.getProcessId(), node.getProcessVersion(), context,
                             ASSIGNMENT_CONTEXT_PERMISSIONS, eligibleUserIds))
@@ -94,9 +99,7 @@ public class ProcessTaskAssignmentOptionService {
             @Nonnull ProcessNodeEntity node,
             @Nonnull ProcessNodeDefinition<NodeConfig> definition
     ) throws ResponseException {
-        // Read the current node configuration, so changes to the node apply immediately. The authoring derivation
-        // does not run the code, templates or variables of other fields, which may call external systems. The
-        // Personenkreis fields are literal-only, so they need none of these.
+        // Keep literal groups current without executing any expressions when opening the reassignment dialog.
         var derived = processNodeService.deriveConfiguration(node, definition, null, false);
         if (derived.derivedRuntimeElementData().hasAnyError()) {
             logger.warn("The configuration of process node {} has errors; listing assignment options ungrouped.", node.getId());

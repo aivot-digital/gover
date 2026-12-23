@@ -124,6 +124,7 @@ public class ProcessAssignmentService {
     @Transactional(rollbackFor = ResponseException.class)
     public ProcessInstanceEntity reassignInstance(@Nonnull UserEntity actor, @Nonnull Long instanceId,
                                                   @Nullable String assignedUserId) throws ResponseException {
+        instances.lockAccessById(instanceId).orElseThrow(ResponseException::notFound);
         var instance = requireAssignableInstance(actor.getId(), instanceId);
 
         validateAssignee(assignedUserId, instanceId, false);
@@ -365,6 +366,9 @@ public class ProcessAssignmentService {
     private ProcessInstanceEntity requireAssignableInstance(@Nonnull String actorId, @Nonnull Long instanceId) throws ResponseException {
         permissions.requireProcessInstancePermission(actorId, instanceId, PROCESS_INSTANCE_REASSIGN);
         var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
+        if (instance.getStatus() == ProcessInstanceStatus.Locked) {
+            throw ResponseException.conflict("Die Zuweisung eines gesperrten Vorgangs kann nicht geändert werden.");
+        }
         if (instance.getStatus() == ProcessInstanceStatus.Completed || instance.getStatus() == ProcessInstanceStatus.Aborted) {
             throw ResponseException.badRequest("Die Zuweisung abgeschlossener oder abgebrochener Vorgänge kann nicht mehr geändert werden.");
         }
@@ -375,6 +379,9 @@ public class ProcessAssignmentService {
     private ProcessInstanceTaskEntity requireAssignableTask(@Nonnull String actorId, @Nonnull Long taskId) throws ResponseException {
         var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
         permissions.requireProcessInstancePermission(actorId, task.getProcessInstanceId(), PROCESS_INSTANCE_EDIT_TASK);
+        if (instances.existsByIdAndStatus(task.getProcessInstanceId(), ProcessInstanceStatus.Locked)) {
+            throw ResponseException.conflict("Während der Sperre des Vorgangs können Aufgaben nicht neu zugewiesen werden.");
+        }
         if (!ACTIVE_TASK_STATUSES.contains(task.getStatus())) {
             throw ResponseException.badRequest("Nur aktive Aufgaben können neu zugewiesen werden.");
         }

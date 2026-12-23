@@ -8,6 +8,7 @@ export enum CodeInputFieldLanguage {
     Html = 'html',
     Css = 'css',
     Markdown = 'markdown',
+    PlainText = 'plaintext',
 }
 
 export interface CodeInputElement extends BaseInputElement<ElementType.CodeInput> {
@@ -15,4 +16,6 @@ export interface CodeInputElement extends BaseInputElement<ElementType.CodeInput
     editorHeight: number | null | undefined;
     wordWrap: boolean | null | undefined;
     templateVariables?: boolean | null;
+    scriptVariables?: boolean | null;
+    preserveWhitespace?: boolean | null;
 }

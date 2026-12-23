@@ -106,6 +106,13 @@ public abstract class NoCodeOperator {
      */
     public abstract NoCodeSignatur[] getSignatures();
 
+    /**
+     * Checks known arguments of a complete expression without evaluating references or nested functions.
+     * Operators may reject literals that cannot work for any of the remaining runtime values.
+     */
+    protected void validateLiteralArguments(@Nonnull List<NoCodeOperand> operands) throws NoCodeException {
+    }
+
     @Nonnull
     public NoCodeResult evaluate(DerivedRuntimeElementData data, Object... args) throws NoCodeException {
         if (data == null) {

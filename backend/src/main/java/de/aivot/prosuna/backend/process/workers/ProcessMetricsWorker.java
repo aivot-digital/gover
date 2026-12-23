@@ -40,7 +40,7 @@ public class ProcessMetricsWorker {
     private static final Logger logger = LoggerFactory.getLogger(ProcessMetricsWorker.class);
     // Completed and aborted instances only ever grow, so they are left out to keep the count cheap.
     private static final List<ProcessInstanceStatus> OPEN_INSTANCE_STATUSES = List.of(ProcessInstanceStatus.Created,
-            ProcessInstanceStatus.Running, ProcessInstanceStatus.Paused, ProcessInstanceStatus.Failed);
+            ProcessInstanceStatus.Running, ProcessInstanceStatus.Paused, ProcessInstanceStatus.Locked, ProcessInstanceStatus.Failed);
     private static final List<ProcessTaskStatus> OPEN_TASK_STATUSES = Arrays.stream(ProcessTaskStatus.values())
             .filter(status -> !status.isTerminal())
             .toList();

@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessSlugHistoryEntity;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
@@ -341,6 +342,18 @@ class ProcessServiceTest {
         var specificationCaptor = ArgumentCaptor.forClass(Specification.class);
         verify(repository).findAll(specificationCaptor.capture(), eq(pageable));
         assertAccessSpecificationMatchesDepartmentsOrProcesses(specificationCaptor.getValue());
+    }
+
+    @Test
+    void deleteShouldCheckAllHoldsBeforeDeletingAnyInstance() throws Exception {
+        var deletion = new DeletionFixture();
+        var first = new ProcessInstanceEntity().setId(1L).setProcessId(7);
+        var second = new ProcessInstanceEntity().setId(2L).setProcessId(7).setStatus(ProcessInstanceStatus.Locked);
+        when(deletion.instanceRepository.findAllByProcessId(7)).thenReturn(List.of(first, second));
+
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> deletion.service.delete(7, deletion.user)).getStatus());
+        verify(deletion.instanceService, never()).deleteEntity(any());
+        verify(deletion.repository, never()).delete(any(ProcessEntity.class));
     }
 
     @Test

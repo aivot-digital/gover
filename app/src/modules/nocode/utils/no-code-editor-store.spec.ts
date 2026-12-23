@@ -65,6 +65,49 @@ describe('No-Code store', () => {
         });
     });
 
+    it('keeps ID references on assignment type edits and clears only a fixed ID tied to a previous type', () => {
+        const id = {type: 'NoCodeProcessDataReference', path: 'targetId'} as const;
+        const expression = {
+            type: 'NoCodeExpression' as const,
+            operatorIdentifier: 'assignment-selection',
+            operands: [value('team'), id],
+        };
+        const root = toNoCodeEditorNode(expression) as NoCodeEditorExpressionNode;
+        const next = noCodeEditorReducer(root, {
+            type: 'replaceNode', nodeId: root.operands[0]!.id, node: toNoCodeEditorNode(value('orgUnit'))!,
+        });
+        expect(operandOf(next)).toEqual({...expression, operands: [value('orgUnit'), id]});
+
+        const fixed = toNoCodeEditorNode({...expression, operands: [value('team'), value('17')]}) as NoCodeEditorExpressionNode;
+        expect(operandOf(noCodeEditorReducer(fixed, {
+            type: 'replaceNode', nodeId: fixed.operands[0]!.id, node: toNoCodeEditorNode(value('team'))!,
+        }))).toEqual(operandOf(fixed));
+        expect(operandOf(noCodeEditorReducer(fixed, {
+            type: 'removeNode', nodeId: fixed.operands[0]!.id,
+        }))).toEqual({...expression, operands: [null, null]});
+    });
+
+    it('resets the fixed ID when editing the path or a nested operand of a dynamic assignment type', () => {
+        const reference = {type: 'NoCodeProcessDataReference', path: 'teamType'} as const;
+        const expression = {
+            type: 'NoCodeExpression' as const,
+            operatorIdentifier: 'assignment-selection',
+            operands: [reference, value('17')],
+        };
+        const root = toNoCodeEditorNode(expression) as NoCodeEditorExpressionNode;
+        const replace = (tree: NoCodeEditorExpressionNode, nodeId: string, operand: NoCodeOperand) =>
+            operandOf(noCodeEditorReducer(tree, {type: 'replaceNode', nodeId, node: toNoCodeEditorNode(operand)!}));
+        const changed = {...reference, path: 'departmentType'};
+        expect(replace(root, root.operands[0]!.id, changed)).toEqual({...expression, operands: [changed, null]});
+        const nestedType = {type: 'NoCodeExpression' as const, operatorIdentifier: 'concat', operands: [reference, value('')]};
+        const nested = toNoCodeEditorNode({...expression, operands: [nestedType, value('17')]}) as NoCodeEditorExpressionNode;
+        const type = nested.operands[0] as NoCodeEditorExpressionNode;
+        expect(replace(nested, type.id, nestedType)).toEqual(operandOf(nested));
+        expect(replace(nested, type.operands[0]!.id, changed)).toEqual({
+            ...expression, operands: [{...nestedType, operands: [changed, value('')]}, null],
+        });
+    });
+
     it('fills empty slots, appends past the end and leaves occupied slots unchanged', () => {
         const {
             root,
