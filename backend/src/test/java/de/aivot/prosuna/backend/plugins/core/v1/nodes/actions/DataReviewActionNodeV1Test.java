@@ -1504,6 +1504,17 @@ class DataReviewActionNodeV1Test {
         assertTrue(node.getCompletedCustomerTaskView(participantContext()).data().isEmpty());
     }
 
+    @Test
+    void theExpiryNoticeNeedsNoPreparation() throws Exception {
+        requestCityCorrection();
+        task.setStatus(ProcessTaskStatus.DeadlineExceeded);
+        // The controller shows its own notice, for which it does not derive the configuration.
+        var context = new ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config>(
+                logger(), nodeEntity, instance, task, null, IDENTITY_ID, null, null, executionData());
+
+        assertDoesNotThrow(() -> node.prepareCustomerTaskViewDerivation(context, new AuthoredElementValues(), new ElementDerivationOptions()));
+    }
+
     // endregion
 
     // region Special fields

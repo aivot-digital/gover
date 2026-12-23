@@ -1619,10 +1619,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<DataReviewActionNodeV1Config> context,
                                                   @Nonnull AuthoredElementValues inputs,
                                                   @Nonnull ElementDerivationOptions options) throws ResponseException {
-        // Otherwise the link only shows a receipt, which has no inputs.
-        if (context.getThisTask().getStatus() == ProcessTaskStatus.AwaitingCustomer) {
-            requireCurrentRevision(context, inputs);
+        // Otherwise the link only shows a receipt or the expiry notice, which have no inputs. The notice has no configuration either.
+        if (context.getThisTask().getStatus() != ProcessTaskStatus.AwaitingCustomer) {
+            return;
         }
+        requireCurrentRevision(context, inputs);
         lockParticipantInputs(context, inputs, options);
     }
 
