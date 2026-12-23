@@ -903,8 +903,8 @@ public class WebhookTriggerControllerV1 {
     }
 
     private void checkAuthentication(@Nonnull WebhookTriggerConfigV1 config,
-                                            @Nullable String tokenQueryParam,
-                                            @Nullable String authHeader) throws ResponseException {
+                                     @Nullable String tokenQueryParam,
+                                     @Nullable String authHeader) throws ResponseException {
         if (Boolean.FALSE.equals(config.authRequired)) {
             return;
         }
@@ -923,7 +923,7 @@ public class WebhookTriggerControllerV1 {
                 if (StringUtils.isNullOrEmpty(config.authConfig.authUsername)) {
                     throw incompleteAuthenticationException();
                 }
-                var expectedPassword = resolveExpectedCredential(config.authConfig.authPasswordSecretKey, config.authConfig.authPassword);
+                var expectedPassword = resolveExpectedCredential(config.authConfig.authPasswordSecretKey, config.authPassword);
                 var credentials = decodeBasicCredentials(authHeader);
                 if (credentials == null) {
                     throw ResponseException.unauthorized("Die Authentifizierung für diesen Webhook fehlt oder ist ungültig.");
@@ -936,13 +936,13 @@ public class WebhookTriggerControllerV1 {
                 }
                 break;
             case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER:
-                var expectedBearerToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authConfig.authToken);
+                var expectedBearerToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authToken);
                 if (!secretEquals(resolveBearerToken(authHeader), expectedBearerToken)) {
                     throw ResponseException.unauthorized("Das Token für diesen Webhook fehlt oder ist ungültig.");
                 }
                 break;
             case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM:
-                var expectedQueryToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authConfig.authToken);
+                var expectedQueryToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authToken);
                 if (!secretEquals(tokenQueryParam, expectedQueryToken)) {
                     throw ResponseException.unauthorized("Das Token für diesen Webhook fehlt oder ist ungültig.");
                 }

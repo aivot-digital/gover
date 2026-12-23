@@ -95,6 +95,29 @@ public class WebhookTriggerConfigV1 {
     @Nullable
     public WebhookConfigAuth authConfig;
 
+    /**
+     * Plain-text password of webhooks configured before stored secrets were available. Published versions keep
+     * working with it while no secret is selected; publishing a new version requires it to be cleared. It is kept
+     * outside of {@link #authConfig}, so it can also be cleared while the authentication is switched off.
+     */
+    @Nullable
+    @InputElementPOJOBinding(id = AUTH_PASSWORD_CONFIG_KEY, type = ElementType.Text, properties = {
+            @ElementPOJOBindingProperty(key = "label", strValue = "Bisheriges Passwort im Klartext"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Dieser Wert ist ungeschützt in der Konfiguration gespeichert. Leeren Sie dieses Feld. Wenn der Webhook das Passwort weiterhin benötigt, hinterlegen Sie es vorher als Geheimnis und wählen Sie es unter „Passwort“ aus."),
+    })
+    public String authPassword;
+
+    /**
+     * Plain-text token of webhooks configured before stored secrets were available; handled like
+     * {@link #authPassword}.
+     */
+    @Nullable
+    @InputElementPOJOBinding(id = AUTH_TOKEN_CONFIG_KEY, type = ElementType.Text, properties = {
+            @ElementPOJOBindingProperty(key = "label", strValue = "Bisheriges Token im Klartext"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Dieser Wert ist ungeschützt in der Konfiguration gespeichert. Leeren Sie dieses Feld. Wenn der Webhook das Token weiterhin benötigt, hinterlegen Sie es vorher als Geheimnis und wählen Sie es unter „Token“ aus."),
+    })
+    public String authToken;
+
     @LayoutElementPOJOBinding(id = AUTH_CONFIG_GROUP_ID, type = ElementType.GroupLayout)
     public static class WebhookConfigAuth {
         @Nullable
@@ -113,7 +136,7 @@ public class WebhookTriggerConfigV1 {
         })
         public String authUsername;
 
-        /** Key of the stored secret with the Basic Auth password. It takes precedence over {@link #authPassword}. */
+        /** Key of the stored secret with the Basic Auth password. It takes precedence over {@link WebhookTriggerConfigV1#authPassword}. */
         @Nullable
         @InputElementPOJOBinding(id = AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, type = ElementType.SecretSelectInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Passwort"),
@@ -122,18 +145,7 @@ public class WebhookTriggerConfigV1 {
         })
         public String authPasswordSecretKey;
 
-        /**
-         * Plain-text password of webhooks configured before stored secrets were available. Published versions keep
-         * working with it while no secret is selected; publishing a new version requires a secret instead.
-         */
-        @Nullable
-        @InputElementPOJOBinding(id = AUTH_PASSWORD_CONFIG_KEY, type = ElementType.Text, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bisheriges Passwort im Klartext"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Dieser Wert ist ungeschützt in der Konfiguration gespeichert. Hinterlegen Sie das Passwort als Geheimnis, wählen Sie es unter „Passwort“ aus und leeren Sie dieses Feld."),
-        })
-        public String authPassword;
-
-        /** Key of the stored secret with the token. It takes precedence over {@link #authToken}. */
+        /** Key of the stored secret with the token. It takes precedence over {@link WebhookTriggerConfigV1#authToken}. */
         @Nullable
         @InputElementPOJOBinding(id = AUTH_TOKEN_SECRET_KEY_CONFIG_KEY, type = ElementType.SecretSelectInput, properties = {
                 @ElementPOJOBindingProperty(key = "label", strValue = "Token"),
@@ -141,17 +153,6 @@ public class WebhookTriggerConfigV1 {
                 @ElementPOJOBindingProperty(key = "required", boolValue = true),
         })
         public String authTokenSecretKey;
-
-        /**
-         * Plain-text token of webhooks configured before stored secrets were available; handled like
-         * {@link #authPassword}.
-         */
-        @Nullable
-        @InputElementPOJOBinding(id = AUTH_TOKEN_CONFIG_KEY, type = ElementType.Text, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Bisheriges Token im Klartext"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Dieser Wert ist ungeschützt in der Konfiguration gespeichert. Hinterlegen Sie das Token als Geheimnis, wählen Sie es unter „Token“ aus und leeren Sie dieses Feld."),
-        })
-        public String authToken;
     }
 
     @LayoutElementPOJOBinding(id = REQUEST_BODY_CONFIG_GROUP_ID, type = ElementType.GroupLayout)

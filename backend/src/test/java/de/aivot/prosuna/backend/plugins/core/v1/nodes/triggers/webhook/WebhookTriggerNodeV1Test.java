@@ -1,5 +1,13 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook;
 
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvailabilityService;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.elements.enums.OverrideFunctionType;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
@@ -9,7 +17,6 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SecretSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
@@ -17,6 +24,9 @@ import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.NoCodeRegexMatchOperator;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -24,6 +34,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -34,11 +45,21 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionTestingLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolutionCache;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
+import de.aivot.prosuna.backend.process.services.ProcessNodeService;
+import de.aivot.prosuna.backend.process.services.ProcessVersionDraftGuard;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -246,8 +267,8 @@ class WebhookTriggerNodeV1Test {
             config.authConfig = new WebhookTriggerConfigV1.WebhookConfigAuth();
             config.authConfig.authMethod = authentication;
             config.authConfig.authUsername = "user";
-            config.authConfig.authPassword = "password";
-            config.authConfig.authToken = "hook+token&'=";
+            config.authPassword = "password";
+            config.authToken = "hook+token&'=";
         }
         var claim = new ProcessTestClaimEntity().setAccessKey("test-session");
         var layout = node.getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
@@ -468,19 +489,38 @@ class WebhookTriggerNodeV1Test {
     }
 
     // OP#1726
-    @Test
-    void validateConfiguration_ShouldRequireClearingPlainTextCredentialsBeforePublishing() throws Exception {
-        var basic = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC);
-        basic.authConfig.authUsername = "user";
-        basic.authConfig.authPassword = "password";
-        basic.authConfig.authPasswordSecretKey = UUID.randomUUID().toString();
-        var token = authConfig(WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM);
-        token.authConfig.authToken = "token";
+    @ParameterizedTest
+    @CsvSource({"true,basic", "true,bearer", "true,query_param", "false,basic"})
+    void publishingShouldRequireClearingEveryPlainTextCredentialWhateverAuthenticationIsConfigured(boolean authRequired, String authMethod) throws Exception {
+        var secretService = mock(SecretService.class);
+        var definition = node(secretService);
+        var service = processNodeService(definition);
+        var node = processNode();
+        node.getConfiguration()
+                .putLiteral(WebhookTriggerConfigV1.SLUG_CONFIG_KEY, "eingang")
+                .putLiteral(WebhookTriggerConfigV1.REQUEST_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_REQUIRED_CONFIG_KEY, authRequired)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, authMethod)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_USERNAME_CONFIG_KEY, "user")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, storedSecret(secretService, "Webhook-Passwort", "stored-password"))
+                .putLiteral(WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY, storedSecret(secretService, "Webhook-Token", "stored-token"))
+                .putLiteral(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, "password")
+                .putLiteral(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY, "token");
 
-        assertEquals(List.of("Das Passwort ist noch im Klartext gespeichert. Wählen Sie es unter „Passwort“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."),
-                authoringErrors(basic).get(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY));
-        assertEquals(List.of("Das Token ist noch im Klartext gespeichert. Wählen Sie es unter „Token“ als gespeichertes Geheimnis aus und leeren Sie dieses Feld."),
-                authoringErrors(token).get(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY));
+        var problems = service.validate(node, definition, false).orElseThrow();
+
+        assertEquals(List.of(
+                "Bisheriges Passwort im Klartext: Das Passwort ist noch im Klartext gespeichert. Leeren Sie dieses Feld. Wenn der Webhook das Passwort weiterhin benötigt, wählen Sie es unter „Passwort“ als gespeichertes Geheimnis aus.",
+                "Bisheriges Token im Klartext: Das Token ist noch im Klartext gespeichert. Leeren Sie dieses Feld. Wenn der Webhook das Token weiterhin benötigt, wählen Sie es unter „Token“ als gespeichertes Geheimnis aus."
+        ), problems.problems());
+        for (var fieldId : List.of(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY)) {
+            var state = problems.derivedRuntimeElementData().getElementStates().get(fieldId);
+            assertTrue(state.getVisible(), fieldId);
+            assertNotNull(state.getError(), fieldId);
+            node.getConfiguration().putLiteral(fieldId, null);
+        }
+
+        assertEquals(Optional.empty(), service.validate(node, definition, false));
     }
 
     @Test
@@ -495,20 +535,22 @@ class WebhookTriggerNodeV1Test {
     }
 
     @Test
-    void getConfigurationLayout_ShouldOfferStoredSecretsAndShowPlainTextFieldsOnlyWhileTheyHaveAValue() throws Exception {
-        var layout = node().getConfigurationLayout(configurationLayoutContext());
+    void webhooksWithoutAPlainTextCredentialShouldRequireAStoredSecretAndOfferNoPlainTextField() throws Exception {
+        var definition = node();
+        var node = processNode();
+        node.getConfiguration()
+                .putLiteral(WebhookTriggerConfigV1.AUTH_REQUIRED_CONFIG_KEY, true)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC)
+                // The other credential must not lift the requirement for this method.
+                .putLiteral(WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY, "token");
 
-        for (var fieldId : List.of(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY)) {
-            var field = layout.findChild(fieldId, SecretSelectInputElement.class).orElseThrow();
-            assertTrue(Boolean.TRUE.equals(field.getRequired()), fieldId);
-            assertNotNull(field.getVisibility(), fieldId);
-        }
-        for (var fieldId : List.of(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY, WebhookTriggerConfigV1.AUTH_TOKEN_CONFIG_KEY)) {
-            var field = layout.findChild(fieldId, TextInputElement.class).orElseThrow();
-            assertFalse(Boolean.TRUE.equals(field.getRequired()), fieldId);
-            // The field references itself, so it disappears once its plain-text value is cleared.
-            assertTrue(field.getVisibility().getReferencedIds().contains(fieldId), fieldId);
-        }
+        var states = processNodeService(definition)
+                .deriveConfiguration(node, definition, null, false)
+                .derivedRuntimeElementData()
+                .getElementStates();
+
+        assertFalse(states.get(WebhookTriggerConfigV1.AUTH_PASSWORD_CONFIG_KEY).getVisible());
+        assertNotNull(states.get(WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY).getError());
     }
 
     @ParameterizedTest
@@ -587,7 +629,7 @@ class WebhookTriggerNodeV1Test {
         config.authRequired = true;
         config.authConfig = new WebhookTriggerConfigV1.WebhookConfigAuth();
         config.authConfig.authMethod = WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER;
-        config.authConfig.authToken = "hook-token";
+        config.authToken = "hook-token";
 
         var layout = node().getTestingLayout(new ProcessNodeDefinitionTestingLayoutContext<>(
                 new UserEntity().setId("staff"), process(), processVersion(), processNode(),
@@ -600,12 +642,39 @@ class WebhookTriggerNodeV1Test {
         assertFalse(content.contains("token=hook-token"), content);
     }
 
-    private static WebhookTriggerNodeV1 node() {
+    static WebhookTriggerNodeV1 node() {
         return node(mock(SecretService.class));
     }
 
     private static WebhookTriggerNodeV1 node(SecretService secretService) {
         return new WebhookTriggerNodeV1(new PublicUrlService(prosunaConfig()), mock(ProcessNodeRepository.class), new JavascriptEngineFactoryService(List.of()), secretService);
+    }
+
+    /**
+     * A node service that really derives and validates the configuration, as for editing, publishing and calls.
+     */
+    static ProcessNodeService processNodeService(WebhookTriggerNodeV1 node) {
+        var processes = mock(ProcessRepository.class);
+        when(processes.findById(PROCESS_ID)).thenReturn(Optional.of(process()));
+        var versions = mock(ProcessVersionRepository.class);
+        when(versions.findById(ProcessVersionEntityId.of(PROCESS_ID, PROCESS_VERSION))).thenReturn(Optional.of(processVersion()));
+        var mapper = JsonMapperTestUtils.createMapper();
+        var derivation = new ElementDerivationService(
+                new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(mapper),
+                new InputVariableResolver(),
+                new AssetSelectionValidationService(mock(AssetRepository.class))
+        );
+        return new ProcessNodeService(
+                mock(ProcessNodeRepository.class), new ProcessNodeDefinitionService(List.of(node)), derivation,
+                mock(UserService.class), processes, versions, mock(ProcessEdgeRepository.class), new ProsunaConfig(),
+                mock(IdentityCommunicationAvailabilityService.class), mock(PermissionService.class),
+                new ProcessNodePortResolver(jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator()),
+                new ProcessNodePortResolutionCache(mapper), mock(ProcessVersionDraftGuard.class)
+        );
     }
 
     private static WebhookTriggerConfigV1 authConfig(String authMethod) {
@@ -694,7 +763,7 @@ class WebhookTriggerNodeV1Test {
                 .setPublicTitle("Antrag");
     }
 
-    private static ProcessNodeEntity processNode() {
+    static ProcessNodeEntity processNode() {
         return new ProcessNodeEntity()
                 .setId(NODE_ID)
                 .setProcessId(PROCESS_ID)
