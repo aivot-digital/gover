@@ -534,6 +534,44 @@ class WebhookTriggerNodeV1Test {
         )));
     }
 
+    @ParameterizedTest
+    @CsvSource({"basic", "bearer", "query_param"})
+    void publishingShouldRequireAUsableSecretForEveryAuthenticationMethod(String authMethod) throws Exception {
+        var secretService = mock(SecretService.class);
+        var definition = node(secretService);
+        var service = processNodeService(definition);
+        var secretFieldId = "basic".equals(authMethod)
+                ? WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY
+                : WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY;
+        var unreadable = storedSecret(secretService, "Webhook", "");
+        when(secretService.decrypt(secretService.retrieve(UUID.fromString(unreadable)).orElseThrow()))
+                .thenThrow(new IllegalStateException("internal decryption detail"));
+        var node = processNode();
+        node.getConfiguration()
+                .putLiteral(WebhookTriggerConfigV1.SLUG_CONFIG_KEY, "eingang")
+                .putLiteral(WebhookTriggerConfigV1.REQUEST_METHOD_CONFIG_KEY, WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_GET)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_REQUIRED_CONFIG_KEY, true)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_METHOD_CONFIG_KEY, authMethod)
+                .putLiteral(WebhookTriggerConfigV1.AUTH_USERNAME_CONFIG_KEY, "user");
+
+        for (var unusable : Map.of(
+                UUID.randomUUID().toString(), "Das ausgewählte Geheimnis wurde nicht gefunden. Wählen Sie ein anderes Geheimnis aus.",
+                "no-uuid", "Das ausgewählte Geheimnis wurde nicht gefunden. Wählen Sie ein anderes Geheimnis aus.",
+                unreadable, "Das ausgewählte Geheimnis kann nicht gelesen werden. Wählen Sie ein anderes Geheimnis aus.",
+                storedSecret(secretService, "Webhook", ""), "Das ausgewählte Geheimnis enthält keinen Wert. Wählen Sie ein anderes Geheimnis aus."
+        ).entrySet()) {
+            node.getConfiguration().putLiteral(secretFieldId, unusable.getKey());
+
+            var problems = service.validate(node, definition, false).orElseThrow();
+
+            assertEquals(1, problems.problems().size(), () -> problems.problems().toString());
+            assertEquals(unusable.getValue(), problems.derivedRuntimeElementData().getElementStates().get(secretFieldId).getError());
+        }
+
+        node.getConfiguration().putLiteral(secretFieldId, storedSecret(secretService, "Webhook", "stored-value"));
+        assertEquals(Optional.empty(), service.validate(node, definition, false));
+    }
+
     @Test
     void webhooksWithoutAPlainTextCredentialShouldRequireAStoredSecretAndOfferNoPlainTextField() throws Exception {
         var definition = node();

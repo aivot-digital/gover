@@ -672,35 +672,60 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
     private void validateAuthConfiguration(@Nonnull WebhookTriggerConfigV1.WebhookConfigAuth authConfig,
                                            @Nonnull Map<String, List<String>> errors) {
-        if (WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER.equals(authConfig.authMethod)) {
-            var token = readSecretForValidation(authConfig.authTokenSecretKey);
-            if (token != null && token.startsWith(ApiKeyJwtDecoder.API_KEY_PREFIX)) {
-                // The security configuration authenticates such bearer tokens as API keys and rejects the call before
-                // it reaches the webhook.
-                addValidationError(
-                        errors,
-                        WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY,
-                        "Das Token darf nicht mit „%s“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.".formatted(ApiKeyJwtDecoder.API_KEY_PREFIX)
-                );
+        switch (authConfig.authMethod) {
+            case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC ->
+                    readUsableSecret(authConfig.authPasswordSecretKey, WebhookTriggerConfigV1.AUTH_PASSWORD_SECRET_KEY_CONFIG_KEY, errors);
+            case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM ->
+                    readUsableSecret(authConfig.authTokenSecretKey, WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY, errors);
+            case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER -> {
+                var token = readUsableSecret(authConfig.authTokenSecretKey, WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY, errors);
+                if (token != null && token.startsWith(ApiKeyJwtDecoder.API_KEY_PREFIX)) {
+                    // The security configuration authenticates such bearer tokens as API keys and rejects the call
+                    // before it reaches the webhook.
+                    addValidationError(
+                            errors,
+                            WebhookTriggerConfigV1.AUTH_TOKEN_SECRET_KEY_CONFIG_KEY,
+                            "Das Token darf nicht mit „%s“ beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.".formatted(ApiKeyJwtDecoder.API_KEY_PREFIX)
+                    );
+                }
+            }
+            case null, default -> {
+                // The required field already reports a missing method.
             }
         }
     }
 
     /**
-     * @return the value of the selected secret, or {@code null} if none is selected or it cannot be read; the call
-     * of the webhook reports such a secret
+     * Reads the selected secret and reports one that no call could be checked against, for example because it was
+     * deleted after its selection. The messages never contain its value or the cause of a failed decryption.
+     *
+     * @return the value of the secret, or {@code null} if it is not usable or none is selected, which the required
+     * field already reports
      */
     @Nullable
-    private String readSecretForValidation(@Nullable String secretKey) {
+    private String readUsableSecret(@Nullable String secretKey,
+                                    @Nonnull String fieldId,
+                                    @Nonnull Map<String, List<String>> errors) {
+        if (StringUtils.toNullableTrimmedString(secretKey) == null) {
+            return null;
+        }
         var secret = findSecret(secretKey);
         if (secret == null) {
+            addValidationError(errors, fieldId, "Das ausgewählte Geheimnis wurde nicht gefunden. Wählen Sie ein anderes Geheimnis aus.");
             return null;
         }
+        String value;
         try {
-            return secretService.decrypt(secret);
+            value = secretService.decrypt(secret);
         } catch (Exception e) {
+            addValidationError(errors, fieldId, "Das ausgewählte Geheimnis kann nicht gelesen werden. Wählen Sie ein anderes Geheimnis aus.");
             return null;
         }
+        if (value.isBlank()) {
+            addValidationError(errors, fieldId, "Das ausgewählte Geheimnis enthält keinen Wert. Wählen Sie ein anderes Geheimnis aus.");
+            return null;
+        }
+        return value;
     }
 
     @Nullable
