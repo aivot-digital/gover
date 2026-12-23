@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
@@ -12,6 +13,10 @@ public class SelectInputElementOption implements Serializable {
 
     @Nullable
     private String label;
+
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String subLabel;
 
     @Nullable
     private String group;
@@ -34,6 +39,7 @@ public class SelectInputElementOption implements Serializable {
         SelectInputElementOption that = (SelectInputElementOption) o;
         return Objects.equals(value, that.value)
                 && Objects.equals(label, that.label)
+                && Objects.equals(subLabel, that.subLabel)
                 && Objects.equals(group, that.group);
     }
 
@@ -41,6 +47,7 @@ public class SelectInputElementOption implements Serializable {
     public int hashCode() {
         int result = Objects.hashCode(value);
         result = 31 * result + Objects.hashCode(label);
+        result = 31 * result + Objects.hashCode(subLabel);
         result = 31 * result + Objects.hashCode(group);
         return result;
     }
@@ -62,6 +69,16 @@ public class SelectInputElementOption implements Serializable {
 
     public SelectInputElementOption setLabel(@Nullable String label) {
         this.label = label;
+        return this;
+    }
+
+    @Nullable
+    public String getSubLabel() {
+        return subLabel;
+    }
+
+    public SelectInputElementOption setSubLabel(@Nullable String subLabel) {
+        this.subLabel = subLabel;
         return this;
     }
 

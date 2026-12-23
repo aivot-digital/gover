@@ -1,10 +1,9 @@
 import {GenericDetailsSkeleton} from '../../../../components/generic-details-page/generic-details-skeleton';
 import {ProcessAssignmentButton} from '../../components/process-assignment-button';
 import {useEffect, useId, useState} from 'react';
-import {Box, Button, Tooltip, Typography} from '@mui/material';
+import {Box, Button, Typography} from '@mui/material';
 import {Link as RouterLink} from 'react-router-dom';
-import Lock from '@aivot/mui-material-symbols-400-n25-outlined/Lock';
-import Cancel from '@aivot/mui-material-symbols-400-n25-outlined/Cancel';
+import {ProcessInterventionActions} from '../../dialogs/process-intervention-dialog';
 import Inbox from '@aivot/mui-material-symbols-400-n25-outlined/Inbox';
 import Sell from '@aivot/mui-material-symbols-400-n25-outlined/Sell';
 import Route from '@aivot/mui-material-symbols-400-n25-outlined/Route';
@@ -22,6 +21,7 @@ import {type ProcessInstanceDetails} from '../../entities/process-instance-detai
 import {ProcessInstanceStatusLabels} from '../../enums/process-instance-status';
 import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
 import {ProcessAssignee} from '../../components/process-assignee';
+import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
 import {ProcessInstanceDeadlineValue} from '../../components/process-instance-deadline-value';
 import {ProcessInstanceEventApiService} from '../../services/process-instance-event-api-service';
 import {type ProcessInstanceEventEntity} from '../../entities/process-instance-event-entity';
@@ -140,7 +140,7 @@ export function ProcessInstanceDetailsPageIndex() {
             children: (
                 <ProcessStatusValue
                     systemLabel={ProcessInstanceStatusLabels[instance.status]}
-                    statusOverride={instance.statusOverride}
+                    statusOverride={item.currentLock ? null : instance.statusOverride}
                 />
             ),
         },
@@ -196,6 +196,7 @@ export function ProcessInstanceDetailsPageIndex() {
 
     return (
         <Box sx={{pt: 1}}>
+            {item.currentLock && <ProcessInstanceLockAlert lock={item.currentLock} />}
             <Box
                 component="section"
                 aria-labelledby={`${sectionId}-general`}
@@ -324,34 +325,7 @@ export function ProcessInstanceDetailsPageIndex() {
                         assignedUserId={instance.assignedUserId}
                         onAssigned={refresh}
                     />
-                    <Tooltip
-                        title="Diese Funktion ist noch nicht verfügbar."
-                        arrow
-                    >
-                        <span>
-                            <Button
-                                disabled
-                                color="error"
-                                startIcon={<Lock />}
-                            >
-                                Vorgang sperren
-                            </Button>
-                        </span>
-                    </Tooltip>
-                    <Tooltip
-                        title="Diese Funktion ist noch nicht verfügbar."
-                        arrow
-                    >
-                        <span>
-                            <Button
-                                disabled
-                                color="error"
-                                startIcon={<Cancel />}
-                            >
-                                Vorgang beenden
-                            </Button>
-                        </span>
-                    </Tooltip>
+                    <ProcessInterventionActions item={item} onChanged={refresh} />
                 </Box>
             </Box>
         </Box>

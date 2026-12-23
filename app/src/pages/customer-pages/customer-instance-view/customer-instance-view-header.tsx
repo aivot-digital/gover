@@ -1,5 +1,5 @@
 import {getCustomerPageSurfaceColor} from '../../../theming/customer-page-surface';
-import React, {useMemo, useState} from 'react';
+import React, {useState} from 'react';
 import {Box, Container, IconButton, Stack, Tooltip, Typography, useTheme} from '@mui/material';
 import Accessibility from '@aivot/mui-material-symbols-400-n25-outlined/Accessibility';
 import {ProcessInstanceStatusResponse} from "./customer-task-view-api-service";
@@ -32,20 +32,15 @@ export function CustomerInstanceViewHeader(props: CustomerListPageHeaderProps) {
     const [logoStatus, setLogoStatus] = useState<'loading' | 'failed' | 'present'>('loading');
     const hasVisibleLogo = logoStatus === 'present';
 
-    const isRunning = useMemo(() => {
-        return status.status !== ProcessInstanceStatus.Completed;
-    }, [status]);
-
-    const statusLabel = useMemo(() => {
-        return isRunning ? 'Vorgang in Bearbeitung' : 'Vorgang abgeschlossen';
-    }, [isRunning]);
-
-    const StatusIcon = useMemo(() => {
-        return ProcessInstanceStatusIcons[
-            isRunning
-                ? ProcessInstanceStatus.Running
-                : ProcessInstanceStatus.Completed];
-    }, [isRunning]);
+    const displayStatus = status.status === ProcessInstanceStatus.Locked || status.status === ProcessInstanceStatus.Aborted ||
+        status.status === ProcessInstanceStatus.Completed ? status.status : ProcessInstanceStatus.Running;
+    const statusLabel = {
+        [ProcessInstanceStatus.Running]: 'Vorgang in Bearbeitung',
+        [ProcessInstanceStatus.Completed]: 'Vorgang abgeschlossen',
+        [ProcessInstanceStatus.Locked]: 'Vorgang gesperrt',
+        [ProcessInstanceStatus.Aborted]: 'Vorgang manuell beendet',
+    }[displayStatus];
+    const StatusIcon = ProcessInstanceStatusIcons[displayStatus];
 
     return (
         <Box
@@ -122,7 +117,7 @@ export function CustomerInstanceViewHeader(props: CustomerListPageHeaderProps) {
                                 <Chip
                                     icon={<StatusIcon fontSize="small"/>}
                                     label={statusLabel}
-                                    color={ProcessInstanceStatusColor[ProcessInstanceStatus.Running]}
+                                    color={ProcessInstanceStatusColor[displayStatus]}
                                     mode="soft"
                                     sx={{
                                         ml: 2,

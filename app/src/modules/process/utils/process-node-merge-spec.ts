@@ -1,10 +1,12 @@
 import {type ProcessNodeEntity} from '../entities/process-node-entity';
-import {type GroupLayout} from '../../../models/elements/form/layout/group-layout';
+import {type GroupLayout, isGroupLayout} from '../../../models/elements/form/layout/group-layout';
+import {type AssignmentContextValue} from '../../../models/elements/form/input/assignment-context-field-element';
+import {normalizeDomainAndUserSelectItem} from '../../../components/domain-user-select-field/domain-user-select-options';
 import {isFormLayoutElement} from '../../../models/elements/form-layout-element';
 import {keyById, type MergeConflictPresentation, type MergeSpec} from '../../../utils/three-way-merge';
 import {variableReferenceMergeRules} from '../../../utils/variable-reference-merge';
 import {flattenElements} from '../../../utils/flatten-elements';
-import {getLiteralAuthoredValue} from '../../../models/element-data';
+import {type AuthoredElementValues, getLiteralAuthoredValue, literalAuthoredValue} from '../../../models/element-data';
 import {
     describeElementConflict,
     formatElementConflictLabel,
@@ -31,13 +33,35 @@ export function getExternallyEditedFields(layout: GroupLayout | null): string[] 
         .map((element) => element.id);
 }
 
+// Match AssignmentContextPreset.expandLegacyValue on every merge input. Otherwise a concurrent
+// migration looks like an independent addition of all previously selected teams and people.
+function expandLegacyAssignment(configuration: AuthoredElementValues, id: string) {
+    if (!Object.hasOwn(configuration, id)) return;
+    const old = getLiteralAuthoredValue<AssignmentContextValue | unknown[] | string>(configuration[id]);
+    delete configuration[id];
+    if (old == null) return;
+
+    const context = typeof old === 'object' && !Array.isArray(old) ? old : undefined;
+    const raw = context == null ? old : context.domainAndUserSelection;
+    const selection = (Array.isArray(raw) ? raw : raw == null ? [] : [raw])
+        .map(item => normalizeDomainAndUserSelectItem(item) ?? item);
+    const general = context?.generalAssigneePreference === 'none' ? null : context?.generalAssigneePreference;
+    const repeat = context?.repeatExecutionAssigneePreference === 'none' ? null : context?.repeatExecutionAssigneePreference;
+    if (selection.length === 0 && !general && !repeat) return;
+
+    configuration[`${id}_selection`] ??= literalAuthoredValue(selection.length > 0 ? selection : null);
+    if (general) configuration[`${id}_general_preference`] ??= literalAuthoredValue(general);
+    if (repeat) configuration[`${id}_repeat_preference`] ??= literalAuthoredValue(repeat);
+}
+
 /**
  * Merges a process node edited in the node editor with a newer stored state.
  * The configuration layout resolves configuration keys, which are element IDs, to their field labels.
  */
 export function createProcessNodeMergeSpec(layout: GroupLayout | null, stored?: ProcessNodeEntity): MergeSpec<ProcessNodeEntity> {
     const layoutElements = layout == null ? [] : flattenElements(layout);
-    const externalFields = getExternallyEditedFields(layout);
+    const externalFields = stored == null ? [] : getExternallyEditedFields(layout);
+    const assignmentGroups = layoutElements.filter(isGroupLayout).filter(group => group.assignmentPurpose != null);
     const inlineDefinitions = new Set(layoutElements.filter(isUiDefinitionInputFieldElement)
         .filter((field) => !field.openExternalEditor).map((field) => field.id));
     const describeConflict: NonNullable<MergeSpec<ProcessNodeEntity>['describeConflict']> = (path, {base, mine, theirs}) => {
@@ -89,11 +113,14 @@ export function createProcessNodeMergeSpec(layout: GroupLayout | null, stored?: 
             'portResolutionProblems',
             'deadlineDefinitions',
         ],
-        // These keys are written by a separate editor and omitted by the node editor's PUT.
-        normalize: stored == null || externalFields.length === 0 ? undefined : (node) => {
+        normalize: externalFields.length === 0 && assignmentGroups.length === 0 ? undefined : (node) => {
             const configuration = {...node.configuration};
+            for (const group of assignmentGroups) {
+                expandLegacyAssignment(configuration, group.id);
+            }
+            // These keys are written by a separate editor and omitted by the node editor's PUT.
             for (const key of externalFields) {
-                if (Object.hasOwn(stored.configuration, key)) {
+                if (stored != null && Object.hasOwn(stored.configuration, key)) {
                     configuration[key] = stored.configuration[key];
                 } else {
                     delete configuration[key];

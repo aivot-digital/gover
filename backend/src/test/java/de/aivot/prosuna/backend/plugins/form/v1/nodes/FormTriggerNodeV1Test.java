@@ -4,7 +4,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
@@ -524,6 +524,7 @@ class FormTriggerNodeV1Test {
                 Map.of(FormTriggerNodeV1.DATA_KEY_PAYLOAD, Map.of("name", "Ada")));
         context.getThisTask().setRuntimeData(Map.of(FormTriggerNodeV1.DATA_KEY_PAYMENT_TRANSACTION_KEY, "tx-1"));
         var transaction = paymentTransaction(UUID.randomUUID(), confirmed ? XBezahldienstStatus.PAYED : XBezahldienstStatus.INITIAL);
+        transaction.getPaymentInformation().setTransactionReference("K-42");
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(transaction));
 
         var result = node.resume(context);
@@ -533,7 +534,7 @@ class FormTriggerNodeV1Test {
             assertEquals(Map.of("name", "Ada"), completed.getProcessData());
             assertSame(transaction.getPaymentInformation(), completed.getNodeData().get(FormTriggerNodeV1.DATA_KEY_PAYMENT_DETAILS));
             verify(context.getLogger()).logf(ProcessNodeExecutionLogLevel.Info, false, true,
-                    "Zahlung bestätigt", "Die Zahlung wurde bestätigt. Zahlungsreferenz: %s.", "„tx-1“");
+                    "Zahlung bestätigt", "%s", "Die Zahlung mit der Referenz „K-42“ wurde bestätigt.");
         } else {
             assertInstanceOf(ProcessNodeExecutionResultNoop.class, result);
             verifyNoInteractions(context.getLogger());
@@ -542,7 +543,7 @@ class FormTriggerNodeV1Test {
     }
 
     @ParameterizedTest
-    @CsvSource({"FAILED, Fehlgeschlagen, true", "CANCELED, Abgebrochen, false"})
+    @CsvSource({"FAILED, Die Zahlung ist fehlgeschlagen., true", "CANCELED, Die Zahlung wurde abgebrochen., false"})
     void failedPaymentUsesGermanStatusAndKeepsProviderDetailsInItsCause(
             XBezahldienstStatus status, String label, boolean hasProviderDetails) {
         var context = context(configuration("antrag-online", validFormLayout()), Map.of());
@@ -554,8 +555,7 @@ class FormTriggerNodeV1Test {
 
         var error = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.resume(context));
 
-        assertEquals("Die Zahlung wurde nicht erfolgreich abgeschlossen. Status: " + label + ". Zahlungsreferenz: „tx-1“.",
-                error.getMessage());
+        assertEquals(label, error.getMessage());
         if (hasProviderDetails) {
             assertInstanceOf(PaymentException.class, error.getCause());
             assertEquals(providerDetails, error.getCause().getMessage());
@@ -565,14 +565,14 @@ class FormTriggerNodeV1Test {
     }
 
     @Test
-    void missingPaymentTransactionIdentifiesThePaymentReference() {
+    void missingPaymentTransactionOmitsTheInternalKey() {
         var context = context(configuration("antrag-online", validFormLayout()), Map.of());
         context.getThisTask().setRuntimeData(Map.of(FormTriggerNodeV1.DATA_KEY_PAYMENT_TRANSACTION_KEY, "tx-1"));
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.empty());
 
         var error = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.resume(context));
 
-        assertEquals("Die zum Formulareingang gehörende Zahlungsanforderung wurde nicht gefunden. Zahlungsreferenz: „tx-1“.",
+        assertEquals("Die zum Formulareingang gehörende Zahlungsanforderung wurde nicht gefunden.",
                 error.getMessage());
     }
 
@@ -780,7 +780,7 @@ class FormTriggerNodeV1Test {
         verify(paymentTransactionService, never()).create(any(), any(), any());
         verifyNoInteractions(paymentPayloadCreationService, paymentProviderRepository);
         verify(context.getLogger()).logf(ProcessNodeExecutionLogLevel.Info, false, true,
-                "Zahlung bestätigt", "Die Zahlung wurde bestätigt. Zahlungsreferenz: %s.", "„tx-1“");
+                "Zahlung bestätigt", "%s", "Die Zahlung wurde bestätigt.");
     }
 
     @Test
@@ -845,7 +845,9 @@ class FormTriggerNodeV1Test {
         )).layout();
 
         var richText = layout.findChild("rtx", RichTextContentElement.class).orElseThrow();
-        assertTrue(richText.getContent().contains("# Zahlung bestätigt\n# Zahlung erhalten\nDanke **Ada**."));
+        var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        assertTrue(richText.getContent().contains("# Zahlung erhalten\nDanke **Ada**."));
     }
 
     @Test
@@ -919,13 +921,8 @@ class FormTriggerNodeV1Test {
                 null
         ));
 
-        var alert = view.layout()
-                .findChild(
-                        node.getKey() + "-completed-customer-task-alert",
-                        AlertContentElement.class
-                )
-                .orElseThrow();
-        assertEquals("Aufgabe abgeschlossen", alert.getTitle());
+        var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Aufgabe abgeschlossen", heading.getContent());
         assertTrue(view.events().isEmpty());
     }
 

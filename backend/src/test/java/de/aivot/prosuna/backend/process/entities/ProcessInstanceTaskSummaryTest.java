@@ -71,7 +71,7 @@ class ProcessInstanceTaskSummaryTest {
         assertEquals(summary, loaded.getExecutionSummaryMarkdown());
         var internalJson = jsonMapper.valueToTree(loaded);
         assertEquals(summary, internalJson.path("executionSummaryMarkdown").asString());
-        var customerJson = jsonMapper.valueToTree(CustomerProcessInstanceViewController.ProcessInstanceTaskStatusResponse.of(loaded));
+        var customerJson = jsonMapper.valueToTree(CustomerProcessInstanceViewController.ProcessInstanceTaskStatusResponse.of(loaded, false));
         assertFalse(customerJson.has("executionSummaryMarkdown"));
         assertFalse(customerJson.toString().contains("Prüfung abgeschlossen"));
     }

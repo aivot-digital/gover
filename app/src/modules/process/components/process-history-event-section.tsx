@@ -16,7 +16,7 @@ export function ProcessHistoryEventSection({
                                                refreshCounter,
                                            }: {
     instanceId: number;
-    scope: ProcessHistoryEventScope.ManualInterventions | ProcessHistoryEventScope.InstanceErrors;
+    scope: ProcessHistoryEventScope.ManualInterventions | ProcessHistoryEventScope.InstanceErrors | ProcessHistoryEventScope.PaymentWarnings;
     refreshCounter: number;
 }) {
     const id = useId();
@@ -27,7 +27,8 @@ export function ProcessHistoryEventSection({
     const [retry, setRetry] = useState(0);
     const [selectedEvent, setSelectedEvent] = useState<ProcessInstanceHistoryEvent>();
     const manual = scope === ProcessHistoryEventScope.ManualInterventions;
-    const title = manual ? 'Manuelle Eingriffe' : 'Fehler auf Vorgangsebene';
+    const payments = scope === ProcessHistoryEventScope.PaymentWarnings;
+    const title = manual ? 'Manuelle Eingriffe' : payments ? 'Hinweise zu Zahlungen' : 'Fehler auf Vorgangsebene';
 
     useEffect(() => {
         let active = true;
@@ -74,7 +75,9 @@ export function ProcessHistoryEventSection({
                           action={<Button color="inherit"
                                           onClick={() => setRetry(value => value + 1)}
                                           loading={loading}>Erneut versuchen</Button>}>
-            {manual ? 'Die manuellen Eingriffe konnten nicht geladen werden.' : 'Die Fehler auf Vorgangsebene konnten nicht geladen werden.'}
+            {manual ? 'Die manuellen Eingriffe konnten nicht geladen werden.'
+                : payments ? 'Die Hinweise zu Zahlungen konnten nicht geladen werden.'
+                    : 'Die Fehler auf Vorgangsebene konnten nicht geladen werden.'}
         </Alert>}
         {result == null && loading && <Skeleton variant="rounded"
                                                 height={64}/>}
@@ -135,7 +138,7 @@ export function ProcessHistoryEventSection({
             </Paper>
         ) : <Stack spacing={1}>
             {result.content.map(event => <Alert key={event.id}
-                                                severity="error"
+                                                severity={payments ? 'warning' : 'error'}
                                                 action={<Button color="inherit"
                                                                 size="small"
                                                                 onClick={() => setSelectedEvent(event)}>Details

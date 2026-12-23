@@ -14,6 +14,7 @@ public record ProcessTaskDetailsDTO(
         @Nonnull ProcessInstanceTaskEntity task,
         @Nonnull List<ProcessDeputyDTO> assignedUserDeputies,
         @Nonnull ProcessInstanceEntity instance,
+        @Nullable ProcessInstanceLockDTO currentLock,
         @Nonnull ProcessSummary process,
         @Nullable NodeSummary node,
         @Nullable ProviderSummary provider

@@ -22,7 +22,7 @@ public final class ProcessListDTO {
     }
 
     public record Task(
-            @Nonnull Long id, @Nonnull Long processInstanceId, @Nonnull String caseNumber,
+            @Nonnull Long id, @Nonnull Long processInstanceId, @Nonnull ProcessInstanceStatus instanceStatus, @Nonnull String caseNumber,
             @Nonnull List<String> assignedFileNumbers, @Nonnull Integer processId,
             @Nonnull Integer processVersion, @Nonnull String processName,
             @Nonnull String taskName, @Nullable String taskType, @Nullable String description,

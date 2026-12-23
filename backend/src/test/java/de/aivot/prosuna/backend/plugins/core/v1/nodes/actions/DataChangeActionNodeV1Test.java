@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
@@ -734,7 +735,9 @@ class DataChangeActionNodeV1Test {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("data_definition", configuration.getLiteral("data_definition"));
         effectiveValues.put("task_description", configuration.getLiteral("task_description"));
-        effectiveValues.put("assignment_context", configuration.getLiteral("assignment_context"));
+        var assignment = (AssignmentContextInputElementValue) configuration.getLiteral("assignment_context");
+        effectiveValues.put(AssignmentContextPreset.selectionId("assignment_context"), assignment.getDomainAndUserSelection());
+        effectiveValues.put(AssignmentContextPreset.generalId("assignment_context"), assignment.getGeneralAssigneePreference());
         return ElementPOJOMapper.mapToPOJO(effectiveValues, DataChangeActionNodeV1Config.class);
     }
 
