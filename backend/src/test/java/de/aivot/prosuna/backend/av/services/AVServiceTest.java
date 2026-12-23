@@ -290,6 +290,26 @@ class AVServiceTest {
         assertEquals("Die Dateiendung der Anlage \"report.exe\" ist nicht erlaubt.", exception.getTitle());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "folien.ppt, application/vnd.ms-powerpoint",
+            "folien.ppt, application/mspowerpoint",
+            "brief.fodt, application/vnd.oasis.opendocument.text-flat-xml",
+            "tabelle.fods, application/vnd.oasis.opendocument.spreadsheet-flat-xml",
+            "folien.fodp, application/vnd.oasis.opendocument.presentation-flat-xml",
+            "skizze.fodg, application/vnd.oasis.opendocument.graphics-flat-xml"
+    })
+    void applicationDefaultsShouldAcceptTheContentTypesOfAllowedOfficeFiles(String filename, String contentType) throws IOException {
+        var environment = new MockEnvironment();
+        new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yml"))
+                .forEach(environment.getPropertySources()::addLast);
+        var prosunaConfig = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
+        var service = new AVService(prosunaConfig, new ClamConfig(), new SimpleMeterRegistry());
+
+        assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", filename, contentType, new byte[]{1})));
+    }
+
     private static AVService createService(ServerSocket scanner) {
         return createService(scanner, new SimpleMeterRegistry());
     }
