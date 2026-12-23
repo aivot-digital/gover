@@ -340,14 +340,18 @@ public class StaffProcessInstanceTaskViewController {
             return List.of();
         }
 
-        return fileUploadMultipartInputService.findRemovableAttachmentKeys(
-                ElementStreamUtils.hasDynamicStructure(rootLayout)
-                        ? ElementStreamUtils.collectRuntimeInputs(rootLayout, deriveStaffInputs(
-                                taskViewData, context, rootLayout, view.data(), new ElementDerivationOptions()).getElementStates())
-                        : rootLayout,
-                taskViewData.instance().getId(),
-                taskViewData.task().getId()
-        );
+        var layout = ElementStreamUtils.hasDynamicStructure(rootLayout)
+                ? ElementStreamUtils.collectRuntimeInputs(rootLayout, deriveStaffInputs(
+                        taskViewData, context, rootLayout, view.data(), new ElementDerivationOptions()).getElementStates())
+                : rootLayout;
+        var attachmentKeys = new LinkedHashSet<>(fileUploadMultipartInputService.findRemovableAttachmentKeys(
+                layout, taskViewData.instance().getId(), taskViewData.task().getId()));
+        if (taskViewData.provider().retiresReplacedFiles()) {
+            // The task keeps the files that its fields replace, so these may also remove files of earlier tasks.
+            attachmentKeys.addAll(fileUploadMultipartInputService.findReferencedAttachmentKeys(
+                    layout, view.data(), upload -> !Boolean.TRUE.equals(upload.getDisabled())));
+        }
+        return List.copyOf(attachmentKeys);
     }
 
     @Nonnull

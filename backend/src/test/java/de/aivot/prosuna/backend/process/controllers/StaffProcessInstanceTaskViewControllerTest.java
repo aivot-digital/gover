@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -505,6 +506,36 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertEquals(List.of(upload), retrieved.removableAttachmentKeys());
         assertEquals(List.of(upload), updated.removableAttachmentKeys());
         assertEquals(fixture.task().getId(), fixture.fileUploadMultipartInputService().removableAttachmentsTaskId);
+    }
+
+    @Test
+    void editableUploadFieldsMayRemoveFilesOfEarlierTasksOnlyIfReplacedFilesAreRetired() throws ResponseException {
+        var own = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var earlier = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        var locked = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        for (var retiresReplacedFiles : List.of(true, false)) {
+            var provider = new EventValidatedStaffProcessNodeDefinition();
+            provider.retiresReplacedFiles = retiresReplacedFiles;
+            provider.uploads = List.of(upload("evidence", false), upload("lockedEvidence", true));
+            provider.data.putLiteral("evidence", List.of(Map.of("name", "antrag.pdf", "uri", FileUploadMultipartInputService.buildAttachmentUri(earlier))))
+                    .putLiteral("lockedEvidence", List.of(Map.of("name", "bescheid.pdf", "uri", FileUploadMultipartInputService.buildAttachmentUri(locked))));
+            var fixture = createFixture(provider, new TestElementDerivationService());
+            fixture.fileUploadMultipartInputService().removableAttachmentKeys = List.of(own);
+
+            var retrieved = fixture.controller().retrieve(fixture.jwt(), fixture.instance().getId(), fixture.task().getId());
+            var updated = fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+
+            var expected = retiresReplacedFiles ? Set.of(own, earlier) : Set.of(own);
+            assertEquals(expected, Set.copyOf(retrieved.removableAttachmentKeys()));
+            assertEquals(expected, Set.copyOf(updated.removableAttachmentKeys()));
+        }
+    }
+
+    private static FileUploadInputElement upload(String id, boolean disabled) {
+        var upload = new FileUploadInputElement();
+        upload.setId(id);
+        upload.setDisabled(disabled);
+        return upload;
     }
 
     @Test
@@ -1024,6 +1055,8 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
         private boolean retiresReplacedFiles;
+        private List<FileUploadInputElement> uploads = List.of();
+        private final AuthoredElementValues data = new AuthoredElementValues();
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
 
         @Override
@@ -1112,12 +1145,13 @@ class StaffProcessInstanceTaskViewControllerTest {
 
             var layout = new GroupLayoutElement();
             layout.setId("staff-root");
-            layout.setChildren(List.of(requiredField));
+            layout.addChild(requiredField);
+            uploads.forEach(layout::addChild);
             return ProcessNodeStaffView.of(
                     context,
                     layout,
                     List.of(new TaskViewEvent("Complete", "complete")),
-                    new AuthoredElementValues()
+                    data
             );
         }
 

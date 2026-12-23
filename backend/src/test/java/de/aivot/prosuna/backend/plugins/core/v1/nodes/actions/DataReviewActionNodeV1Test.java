@@ -802,6 +802,24 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aFileRemovedFromTheInternalInformationStaysRemovedInLaterRounds() throws Exception {
+        var removed = UUID.randomUUID();
+        configuration.internalInformation = group("internal", upload("evidence"));
+        task.getProcessData().put("evidence", List.of(file(removed, "alt.pdf")));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral("evidence", null)
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+        var next = othersCorrect(staffView().data());
+        assertNull(next.getLiteral("evidence"));
+        staffEvent(EVENT_ACCEPT, next);
+
+        assertNull(task.getProcessData().get("evidence"));
+        verify(attachmentService).replace(17L, List.of(removed));
+    }
+
+    @Test
     void summariesDoNotWriteTheValuesThatTheyShow() throws Exception {
         var submitted = UUID.randomUUID();
         var replacement = UUID.randomUUID();
