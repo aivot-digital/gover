@@ -222,7 +222,7 @@ public class WebhookTriggerNodeV1 implements ProcessNodeDefinition<WebhookTrigge
 
                 Ein Token für den Authorization-Header darf nicht mit `prosuna_api_` beginnen, weil Prosuna solche Werte als API-Schlüssel auswertet.
 
-                Ältere Webhooks können Passwort oder Token noch im Klartext enthalten. Veröffentlichte Prozessversionen prüfen diese Werte weiter. Bevor Sie eine neue Prozessversion veröffentlichen, wählen Sie die Zugangsdaten als gespeichertes Geheimnis aus und leeren das Klartextfeld. Beim Export eines Prozesses werden Passwort, Token und die gewählten Geheimnisse nicht übernommen; wählen Sie sie nach dem Import neu aus.
+                Ältere Webhooks können Passwort oder Token noch im Klartext enthalten. Veröffentlichte Prozessversionen prüfen diese Werte weiter. Bevor Sie eine neue Prozessversion veröffentlichen, wählen Sie die Zugangsdaten als gespeichertes Geheimnis aus und leeren das Klartextfeld. Eine zurückgezogene Prozessversion mit solchen Klartextwerten können Sie nicht erneut veröffentlichen; verwenden Sie sie als Entwurf und stellen Sie dort die Zugangsdaten um. Beim Export eines Prozesses werden Passwort, Token und die gewählten Geheimnisse nicht übernommen; wählen Sie sie nach dem Import neu aus.
 
                 Verwenden Sie zum Erproben die Testadresse aus dem Testmodus. Ihr Testschlüssel ordnet den Aufruf der Testsitzung zu; eine konfigurierte Webhook-Authentifizierung bleibt zusätzlich erforderlich. Jeder angenommene Aufruf kann einen neuen Vorgang erzeugen.
                 """;
