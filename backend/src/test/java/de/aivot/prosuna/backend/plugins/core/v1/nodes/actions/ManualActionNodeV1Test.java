@@ -648,10 +648,18 @@ class ManualActionNodeV1Test {
         assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(changed, inputs, "complete"));
     }
 
-    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithList(ReplicatingContainerLayoutElement list) throws Exception {
+    @Test
+    void conflictingRowsOfTwoListsForTheSameDataAreRejected() throws Exception {
+        var context = staffContextWithList(ListRowTestSupport.membersList(), ListRowTestSupport.rolesList());
+        var inputs = ListRowTestSupport.withAnotherRole(node.getStaffTaskView(context).data());
+
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, inputs, "complete"));
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithList(ReplicatingContainerLayoutElement... lists) throws Exception {
         var uiDefinition = new GroupLayoutElement();
         uiDefinition.setId("list-root");
-        uiDefinition.setChildren(List.of(list));
+        uiDefinition.setChildren(List.of(lists));
         var configuration = configuration();
         configuration.putLiteral(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID, uiDefinition);
         var processData = ListRowTestSupport.PROCESS_DATA;

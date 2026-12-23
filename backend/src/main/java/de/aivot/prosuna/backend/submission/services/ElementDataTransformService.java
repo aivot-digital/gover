@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.submission.services;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.EffectiveValueSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
@@ -22,7 +23,7 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.function.BiConsumer;
+import java.util.stream.IntStream;
 
 /**
  * Builds the outbound destination payload from authored element values and the element tree.
@@ -135,8 +136,8 @@ public class ElementDataTransformService {
      * ID instead of position, and new rows start without data of another row.
      *
      * @param rootElements  the form trees, whose element IDs differ. Where several write to the same destination, the
-     *                      first one decides the value and, for an array, which rows it has. Without form trees, the copy
-     *                      is unchanged.
+     *                      first one decides the value and, for an array, which rows it has. Within a form tree, the first
+     *                      list that people can edit decides the rows. Without form trees, the copy is unchanged.
      * @param currentValues the values that the rows of the form are based on, with the IDs that the form used
      */
     @Nonnull
@@ -150,7 +151,7 @@ public class ElementDataTransformService {
         var elementStates = derivedRuntimeData.getElementStates();
         var alignment = new RowAlignment(new HashMap<>(), null);
         for (var rootElement : rootElements) {
-            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, List.of(), alignment);
+            alignRows(List.of(rootElement), effectiveValues, elementStates, processDataCopy, List.of(), currentValues, List.of(), alignment);
         }
         for (var rootElement : rootElements.reversed()) {
             processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
@@ -159,40 +160,73 @@ public class ElementDataTransformService {
     }
 
     /**
-     * Finds the lists for which {@link #buildUpdatedProcessData} would remove data that they do not show, although one of
-     * their computed rows can be the changed row that these data belong to.
+     * A list for which {@link #buildUpdatedProcessData} would lose something.
      *
-     * @param onAmbiguousRows gets each of these lists with its state
+     * @param decidingList the list that decides the rows of the same array, although someone changed the rows of this list
+     *                     differently. It is {@code null} if the process data would lose data that this list does not show,
+     *                     although one of its computed rows can be the changed row that these data belong to.
      */
-    public void findAmbiguousComputedRows(@Nonnull List<? extends BaseElement> rootElements,
-                                          @Nonnull DerivedRuntimeElementData derivedRuntimeData,
-                                          @Nonnull Map<String, Object> currentProcessData,
-                                          @Nonnull AuthoredElementValues currentValues,
-                                          @Nonnull BiConsumer<ReplicatingContainerLayoutElement, ComputedElementState> onAmbiguousRows) {
+    public record RowConflict(@Nonnull ReplicatingContainerLayoutElement list,
+                              @Nonnull ComputedElementState state,
+                              @Nullable ReplicatingContainerLayoutElement decidingList) {
+    }
+
+    /** Finds the lists for which {@link #buildUpdatedProcessData} would lose something with the same arguments. */
+    @Nonnull
+    public List<RowConflict> findRowConflicts(@Nonnull BaseElement rootElement,
+                                              @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+                                              @Nonnull Map<String, Object> currentProcessData,
+                                              @Nonnull AuthoredElementValues currentValues) {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
-        var alignment = new RowAlignment(new HashMap<>(), onAmbiguousRows);
-        for (var rootElement : rootElements) {
-            alignRows(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, List.of(), currentValues, List.of(), alignment);
-        }
+        var conflicts = new ArrayList<RowConflict>();
+        alignRows(List.of(rootElement), effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, List.of(), currentValues, List.of(),
+                new RowAlignment(new HashMap<>(), conflicts));
+        return conflicts;
     }
 
     /**
-     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
-     *                        the process data, with -1 for new rows
-     * @param onAmbiguousRows gets the lists with ambiguous computed rows, or is {@code null} if nobody asks for them
+     * @param rowOrders the rows of all arrays that are in order already, by their path in the process data
+     * @param conflicts receives the conflicts, or is {@code null} if nobody asks for them
      */
-    private record RowAlignment(@Nonnull Map<List<String>, List<Integer>> rowOrders,
-                                @Nullable BiConsumer<ReplicatingContainerLayoutElement, ComputedElementState> onAmbiguousRows) {
+    private record RowAlignment(@Nonnull Map<List<String>, RowOrder> rowOrders, @Nullable List<RowConflict> conflicts) {
+    }
+
+    /**
+     * @param indices the original positions of the rows, with -1 for new rows
+     * @param list    the list that decides these rows
+     */
+    private record RowOrder(@Nonnull List<Integer> indices, @Nonnull ReplicatingContainerLayoutElement list) {
+    }
+
+    /**
+     * Lists that nobody can edit come last. They would otherwise undo what someone changes in another list for the same
+     * array.
+     */
+    private void alignRows(@Nonnull List<? extends BaseElement> elements,
+                           @Nonnull Map<String, Object> effectiveValues,
+                           @Nonnull ComputedElementStates computedElementStates,
+                           @Nonnull Map<String, Object> payload,
+                           @Nonnull List<String> payloadPath,
+                           @Nonnull AuthoredElementValues currentValues,
+                           @Nonnull List<Integer> replicationIndices,
+                           @Nonnull RowAlignment alignment) {
+        for (var editable : List.of(true, false)) {
+            for (var element : elements) {
+                alignRows(element, editable, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignment);
+            }
+        }
     }
 
     /**
      * Brings the rows in the payload into the order of the form, because values are written to rows by position.
      *
+     * @param editable        whether to handle the lists that people can edit or the others
      * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
      * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
      */
     private void alignRows(@Nonnull BaseElement element,
+                           boolean editable,
                            @Nonnull Map<String, Object> effectiveValues,
                            @Nonnull ComputedElementStates computedElementStates,
                            @Nonnull Map<String, Object> payload,
@@ -205,13 +239,13 @@ public class ElementDataTransformService {
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
             if (runtimeElement instanceof LayoutElement<?> layoutElement) {
                 for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignment);
+                    alignRows(child, editable, effectiveValues, computedElementStates, payload, payloadPath, currentValues, replicationIndices, alignment);
                 }
             }
             return;
         }
 
-        if (!effectiveValues.containsKey(replicatingContainer.getId())) {
+        if (!effectiveValues.containsKey(replicatingContainer.getId()) || isEditable(replicatingContainer) != editable) {
             return;
         }
 
@@ -234,19 +268,25 @@ public class ElementDataTransformService {
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
-        if (sharedOrder != null && !sharedOrder.equals(currentIndices)) {
-            rows = arrangeRows(rows, currentIndices, sharedOrder);
-            currentIndices = sharedOrder;
+        if (sharedOrder != null && !sharedOrder.indices().equals(currentIndices)) {
+            // Nobody can resolve a conflict in rows that belong to a computed row.
+            if (alignment.conflicts() != null && editable && elementState != null
+                    && (elementState.isAuthoredValueAdopted() || elementState.getValueSource() == EffectiveValueSource.Derived)
+                    && losesChanges(rows, currentRows, currentIndices, sharedOrder.indices())) {
+                alignment.conflicts().add(new RowConflict(replicatingContainer, elementState, sharedOrder.list()));
+            }
+            rows = arrangeRows(rows, currentIndices, sharedOrder.indices());
+            currentIndices = sharedOrder.indices();
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
         // Where another list decides the rows, they keep their data anyway. A list that people can edit starts with the rows
         // of the process data instead of computed ones.
-        if (alignment.onAmbiguousRows() != null && sharedOrder == null && elementState != null && !elementState.isAuthoredValueAdopted()
+        if (alignment.conflicts() != null && sharedOrder == null && elementState != null && !elementState.isAuthoredValueAdopted()
                 && hasAmbiguousRows(replicatingContainer, elementState, rows, currentIndices, rowListSegments, payload, replicationIndices)) {
-            alignment.onAmbiguousRows().accept(replicatingContainer, elementState);
+            alignment.conflicts().add(new RowConflict(replicatingContainer, elementState, null));
         }
         for (var segments : rowListSegments) {
-            if (alignment.rowOrders().putIfAbsent(append(payloadPath, segments), currentIndices) == null
+            if (alignment.rowOrders().putIfAbsent(append(payloadPath, segments), new RowOrder(currentIndices, replicatingContainer)) == null
                     && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {
@@ -270,21 +310,35 @@ public class ElementDataTransformService {
 
             var currentIndex = currentIndices.get(rowIndex);
             var currentRowValues = currentIndex >= 0 ? currentRows.get(currentIndex).getValues() : null;
-            for (var child : replicatingContainer.getChildren()) {
-                alignRows(
-                        child,
-                        rowValues,
-                        resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
-                        hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
-                        hasOwnRows
-                                ? append(append(payloadPath, rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
-                                : payloadPath,
-                        currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
-                        appendReplicationIndex(replicationIndices, rowIndex),
-                        alignment
-                );
-            }
+            alignRows(
+                    replicatingContainer.getChildren(),
+                    rowValues,
+                    resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
+                    hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
+                    hasOwnRows
+                            ? append(append(payloadPath, rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
+                            : payloadPath,
+                    currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
+                    appendReplicationIndex(replicationIndices, rowIndex),
+                    alignment
+            );
         }
+    }
+
+    private static boolean isEditable(@Nonnull ReplicatingContainerLayoutElement replicatingContainer) {
+        return !Boolean.TRUE.equals(replicatingContainer.getDisabled()) && !Boolean.TRUE.equals(replicatingContainer.getTechnical());
+    }
+
+    /** Whether someone added, removed or moved rows of the list, or changed a row that is missing in the other order. */
+    private static boolean losesChanges(@Nonnull List<?> rows,
+                                        @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                        @Nonnull List<Integer> currentIndices,
+                                        @Nonnull List<Integer> order) {
+        if (!currentIndices.equals(IntStream.range(0, currentRows.size()).boxed().toList())) {
+            return true;
+        }
+        return currentIndices.stream().anyMatch(index -> !order.contains(index)
+                && !Objects.equals(ComparableElementValue.of(rows.get(index)), ComparableElementValue.of(currentRows.get(index))));
     }
 
     /**

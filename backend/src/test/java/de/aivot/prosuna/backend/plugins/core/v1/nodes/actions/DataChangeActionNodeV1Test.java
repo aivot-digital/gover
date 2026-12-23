@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -837,6 +838,125 @@ class DataChangeActionNodeV1Test {
                 Map.of("name", "Ada L.", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
                 Map.of("name", "Bob B.", "age", 41, "pets", List.of(Map.of("name", "Kimi", "chip", 3)))
         ), result.getProcessData().get("members"));
+    }
+
+    @Test
+    void twoListsForTheSameDataKeepTheChangesOfBoth() throws Exception {
+        var ada = Map.of("name", "Ada", "age", 33, "role", "Kasse");
+        var bob = Map.of("name", "Bob", "age", 41, "role", "Vorstand");
+        var dana = Map.of("name", "Dana", "role", "Vorsitz");
+        var withoutRole = Map.of("name", "Dana");
+
+        assertEquals(List.of(ada, bob), completeNamesAndRoles(List.of(0, 1), List.of(0, 1)));
+        assertEquals(List.of(ada, bob, dana), completeNamesAndRoles(List.of(0, 1, -1), List.of(0, 1, -1)));
+        assertEquals(List.of(dana, bob), completeNamesAndRoles(List.of(-1, 1), List.of(-1, 1)));
+        assertEquals(List.of(bob, ada), completeNamesAndRoles(List.of(1, 0), List.of(1, 0)));
+        // The second list follows the first one, which loses nothing.
+        assertEquals(List.of(bob, withoutRole, ada), completeNamesAndRoles(List.of(1, -1, 0), List.of(0, 1)));
+        assertEquals(List.of(bob), completeNamesAndRoles(List.of(1), List.of(0, 1)));
+    }
+
+    @Test
+    void rowChangesThatTheFirstListForTheSameDataWouldDiscardAreRejected() {
+        assertConflictingRows(List.of(0, 1), List.of(0, 1, -1));
+        assertConflictingRows(List.of(0, 1), List.of(0));
+        assertConflictingRows(List.of(0, 1), List.of(1, 0));
+        assertConflictingRows(List.of(0, 1, -1), List.of(0, 1, -1, -1));
+        assertConflictingRows(List.of(0), List.of(1));
+        // The first list removes the row of a member whose role was changed.
+        assertConflictingRows(List.of(1), List.of(0, 1), "Schriftführung");
+    }
+
+    @Test
+    void aListThatNobodyCanEditFollowsTheRowsOfAnotherListForTheSameData() throws Exception {
+        var names = ListRowTestSupport.membersList();
+        names.setDisabled(true);
+        var ada = Map.of("name", "Ada", "age", 33, "role", "Kasse");
+        var bob = Map.of("name", "Bob", "age", 41, "role", "Vorstand");
+
+        assertEquals(List.of(bob, ada, Map.of("role", "Vorsitz")), completeNamesAndRoles(names, List.of(0, 1), List.of(1, 0, -1), null));
+        // Nobody can change the rows of a computed list, so it only follows.
+        var computed = ListRowTestSupport.computedMembersList("$.members.slice(1).map(member => ({memberName: member.name}))");
+        assertEquals(List.of(ada, bob), completeNamesAndRoles(computed, List.of(0, 1), List.of(0, 1), null));
+    }
+
+    @Test
+    void computedRowsThatPeopleCanEditDoNotDisappearBecauseOfAnotherListForTheSameData() throws Exception {
+        var roles = ListRowTestSupport.rolesList();
+        roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("[{memberRole: 'Kasse'}, {memberRole: 'Vorstand'}]")));
+        var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), roles), null), Map.of());
+
+        assertNotNull(rejectedStates(context, new AuthoredElementValues()).get("rolesList").getError());
+        var names = authored("membersList", List.of(Map.of("values", authored("memberName", "Ada")), Map.of("values", authored("memberName", "Bob"))));
+        assertEquals(List.of(Map.of("name", "Ada", "role", "Kasse"), Map.of("name", "Bob", "role", "Vorstand")),
+                node.onEventFromStaffTaskView(context, names, "complete").orElseThrow().getProcessData().get("members"));
+    }
+
+    @Test
+    void conflictingRowsOfNestedListsAreReportedInTheirRow() throws Exception {
+        var chip = new TextInputElement();
+        chip.setId("petChip");
+        chip.setDestinationKey("chip");
+        var chips = new ReplicatingContainerLayoutElement();
+        chips.setId("chipsList");
+        chips.setDestinationKey("pets");
+        chips.setChildren(List.of(chip));
+        var roles = ListRowTestSupport.rolesList();
+        roles.setChildren(List.of(roles.getChildren().getFirst(), chips));
+        var context = staffContext(configuration(List.of(ListRowTestSupport.membersListWithPets(), roles), null), Map.of("members", List.of(
+                Map.of("name", "Ada", "pets", List.of(Map.of("name", "Mia", "chip", "1"))),
+                Map.of("name", "Bob", "pets", List.of(Map.of("name", "Kim", "chip", "3"))))));
+        var inputs = node.getStaffTaskView(context).data();
+        var bob = ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral("rolesList")).getLast().getValues();
+        bob.putLiteral("chipsList", ListRowTestSupport.arrange(bob, "chipsList", List.of(0, -1), "petChip", "4"));
+
+        var states = rejectedStates(context, inputs);
+
+        var rows = states.get("rolesList").getSubStates();
+        assertNull(states.get("rolesList").getError());
+        assertNull(rows.getFirst().getStates().get("chipsList").getError());
+        assertTrue(rows.getLast().getStates().get("chipsList").getError().startsWith("Diese Liste und eine andere Liste"));
+
+        // The same change in the first list resolves the conflict.
+        var bobWithName = ListRowTestSupport.rows(inputs).getLast().getValues();
+        bobWithName.putLiteral("petsList", ListRowTestSupport.arrange(bobWithName, "petsList", List.of(0, -1), "petName", "Rex"));
+        var result = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow();
+        assertEquals(List.of(Map.of("name", "Kim", "chip", "3"), Map.of("name", "Rex", "chip", "4")),
+                ((Map<?, ?>) ((List<?>) result.getProcessData().get("members")).getLast()).get("pets"));
+    }
+
+    private Object completeNamesAndRoles(List<Integer> names, List<Integer> roles) throws Exception {
+        return completeNamesAndRoles(ListRowTestSupport.membersList(), names, roles, null);
+    }
+
+    private void assertConflictingRows(List<Integer> names, List<Integer> roles) {
+        assertConflictingRows(names, roles, null);
+    }
+
+    private void assertConflictingRows(List<Integer> names, List<Integer> roles, String firstRole) {
+        var list = ListRowTestSupport.membersList();
+        list.setLabel("Namen");
+        var error = assertThrows(ResponseException.class, () -> completeNamesAndRoles(list, names, roles, firstRole));
+        var states = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates();
+        assertTrue(states.get("rolesList").getError().startsWith("Diese Liste und die Liste „Namen“"));
+        assertNull(states.get("membersList").getError());
+    }
+
+    private Object completeNamesAndRoles(ReplicatingContainerLayoutElement namesList, List<Integer> names, List<Integer> roles, String firstRole) throws Exception {
+        var context = staffContext(configuration(List.of(namesList, ListRowTestSupport.rolesList()), null), Map.of("members", List.of(
+                Map.of("name", "Ada", "age", 33, "role", "Kasse"), Map.of("name", "Bob", "age", 41, "role", "Vorstand"))));
+        var inputs = node.getStaffTaskView(context).data();
+        if (firstRole != null) {
+            ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral("rolesList")).getFirst().getValues().putLiteral("memberRole", firstRole);
+        }
+        inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", names, "memberName", "Dana"))
+                .putLiteral("rolesList", ListRowTestSupport.arrange(inputs, "rolesList", roles, "memberRole", "Vorsitz"));
+        return node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members");
+    }
+
+    private ComputedElementStates rejectedStates(ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context, AuthoredElementValues inputs) {
+        var error = assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, inputs, "complete"));
+        return assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates();
     }
 
     private ProcessNodeExecutionResultTaskCompleted complete(ReplicatingContainerLayoutElement list, Map<String, Object> processData) throws Exception {

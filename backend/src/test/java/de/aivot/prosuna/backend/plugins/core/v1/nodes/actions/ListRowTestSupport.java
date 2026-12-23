@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** A list whose form shows only the name of each member, while the process data also contain the age. */
 final class ListRowTestSupport {
@@ -30,6 +31,33 @@ final class ListRowTestSupport {
         members.setDestinationKey("members");
         members.setChildren(List.of(name));
         return members;
+    }
+
+    /** A second list for the same members, which shows their role instead of their name. */
+    static ReplicatingContainerLayoutElement rolesList() {
+        var role = new TextInputElement();
+        role.setId("memberRole");
+        role.setDestinationKey("role");
+        var roles = new ReplicatingContainerLayoutElement();
+        roles.setId("rolesList");
+        roles.setDestinationKey("members");
+        roles.setChildren(List.of(role));
+        return roles;
+    }
+
+    /** Keeps the rows at these positions in this order. A new row with the value takes the place of -1. */
+    static List<ReplicatingContainerLayoutElementValue> arrange(AuthoredElementValues values, String listId, List<Integer> positions, String fieldId, String newValue) {
+        var rows = ReplicatingContainerLayoutElement._formatValue(values.getLiteral(listId));
+        return positions.stream()
+                .map(position -> position >= 0 ? rows.get(position) : new ReplicatingContainerLayoutElementValue()
+                        .setId(UUID.randomUUID().toString().replaceFirst("-4", "-7"))
+                        .setValues(new AuthoredElementValues().putLiteral(fieldId, newValue)))
+                .toList();
+    }
+
+    /** Adds a row to the second list only. */
+    static AuthoredElementValues withAnotherRole(AuthoredElementValues viewData) {
+        return viewData.putLiteral("rolesList", arrange(viewData, "rolesList", List.of(0, 1, -1), "memberRole", "Vorsitz"));
     }
 
     /** A list that nobody can edit, because a script computes its rows. */

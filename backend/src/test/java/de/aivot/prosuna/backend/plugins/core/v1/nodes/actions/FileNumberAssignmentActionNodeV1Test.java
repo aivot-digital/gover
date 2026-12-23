@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
@@ -426,6 +427,21 @@ class FileNumberAssignmentActionNodeV1Test {
         var result = node.onEventFromStaffTaskView(context, inputs, "assign").orElseThrow();
 
         assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
+    @Test
+    void theTaskViewReportsConflictingRowsOfTwoListsForTheSameData() throws Exception {
+        var config = uiDefinitionConfig();
+        config.uiDefinition.setChildren(List.of(config.uiDefinition.getChildren().getFirst(), ListRowTestSupport.membersList(), ListRowTestSupport.rolesList()));
+        var context = staffContext(config, ListRowTestSupport.PROCESS_DATA);
+        var inputs = ListRowTestSupport.withAnotherRole(node.getStaffTaskView(context).data());
+        var view = node.getStaffTaskView(context);
+
+        // The controller derives like this and rejects the event before the node handles it.
+        var states = derivationService().derive(new ElementDerivationRequest((BaseElement) view.layout(), inputs,
+                new ElementDerivationOptions().setPrefilledValues(view.prefilledValues()), context.getCurrentProcessExecutionData())).getElementStates();
+
+        assertTrue(states.get("rolesList").getError().startsWith("Diese Liste und eine andere Liste"));
     }
 
     private static List<String> visibleFields(de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement layout,

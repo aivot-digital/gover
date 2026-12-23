@@ -101,6 +101,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedList;
@@ -1590,6 +1591,35 @@ class ElementDerivationServiceTest {
         ids = rowIdsOfCustomer(root, Map.of("people", List.of(ada, unnamed)));
         assertEquals("first", ids.getFirst());
         assertTrue(AuthoredInputValueService.isGeneratedRowId(ids.getLast()));
+    }
+
+    @Test
+    void shouldReportConflictingRowsOfTwoListsToCustomers() {
+        var children = new ArrayList<BaseFormElement>();
+        var prefilledValues = new AuthoredElementValues();
+        for (var id : List.of("names", "roles")) {
+            var input = new TextInputElement();
+            input.setId(id + "-input");
+            // Without a key of its own, the list writes to the array that its fields address.
+            input.setDestinationKey("people[*]." + id);
+            var list = new ReplicatingContainerLayoutElement();
+            list.setId(id);
+            list.setChildren(List.of(input));
+            children.add(list);
+            prefilledValues.putLiteral(id, List.of(new ReplicatingContainerLayoutElementValue().setId(id + "-first").setValues(new AuthoredElementValues())));
+        }
+        var inputs = new AuthoredElementValues().putLiteral("names", prefilledValues.getLiteral("names")).putLiteral("roles", null);
+        var options = new ElementDerivationOptions().setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(prefilledValues).setPrefilledValues(prefilledValues);
+        var processData = new ProcessExecutionData().addProcessData(Map.of("people", List.of(Map.of("age", 33))));
+
+        var states = derive(createRoot(children), inputs, options, processData, InputModeEvaluationContext.Runtime).getElementStates();
+        assertTrue(states.get("roles").getError().startsWith("Diese Liste und eine andere Liste"));
+
+        // Previews while someone edits the form do not report it yet.
+        options.setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
+        states = derive(createRoot(children), inputs, options, processData, InputModeEvaluationContext.Runtime).getElementStates();
+        assertNull(states.get("roles").getError());
     }
 
     /** Derives like a customer task: the prefilled rows are also the trusted values of the locked list. */
