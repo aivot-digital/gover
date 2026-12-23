@@ -2,6 +2,8 @@ import {useState} from 'react';
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {describe, expect, it, vi} from 'vitest';
+import {StorageKey} from '../../../data/storage-key';
+import {StorageScope, StorageService} from '../../../services/storage-service';
 import {
     ProcessNodeExecutionType,
     type ProcessNodeProvider,
@@ -38,14 +40,20 @@ describe('createNodeProviderSearch', () => {
 });
 
 describe('SelectNodeProviderDialog', () => {
-    it.each([undefined, () => true])('does not offer the FIT-Connect elements', (filter) => {
+    const fitConnectTrigger = createProvider({
+        name: 'FIT-Connect-Zustellpunkt',
+        key: 'de.aivot.core.fit_connect_trigger',
+        type: ProcessNodeType.Trigger,
+    });
+    const fitConnectAction = createProvider({
+        name: 'Daten über FIT-Connect senden',
+        key: 'de.aivot.core.fit_connect_send_json',
+    });
+
+    it.each([undefined, () => true])('does not offer the FIT-Connect elements by default', (filter) => {
         render(<SelectNodeProviderDialog
             open
-            nodeProviders={[
-                createProvider(),
-                createProvider({name: 'FIT-Connect-Zustellpunkt', key: 'de.aivot.core.fit_connect_trigger'}),
-                createProvider({name: 'Daten über FIT-Connect senden', key: 'de.aivot.core.fit_connect_send_json'}),
-            ]}
+            nodeProviders={[createProvider(), fitConnectTrigger, fitConnectAction]}
             filter={filter}
             onClose={vi.fn()}
             onSelect={vi.fn()}
@@ -53,6 +61,37 @@ describe('SelectNodeProviderDialog', () => {
 
         expect(screen.getByRole('button', {name: 'Test node: Details anzeigen'})).toBeVisible();
         expect(screen.queryByRole('button', {name: /FIT-Connect/})).not.toBeInTheDocument();
+    });
+
+    it('offers the FIT-Connect elements when experimental features are enabled', async () => {
+        StorageService.storeObject(StorageKey.ShowExperimentalFeatures, 'true', StorageScope.Local);
+        const user = userEvent.setup();
+        const onSelect = vi.fn();
+        render(<SelectNodeProviderDialog
+            open
+            nodeProviders={[createProvider(), fitConnectTrigger, fitConnectAction]}
+            onClose={vi.fn()}
+            onSelect={onSelect}
+        />);
+
+        await user.click(screen.getByRole('button', {name: 'FIT-Connect-Zustellpunkt: Hinzufügen'}));
+        expect(onSelect).toHaveBeenLastCalledWith(fitConnectTrigger);
+        await user.click(screen.getByRole('button', {name: 'Daten über FIT-Connect senden: Hinzufügen'}));
+        expect(onSelect).toHaveBeenLastCalledWith(fitConnectAction);
+    });
+
+    it('applies the filter to the FIT-Connect elements when experimental features are enabled', () => {
+        StorageService.storeObject(StorageKey.ShowExperimentalFeatures, 'true', StorageScope.Local);
+        render(<SelectNodeProviderDialog
+            open
+            nodeProviders={[createProvider(), fitConnectTrigger, fitConnectAction]}
+            filter={(provider) => provider.type === ProcessNodeType.Trigger}
+            onClose={vi.fn()}
+            onSelect={vi.fn()}
+        />);
+
+        expect(screen.getByRole('button', {name: 'FIT-Connect-Zustellpunkt: Details anzeigen'})).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Daten über FIT-Connect senden: Details anzeigen'})).not.toBeInTheDocument();
     });
 
     it('starts other details at the top while preserving the list, search and focus', async () => {
