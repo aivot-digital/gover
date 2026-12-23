@@ -34,6 +34,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
@@ -950,23 +951,8 @@ class HttpActionNodeV1Test {
 
     @Test
     void init_ShouldExplainABlockedAddress() {
-        var properties = new HttpServiceProperties();
-        properties.setConnectionTimeoutSeconds(2);
-        properties.setReadTimeoutSeconds(2);
-        var restrictedNode = new HttpActionNodeV1(
-                new AuthoredTargetHttpService(properties),
-                new HttpServiceProperties(),
-                templateRenderService,
-                new JavascriptEngineFactoryService(List.of()),
-                processInstanceAttachmentService,
-                processInstanceAttachmentSetService,
-                storageService,
-                secretService,
-                assetContentResolverService
-        );
-
         var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
-                () -> restrictedNode.init(context(baseConfig("GET", "http://127.0.0.1:9/intern", "text", "200"))));
+                () -> nodeWithRealHttpService().init(context(baseConfig("GET", "http://127.0.0.1:9/intern", "text", "200"))));
 
         assertEquals("Die Adresse „127.0.0.1“ ist für HTTP-Aufrufe aus Prozessen gesperrt, weil sie auf den Prosuna-Server selbst oder ein besonderes Netz verweist. Der Betrieb kann Adressbereiche mit PROSUNA_HTTP_ALLOWED_ADDRESSES freigeben.", exception.getMessage());
     }
@@ -1029,6 +1015,21 @@ class HttpActionNodeV1Test {
         assertNull(withoutBody.get("contentType"));
         assertEquals(List.of("content-type"), withoutBody.get("headerNames"));
         assertFalse(withoutBody.toString().contains("geheim"), withoutBody.toString());
+    }
+
+    @Test
+    void init_ShouldNotQuoteASecretThatIsNoValidHeaderValue() throws Exception {
+        var configuration = baseConfig("GET", "http://127.0.0.1:9/intern", "text", "200");
+        configuration.additionalSettings = new HttpActionNodeV1Config.AdditionalSettings();
+        configuration.additionalSettings.secretHeaders = List.of(secretHeader("X-API-Key", storedSecret("geheim€")));
+
+        var exception = assertThrows(ProcessNodeExecutionException.class,
+                () -> nodeWithRealHttpService().init(context(configuration)));
+
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            assertFalse(String.valueOf(cause.getMessage()).contains("geheim"), cause.toString());
+        }
+        assertEquals("Der Wert des HTTP-Headers „X-API-Key“ enthält Zeichen, die in HTTP-Headern nicht zulässig sind. Prüfen Sie den Wert oder das gewählte Geheimnis.", exception.getMessage());
     }
 
     @Test
@@ -1186,6 +1187,23 @@ class HttpActionNodeV1Test {
         var cleaned = node.cleanConfigurationForExport(configuration);
 
         assertEquals(List.of("url"), List.copyOf(cleaned.keySet()));
+    }
+
+    private HttpActionNodeV1 nodeWithRealHttpService() {
+        var properties = new HttpServiceProperties();
+        properties.setConnectionTimeoutSeconds(2);
+        properties.setReadTimeoutSeconds(2);
+        return new HttpActionNodeV1(
+                new AuthoredTargetHttpService(properties),
+                new HttpServiceProperties(),
+                templateRenderService,
+                new JavascriptEngineFactoryService(List.of()),
+                processInstanceAttachmentService,
+                processInstanceAttachmentSetService,
+                storageService,
+                secretService,
+                assetContentResolverService
+        );
     }
 
     @SuppressWarnings("unchecked")

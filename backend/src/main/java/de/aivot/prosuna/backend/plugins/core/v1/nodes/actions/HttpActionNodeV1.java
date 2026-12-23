@@ -506,6 +506,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         PreparedRequest request;
         try {
             request = prepareRequest(context, configuration, method, uri, headers);
+            requireValidHeaderValues(request.headers());
             response = httpService.request(
                     HttpMethod.valueOf(method),
                     uri,
@@ -650,6 +651,24 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                 .create()
                 .with(headers)
                 .withContentType(contentType.toString());
+    }
+
+    /**
+     * The JDK client rejects such values with a message that quotes them, which the history and the log would store.
+     */
+    private static void requireValidHeaderValues(@Nonnull HttpServiceHeaders headers) throws ProcessNodeExecutionExceptionInvalidConfiguration {
+        var invalidHeaderNames = new ArrayList<String>();
+        headers.forEach((name, value) -> {
+            if (value.chars().anyMatch(character -> character > 255 || character == 127 || (character < ' ' && character != '\t'))) {
+                invalidHeaderNames.add(name);
+            }
+        });
+        if (!invalidHeaderNames.isEmpty()) {
+            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                    "Der Wert des HTTP-Headers %s enthält Zeichen, die in HTTP-Headern nicht zulässig sind. Prüfen Sie den Wert oder das gewählte Geheimnis.",
+                    StringUtils.quote(invalidHeaderNames.getFirst())
+            );
+        }
     }
 
     @Nonnull
