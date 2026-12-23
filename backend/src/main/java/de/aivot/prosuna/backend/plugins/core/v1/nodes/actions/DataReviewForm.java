@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHisto
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -37,7 +38,6 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -513,8 +513,8 @@ final class DataReviewForm {
                                 @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
         return inputs(field, after.getElementStates())
                 .filter(input -> !Objects.equals(
-                        normalize(DataReviewState.toJsonValue(before.get(input.getId()))),
-                        normalize(DataReviewState.toJsonValue(after.getEffectiveValues().get(input.getId())))
+                        ComparableElementValue.of(before.get(input.getId())),
+                        ComparableElementValue.of(after.getEffectiveValues().get(input.getId()))
                 ))
                 .map(input -> {
                     var oldValue = before.get(input.getId());
@@ -658,36 +658,6 @@ final class DataReviewForm {
         return current instanceof GroupLayoutElement group
                 ? group.getChildren().stream().flatMap(child -> inputs(child, states))
                 : Stream.empty();
-    }
-
-    /**
-     * Treats values alike that people cannot tell apart, such as a missing and an empty text. Forms send one or the
-     * other depending on whether a field was touched.
-     */
-    @Nullable
-    private static Object normalize(@Nullable Object value) {
-        return switch (value) {
-            case null -> null;
-            case Boolean bool -> bool ? true : null;
-            case Number number -> new BigDecimal(number.toString()).stripTrailingZeros();
-            case String string -> string.isBlank() ? null : string.trim();
-            case List<?> list -> list.isEmpty() ? null : list.stream().map(DataReviewForm::normalize).collect(Collectors.toCollection(ArrayList::new));
-            case Map<?, ?> map -> {
-                // The ID of a row is technical and can change with every form.
-                if (map.size() == 2 && map.containsKey("id") && map.containsKey("values")) {
-                    yield normalize(map.get("values"));
-                }
-                var normalized = new LinkedHashMap<Object, Object>();
-                map.forEach((key, entry) -> {
-                    var normalizedEntry = normalize(entry);
-                    if (normalizedEntry != null) {
-                        normalized.put(key, normalizedEntry);
-                    }
-                });
-                yield normalized.isEmpty() ? null : normalized;
-            }
-            default -> value;
-        };
     }
 
     @Nonnull

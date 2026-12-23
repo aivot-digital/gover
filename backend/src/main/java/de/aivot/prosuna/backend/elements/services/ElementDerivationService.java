@@ -460,16 +460,14 @@ public class ElementDerivationService {
 
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
+                    // Computed rows often lack an ID, but views and callers match rows by it in later requests.
+                    if (childRowValuesAlreadyResolved) {
+                        AuthoredInputValueService.assignComputedRowIds(replicatingContainer.getId(), effectiveChildDataSetList);
+                    }
                     // Iterate through the list of all child data sets.
                     for (var itemIndex = 0; itemIndex < effectiveChildDataSetList.size(); itemIndex++) {
                         var rawEffectiveChildDataSet = effectiveChildDataSetList.get(itemIndex);
                         if (rawEffectiveChildDataSet instanceof ReplicatingContainerLayoutElementValue effectiveChildDataSet) {
-                            // Computed rows often lack an ID, but views and callers match rows by it in later requests.
-                            if (childRowValuesAlreadyResolved && effectiveChildDataSet.getId() == null) {
-                                effectiveChildDataSet.setId(AuthoredInputValueService.positionalRowId(
-                                        "computed/" + replicatingContainer.getId() + "/" + itemIndex + "/"));
-                            }
-
                             // Create a new container for the computed element states of the current child data set.
                             // Add this to the list of computed element states of the replicating list container.
                             var childItemElementStates = new ComputedElementStates();

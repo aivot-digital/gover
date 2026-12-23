@@ -303,6 +303,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Felder, die in der UI-Definition gesperrt sind, bleiben für alle gesperrt. In einer **„Feldgruppe für mehrere Einträge“** wird jedes Feld jedes Eintrags einzeln bewertet. Einträge lassen sich nur hinzufügen, entfernen oder verschieben, wenn an der Feldgruppe selbst **„Selbst korrigieren“** gewählt ist, bei Beteiligten **„Angabe ändern“**. Feldgruppen innerhalb eines Eintrags werden als Ganzes bewertet. Inhalte in einer **„Zusammenfassung“** werden nur angezeigt.
 
+                Berechnet eine Feldgruppe ihre Einträge aus anderen Angaben, die sich während der Prüfung ändern, gelten Bewertungen, Kommentare und Korrekturen nur noch für Einträge, die eindeutig zugeordnet werden können. Neue und geänderte Einträge müssen erneut bewertet werden. Gibt die Berechnung zu jedem Eintrag eine eigene `id` als Text zurück, bleibt die Zuordnung auch bei geänderten Angaben erhalten.
+
                 Entfernt die Prüfung die letzte Datei eines Anlagensatzes ohne Ersatz, schlagen spätere Prozesselemente fehl, die Dateien aus diesem Anlagensatz erwarten.
 
                 Endet die Aufgabe durch eine Fristüberschreitung, bleiben die Vorgangsdaten unverändert. Die bis dahin übermittelten Korrekturen stehen nur in den Elementdaten. Neu hochgeladene Dateien bleiben neben den bisherigen im Anlagensatz.
@@ -833,7 +835,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(configuration.dataDefinition, states, field -> staffFrame(context, state, field)));
-            lockRows(context, state, inputs, options, trusted, states);
+            lockRows(context, state, inputs, options, trusted, states, Map.of());
             addDefaultRows(context, state, inputs, options, trusted, states);
         });
     }
@@ -843,13 +845,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                  @Nonnull AuthoredElementValues inputs,
                                  @Nonnull ElementDerivationOptions options,
                                  @Nonnull AuthoredElementValues trusted,
-                                 @Nonnull ComputedElementStates states) {
+                                 @Nonnull ComputedElementStates states,
+                                 @Nonnull Map<String, String> changedRows) {
         var fields = DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition, states);
         options.setFixedRowContainerIds(fixedRowContainerIds(fields, "", inputs,
                         (key, choice) -> Action.Corrected.key().equals(choice)))
                 .setRowOptions(rowOptions(fields, "", trusted, inputs, states,
                         (key, choice) -> Action.Corrected.key().equals(choice),
-                        (field, key) -> staffFrame(context, state, field, key)));
+                        (field, key) -> withChangedRows(staffFrame(context, state, field, key), key, changedRows)));
     }
 
     /**
@@ -872,7 +875,84 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         removeDefaultLists(fields, trusted, inputsWithoutLists, states);
         putDefaultRows(fields, elementDerivationService.derive(new ElementDerivationRequest(
                 definition, inputsWithoutLists, options, context.getCurrentProcessExecutionData())).getEffectiveValues(), trusted, states);
-        lockRows(context, state, inputs, options, trusted, states);
+        var changedRows = changedRows(context, state, inputs, trusted, states);
+        lockRows(context, state, inputs, options, trusted, states, changedRows);
+        var replaced = new HashMap<>(options.getReplacedElements());
+        fields.stream().filter(list -> changedRows.containsKey(list.getId())).forEach(list -> {
+            var frame = withChangedRows(staffFrame(context, state, list), list.getId(), changedRows);
+            replaced.put(frame.getId(), frame);
+        });
+        options.setReplacedElements(replaced);
+    }
+
+    /**
+     * Finds the lists whose inputs contain computed rows that do not exist anymore, because the values from which they
+     * are computed changed. The inputs in these rows must not move to other rows, which could belong to someone else.
+     *
+     * @return what staff have to do by the key of the list
+     */
+    @Nonnull
+    private Map<String, String> changedRows(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                            @Nonnull DataReviewState state,
+                                            @Nonnull AuthoredElementValues inputs,
+                                            @Nonnull AuthoredElementValues trusted,
+                                            @Nonnull ComputedElementStates states) {
+        var changedRows = new HashMap<String, String>();
+        collectChangedRows(changedRows, DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition, states), "",
+                staffData(context, state, states), trusted, inputs, states);
+        return changedRows;
+    }
+
+    /** @param stored the trusted data without the computed rows */
+    private static void collectChangedRows(@Nonnull Map<String, String> changedRows,
+                                           @Nonnull List<BaseFormElement> fields,
+                                           @Nonnull String keyPrefix,
+                                           @Nonnull AuthoredElementValues stored,
+                                           @Nonnull AuthoredElementValues trusted,
+                                           @Nonnull AuthoredElementValues inputs,
+                                           @Nonnull ComputedElementStates states) {
+        for (var field : fields) {
+            if (!(DataReviewForm.rowContainer(field) instanceof ReplicatingContainerLayoutElement list)) {
+                continue;
+            }
+            var id = list.getId();
+            // A list inside a computed row is computed as well, even without a function of its own.
+            if (!stored.containsKey(id) && (list.getValue() != null || trusted.containsKey(id))) {
+                var computedIds = DataReviewForm.rowIds(trusted.getLiteral(id));
+                var enteredIds = DataReviewForm.rowIds(inputs.getLiteral(id));
+                var changed = IntStream.range(0, enteredIds.size())
+                        .filter(index -> enteredIds.get(index) != null && !computedIds.contains(enteredIds.get(index))
+                                && !AuthoredInputValueService.isAddedRowId(enteredIds.get(index)))
+                        .mapToObj(index -> DataReviewForm.rowLabel(list, index))
+                        .collect(Collectors.joining(", "));
+                if (!changed.isEmpty()) {
+                    changedRows.put(keyPrefix + id, "Die Angaben, aus denen diese Datensätze berechnet werden, wurden geändert. "
+                            + (Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(list)))
+                            ? "Entfernen Sie die Datensätze, die auf früheren Angaben beruhen (" + changed + "), oder wählen Sie eine andere Bewertung, um die neu berechneten Datensätze zu übernehmen."
+                            : "Bewertungen, Kommentare und Korrekturen gelten nur noch für Datensätze, die eindeutig zugeordnet werden können. Bewerten Sie alle noch offenen Datensätze."));
+                }
+            }
+            forEachRow(list, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) ->
+                    collectChangedRows(changedRows, rowFields, key, rowInputs(stored, id, rowId), values, rowInputs(inputs, id, rowId), rowStates));
+        }
+    }
+
+    /** Tells staff in the frame of a list why ratings are missing or which rows they have to remove, see {@link #changedRows}. */
+    @Nonnull
+    private static ReviewFrameLayoutElement withChangedRows(@Nonnull ReviewFrameLayoutElement frame,
+                                                            @Nullable String key,
+                                                            @Nonnull Map<String, String> changedRows) {
+        if (key != null && changedRows.containsKey(key)) {
+            var alert = new AlertContentElement()
+                    .setTitle("Datensätze haben sich geändert")
+                    .setText(DataReviewForm.plainText(changedRows.get(key)))
+                    .setAlertType(AlertType.Warning);
+            alert.setId(frame.getId() + "-changed-rows");
+            var children = new ArrayList<>(frame.getChildren());
+            children.add(1, alert);
+            frame.setChildren(children);
+        }
+        return frame;
     }
 
     private static boolean hasDefaultLists(@Nonnull List<BaseFormElement> fields, @Nonnull AuthoredElementValues trusted,
@@ -954,6 +1034,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var review = reviewByStaff(context, update);
         var openProposals = openProposals(configuration, review.state());
+        var options = new ElementDerivationOptions();
+        var inputStates = lockStaffInputs(context, update, options);
+        var changedRows = changedRows(context, review.state(), update, Objects.requireNonNull(options.getTrustedAuthoredValues()), inputStates);
         var errors = new DerivedRuntimeElementData();
         for (var field : review.fields()) {
             var states = field.errorStates(errors);
@@ -967,6 +1050,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, choiceId, field.isList()
                         ? "Fügen Sie Datensätze hinzu oder entfernen Sie welche, oder wählen Sie eine andere Bewertung."
                         : "Ändern Sie die Angabe oder wählen Sie eine andere Bewertung.");
+            }
+            // Otherwise the own rows of staff would keep ratings of rows that nobody can match anymore.
+            if (field.choice() == Action.Corrected && changedRows.containsKey(field.id())) {
+                DataReviewForm.putError(states, choiceId, changedRows.get(field.id()));
             }
             if (field.choice() == Action.CorrectionNeeded && EVENT_ACCEPT.equals(event)) {
                 DataReviewForm.putError(states, choiceId, "Solange eine Korrektur nötig ist, können Sie die Daten nicht akzeptieren. Fordern Sie die Korrektur an oder ändern Sie die Bewertung.");

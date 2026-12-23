@@ -96,10 +96,13 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -1524,6 +1527,49 @@ class ElementDerivationServiceTest {
         assertEquals(states.getFirst().getId(), second.getElementStates().get("children").getSubStates().getFirst().getId());
         var rows = assertInstanceOf(List.class, first.getEffectiveValues().get("children"));
         assertEquals(states.getFirst().getId(), ((EffectiveReplicatingContainerLayoutElementValue) rows.getFirst()).getId());
+    }
+
+    @Test
+    void shouldGiveComputedRowsWithoutAnIdOneThatFollowsTheirContents() {
+        var ada = Map.of("name", "Ada", "amount", 1.5);
+        var kim = Map.of("name", "Kim");
+        var tom = Map.of("name", "Tom");
+
+        var ids = computedRowIds(List.<Map<String, ?>>of(ada, kim, tom));
+
+        assertEquals(3, Set.copyOf(ids).size());
+        assertEquals(List.of(ids.get(2), ids.get(1)), computedRowIds(List.of(tom, kim)), "Removed and moved rows leave the others alone");
+        var untouched = new HashMap<String, Object>(Map.of("name", "Ada ", "amount", new BigDecimal("1.50"), "remark", ""));
+        untouched.put("other", null);
+        assertEquals(ids.getFirst(), computedRowIds(List.of(untouched)).getFirst(), "People see the same contents");
+        assertFalse(ids.contains(computedRowIds(List.of(Map.of("name", "Ada", "amount", 2))).getFirst()));
+
+        assertNotNull(computedRowIds(List.of(Map.of("amount", Double.NaN))).getFirst());
+
+        // Equal rows only keep their IDs as long as nothing in the list changes.
+        var repeated = computedRowIds(List.of(kim, kim, tom));
+        assertEquals(3, Set.copyOf(repeated).size());
+        assertEquals(repeated, computedRowIds(List.of(kim, kim, tom)));
+        assertEquals(ids.getLast(), repeated.getLast());
+        assertTrue(Collections.disjoint(repeated.subList(0, 2), computedRowIds(List.of(tom, kim, kim))));
+        assertTrue(Collections.disjoint(repeated.subList(0, 2), computedRowIds(List.of(kim, tom))));
+        // IDs of the computation only count if they name one row, for example in a table with a column "id".
+        assertEquals(List.of("7", ids.get(1)), computedRowIds(List.of(Map.of("id", "7", "values", tom), Map.of("id", "", "values", kim))));
+        assertEquals(List.of(ids.get(2), ids.get(1)), computedRowIds(List.of(Map.of("id", "7", "values", tom), Map.of("id", "7", "values", kim))));
+        assertTrue(ids.stream().noneMatch(AuthoredInputValueService::isAddedRowId));
+        assertTrue(AuthoredInputValueService.isAddedRowId("019b4a00-0000-7000-8000-000000000001"));
+        assertFalse(AuthoredInputValueService.isAddedRowId("own-id"));
+    }
+
+    private List<String> computedRowIds(List<? extends Map<String, ?>> computedRows) {
+        var name = new TextInputElement();
+        name.setId("name");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(name));
+        rows.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(computedRows)));
+        return derive(createRoot(List.of(rows)), new AuthoredElementValues(), new ElementDerivationOptions())
+                .getElementStates().get("rows").getSubStates().stream().map(ComputedElementSubState::getId).toList();
     }
 
     @Test

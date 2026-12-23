@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
@@ -1696,23 +1697,186 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void defaultRowsFollowACorrection() throws Exception {
-        configuration.dataDefinition = group("data", text("name", "Name"));
-        useDefaultRow(new NoCodeReference("people"));
-        var people = new TableInputElement().setFields(List.of(
-                new TableInputElementColumn().setKey("firstName").setLabel("Vorname").setDatatype(TableColumnDataType.String)));
-        people.setId("people");
-        people.setLabel("Personen");
-        people.setDestinationKey("people");
-        configuration.dataDefinition.setChildren(List.of(people, configuration.dataDefinition.getChildren().getLast()));
-        task.getProcessData().put("people", List.of(Map.of("firstName", "Ada")));
+        usePeople("Ada");
+        var update = rateDerivedRows(staffView().data(), "correct");
+        correctPeople(update, "Adele");
 
-        var update = staffView().data().putLiteral(choice("children"), "correct");
-        showDerivedRows(update);
-        putInRow(update, 0, choice("firstName"), "correct");
-        update.putLiteral("people", List.of(Map.of("firstName", "Adele"))).putLiteral(choice("people"), "corrected").putLiteral(note("people"), "Voller Vorname");
+        assertEquals(List.of("Adele"), firstNames(deriveStaffInputs(staffView(), update)));
+        assertEquals(1, unratedRows(update).size(), "The rating of the earlier row says nothing about the new one");
+        rateDerivedRows(update, "correct");
         staffEvent(EVENT_ACCEPT, update);
 
         assertEquals(List.of(Map.of("firstName", "Adele")), task.getProcessData().get("children"));
+    }
+
+    @Test
+    void correctionsStayWithTheirRowWhenAnotherComputedRowIsRemoved() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        var update = correctKim();
+
+        correctPeople(update, "Kim", "Tom");
+        assertEquals(List.of("Kimberly", "Tom"), firstNames(deriveStaffInputs(staffView(), update)));
+        staffEvent(EVENT_ACCEPT, update);
+
+        assertEquals(List.of(Map.of("firstName", "Kimberly"), Map.of("firstName", "Tom")), task.getProcessData().get("children"));
+        var changed = DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(entry -> entry.elementId().endsWith("/firstName") && !entry.changes().isEmpty())
+                .toList();
+        assertEquals(1, changed.size(), "The history does not mix up the persons either");
+        assertEquals("Kim", changed.getFirst().changes().getFirst().oldValue());
+        assertEquals("Kimberly", changed.getFirst().changes().getFirst().newValue());
+    }
+
+    @Test
+    void addedAndMovedComputedRowsLeaveTheOtherRatingsInPlace() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        var update = correctKim();
+
+        correctPeople(update, "Tom", "Eve", "Kim", "Ada");
+        var derived = deriveStaffInputs(staffView(), update);
+        assertEquals(List.of("Tom", "Eve", "Kimberly", "Ada"), firstNames(derived));
+        assertEquals(List.of(DataReviewForm.rowIds(derived.getEffectiveValues().get("children")).get(1)),
+                unratedRows(update).stream().map(ComputedElementSubState::getId).toList(), "Only the new row needs a rating");
+
+        rateDerivedRows(update, "correct");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Tom", "Eve", "Kimberly", "Ada"), acceptedNames());
+    }
+
+    @Test
+    void aChangedComputedRowLosesItsCorrectionAndNeedsAnotherReview() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        var update = correctKim();
+        assertNull(changedRowsNotice(update));
+
+        correctPeople(update, "Ada", "Kai", "Tom");
+        assertEquals(List.of("Ada", "Kai", "Tom"), firstNames(deriveStaffInputs(staffView(), update)));
+        assertTrue(changedRowsNotice(update).contains("Bewerten Sie"), "Staff learn why a rating is missing");
+        assertEquals(1, unratedRows(update).size());
+        staffSave(update);
+        assertNotNull(changedRowsNotice(staffView().data()), "The notice survives a reload");
+
+        // The form only sends the rows that it shows as soon as someone rates one of them.
+        rateDerivedRows(update, "correct");
+        assertNull(changedRowsNotice(update));
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Ada", "Kai", "Tom"), acceptedNames());
+    }
+
+    @Test
+    void equalComputedRowsNeedAnotherReviewAfterAnyChange() throws Exception {
+        usePeople("Kim", "Kim", "Tom");
+        var update = correctKim();
+        assertEquals(List.of("Kimberly", "Kim", "Tom"), firstNames(deriveStaffInputs(staffView(), update)));
+
+        // Nobody can tell which of the two was removed.
+        correctPeople(update, "Kim", "Tom");
+        assertEquals(List.of("Kim", "Tom"), firstNames(deriveStaffInputs(staffView(), update)));
+        assertEquals(1, unratedRows(update).size());
+
+        // The first one could also have been removed and another one added.
+        correctPeople(update, "Tom", "Kim", "Kim");
+        assertEquals(List.of("Tom", "Kim", "Kim"), firstNames(deriveStaffInputs(staffView(), update)));
+        assertEquals(2, unratedRows(update).size());
+    }
+
+    @Test
+    void computedRowsKeepTheirReviewWhileTheirSourceStaysTheSame() throws Exception {
+        usePeople("Ada", "Kim", "Kim", "Tom");
+        var update = correctKim();
+        // The table sends cells that nobody filled in as empty values.
+        update.putLiteral("people", List.of("Ada", "Kim", "Kim", "Tom").stream()
+                        .map(name -> new HashMap<>(Map.of("remark", "", "firstName", name))).toList())
+                .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Bitte prüfen");
+        staffSave(update);
+
+        var reloaded = staffView().data();
+        assertNull(changedRowsNotice(reloaded));
+        assertEquals("Rufname", rows(reloaded).get(1).getValues().getLiteral(note("firstName")));
+        staffEvent(EVENT_REQUEST_CORRECTION, reloaded);
+
+        var participant = participantView();
+        var answer = participant.data().putLiteral(choice("people"), "kept").putLiteral(note("people"), "Stimmt so");
+        putInRow(answer, 1, choice("firstName"), "kept");
+        participantEvent(participant, answer);
+        var accept = staffView().data();
+        assertEquals(List.of("Ada", "Kimberly", "Kim", "Tom"), rows(accept).stream().map(row -> row.getValues().getLiteral("firstName")).toList());
+        rows(accept).forEach(row -> assertEquals("correct", row.getValues().getLiteral(choice("firstName"))));
+        staffEvent(EVENT_ACCEPT, accept.putLiteral(choice("people"), "correct"));
+        assertEquals(List.of("Ada", "Kimberly", "Kim", "Tom"), acceptedNames());
+    }
+
+    @Test
+    void computedRowsWithTheirOwnIdKeepTheirReviewWhenTheirSourceChanges() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setValue(new ElementValueFunctions()
+                .setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(
+                        "ctx.effectiveValues.people.map(row => ({id: 'person-' + row.firstName[0], values: {firstName: row.firstName}}))")));
+        var update = correctKim();
+
+        correctPeople(update, "Kai", "Tim");
+        var derived = deriveStaffInputs(staffView(), update);
+
+        assertEquals(List.of("Kimberly", "Tim"), firstNames(derived));
+        assertEquals(List.of("person-K", "person-T"), DataReviewForm.rowIds(derived.getEffectiveValues().get("children")));
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Kimberly", "Tim"), acceptedNames());
+    }
+
+    @Test
+    void ownRowsOfStaffMustNotContainRowsThatAreNoLongerComputed() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        var update = correctKim().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Eine Person fehlt");
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Eve").putLiteral(choice("firstName"), "correct")));
+        assertNull(changedRowsNotice(update));
+
+        correctPeople(update, "Kai", "Tom");
+        assertTrue(changedRowsNotice(update).contains("(Datensatz 1, Datensatz 2)"), changedRowsNotice(update));
+        assertEquals(changedRowsNotice(update), listError(EVENT_ACCEPT, update));
+        assertEquals(changedRowsNotice(update), listError(EVENT_REJECT, update));
+
+        rows(update).subList(0, 2).clear();
+        assertNull(changedRowsNotice(update));
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Tom", "Eve"), acceptedNames());
+
+        // Without any computed row left, the earlier ones are outdated as well.
+        usePeople("Ada", "Kim");
+        task.setNodeData(Map.of());
+        var emptied = correctKim().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Eigene Liste");
+        correctPeople(emptied);
+        assertTrue(listError(EVENT_ACCEPT, emptied).contains("(Datensatz 1, Datensatz 2)"));
+    }
+
+    @Test
+    void correctionsStayWithTheirRowInComputedListsInsideRows() throws Exception {
+        usePets();
+        var children = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        var pets = (ReplicatingContainerLayoutElement) children.getChildren().getLast();
+        pets.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("register")));
+        children.setChildren(List.of(text("firstName", "Vorname"), table("register", "petName"), pets));
+        task.getProcessData().put("children", List.of(
+                Map.of("firstName", "Robin", "register", List.of(Map.of("petName", "Bello"), Map.of("petName", "Mia"), Map.of("petName", "Rex"))),
+                Map.of("firstName", "Kim", "register", List.of(Map.of("petName", "Mia")))));
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+        var update = draft();
+        pets(update, 0).get(1).getValues().putLiteral("petName", "Mila").putLiteral(choice("petName"), "corrected").putLiteral(note("petName"), "Laut Pass");
+
+        var robin = rows(update).getFirst().getValues();
+        robin.putLiteral("register", List.of(Map.of("petName", "Mia"), Map.of("petName", "Rexy")))
+                .putLiteral(choice("register"), "corrected").putLiteral(note("register"), "Laut Register");
+        var derived = deriveStaffInputs(staffView(), update).getElementStates().get("children").getSubStates();
+        assertNotNull(notice(derived.getFirst().getStates(), "pets"), "The notice belongs to the list of this row");
+        assertNull(notice(derived.getLast().getStates(), "pets"));
+        var errors = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, update).getDetails()).getElementStates()
+                .get("children").getSubStates();
+        assertEquals(1, errors.getFirst().getStates().get("pets").getSubStates().stream().filter(row -> !row.getStates().isEmpty()).count());
+
+        staffEvent(EVENT_CONFIRM_REMAINING, update);
+        staffEvent(EVENT_ACCEPT, draft());
+        assertEquals(List.of(List.of(Map.of("petName", "Mila"), Map.of("petName", "Rexy")), List.of(Map.of("petName", "Mia"))),
+                ((List<?>) task.getProcessData().get("children")).stream().map(row -> ((Map<?, ?>) row).get("pets")).toList());
     }
 
     @Test
@@ -2482,6 +2646,74 @@ class DataReviewActionNodeV1Test {
         task.getProcessData().remove("children");
         element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
                 .setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(rows));
+    }
+
+    /** The rows of the children come from a table that the review contains as well. */
+    private void usePeople(String... names) {
+        useDefaultRow(new NoCodeReference("people"));
+        configuration.dataDefinition = group("data", table("people", "firstName"), configuration.dataDefinition.getChildren().getLast());
+        task.getProcessData().put("people", people(names));
+    }
+
+    private static List<Map<String, Object>> people(String... names) {
+        return Arrays.stream(names).map(name -> Map.<String, Object>of("firstName", name)).toList();
+    }
+
+    private static TableInputElement table(String id, String column) {
+        var table = new TableInputElement().setFields(List.of(
+                new TableInputElementColumn().setKey(column).setLabel(column).setDatatype(TableColumnDataType.String)));
+        table.setId(id);
+        table.setLabel(id);
+        table.setDestinationKey(id);
+        return table;
+    }
+
+    private static void correctPeople(AuthoredElementValues update, String... names) {
+        update.putLiteral("people", people(names)).putLiteral(choice("people"), "corrected").putLiteral(note("people"), "Laut Register");
+    }
+
+    /** Everything is correct except for the first Kim, whom staff rename to Kimberly. */
+    private AuthoredElementValues correctKim() throws Exception {
+        var update = rateDerivedRows(staffView().data().putLiteral(choice("people"), "correct"), "correct");
+        rows(update).stream().filter(row -> "Kim".equals(row.getValues().getLiteral("firstName"))).findFirst().orElseThrow().getValues()
+                .putLiteral("firstName", "Kimberly").putLiteral(choice("firstName"), "corrected").putLiteral(note("firstName"), "Rufname");
+        return update;
+    }
+
+    /** Rates the derived rows without a rating. The form then sends exactly the rows that it shows. */
+    private AuthoredElementValues rateDerivedRows(AuthoredElementValues update, String choice) throws Exception {
+        update.putLiteral(choice("children"), choice);
+        var entered = ReplicatingContainerLayoutElement._formatValue(update.getLiteral("children"));
+        showDerivedRows(update);
+        update.putLiteral("children", ReplicatingContainerLayoutElement.keepKnownRows(update.getLiteral("children"), entered));
+        rows(update).stream()
+                .filter(row -> row.getValues().getLiteral(choice("firstName")) == null)
+                .forEach(row -> row.getValues().putLiteral(choice("firstName"), choice));
+        return update;
+    }
+
+    private List<Object> acceptedNames() {
+        return ((List<?>) task.getProcessData().get("children")).stream().<Object>map(row -> ((Map<?, ?>) row).get("firstName")).toList();
+    }
+
+    /** The notice that computed rows of the children changed, or {@code null}. */
+    private String changedRowsNotice(AuthoredElementValues update) throws Exception {
+        return notice(deriveStaffInputs(staffView(), update).getElementStates(), "children");
+    }
+
+    /** The error at the choice for the list of the children. */
+    private String listError(String event, AuthoredElementValues update) {
+        return assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(event, update).getDetails())
+                .getElementStates().get(choice("children")).getError();
+    }
+
+    private static String notice(ComputedElementStates states, String listId) {
+        return states.get(choice(listId)).getOverride() instanceof ReviewFrameLayoutElement frame
+                ? frame.getChildren().stream()
+                .filter(AlertContentElement.class::isInstance)
+                .map(alert -> ((AlertContentElement) alert).getText().replace("\\", ""))
+                .findFirst().orElse(null)
+                : null;
     }
 
     /** Takes over the derived rows like the form does with the first input in a row. */
