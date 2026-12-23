@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.utils.DatabaseFailureUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Queue;
@@ -33,19 +34,22 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Publishes and runs the pending process work stored in {@code process_work_requests}.
  *
  * <p>The database rows are the only record of the work; RabbitMQ only carries their IDs. The consumer never hands
  * a failure back to the broker: a request whose work cannot run yet, e.g. because the database is temporarily
- * unavailable, stays pending and is published again by the dispatcher, and any other failure fails the instance, so
- * staff decide whether to restart it.
+ * unavailable, stays pending and is published again by the dispatcher. Hand-off invitations retry delivery up to a
+ * limit. A failed instance holds any remaining work until staff continue it.
  */
 @Service
 public class ProcessWorkRequestWorker {
     private static final Logger logger = LoggerFactory.getLogger(ProcessWorkRequestWorker.class);
+    private static final int HANDOFF_DELIVERY_ATTEMPT_LIMIT = 3;
     // Paused and failed instances only hold their requests, so they are published once the instance runs again.
     // Completed and aborted instances are still published, so the consumer discards their requests.
     static final List<ProcessInstanceStatus> DISPATCHABLE_INSTANCE_STATUSES = List.of(ProcessInstanceStatus.Running,
@@ -157,7 +161,9 @@ public class ProcessWorkRequestWorker {
                 outcome = "discarded";
                 return;
             }
-            if (request.getKind() == ProcessWorkRequestKind.Resume) {
+            if (request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
+                outcome = consumeHandoffInvitation(request, null);
+            } else if (request.getKind() == ProcessWorkRequestKind.Resume) {
                 consumeResume(request);
             } else {
                 consumeLocked(requestId, request.getProcessInstanceId());
@@ -166,6 +172,10 @@ public class ProcessWorkRequestWorker {
             // The instance or task no longer exists; its requests were deleted with it.
             outcome = "discarded";
         } catch (RuntimeException exception) {
+            if (request != null && request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
+                outcome = handleHandoffExecutionFailure(request, exception);
+                return;
+            }
             // The work rolled back, so the request remains pending. A temporarily unavailable database, e.g. a lost
             // connection or a failed commit, only delays the work until the request is published again.
             if (request == null || DatabaseFailureUtils.isTransient(exception)) {
@@ -204,7 +214,7 @@ public class ProcessWorkRequestWorker {
                 case Start -> start(instance);
                 case Transition -> transition(instance, request);
                 case Restart -> restart(instance, request);
-                case Resume -> throw new IllegalStateException("Resume requests are run as task executions.");
+                case Resume, HandoffInvitation -> throw new IllegalStateException("This work request requires a task execution.");
             };
             // Keep the request if the target definition failed before a task could be created; the failed instance
             // holds it until it is restarted.
@@ -255,41 +265,102 @@ public class ProcessWorkRequestWorker {
     }
 
     /**
-     * Resumes as a task execution, which applies due deadlines first. It is not nested in another instance
+     * Resumes an existing task after applying due deadlines. It is not nested in another instance
      * transaction, because a failing participant would mark that outer transaction rollback-only.
      */
     private void consumeResume(@Nonnull ProcessWorkRequestEntity request) throws ResponseException {
         var requestId = request.getId();
         var instanceId = request.getProcessInstanceId();
         var taskId = request.getTaskId();
-        var resumed = execution.executeBackground(instanceId, taskId, () -> {
+        var executed = execution.executeBackground(instanceId, taskId, () -> {
             // A concurrent consumer may have run this request while this consumer waited for the lock.
             if (!requests.existsById(requestId)) return null;
             worker.resumeLocked(instanceId, taskId);
             requests.deleteById(requestId);
             return null;
         });
-        if (!resumed) settleDeclinedResume(requestId, instanceId, taskId);
+        if (!executed) settleDeclinedTaskWork(requestId, instanceId, taskId);
     }
 
-    private void settleDeclinedResume(@Nonnull Long requestId, @Nonnull Long instanceId, @Nonnull Long taskId)
+    @Nonnull
+    private String consumeHandoffInvitation(@Nonnull ProcessWorkRequestEntity request,
+                                             @Nullable HandoffInvitationFailure executionFailure) throws ResponseException {
+        var requestId = request.getId();
+        var instanceId = request.getProcessInstanceId();
+        var taskId = request.getTaskId();
+        var outcome = new AtomicReference<>("discarded");
+        var executed = execution.executeBackground(instanceId, taskId, () -> {
+            // Read the latest delivery count and assignment after acquiring the instance lock.
+            var pending = requests.findById(requestId).orElse(null);
+            if (pending == null) return null;
+            var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
+            var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
+            var invitation = Objects.requireNonNull(pending.getHandoffInvitation());
+            if (!invitation.matches(task)) {
+                requests.delete(pending);
+                return null;
+            }
+
+            var failure = executionFailure == null ? worker.deliverHandoffInvitationLocked(instance, task, invitation) : executionFailure;
+            if (failure == null) {
+                requests.delete(pending);
+                outcome.set("success");
+            } else if (failure == HandoffInvitationFailure.DeliveryFailed
+                    && pending.countHandoffDeliveryFailure() < HANDOFF_DELIVERY_ATTEMPT_LIMIT) {
+                requests.save(pending);
+                outcome.set("retry");
+            } else {
+                worker.recordHandoffInvitationFailureLocked(instance, task, failure, pending.getHandoffDeliveryFailures());
+                // The failed instance holds the request. Staff continuation starts a fresh set of attempts.
+                pending.resetHandoffDeliveryFailures();
+                requests.save(pending);
+                outcome.set("failed");
+            }
+            return null;
+        });
+        return executed ? outcome.get() : settleDeclinedTaskWork(requestId, instanceId, taskId);
+    }
+
+    @Nonnull
+    private String handleHandoffExecutionFailure(@Nonnull ProcessWorkRequestEntity request, @Nonnull RuntimeException exception) {
+        // Database interruptions are not delivery rejections. Provider exceptions may contain addresses or content.
+        if (DatabaseFailureUtils.isTransient(exception)) {
+            logger.warn("Could not process hand-off invitation {} due to a temporary database error", request.getId());
+            return "retry";
+        }
+        try {
+            return consumeHandoffInvitation(request, HandoffInvitationFailure.ProcessingFailed);
+        } catch (ResponseException ignored) {
+            return "discarded";
+        } catch (RuntimeException ignored) {
+            logger.error("Could not record the failure of hand-off invitation {}; it remains pending", request.getId());
+            return "retry";
+        }
+    }
+
+    @Nonnull
+    private String settleDeclinedTaskWork(@Nonnull Long requestId, @Nonnull Long instanceId, @Nonnull Long taskId)
             throws ResponseException {
-        execution.inInstance(instanceId, () -> {
+        return Objects.requireNonNull(execution.inInstance(instanceId, () -> {
             var request = requests.findById(requestId).orElse(null);
-            if (request == null) return null;
+            if (request == null) return "discarded";
             var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
             var task = tasks.findById(taskId).orElse(null);
             if (task != null && task.getStatus() == ProcessTaskStatus.DeadlineExceeded) {
-                worker.recordResumeAfterDeadline(instanceId, taskId);
+                if (request.getKind() == ProcessWorkRequestKind.Resume) {
+                    worker.recordResumeAfterDeadline(instanceId, taskId);
+                }
                 requests.delete(request);
+                return "discarded";
             } else if (task == null || task.getStatus().isTerminal()
                     || instance.getStatus() == ProcessInstanceStatus.Completed
                     || instance.getStatus() == ProcessInstanceStatus.Aborted) {
                 requests.delete(request);
+                return "discarded";
             }
             // Otherwise the instance does not run or the task is paused; the dispatcher holds the request until both
             // can run again.
-            return null;
-        });
+            return "held";
+        }));
     }
 }

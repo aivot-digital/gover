@@ -20,6 +20,7 @@ import {getLatestTaskForEdge, getLatestTaskForNode} from './utils/runtime-task-u
 import MoreVert from '@aivot/mui-material-symbols-400-n25-outlined/MoreVert';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
 import {ProcessTaskStatus} from '../../../../enums/process-task-status';
+import {isProcessInstanceBlocked, isProcessInstanceFinished} from '../../../../enums/process-instance-status';
 import Link from '@aivot/mui-material-symbols-400-n25-outlined/Link';
 import SwapHoriz from '@aivot/mui-material-symbols-400-n25-outlined/SwapHoriz';
 import Info from '@aivot/mui-material-symbols-400-n25-outlined/Info';
@@ -319,7 +320,8 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
         ];
     }, [availableOutputPorts.length, confirm, editable, node, nodeName, onConnectNodeToExisting, onDeleteNode, onSelectNode, onShowNodeProviderDetails, onStartCloneNode, onStartReplaceNode, provider]);
     const shouldRenderMenuButtonSlot = menuItems.length > 0 && (editable || associatedTask == null);
-    const canRerunTask = useHasProcessInstancePermission(runtimeData?.instance.id, Permission.PROCESS_INSTANCE_RESTART_FAILED);
+    const canRerunTask = useHasProcessInstancePermission(runtimeData?.instance.id, Permission.PROCESS_INSTANCE_RESTART_FAILED)
+        && !isProcessInstanceBlocked(runtimeData?.instance.status) && (!runtimeData || !isProcessInstanceFinished(runtimeData.instance.status));
 
     const runtimeMenuItems: ProcessActionMenuItem[] = useMemo(() => {
         const items: ProcessActionMenuItem[] = [];

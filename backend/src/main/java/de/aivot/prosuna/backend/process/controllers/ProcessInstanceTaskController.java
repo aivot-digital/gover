@@ -158,7 +158,7 @@ public class ProcessInstanceTaskController {
     }
 
     @GetMapping("{id}/assignment-options/")
-    @Operation(summary = "List Task Assignees", description = "List active staff with read and task-edit access to the owning instance. Members of the Personenkreis that the task's process node currently configures come first and are marked with inAssignmentContext; the Personenkreis does not restrict the options. Requires process_instance.edit_task.")
+    @Operation(summary = "List Task Assignees", description = "List active staff with read and task-edit access to the owning instance. Current members of the Personenkreis come first and are marked with inAssignmentContext. Dynamic selections use the references resolved at assignment time. All eligible staff remain available. Requires process_instance.edit_task.")
     public List<ProcessTaskAssignmentOptionDTO> assignmentOptions(
             @Nullable @AuthenticationPrincipal Jwt jwt, @Nonnull @PathVariable Long id
     ) throws ResponseException {

@@ -13,6 +13,8 @@ import {type ProcessInstanceHistoryTasks} from '../../models/process-instance-hi
 import UnfoldMore from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldMore';
 import UnfoldLess from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldLess';
 import News from '@aivot/mui-material-symbols-400-n25-outlined/News';
+import Download from '@aivot/mui-material-symbols-400-n25-outlined/Download';
+import {ProcessInstanceExportDialog} from '../../dialogs/process-instance-export-dialog';
 import DataObject from '@aivot/mui-material-symbols-400-n25-outlined/DataObject';
 import Replay from '@aivot/mui-material-symbols-400-n25-outlined/Replay';
 import AccountTree from '@aivot/mui-material-symbols-400-n25-outlined/AccountTree';
@@ -54,7 +56,7 @@ import {ProcessDefinitionEdgeApiService} from '../../services/process-definition
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
 import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
 import {type IdentityDataMap} from '../../../identity/models/identity-data';
-import {isProcessInstanceFinished} from '../../enums/process-instance-status';
+import {isProcessInstanceFinished, isProcessInstanceBlocked, ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {
     buildProcessFlowGraph,
     type ProcessFlowGraph,
@@ -178,6 +180,8 @@ function InstanceHistory(props: InstanceHistoryProps) {
     const [pageChangeCounter, setPageChangeCounter] = useState(0);
 
     const canRead = useHasProcessInstancePermission(processInstanceId, Permission.PROCESS_INSTANCE_READ);
+    const canExport = useHasProcessInstancePermission(processInstanceId, Permission.PROCESS_INSTANCE_EXPORT);
+    const [exportOpen, setExportOpen] = useState(false);
     const canViewProcess = useHasProcessPermission(processDefinitionId, Permission.PROCESS_DEFINITION_READ);
 
     const [result, setResult] = useState<HistoryData>();
@@ -296,6 +300,11 @@ function InstanceHistory(props: InstanceHistoryProps) {
                         Verlauf des Vorgangs
                     </Typography>
                     <Stack direction="row" spacing={2} sx={{alignItems: 'center'}}>
+                        {canRead && canExport && <Button startIcon={<Download/>} onClick={() => setExportOpen(true)}>
+                            Vorgang exportieren
+                        </Button>}
+                        {canRead && canExport && exportOpen && <ProcessInstanceExportDialog key={processInstanceId}
+                            instanceId={processInstanceId} onClose={() => setExportOpen(false)}/>}
                         <Button startIcon={<News/>} onClick={() => setEventTarget({taskId: null})}>
                             Ereignisprotokoll öffnen
                         </Button>
@@ -332,6 +341,9 @@ function InstanceHistory(props: InstanceHistoryProps) {
             {loadFailed && <Alert severity="error" action={<Button color="inherit" loading={isLoading} onClick={() => setRefreshCounter(counter => counter + 1)}>Erneut versuchen</Button>}>Der angezeigte Verlauf konnte nicht aktualisiert werden.</Alert>}
             {jumpNotice != null && <Alert severity="info">{jumpNotice}</Alert>}
             <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.InstanceErrors} refreshCounter={refreshCounter}/>
+            {processInstance.status === ProcessInstanceStatus.Aborted && (
+                <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.PaymentWarnings} refreshCounter={refreshCounter}/>
+            )}
 
             {result.tasks.length === 0 ? (
                 <Box sx={{border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 3, textAlign: 'center'}}>
@@ -350,6 +362,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             task={task}
                             eventsComplete={task.eventsComplete}
                             identities={processInstance.identities}
+                            blocked={isProcessInstanceBlocked(processInstance.status) || isProcessInstanceFinished(processInstance.status)}
                             processInstanceAccessKey={processInstance.accessKey}
                             node={task.node}
                             nodeDefinition={task.nodeDefinition}
@@ -635,6 +648,7 @@ interface TimelineItemProps extends TimelineLabelProps {
     task: TaskWithNodeAndEvents;
     eventsComplete: boolean;
     identities: IdentityDataMap;
+    blocked: boolean;
     processInstanceAccessKey: string;
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
@@ -650,6 +664,7 @@ function TimelineItem({
                           task,
                           eventsComplete,
                           identities,
+                          blocked,
                           processInstanceAccessKey,
                           expanded,
                           onExpandedChange,
@@ -815,7 +830,7 @@ function TimelineItem({
                     <Button size="small" startIcon={<DataObject/>} aria-label="Elementdaten anzeigen" onClick={() => onShowData('element-data')}>
                         Elementdaten
                     </Button>
-                    {isProcessTaskEditableByStaff(task.status) && (
+                    {!blocked && isProcessTaskEditableByStaff(task.status) && (
                         <Button size="small" component={Link} to={`/tasks/${task.processInstanceId}/${task.id}`} variant="contained" startIcon={<Task/>} sx={{ml: 'auto'}}>
                             Aufgabe aufrufen
                         </Button>
@@ -835,7 +850,7 @@ function TimelineItem({
                             Aufgabe für Beteiligte aufrufen
                         </Button>
                     )}
-                    {task.status === ProcessTaskStatus.Failed && canRestart && (
+                    {!blocked && task.status === ProcessTaskStatus.Failed && canRestart && (
                         <Button size="small" variant="contained" startIcon={<Replay/>} loading={isRestarting} onClick={restart} sx={{ml: 'auto'}}>
                             Aufgabe erneut ausführen
                         </Button>

@@ -28,6 +28,29 @@ const operator: NoCodeOperatorDetailsDTO = {
 const validate = (operand: NoCodeOperand | null, required = true) => validateNoCode(operand, [operator], [], required);
 
 describe('validateNoCode', () => {
+    it('requires positive integer domain IDs only for a known team or organisation unit', () => {
+        const assignment = {...operator, identifier: 'assignment-selection'};
+        const valid = (type: NoCodeOperand, id: string) => validateNoCode({
+            type: 'NoCodeExpression',
+            operatorIdentifier: assignment.identifier,
+            operands: [type, {type: 'NoCodeStaticValue', value: id}],
+        }, [assignment], []).isValid;
+        for (const value of ['team', 'orgUnit']) {
+            const type = {type: 'NoCodeStaticValue', value} as const;
+            expect(valid(type, '13')).toBe(true);
+            expect(valid(type, 'anna')).toBe(false);
+            expect(valid(type, '0')).toBe(false);
+            expect(valid(type, '1.2')).toBe(false);
+        }
+        expect(valid({type: 'NoCodeStaticValue', value: 'role'}, '17')).toBe(false);
+        expect(valid({type: 'NoCodeStaticValue', value: 'user'}, ' ')).toBe(false);
+        expect(valid({type: 'NoCodeStaticValue', value: 'user'}, 'anna')).toBe(true);
+        const dynamicType = {type: 'NoCodeProcessDataReference', path: 'targetType'} as const;
+        expect(valid(dynamicType, 'anna')).toBe(true);
+        expect(valid(dynamicType, '')).toBe(false);
+        expect(valid(dynamicType, '  ')).toBe(false);
+    });
+
     it('distinguishes a missing expression from an intentional empty, false or zero value', () => {
         expect(validate(null).isValid).toBe(false);
         expect(validate(null, false).isValid).toBe(true);

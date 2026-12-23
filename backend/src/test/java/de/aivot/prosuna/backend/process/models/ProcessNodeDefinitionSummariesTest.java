@@ -15,6 +15,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionN
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FitConnectSendJsonActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.fitconnect.FitConnectTriggerConfigV1;
@@ -34,6 +35,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.NoCodeActionNodeV1
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.SimpleSignatureRequestActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.manual.ManualTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook.WebhookTriggerConfigV1;
@@ -131,7 +134,10 @@ class ProcessNodeDefinitionSummariesTest {
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
+                Arguments.of(SimpleSignatureActionNodeV1.class, "Die Dokumente wurden am 01.10.2026 um 12:00:00 Uhr durch „Ada Beispiel“ einfach elektronisch unterzeichnet."),
+                Arguments.of(SimpleSignatureRequestActionNodeV1.class, "Die Dokumente wurden von den angefragten Beteiligten einfach elektronisch unterzeichnet."),
                 Arguments.of(CounterActionNodeV1.class, "Der Zähler „Testformular“ wurde um 3 erhöht."),
+                Arguments.of(ExportProcessInstanceActionNodeV1.class, "Der Vorgangsverlauf wurde am 01.10.2026 um 12:00:00 Uhr exportiert."),
                 Arguments.of(CommunicationMessageActionNodeV1.class, "Die Nachricht wurde am 01.10.2026 um 09:00:00 Uhr versendet."),
                 Arguments.of(EMailActionNodeV1.class, "Die E-Mail wurde am 01.10.2026 um 12:00:00 Uhr versendet."),
                 Arguments.of(FormRequestActionNodeV1.class, "Die Nachricht mit dem Formularlink wurde am 01.10.2026 um 09:00:00 Uhr über E\\-Mail versendet. Die angeforderten Angaben wurden am 01.10.2026 um 11:00:00 Uhr durch die Identität „customer“ übermittelt."),
@@ -416,10 +422,10 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void validationAndMappingExplainNegativeAndDestructiveOutcomes() throws Exception {
         task.getNodeData().put("isValid", false);
-        task.getNodeData().put("errors", List.of(Map.of("path", "name", "error", "Wert fehlt")));
+        task.getNodeData().put("errors", List.of(Map.of("rowIndex", 1, "path", "name", "error", "Wert fehlt")));
         var validation = summary(new DataTypeValidationControlNodeV1(), new DataTypeValidationControlNodeV1.DataTypeValidationControlNodeConfig());
         assertTrue(validation.startsWith("Die Prüfung hat Abweichungen von den festgelegten Regeln ergeben."));
-        assertTrue(validation.contains("name: Wert fehlt"));
+        assertTrue(validation.contains("Regel 1 · name\n:   Wert fehlt"));
         task.getNodeData().put("mappedRuleCount", 3);
         task.getNodeData().put("ruleResults", List.of(
                 Map.of("ruleNumber", 1, "operation", "copy", "source", "a", "target", "b", "status", "skipped"),

@@ -355,6 +355,64 @@ describe('Process lists', () => {
         expect(counts).toHaveBeenCalledTimes(1);
     });
 
+    it.each([false, true])('toggles locked instances independently of test visibility and resets the page (tasks=%s)', async tasks => {
+        const fetch = vi.spyOn(ProcessListApiService.prototype, tasks ? 'tasks' : 'instances').mockResolvedValue(page);
+        const counts = tasks ? ProcessListApiService.prototype.tasksCounts : ProcessListApiService.prototype.instancesCounts;
+        const locked = tasks ? 'Aufgaben gesperrter Vorgänge' : 'Gesperrte Vorgänge';
+        const tests = tasks ? 'Testaufgaben' : 'Testvorgänge';
+        const sort = tasks ? 'deadline' : 'started';
+        const order = tasks ? 'ASC' : 'DESC';
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/?page=3&includeTests=false&search=AZ-100']}>
+                {tasks ? <ProcessTaskList /> : <ProcessInstanceListPage />}
+                <Navigation />
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+            2, 12, sort, order, expect.objectContaining({includeTests: false, includeLocked: true}),
+        ));
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${tests} ausgeblendet`}));
+        const toggle = screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: true});
+        await user.click(toggle);
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({
+                includeTests: false, includeLocked: false, search: 'AZ-100', view: tasks ? 'open' : 'active',
+            }),
+        ));
+        expect(screen.getByLabelText('URL')).toHaveTextContent('includeLocked=false');
+        expect(screen.getByLabelText('URL')).toHaveTextContent('includeTests=false');
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${tests} ausgeblendet · ${locked} ausgeblendet`}));
+        expect(screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: false})).toBeInTheDocument();
+        await user.click(screen.getByRole('menuitemcheckbox', {name: `${tests} anzeigen`, checked: false}));
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({includeTests: true, includeLocked: false}),
+        ));
+        await user.click(screen.getByRole('button', {name: `Weitere Filter: ${locked} ausgeblendet`}));
+        await user.click(screen.getByRole('menuitemcheckbox', {name: `${locked} anzeigen`, checked: false}));
+        await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
+            0, 12, sort, order, expect.objectContaining({includeTests: true, includeLocked: true}),
+        ));
+        expect(screen.getByLabelText('URL')).not.toHaveTextContent('includeLocked');
+        expect(screen.getByRole('button', {name: 'Weitere Filter'})).toBeInTheDocument();
+        expect(counts).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('restores lock exclusion from the URL and shows the filtered empty state (tasks=%s)', async tasks => {
+        const fetch = vi.spyOn(ProcessListApiService.prototype, tasks ? 'tasks' : 'instances').mockResolvedValue(page);
+        render(
+            <MemoryRouter initialEntries={['/?includeLocked=false']}>
+                {tasks ? <ProcessTaskList instanceId={17} /> : <ProcessInstanceListPage />}
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+            0, 12, 'started', 'DESC', expect.objectContaining({
+                includeTests: true, includeLocked: false, ...(tasks && {instanceId: 17}),
+            }),
+        ));
+        expect(await screen.findByText(tasks ? 'Keine passenden Aufgaben gefunden.' : 'Keine passenden Vorgänge gefunden.')).toBeInTheDocument();
+    });
+
     it.each([false, true])('restores test exclusion from the URL and displays the filtered empty state (tasks=%s)', async (tasks) => {
         const fetch = vi.spyOn(ProcessListApiService.prototype, tasks ? 'tasks' : 'instances').mockResolvedValue(page);
         render(

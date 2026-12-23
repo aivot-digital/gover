@@ -2,7 +2,9 @@ package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceAttachmentFilter;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -89,6 +91,8 @@ class ProcessInstanceAttachmentRepositoryTest {
         assertEquals(List.of(REMOVED), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L)));
         assertEquals(List.of(), keys(attachments.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(8L)));
         assertEquals(3, attachments.findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(9L, List.of(3, 4)).size());
+        assertTrue(attachments.existsByProcessInstanceTaskId(9L));
+        assertFalse(attachments.existsByProcessInstanceTaskId(10L));
         assertTrue(attachments.existsByAttachmentSetId(4));
         assertFalse(attachments.existsByAttachmentSetId(5));
     }
@@ -99,6 +103,53 @@ class ProcessInstanceAttachmentRepositoryTest {
         assertEquals(List.of(), keys(attachments.findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant.parse("2026-10-28T09:00:00Z"))));
         assertTrue(attachments.findByKeyAndDeletionDueAtIsNotNull(DUE).isPresent());
         assertTrue(attachments.findByKeyAndDeletionDueAtIsNotNull(REMOVED).isEmpty());
+    }
+
+    @Test
+    void resolvesOnlyInterventionSetsOfTheSameInstanceEvenWhenTheActorIsMissing() {
+        sql("drop table if exists process_instance_events");
+        sql("drop table if exists users");
+        sql("create table users (id varchar primary key, full_name varchar)");
+        sql("insert into users values ('kim', 'Kim Müller')");
+        sql("""
+                create table process_instance_events (
+                    process_instance_id bigint, event_type varchar, details varchar, triggering_user_id varchar
+                )
+                """);
+        sql("""
+                insert into process_instance_events values
+                    (42, 'InstanceLocked', '{"attachmentSetId":1}', 'kim'),
+                    (42, 'InstanceUnlocked', '{"attachmentSetId":2}', 'missing'),
+                    (43, 'InstanceTerminated', '{"attachmentSetId":3}', 'kim'),
+                    (43, 'InstanceLocked', '{"attachmentSetId":4}', 'kim'),
+                    (42, 'ExecutionFailedWhileLocked', '{"attachmentSetId":4}', 'kim'),
+                    (42, 'InstanceLocked', '{}', 'kim')
+                """);
+        var service = new ProcessInstanceAttachmentSetService(new JpaRepositoryFactory(em)
+                .getRepository(ProcessInstanceAttachmentSetRepository.class));
+        var lock = new ProcessInstanceAttachmentSetEntity().setId(1).setProcessInstanceId(42L);
+        var unlock = new ProcessInstanceAttachmentSetEntity().setId(2).setProcessInstanceId(42L);
+        var termination = new ProcessInstanceAttachmentSetEntity().setId(3).setProcessInstanceId(43L);
+        var trigger = new ProcessInstanceAttachmentSetEntity().setId(4).setProcessInstanceId(42L);
+
+        service.populateInterventions(List.of(lock, unlock, termination, trigger));
+
+        assertEquals("Kim Müller", lock.getIntervention().actor());
+        assertNull(unlock.getIntervention().actor());
+        assertEquals("Kim Müller", termination.getIntervention().actor());
+        assertNull(trigger.getIntervention());
+
+        var mapper = JsonMapperTestUtils.createMapper();
+        assertEquals("Kim Müller", mapper.valueToTree(lock).get("intervention").get("actor").asString());
+        assertTrue(mapper.valueToTree(unlock).hasNonNull("intervention"));
+        assertFalse(mapper.valueToTree(trigger).has("intervention"));
+    }
+
+    @Test
+    void taskAttachmentExistenceIncludesRemovedUploads() {
+        attachments.deleteById(OTHER_TASK);
+
+        assertTrue(attachments.existsByProcessInstanceTaskId(8L));
     }
 
     @Test

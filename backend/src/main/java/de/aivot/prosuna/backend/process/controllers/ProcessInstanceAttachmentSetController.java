@@ -19,11 +19,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/process-instance-attachment-sets/")
 @Tag(
         name = OpenApiConstants.Tags.ProcessesDefinitionsName,
-        description = "Operations for reading process instance attachment sets."
+        description = "Read attachment sets including the intervention and its actor, if available."
 )
 @SecurityRequirement(name = OpenApiConfiguration.Security)
 public class ProcessInstanceAttachmentSetController extends GenericReadController<ProcessInstanceAttachmentSetEntity, Integer, ProcessInstanceAttachmentSetFilter> {
@@ -68,7 +70,9 @@ public class ProcessInstanceAttachmentSetController extends GenericReadControlle
             }
         }
 
-        return processInstanceAttachmentSetService.list(pageable, filter);
+        var page = processInstanceAttachmentSetService.list(pageable, filter);
+        processInstanceAttachmentSetService.populateInterventions(page.getContent());
+        return page;
     }
 
     @Override
@@ -84,6 +88,7 @@ public class ProcessInstanceAttachmentSetController extends GenericReadControlle
                 ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ
         );
 
+        processInstanceAttachmentSetService.populateInterventions(List.of(attachmentSet));
         return attachmentSet;
     }
 }

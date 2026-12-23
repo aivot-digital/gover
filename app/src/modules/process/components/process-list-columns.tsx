@@ -205,10 +205,11 @@ export function processListColumns<T extends Entry>(tasks: boolean, onChanged: (
                     ? getProcessTaskStatusDisplay(row as ProcessTaskListEntry)
                     : undefined;
                 const systemLabel = taskStatus?.systemLabel ?? ProcessInstanceStatusLabels[row.status as ProcessInstanceStatus];
-                const customLabel = row.statusOverride?.trim();
-                const label = taskStatus?.label ?? (customLabel || systemLabel);
+                const locked = row.status === ProcessInstanceStatus.Locked || (tasks && (row as ProcessTaskListEntry).instanceStatus === ProcessInstanceStatus.Locked);
+                const customLabel = locked ? undefined : row.statusOverride?.trim();
+                const label = tasks && locked ? 'Vorgang gesperrt' : taskStatus?.label ?? (customLabel || systemLabel);
                 const tooltip = tasks
-                    ? taskStatus?.tooltip
+                    ? locked ? taskStatus?.label : taskStatus?.tooltip
                     : customLabel && customLabel !== systemLabel
                         ? `${customLabel} (Systemstatus: ${systemLabel})`
                         : undefined;
@@ -227,7 +228,7 @@ export function processListColumns<T extends Entry>(tasks: boolean, onChanged: (
                                 mode="soft"
                                 label={label}
                                 color={
-                                    tasks
+                                    locked ? 'warning' : tasks
                                         ? ProcessTaskStatusColors[row.status as ProcessTaskStatus]
                                         : ProcessInstanceStatusColor[row.status as ProcessInstanceStatus]
                                 }

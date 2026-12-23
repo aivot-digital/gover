@@ -53,6 +53,24 @@ describe('ProcessExecutionSummary', () => {
         expect(screen.getByText('Die Aufgabe wurde abgeschlossen.').closest('dl')).toBeNull();
     });
 
+    it('renders the No-Code calculations and their storage paths in the same detail list', () => {
+        const {container} = render(<ProcessExecutionSummary markdown={
+            'Die No-Code-Verarbeitung wurde abgeschlossen.\n\nGespeicherte Ergebnisse\n:   1'
+            + '\n\nBerechnung 1 · bestell\\_positionen\n:   Ergebnis (Objekt)'
+            + '\n    \n    ~~~json\n    {\n      "anzahl" : 4\n    }\n    ~~~'
+            + '\n    \n    Speicherort bestellung\\.positionen'
+            + '\n\nKurzbeschreibung\n:   Bestellung auswerten'
+        }/>);
+
+        expect(container.querySelectorAll('dl')).toHaveLength(1);
+        expect(screen.getAllByRole('term').map(term => term.textContent))
+            .toEqual(['Gespeicherte Ergebnisse', 'Berechnung 1 · bestell_positionen', 'Kurzbeschreibung']);
+        const result = within(screen.getAllByRole('definition')[1]);
+        expect(result.getByText('Ergebnis (Objekt)')).toBeVisible();
+        expect(result.getByText(/"anzahl" : 4/).tagName).toBe('CODE');
+        expect(result.getByText('Speicherort bestellung.positionen')).toBeVisible();
+    });
+
     it('keeps existing summaries and authored bold paragraphs unchanged', () => {
         render(<ProcessExecutionSummary markdown={'Die Aufgabe wurde abgeschlossen.\n\n**Vermerk**\n\nDas war wichtig!'}/>);
         expect(screen.queryByRole('term')).not.toBeInTheDocument();

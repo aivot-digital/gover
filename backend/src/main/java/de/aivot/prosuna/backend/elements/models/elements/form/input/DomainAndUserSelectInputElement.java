@@ -166,6 +166,33 @@ public class DomainAndUserSelectInputElement extends BaseInputElement<List<Domai
         };
     }
 
+    /** Check every dynamic entry before the permissive legacy formatter can drop malformed entries. */
+    public static boolean isValidSelectionList(@Nullable Object value) {
+        if (!(value instanceof List<?> list) || list.isEmpty()) {
+            return false;
+        }
+        for (var item : list) {
+            if (!(item instanceof DomainAndUserSelectInputElementValue)
+                    && !(item instanceof Map<?, ?> map && map.get("type") instanceof String && map.get("id") instanceof String)) {
+                return false;
+            }
+            var entry = _formatSingleValue(item);
+            if (entry == null || entry.isEmpty() || !isSupportedType(entry.getType())) {
+                return false;
+            }
+            if (!"user".equals(entry.getType())) {
+                try {
+                    if (Integer.parseInt(entry.getId()) <= 0) {
+                        return false;
+                    }
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     @Nullable
     public static List<DomainAndUserSelectInputElementValue> _formatValue(@Nullable Object value) {
         var values = switch (value) {

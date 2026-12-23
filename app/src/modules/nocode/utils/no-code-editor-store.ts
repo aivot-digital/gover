@@ -1,3 +1,5 @@
+import {ASSIGNMENT_SELECTION_OPERATOR} from './assignment-selection';
+import {deepEquals} from '../../../utils/equality-utils';
 import {NoCodeEditorMetadata} from '../../../models/functions/no-code-editor-metadata';
 import {v4 as uuid4} from 'uuid';
 import {isNoCodeExpression, NoCodeExpression, NoCodeOperand} from '../../../models/functions/no-code-expression';
@@ -263,11 +265,23 @@ function setSlot(
             operands.push(null);
         }
         operands[index] = value;
-        return {
-            ...parent,
-            operands,
-        };
+        return withUpdatedOperands(parent, operands);
     });
+}
+
+function withUpdatedOperands(node: NoCodeEditorExpressionNode, operands: (NoCodeEditorNode | null)[]): NoCodeEditorExpressionNode {
+    if (node.operatorIdentifier === ASSIGNMENT_SELECTION_OPERATOR) {
+        const [previousType, previousId] = node.operands;
+        const [nextType, nextId] = operands;
+        // A path edit keeps its editor ID, while rebuilding an identical expression gives its children new IDs.
+        // Compare persisted operands so a fixed ID cannot silently switch from a team to an organisation unit.
+        if (previousId?.type === 'NoCodeStaticValue' && previousId === nextId &&
+            previousType != null && previousType !== nextType &&
+            !deepEquals(toNoCodeOperand(previousType), toNoCodeOperand(nextType))) {
+            operands[1] = null;
+        }
+    }
+    return {...node, operands};
 }
 
 /** Rebuilds only the path to the updated node, so untouched subtrees keep their identity for React. */
@@ -295,10 +309,7 @@ function updateNode(
         return updated;
     });
 
-    return changed ? {
-        ...node,
-        operands,
-    } : node;
+    return changed ? withUpdatedOperands(node, operands) : node;
 }
 
 /** Excludes authoring-only data from evaluation requests and result freshness checks. */

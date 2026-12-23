@@ -506,6 +506,42 @@ describe('NoCodeEditor', () => {
         },
     );
 
+    it('resets the fixed ID when switching the assignment type and restores both on undo', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        const assignment = {
+            ...equals,
+            identifier: 'assignment-selection',
+            label: 'Personenkreis erstellen',
+            signatures: [{
+                returnType: NoCodeDataType.List,
+                parameters: [{
+                    type: NoCodeDataType.String, label: 'Typ', description: null,
+                    options: [{value: 'team', label: 'Team'}, {value: 'orgUnit', label: 'Organisationseinheit'}],
+                }, {
+                    type: NoCodeDataType.Runtime, label: 'ID', description: null, options: [],
+                }],
+            }],
+        };
+        const initial: NoCodeOperand = {
+            type: 'NoCodeExpression',
+            operatorIdentifier: assignment.identifier,
+            operands: [{type: 'NoCodeStaticValue', value: 'team'}, {type: 'NoCodeStaticValue', value: '17'}],
+        };
+        render(<Harness initial={initial} operators={[assignment]} returnType={NoCodeDataType.List} onChange={onChange}/>);
+        screen.getByRole('treeitem', {name: 'Typ: Team, Textwert'}).focus();
+        await user.keyboard('{Enter}');
+        await user.click(await screen.findByRole('combobox', {name: 'Typ'}));
+        await user.click(await screen.findByRole('option', {name: 'Organisationseinheit'}));
+        expect(onChange).toHaveBeenCalledExactlyOnceWith({
+            ...initial, operands: [{type: 'NoCodeStaticValue', value: 'orgUnit'}, null],
+        });
+        await user.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+        await user.click(screen.getByRole('button', {name: 'Rückgängig'}));
+        expect(onChange).toHaveBeenLastCalledWith(initial);
+    });
+
     it('selects a declared option directly, focuses the result and keeps editing and history available', async () => {
         const user = userEvent.setup();
         const onChange = vi.fn();
