@@ -10,7 +10,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -28,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -213,6 +218,57 @@ class AVServiceTest {
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "hinweis.txt, text/plain, true",
+            "hinweis.txt, text/plain;charset=UTF-8, true",
+            "hinweis.md, text/markdown, true",
+            "hinweis.md, text/markdown; charset=UTF-8; variant=Original, true",
+            "Hinweis.MD, TEXT/PLAIN; charset=\"UTF-8\", true",
+            "hinweis.csv, text/csv; charset=utf-8, true",
+            "hinweis.md, text/markdown; charset=not-a-charset, false",
+            "hinweis.md, text/*; charset=UTF-8, false",
+            "hinweis.md, text/html; charset=UTF-8, false",
+            "hinweis.md, application/octet-stream; charset=UTF-8, false",
+            "Hinweis.MD, text/plain, true",
+            "hinweis.md, application/octet-stream, false",
+            "hinweis.html, text/plain, false"
+    })
+    void shouldValidateTextUploadsAgainstApplicationDefaults(String filename, String contentType, boolean allowed) throws IOException {
+        var service = uploadService(new MockEnvironment());
+        var file = new MockMultipartFile("file", filename, contentType, "Hinweis".getBytes(StandardCharsets.UTF_8));
+        assertEquals(allowed, service.testContentTypeAndExtension(file));
+    }
+
+    @Test
+    void explicitUploadSettingsShouldStillRestrictTextFiles() throws IOException {
+        var service = uploadService(new MockEnvironment()
+                .withProperty("PROSUNA_FILE_EXTENSIONS", "txt")
+                .withProperty("PROSUNA_CONTENT_TYPES", "text/plain"));
+        var content = "Hinweis".getBytes(StandardCharsets.UTF_8);
+        assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/plain", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.md", "text/plain", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/markdown", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/markdown; charset=UTF-8", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.md", "text/plain; charset=UTF-8", content)));
+    }
+
+    @Test
+    void configuredContentTypeParametersRemainRequired() throws IOException {
+        var service = uploadService(new MockEnvironment().withProperty("PROSUNA_CONTENT_TYPES", "text/plain;charset=UTF-8"));
+        var content = "Hinweis".getBytes(StandardCharsets.UTF_8);
+        assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/plain;charset=UTF-8", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/plain", content)));
+        assertFalse(service.testContentTypeAndExtension(new MockMultipartFile("file", "hinweis.txt", "text/plain;charset=ISO-8859-1", content)));
+    }
+
+    private static AVService uploadService(MockEnvironment environment) throws IOException {
+        new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))
+                .forEach(environment.getPropertySources()::addLast);
+        var config = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
+        return new AVService(config, new ClamConfig(), new SimpleMeterRegistry());
+    }
+
     @Test
     void testMultipartFilesShouldPreserveValidationReason() {
         var prosunaConfig = new ProsunaConfig();
@@ -232,6 +288,26 @@ class AVServiceTest {
 
         assertEquals(HttpStatus.NOT_ACCEPTABLE, exception.getStatus());
         assertEquals("Die Dateiendung der Anlage \"report.exe\" ist nicht erlaubt.", exception.getTitle());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "folien.ppt, application/vnd.ms-powerpoint",
+            "folien.ppt, application/mspowerpoint",
+            "brief.fodt, application/vnd.oasis.opendocument.text-flat-xml",
+            "tabelle.fods, application/vnd.oasis.opendocument.spreadsheet-flat-xml",
+            "folien.fodp, application/vnd.oasis.opendocument.presentation-flat-xml",
+            "skizze.fodg, application/vnd.oasis.opendocument.graphics-flat-xml"
+    })
+    void applicationDefaultsShouldAcceptTheContentTypesOfAllowedOfficeFiles(String filename, String contentType) throws IOException {
+        var environment = new MockEnvironment();
+        new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yml"))
+                .forEach(environment.getPropertySources()::addLast);
+        var prosunaConfig = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
+        var service = new AVService(prosunaConfig, new ClamConfig(), new SimpleMeterRegistry());
+
+        assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", filename, contentType, new byte[]{1})));
     }
 
     private static AVService createService(ServerSocket scanner) {

@@ -65,6 +65,18 @@ describe('collectTaskViewFileUploads', () => {
         expect(await collectTaskViewFileUploads(layout, values, derive)).toEqual([visibleFile]);
     });
 
+    it('should send the files of upload fields that only the dynamic structure of the derived data contains', async () => {
+        const dynamicLayout = {id: 'root', type: ElementType.GroupLayout, children: [{id: 'placeholder', type: ElementType.FileUpload}]} as AnyElement;
+        const dynamicValues = {proof: literalAuthoredValue([visibleFile]), subject: literalAuthoredValue('Betreff')};
+        const derive = vi.fn().mockResolvedValue(createDerivedRuntimeElementData({
+            elementStates: {root: {override: {...dynamicLayout, children: [{id: 'proof', type: ElementType.FileUpload}]} as AnyElement}},
+        }));
+
+        expect(await collectTaskViewFileUploads(dynamicLayout, dynamicValues, derive)).toEqual([visibleFile]);
+        derive.mockRejectedValue(new Error('network'));
+        expect(await collectTaskViewFileUploads(dynamicLayout, dynamicValues, derive)).toEqual([visibleFile]);
+    });
+
     it('should send all files when the derivation fails', async () => {
         const derive = vi.fn().mockRejectedValue(new Error('network'));
 
@@ -75,18 +87,6 @@ describe('collectTaskViewFileUploads', () => {
 });
 
 describe('stored task view file upload items', () => {
-    const layout = {
-        id: 'root',
-        type: ElementType.GroupLayout,
-        children: [
-            {id: 'upload', type: ElementType.FileUpload},
-            {
-                id: 'rows',
-                type: ElementType.ReplicatingContainer,
-                children: [{id: 'rowUpload', type: ElementType.FileUpload}],
-            },
-        ],
-    } as AnyElement;
     const keptFile = {name: 'kept.pdf', size: 1, uri: 'process-instance-attachment:kept'};
     const firstRowFile = {name: 'first.pdf', size: 2, uri: 'blob:first'};
     const secondRowFile = {name: 'second.pdf', size: 3, uri: 'blob:second'};
@@ -101,7 +101,7 @@ describe('stored task view file upload items', () => {
     };
 
     it('should pair the transient items of each row with the stored items at the same position', () => {
-        const storedItems = collectStoredTaskViewFileUploadItems(layout, sentValues, {
+        const storedItems = collectStoredTaskViewFileUploadItems(sentValues, {
             upload: literalAuthoredValue([keptFile]),
             rows: literalAuthoredValue([
                 {id: 'row-1', values: {rowUpload: literalAuthoredValue([storedFirstRowFile])}},
@@ -116,7 +116,7 @@ describe('stored task view file upload items', () => {
     });
 
     it('should pair no items of an upload field whose transient items the backend discarded', () => {
-        const storedItems = collectStoredTaskViewFileUploadItems(layout, sentValues, {
+        const storedItems = collectStoredTaskViewFileUploadItems(sentValues, {
             upload: literalAuthoredValue([keptFile]),
             rows: literalAuthoredValue([
                 {id: 'row-1', values: {}},
@@ -128,7 +128,7 @@ describe('stored task view file upload items', () => {
     });
 
     it('should replace transient items by URI and keep rows changed during the save', () => {
-        const values = replaceStoredTaskViewFileUploadItems(layout, {
+        const values = replaceStoredTaskViewFileUploadItems({
             upload: literalAuthoredValue([keptFile]),
             rows: literalAuthoredValue([
                 {id: 'row-2', values: {rowUpload: literalAuthoredValue([secondRowFile])}},
@@ -145,19 +145,28 @@ describe('stored task view file upload items', () => {
         });
     });
 
+    it('should leave other lists as they are', () => {
+        const values = {
+            options: literalAuthoredValue(['a', 'b']),
+            table: literalAuthoredValue([{column: 'Wert'}, {}]),
+        };
+
+        expect(replaceStoredTaskViewFileUploadItems(values, new Map([[firstRowFile.uri, storedFirstRowFile]]))).toEqual(values);
+    });
+
     it('should detect stored, removed and reordered file items but ignore other values', () => {
         const values = {
             upload: literalAuthoredValue([keptFile, storedFirstRowFile]),
             subject: literalAuthoredValue('Betreff'),
         };
 
-        expect(haveTaskViewFileUploadItemsChanged(layout, values, {...values, subject: literalAuthoredValue('Neu')})).toBe(false);
-        expect(haveTaskViewFileUploadItemsChanged(layout, values, {...values, upload: literalAuthoredValue([keptFile])})).toBe(true);
-        expect(haveTaskViewFileUploadItemsChanged(layout, values, {
+        expect(haveTaskViewFileUploadItemsChanged(values, {...values, subject: literalAuthoredValue('Neu')})).toBe(false);
+        expect(haveTaskViewFileUploadItemsChanged(values, {...values, upload: literalAuthoredValue([keptFile])})).toBe(true);
+        expect(haveTaskViewFileUploadItemsChanged(values, {
             ...values,
             upload: literalAuthoredValue([storedFirstRowFile, keptFile]),
         })).toBe(true);
-        expect(haveTaskViewFileUploadItemsChanged(layout, {
+        expect(haveTaskViewFileUploadItemsChanged({
             upload: literalAuthoredValue([keptFile, firstRowFile]),
         }, values)).toBe(true);
     });

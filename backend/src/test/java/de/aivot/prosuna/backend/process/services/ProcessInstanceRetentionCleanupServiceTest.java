@@ -34,8 +34,9 @@ class ProcessInstanceRetentionCleanupServiceTest {
     void cleanDueProcessInstancesNightly_DeletesAtMostConfiguredBatchSize_AndLogsRemainingBacklog() {
         var pageableReference = new AtomicReference<Pageable>();
         var processInstanceRepository = createProxy(ProcessInstanceRepository.class, (methodName, args) -> switch (methodName) {
-            case "countByStatusAndKeepUntilLessThanEqual" -> 7L;
-            case "findAllByStatusAndKeepUntilLessThanEqual" -> {
+            case "countByStatusInAndKeepUntilLessThanEqual" -> 7L;
+            case "findAllByStatusInAndKeepUntilLessThanEqual" -> {
+                assertEquals(List.of(ProcessInstanceStatus.Completed, ProcessInstanceStatus.Aborted), args[0]);
                 pageableReference.set((Pageable) args[2]);
                 yield List.of(
                         createProcessInstance(1L),
@@ -78,8 +79,8 @@ class ProcessInstanceRetentionCleanupServiceTest {
     void cleanDueProcessInstancesNightly_SkipsQueryAndDeletion_WhenNoDueInstances() {
         var findCalled = new AtomicBoolean(false);
         var processInstanceRepository = createProxy(ProcessInstanceRepository.class, (methodName, args) -> switch (methodName) {
-            case "countByStatusAndKeepUntilLessThanEqual" -> 0L;
-            case "findAllByStatusAndKeepUntilLessThanEqual" -> {
+            case "countByStatusInAndKeepUntilLessThanEqual" -> 0L;
+            case "findAllByStatusInAndKeepUntilLessThanEqual" -> {
                 findCalled.set(true);
                 yield List.of();
             }
@@ -101,8 +102,8 @@ class ProcessInstanceRetentionCleanupServiceTest {
     @Test
     void cleanDueProcessInstancesNightly_ContinuesAfterFailedDeletion() {
         var processInstanceRepository = createProxy(ProcessInstanceRepository.class, (methodName, args) -> switch (methodName) {
-            case "countByStatusAndKeepUntilLessThanEqual" -> 2L;
-            case "findAllByStatusAndKeepUntilLessThanEqual" -> List.of(createProcessInstance(1L), createProcessInstance(2L));
+            case "countByStatusInAndKeepUntilLessThanEqual" -> 2L;
+            case "findAllByStatusInAndKeepUntilLessThanEqual" -> List.of(createProcessInstance(1L), createProcessInstance(2L));
             default -> null;
         });
         var retentionDeletionService = new TestRetentionDeletionService();

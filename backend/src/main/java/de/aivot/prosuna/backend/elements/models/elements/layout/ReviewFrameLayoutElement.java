@@ -30,11 +30,18 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
     @Nullable
     private Boolean showStatusLabel;
 
-    /** A short text that stays visible in the frame, such as the current request. */
+    /** General guidance for handling this field. */
     @Nullable
     private String instruction;
 
-    /** Markdown that a dialog shows on request, such as the history of the reviewed elements. */
+    /** A field-specific request, separate from the general instructions for the field type. */
+    @Nullable
+    private String request;
+
+    @Nullable
+    private List<ReviewFrameHistoryEntry> history;
+
+    /** Optional Markdown for frames without structured history. */
     @Nullable
     private String details;
 
@@ -72,6 +79,8 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
                 && Objects.equals(pending, that.pending)
                 && Objects.equals(showStatusLabel, that.showStatusLabel)
                 && Objects.equals(instruction, that.instruction)
+                && Objects.equals(request, that.request)
+                && Objects.equals(history, that.history)
                 && Objects.equals(details, that.details)
                 && Objects.equals(detailsTitle, that.detailsTitle)
                 && Objects.equals(children, that.children);
@@ -79,7 +88,7 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), options, pending, showStatusLabel, instruction, details, detailsTitle, children);
+        return Objects.hash(super.hashCode(), options, pending, showStatusLabel, instruction, request, history, details, detailsTitle, children);
     }
 
     // endregion
@@ -127,6 +136,28 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
     @Nonnull
     public ReviewFrameLayoutElement setInstruction(@Nullable String instruction) {
         this.instruction = instruction;
+        return this;
+    }
+
+    @Nullable
+    public String getRequest() {
+        return request;
+    }
+
+    @Nonnull
+    public ReviewFrameLayoutElement setRequest(@Nullable String request) {
+        this.request = request;
+        return this;
+    }
+
+    @Nullable
+    public List<ReviewFrameHistoryEntry> getHistory() {
+        return history;
+    }
+
+    @Nonnull
+    public ReviewFrameLayoutElement setHistory(@Nullable List<ReviewFrameHistoryEntry> history) {
+        this.history = history;
         return this;
     }
 

@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -97,6 +98,32 @@ class UiStructureReferenceResolverTest {
     }
 
     @Test
+    void resolvesTheIntroductionAndItsFieldsAndKeepsDependenciesAcrossSections() {
+        source("form", () -> {
+            var form = form();
+            var introduction = new IntroductionStepElement();
+            introduction.setId("in_intro");
+            introduction.setChildren(new LinkedList<>(List.of(text("reference"))));
+            introduction.setVisibility(ElementVisibilityFunctions.of(NoCodeReference.of("name")));
+            form.getChildren().addFirst(introduction);
+            form.getChildren().getLast().setVisibility(ElementVisibilityFunctions.of(NoCodeReference.of("reference")));
+            return form;
+        });
+
+        var complete = resolve(group("target", reference("ref", "form", null)));
+        assertEquals(List.of(), complete.problems());
+        assertEquals(List.of("target", "ref", "rt_form", "gp_in_intro", "hd_gp_in_intro", "reference",
+                "st_person", "hd_st_person", "name", "st_details", "hd_st_details", "details"), ids(complete.uiDefinition()));
+        assertNotNull(find(complete.uiDefinition(), "gp_in_intro").getVisibility());
+        var section = resolve(group("target", reference("person", "form", "name"), reference("ref", "form", "gp_in_intro")));
+        assertEquals(List.of(), section.problems());
+        assertEquals(List.of("target", "person", "name", "ref", "gp_in_intro", "hd_gp_in_intro", "reference"), ids(section.uiDefinition()));
+        var field = resolve(group("target", reference("ref", "form", "reference")));
+        assertEquals(List.of(), field.problems());
+        assertEquals(List.of("target", "ref", "reference"), ids(field.uiDefinition()));
+    }
+
+    @Test
     void shouldResolveNestedReferences() {
         source("first", () -> group("root_first", text("first")));
         source("second", () -> group("root_second", reference("nested", "first", null), text("second")));
@@ -114,7 +141,7 @@ class UiStructureReferenceResolverTest {
     void shouldReportReferencesWithoutAvailableSourceAndKeepThem() {
         source("later", () -> group("root", text("field")), ElementDisplayContext.StaffFacing, false);
 
-        assertProblem("Wählen Sie die Quelle der UI-Struktur aus.", reference("ref", null, null));
+        assertProblem("Wählen Sie die Quelle der UI-Definition aus.", reference("ref", null, null));
         assertProblem("Unter dem Datenschlüssel „missing“ wurde keine UI-Definition gefunden.", reference("ref", "missing", null));
         assertProblem("liegt im Ablauf nicht vor diesem Prozesselement.", reference("ref", "later", null));
     }
@@ -158,7 +185,7 @@ class UiStructureReferenceResolverTest {
         var target = group("target", reference("ref", "internal", null));
 
         var customerResult = resolve(target, null);
-        assertTrue(customerResult.problems().getFirst().contains("kann nicht für Beteiligte übernommen werden"));
+        assertTrue(customerResult.problems().getFirst().contains("kann nicht für Beteiligte eingebunden werden"));
         assertEquals(List.of("target", "ref"), ids(customerResult.uiDefinition()));
         assertEquals(List.of(), resolve(group("target", reference("ref", "internal", null)), ElementDisplayContext.StaffFacing).problems());
     }
@@ -171,7 +198,7 @@ class UiStructureReferenceResolverTest {
                 reference("ref_a", "source", "part"),
                 reference("ref_b", "source", "second")
         )).problems());
-        assertEquals(List.of("Element „first“: Das Element ist mehrfach enthalten. Übernehmen Sie jedes Element nur einmal."),
+        assertEquals(List.of("Element „first“: Das Element ist mehrfach enthalten. Binden Sie jedes Element nur einmal ein."),
                 resolve(group("target",
                         reference("ref_a", "source", "part"),
                         reference("ref_b", "source", "first")
@@ -190,7 +217,7 @@ class UiStructureReferenceResolverTest {
             return group("root", text("trigger"), dependent, scripted);
         });
 
-        assertEquals(List.of("Element „dependent“: Das Element verwendet „trigger“ aus derselben Quelle. Übernehmen Sie auch dieses Element."),
+        assertEquals(List.of("Element „dependent“: Das Element verwendet „trigger“ aus derselben Quelle. Binden Sie auch dieses Element ein."),
                 resolve(group("target", reference("ref", "source", "dependent"))).problems());
         assertEquals(1, resolve(group("target", reference("ref", "source", "scripted"))).problems().size());
         assertEquals(List.of(), resolve(group("target",
@@ -205,7 +232,7 @@ class UiStructureReferenceResolverTest {
                 select("region"),
                 select("city").setDependsOnSelectFieldId("region"))));
 
-        assertEquals(List.of("Element „city“: Das Element verwendet „region“ aus derselben Quelle. Übernehmen Sie auch dieses Element."),
+        assertEquals(List.of("Element „city“: Das Element verwendet „region“ aus derselben Quelle. Binden Sie auch dieses Element ein."),
                 resolve(group("target", reference("ref", "source", "city"))).problems());
         assertEquals(List.of(), resolve(group("target",
                 reference("ref_a", "source", "region"),

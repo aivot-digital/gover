@@ -17,12 +17,15 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ManualAssignmentRecipientUnavailableException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeStaffView;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
@@ -142,7 +145,7 @@ public class StaffProcessInstanceTaskViewController {
                 layout,
                 staffView.data(),
                 staffView.events(),
-                findRemovableAttachmentKeys(layout, taskViewData)
+                findRemovableAttachmentKeys(staffView, taskViewData, context)
         );
     }
 
@@ -163,15 +166,15 @@ public class StaffProcessInstanceTaskViewController {
             @Nullable @RequestHeader(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
     ) throws ResponseException {
         var user = userService.fromJWT(jwt).orElseThrow(ResponseException::unauthorized);
-        var failureLog = new AtomicReference<Runnable>();
+        var afterRollback = new AtomicReference<Runnable>();
         try {
             return execution.execute(procId, taskId,
                     () -> processInstanceTaskService.authorizeStaffMutation(user.getId(), procId, taskId),
-                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, failureLog));
+                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, afterRollback));
         } catch (ResponseException exception) {
-            // The failed execution transaction is rolled back; record the failure afterwards so it stays in the history.
-            var log = failureLog.get();
-            if (log != null) log.run();
+            // Record the failure after rollback so its history and any task status change can commit.
+            var recordFailure = afterRollback.get();
+            if (recordFailure != null) recordFailure.run();
             throw exception;
         }
     }
@@ -180,7 +183,7 @@ public class StaffProcessInstanceTaskViewController {
     private <NodeConfig> TaskViewResponse updateLocked(@Nonnull Jwt jwt, @Nonnull Long procId, @Nonnull Long taskId, @Nonnull String rawInputs,
                                                        @Nullable MultipartFile[] files, @Nullable List<String> fileUris, @Nullable String rawEvent,
                                                        @Nullable String identitySessionId,
-                                                       @Nonnull AtomicReference<Runnable> failureLog) throws ResponseException {
+                                                       @Nonnull AtomicReference<Runnable> afterRollback) throws ResponseException {
         var user = userService
                 .fromJWT(jwt)
                 .orElseThrow(ResponseException::unauthorized);
@@ -242,15 +245,7 @@ public class StaffProcessInstanceTaskViewController {
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
         var derivationOptions = new ElementDerivationOptions();
-        taskViewData.provider.prepareStaffTaskViewDerivation(context, inputs, derivationOptions);
-        var derivedElementData = elementDerivationService.derive(
-                new ElementDerivationRequest(
-                        rootLayout,
-                        inputs,
-                        derivationOptions,
-                        taskViewData.processExecutionData()
-                )
-        );
+        var derivedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, derivationOptions);
 
         if (cleanEvent != null) {
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
@@ -269,6 +264,13 @@ public class StaffProcessInstanceTaskViewController {
                 taskViewData.provider.retiresReplacedFiles() ? derivationOptions.getTrustedAuthoredValues() : null
         ).inputs();
 
+        if (cleanEvent != null) {
+            // The stored files can have other names, and other fields can depend on them.
+            var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
+            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
+        }
+
         Optional<ProcessNodeExecutionResult> res;
         try {
             if (cleanEvent == null) {
@@ -280,10 +282,13 @@ public class StaffProcessInstanceTaskViewController {
                         .provider
                         .onEventFromStaffTaskView(context, inputs, cleanEvent);
             }
+        } catch (ProcessNodeExecutionExceptionTaskInvalidated e) {
+            afterRollback.set(() -> execution.failInvalidatedTask(taskViewData.task(), logger, e));
+            throw ResponseException.conflict(e.getMessage());
         } catch (ResponseException e) {
             throw e;
         } catch (Exception e) {
-            failureLog.set(() -> logger.logException(e));
+            afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
         }
 
@@ -302,7 +307,7 @@ public class StaffProcessInstanceTaskViewController {
                                 res.get()
                         );
             } catch (ProcessNodeExecutionException e) {
-                failureLog.set(() -> logger.logException(e));
+                afterRollback.set(() -> logger.logException(e));
                 if (e.getCause() instanceof ManualAssignmentRecipientUnavailableException unavailable) {
                     throw unavailable;
                 }
@@ -323,21 +328,41 @@ public class StaffProcessInstanceTaskViewController {
                 updatedView.layout(),
                 updatedView.data(),
                 updatedView.events(),
-                findRemovableAttachmentKeys(updatedView.layout(), taskViewData)
+                findRemovableAttachmentKeys(updatedView, taskViewData, context)
         );
     }
 
     @Nonnull
-    private List<UUID> findRemovableAttachmentKeys(@Nonnull LayoutElement<?> layout,
-                                                   @Nonnull TaskViewData<?> taskViewData) throws ResponseException {
-        if (!(layout instanceof BaseElement rootLayout)) {
+    private <NodeConfig> List<UUID> findRemovableAttachmentKeys(@Nonnull ProcessNodeStaffView view,
+                                                                @Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context) throws ResponseException {
+        if (!(view.layout() instanceof BaseElement rootLayout)) {
             return List.of();
         }
 
-        return fileUploadMultipartInputService.findRemovableAttachmentKeys(
-                rootLayout,
-                taskViewData.instance().getId(),
-                taskViewData.task().getId()
+        var layout = ElementStreamUtils.hasDynamicStructure(rootLayout)
+                ? ElementStreamUtils.collectRuntimeInputs(rootLayout, deriveStaffInputs(
+                        taskViewData, context, rootLayout, view.data(), new ElementDerivationOptions()).getElementStates())
+                : rootLayout;
+        var attachmentKeys = new LinkedHashSet<>(fileUploadMultipartInputService.findRemovableAttachmentKeys(
+                layout, taskViewData.instance().getId(), taskViewData.task().getId()));
+        if (taskViewData.provider().retiresReplacedFiles()) {
+            // The task keeps the files that its fields replace, so these may also remove files of earlier tasks.
+            attachmentKeys.addAll(fileUploadMultipartInputService.findReferencedAttachmentKeys(
+                    layout, view.data(), upload -> !Boolean.TRUE.equals(upload.getDisabled())));
+        }
+        return List.copyOf(attachmentKeys);
+    }
+
+    @Nonnull
+    private <NodeConfig> DerivedRuntimeElementData deriveStaffInputs(@Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                     @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                                                     @Nonnull BaseElement layout,
+                                                                     @Nonnull AuthoredElementValues inputs,
+                                                                     @Nonnull ElementDerivationOptions options) throws ResponseException {
+        taskViewData.provider().prepareStaffTaskViewDerivation(context, inputs, options);
+        return elementDerivationService.derive(
+                new ElementDerivationRequest(layout, inputs, options, taskViewData.processExecutionData())
         );
     }
 
@@ -414,16 +439,7 @@ public class StaffProcessInstanceTaskViewController {
 
         var derivationOptions = new ElementDerivationOptions()
                 .setSkipErrorsForElementIds(skipErrorsFor);
-        taskViewData.provider.prepareStaffTaskViewDerivation(context, authoredElementValues, derivationOptions);
-        var elementDerivationRequest = new ElementDerivationRequest(
-                (BaseElement) staffTaskView.layout(),
-                authoredElementValues,
-                derivationOptions,
-                taskViewData.processExecutionData()
-        );
-
-        return elementDerivationService
-                .derive(elementDerivationRequest);
+        return deriveStaffInputs(taskViewData, context, (BaseElement) staffTaskView.layout(), authoredElementValues, derivationOptions);
     }
 
     private <NodeConfig> TaskViewData<NodeConfig> fetchTaskViewData(
@@ -441,6 +457,10 @@ public class StaffProcessInstanceTaskViewController {
         var instance = processInstanceService
                 .retrieve(task.getProcessInstanceId())
                 .orElseThrow(ResponseException::notFound);
+
+        if (instance.getStatus() == ProcessInstanceStatus.Locked || instance.getStatus() == ProcessInstanceStatus.Aborted) {
+            throw ResponseException.conflict("Der Vorgang ist gesperrt oder wurde manuell beendet.");
+        }
 
         var node = processDefinitionNodeService
                 .retrieve(task.getProcessNodeId())
@@ -460,7 +480,7 @@ public class StaffProcessInstanceTaskViewController {
                 provider,
                 null,
                 false, // Task views consume runtime values and must enforce the same validation as the worker.
-                processExecutionData
+                processExecutionData, task
         );
         if (cfgRes.derivedRuntimeElementData().hasAnyError()) {
             throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden.");

@@ -19,9 +19,12 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHistoryEntry;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
@@ -35,7 +38,6 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -43,6 +45,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -99,20 +102,47 @@ final class DataReviewForm {
         return (T) JsonMapperFactory.getInstance().convertValue(element, BaseElement.class);
     }
 
+    /**
+     * The definition as a copy whose fields are disabled as displayed in these states, because the dynamic structure of
+     * a field can also disable or enable it. The states of a row apply to the fields in that row.
+     */
     @Nonnull
-    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
-        var fields = new ArrayList<BaseFormElement>();
-        mapFields(copy(definition), field -> {
-            fields.add(field);
+    @SuppressWarnings("unchecked")
+    static <T extends BaseFormElement> T withDisplayedLocks(@Nonnull T definition, @Nonnull ComputedElementStates states) {
+        return (T) mapFields(copy(definition), field -> {
+            if (field instanceof BaseInputElement<?> input && current(field, states) instanceof BaseInputElement<?> displayed) {
+                input.setDisabled(displayed.getDisabled());
+            }
             return field;
         });
+    }
+
+    @Nonnull
+    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
+        return fields(definition, new ComputedElementStates());
+    }
+
+    /** @param states decide whether a field is disabled, see {@link #withDisplayedLocks} */
+    @Nonnull
+    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        return listFields(List.of(withDisplayedLocks(definition, states)));
+    }
+
+    @Nonnull
+    private static List<BaseFormElement> listFields(@Nonnull List<BaseFormElement> elements) {
+        var fields = new ArrayList<BaseFormElement>();
+        elements.forEach(element -> mapFields(element, field -> {
+            fields.add(field);
+            return field;
+        }));
         return fields;
     }
 
     /**
      * The field as a container whose rows are rated field by field, or {@code null}. A container inside a row is a field
      * of that row, and its own rows are rated the same way. A container that the UI definition disables stays a whole,
-     * because the form disables everything inside it, including the choices.
+     * because the form disables everything inside it, including the choices. If the container has a dynamic structure,
+     * pass it with its {@link #withDisplayedLocks displayed locks}.
      */
     @Nullable
     static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
@@ -121,15 +151,27 @@ final class DataReviewForm {
                 : null;
     }
 
-    /** The fields in each row of a container, as fresh copies. */
+    /** The fields in a row of a container, as fresh copies. */
     @Nonnull
-    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container) {
-        var fields = new ArrayList<BaseFormElement>();
-        copy(container).getChildren().forEach(child -> mapFields(child, field -> {
-            fields.add(field);
-            return field;
-        }));
-        return fields;
+    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
+        return listFields(rowElements(container, rowStates));
+    }
+
+    /** The elements in a row of a container, as fresh copies. The dynamic structure of a field can differ from row to row. */
+    @Nonnull
+    static List<BaseFormElement> rowElements(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
+        return container.getChildren().stream().map(child -> withDisplayedLocks(child, rowStates)).toList();
+    }
+
+    /** The states of the elements in a row, which are empty for an unknown row. */
+    @Nonnull
+    static ComputedElementStates rowStates(@Nonnull ComputedElementStates states, @Nonnull String containerId, @Nullable String rowId) {
+        var state = states.get(containerId);
+        return state == null || state.getSubStates() == null || rowId == null ? new ComputedElementStates() : state.getSubStates().stream()
+                .filter(row -> rowId.equals(row.getId()))
+                .findFirst()
+                .map(ComputedElementSubState::getStates)
+                .orElseGet(ComputedElementStates::new);
     }
 
     /** Frames the fields in the rows of a list and of the lists inside these rows. Other fields have no rows to frame. */
@@ -212,6 +254,14 @@ final class DataReviewForm {
         return state != null && Boolean.TRUE.equals(state.getVisible());
     }
 
+    /** Whether the derivation of a group failed, for example its visibility, which leaves out everything inside it. */
+    static boolean hasFailedGroup(@Nonnull GroupLayoutElement definition, @Nonnull DerivedRuntimeElementData data) {
+        var failed = new AtomicBoolean();
+        ElementStreamUtils.applyAction(definition, data.getElementStates(), (element, state) ->
+                failed.compareAndSet(false, element instanceof GroupLayoutElement && state.isDerivationFailed()));
+        return failed.get();
+    }
+
     /** Whether the UI definition itself prevents changes, which no choice in the review can lift. */
     static boolean isReadOnly(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
         return current(field, data.getElementStates()) instanceof BaseInputElement<?> input
@@ -261,8 +311,8 @@ final class DataReviewForm {
                 .setPending(pending)
                 // The choice has its own row below the field, so the status reads as text without a tooltip.
                 .setShowStatusLabel(true)
-                .setDetails(key == null ? null : details(key, state, forStaff))
-                .setDetailsTitle("Bisheriger Austausch");
+                .setHistory(key == null ? null : history(field, key, state, forStaff))
+                .setDetailsTitle("Prüfverlauf – " + label(field));
         frame.setId(choiceId(field));
         frame.setLabel(label + ": " + label(field));
         frame.setRequired(required);
@@ -303,51 +353,126 @@ final class DataReviewForm {
 
     /** Null if nobody has changed or commented on the field yet. */
     @Nullable
-    private static String details(@Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
+    private static List<ReviewFrameHistoryEntry> history(@Nonnull BaseFormElement field, @Nonnull String key,
+                                                         @Nonnull DataReviewState state, boolean forStaff) {
         var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
-        if (entries.stream().noneMatch(DataReviewForm::isNoteworthy)) {
+        if (entries.stream().allMatch(entry -> entry.action() == Action.Correct && entry.changes().isEmpty())) {
             return null;
         }
-        return entries.stream().map(entry -> "- " + describe(entry, forStaff)).collect(Collectors.joining("\n"));
+        return entries.reversed().stream().map(entry -> {
+            // Participants must not learn which staff member acted.
+            var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
+            var actor = forStaff ? (entry.staff() ? name : "Beteiligte " + StringUtils.quote(name))
+                    : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
+            var changes = new ArrayList<ReviewFrameHistoryEntry.Change>();
+            for (var change : entry.changes()) {
+                if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list && change.elementId().equals(key)) {
+                    describeRows(list, change, changes);
+                } else {
+                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(key) ? null : change.label(),
+                            change.oldText(), change.newText()));
+                }
+            }
+            var action = Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label();
+            return new ReviewFrameHistoryEntry(entry.round(), actor, timestamp(entry.at()), action, entry.note(), changes);
+        }).toList();
     }
 
-    static boolean isNoteworthy(@Nonnull Entry entry) {
-        return entry.action() != Action.Correct || !entry.changes().isEmpty();
-    }
-
-    /** Describes an entry in Markdown. Participants must not learn which staff member acted. */
+    /** Names a row like the form does. */
     @Nonnull
-    static String describe(@Nonnull Entry entry, boolean forStaff) {
-        var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
-        var actor = forStaff
-                ? (entry.staff() ? "" : "Beteiligte ") + plainText(StringUtils.quote(name))
-                : entry.staff() ? "Prüfung" : "Ihre Rückmeldung";
-        var description = "Runde " + entry.round() + ", " + actor + ", " + timestamp(entry.at()) + ": **" + entry.action().label() + "**";
-        if (!entry.changes().isEmpty()) {
-            description += " (" + entry.changes().stream()
-                    .map(change -> (change.elementId().equals(entry.elementId()) ? "" : plainText(change.label()) + ": ")
-                            + plainText(StringUtils.quote(change.oldText())) + " → " + plainText(StringUtils.quote(change.newText())))
-                    .collect(Collectors.joining("; ")) + ")";
+    static String rowLabel(@Nonnull ReplicatingContainerLayoutElement container, int index) {
+        var template = StringUtils.isNullOrEmpty(container.getHeadlineTemplate()) ? "Datensatz #" : container.getHeadlineTemplate();
+        return template.replaceFirst("#", String.valueOf(index + 1));
+    }
+
+    /** Compare surviving rows separately so removing the first row does not report all following rows as moved. */
+    private static void describeRows(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Change change,
+                                     @Nonnull List<ReviewFrameHistoryEntry.Change> changes) {
+        var before = rows(change.oldValue());
+        var after = rows(change.newValue());
+        var oldIds = before.stream().map(EffectiveReplicatingContainerLayoutElementValue::getId).collect(Collectors.toSet());
+        var newIds = after.stream().map(EffectiveReplicatingContainerLayoutElementValue::getId).collect(Collectors.toSet());
+        var retained = new ArrayList<String>();
+        var reordered = new ArrayList<String>();
+        for (int i = 0; i < before.size(); i++) {
+            var row = before.get(i);
+            if (newIds.contains(row.getId())) {
+                retained.add(row.getId());
+            } else {
+                changes.add(new ReviewFrameHistoryEntry.Change(rowLabel(list, i) + " entfernt",
+                        displayRow(list, row.getValues()), null));
+            }
         }
-        return StringUtils.isNullOrEmpty(entry.note()) ? description : description + ". Kommentar: " + plainText(entry.note());
+        for (int i = 0; i < after.size(); i++) {
+            var row = after.get(i);
+            if (oldIds.contains(row.getId())) {
+                reordered.add(row.getId());
+            } else {
+                changes.add(new ReviewFrameHistoryEntry.Change(rowLabel(list, i) + " hinzugefügt",
+                        null, displayRow(list, row.getValues())));
+            }
+        }
+        if (!retained.equals(reordered)) {
+            changes.add(new ReviewFrameHistoryEntry.Change("Reihenfolge der Datensätze geändert", change.oldText(), change.newText()));
+        }
     }
 
-    /** Links the files that an entry removed or added. For staff only, because participants cannot open these links. */
+    /** Links changed files for staff only, because participants cannot open these links. */
     @Nonnull
-    static String describeFiles(@Nonnull Entry entry) {
+    static String describeFiles(@Nonnull List<Entry> history) {
+        record Field(int round, boolean staff, @Nonnull String at, @Nonnull String path) {}
+        var changes = new LinkedHashMap<Field, FileChanges>();
+        for (var entry : history) {
+            if (entry.changes().isEmpty()) continue;
+            var files = fileChanges(entry);
+            if (!files.removed().isEmpty() || !files.added().isEmpty()) {
+                changes.put(new Field(entry.round(), entry.staff(), entry.at(), entry.elementId()), files);
+            }
+        }
+
+        // A changed row list contains complete rows. Prefer field links from the same handover, keeping
+        // files without a more specific entry (in particular, files of deleted rows) on the list.
+        changes.forEach((field, files) -> {
+            var path = field.path();
+            for (int i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+                var parent = changes.get(new Field(field.round(), field.staff(), field.at(), path.substring(0, i)));
+                if (parent != null) {
+                    parent.removed().keySet().removeAll(files.removed().keySet());
+                    parent.added().keySet().removeAll(files.added().keySet());
+                }
+            }
+        });
+
+        var lines = new ArrayList<String>();
+        changes.forEach((field, files) -> {
+            var links = fileLinks("Frühere Dateien", files.removed()) + fileLinks("Neue Dateien", files.added());
+            if (!links.isEmpty()) {
+                lines.add("- Runde " + field.round() + (field.staff() ? " · Prüfung · " : " · Beteiligte · ")
+                        + plainText(files.label()) + links);
+            }
+        });
+        return String.join("\n", lines);
+    }
+
+    private record FileChanges(@Nonnull String label, @Nonnull Map<String, String> removed, @Nonnull Map<String, String> added) {}
+
+    @Nonnull
+    private static FileChanges fileChanges(@Nonnull Entry entry) {
         var oldFiles = new LinkedHashMap<String, String>();
         var newFiles = new LinkedHashMap<String, String>();
         entry.changes().forEach(change -> {
             collectFiles(change.oldValue(), oldFiles);
             collectFiles(change.newValue(), newFiles);
         });
-        return fileLinks("Frühere Dateien", oldFiles, newFiles) + fileLinks("Neue Dateien", newFiles, oldFiles);
+        var unchanged = oldFiles.keySet().stream().filter(newFiles::containsKey).toList();
+        oldFiles.keySet().removeAll(unchanged);
+        newFiles.keySet().removeAll(unchanged);
+        return new FileChanges(entry.label(), oldFiles, newFiles);
     }
 
     @Nonnull
-    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files, @Nonnull Map<String, String> others) {
+    private static String fileLinks(@Nonnull String label, @Nonnull Map<String, String> files) {
         var links = files.entrySet().stream()
-                .filter(file -> !others.containsKey(file.getKey()))
                 .map(file -> document(file.getKey(), file.getValue()))
                 .collect(Collectors.joining(", "));
         return links.isEmpty() ? "" : ". " + label + ": " + links;
@@ -388,8 +513,8 @@ final class DataReviewForm {
                                 @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
         return inputs(field, after.getElementStates())
                 .filter(input -> !Objects.equals(
-                        normalize(DataReviewState.toJsonValue(before.get(input.getId()))),
-                        normalize(DataReviewState.toJsonValue(after.getEffectiveValues().get(input.getId())))
+                        ComparableElementValue.of(before.get(input.getId())),
+                        ComparableElementValue.of(after.getEffectiveValues().get(input.getId()))
                 ))
                 .map(input -> {
                     var oldValue = before.get(input.getId());
@@ -523,42 +648,16 @@ final class DataReviewForm {
     @Nonnull
     private static Stream<BaseInputElement<?>> inputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
         var current = current(element, states);
+        // In a task view each row field is already wrapped with its choice and comment.
+        if (current instanceof ReviewFrameLayoutElement frame && !frame.getChildren().isEmpty()) {
+            return inputs(frame.getChildren().getFirst(), states);
+        }
         if (current instanceof BaseInputElement<?> input) {
             return Boolean.TRUE.equals(input.getTechnical()) ? Stream.empty() : Stream.of(input);
         }
         return current instanceof GroupLayoutElement group
                 ? group.getChildren().stream().flatMap(child -> inputs(child, states))
                 : Stream.empty();
-    }
-
-    /**
-     * Treats values alike that people cannot tell apart, such as a missing and an empty text. Forms send one or the
-     * other depending on whether a field was touched.
-     */
-    @Nullable
-    private static Object normalize(@Nullable Object value) {
-        return switch (value) {
-            case null -> null;
-            case Boolean bool -> bool ? true : null;
-            case Number number -> new BigDecimal(number.toString()).stripTrailingZeros();
-            case String string -> string.isBlank() ? null : string.trim();
-            case List<?> list -> list.isEmpty() ? null : list.stream().map(DataReviewForm::normalize).collect(Collectors.toCollection(ArrayList::new));
-            case Map<?, ?> map -> {
-                // The ID of a row is technical and can change with every form.
-                if (map.size() == 2 && map.containsKey("id") && map.containsKey("values")) {
-                    yield normalize(map.get("values"));
-                }
-                var normalized = new LinkedHashMap<Object, Object>();
-                map.forEach((key, entry) -> {
-                    var normalizedEntry = normalize(entry);
-                    if (normalizedEntry != null) {
-                        normalized.put(key, normalizedEntry);
-                    }
-                });
-                yield normalized.isEmpty() ? null : normalized;
-            }
-            default -> value;
-        };
     }
 
     @Nonnull

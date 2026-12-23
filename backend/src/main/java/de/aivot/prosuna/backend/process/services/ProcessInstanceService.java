@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.enums.CaseNumberType;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
@@ -23,6 +24,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -145,6 +147,31 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void performDelete(@Nonnull ProcessInstanceEntity entity) throws ResponseException {
+        processInstanceRepository.lockAccessById(entity.getId()).orElseThrow(ResponseException::notFound);
+        if (processInstanceRepository.existsByIdAndStatus(entity.getId(), ProcessInstanceStatus.Locked)) {
+            throw ResponseException.conflict("Ein gesperrter Vorgang kann nicht gelöscht werden.");
+        }
+        if (processInstanceRepository.existsByIdAndStatusAndKeepUntilAfter(entity.getId(), ProcessInstanceStatus.Aborted, Instant.now())) {
+            throw ResponseException.conflict("Die Aufbewahrungsfrist des manuell beendeten Vorgangs ist noch nicht abgelaufen.");
+        }
+        deleteWithAttachments(entity);
+    }
+
+    /**
+     * Only ending the owning test session may discard a locked or retained test instance.
+     * After waiting for the worker's row lock, cleanup must see the rows it committed while we waited.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public void deleteForTestClaim(@Nonnull Long id, @Nonnull Integer claimId) throws ResponseException {
+        processInstanceRepository.lockAccessById(id).orElseThrow(ResponseException::notFound);
+        var instance = processInstanceRepository.findById(id).orElseThrow(ResponseException::notFound);
+        if (!claimId.equals(instance.getCreatedForTestClaimId())) {
+            throw ResponseException.notFound();
+        }
+        deleteWithAttachments(instance);
+    }
+
+    private void deleteWithAttachments(@Nonnull ProcessInstanceEntity entity) throws ResponseException {
         var allAttachments = processInstanceAttachmentRepository
                 .findAllByProcessInstanceId(entity.getId());
 

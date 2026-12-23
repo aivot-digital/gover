@@ -170,6 +170,42 @@ describe('ProcessNodeExecutionsDialog', () => {
         expect(dialog).toHaveTextContent('Prüfung · Ausführung 2');
     });
 
+    it.each([
+        [ProcessTaskStatus.Failed, 'Die Aufgabe ist fehlgeschlagen.'],
+        [ProcessTaskStatus.Aborted, 'Die Aufgabe wurde abgebrochen.'],
+    ] as const)('explains missing process data for %s without displaying an empty object', async (status, message) => {
+        renderDialog(runtime([task(1, status, {previousProcessInstanceTaskId: 999})]));
+        await userEvent.click(within(rows()[0]).getByRole('button', {name: 'Vorgangsdaten'}));
+        const dialog = screen.getByRole('dialog', {name: 'Vorgangsdaten'});
+        expect(dialog).toHaveTextContent(message);
+        expect(dialog).toHaveTextContent('Es wurden keine Änderungen an den Vorgangsdaten übernommen.');
+        expect(dialog).not.toHaveTextContent(/\{\}|Zwischenstand|noch nicht abgeschlossen/);
+    });
+
+    it('does not claim to have current data when an aborted task and its predecessor are unavailable', async () => {
+        renderDialog(runtime([task(1, ProcessTaskStatus.Aborted, {previousProcessInstanceTaskId: 999})]));
+        await userEvent.click(within(rows()[0]).getByRole('button', {name: 'Datenänderungen'}));
+        const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+        expect(dialog).toHaveTextContent('Die Aufgabe wurde abgebrochen.');
+        expect(dialog).not.toHaveTextContent(/vorherige Datenstand|Zwischenstand|Entfernte Felder|\{\}/);
+    });
+
+    it('keeps a saved intermediate snapshot available after a failure', async () => {
+        renderDialog(runtime([task(1, ProcessTaskStatus.Failed, {processData: {info: 'Entwurf'}})]));
+        await userEvent.click(within(rows()[0]).getByRole('button', {name: 'Vorgangsdaten'}));
+        const dialog = screen.getByRole('dialog', {name: 'Vorgangsdaten'});
+        expect(dialog).toHaveTextContent('Zwischenstand');
+        expect(dialog).toHaveTextContent('Entwurf');
+    });
+
+    it('keeps element data accessible when no process snapshot was produced', async () => {
+        renderDialog(runtime([task(1, ProcessTaskStatus.Failed, {nodeData: {hinweis: 'Diagnose'}})]));
+        await userEvent.click(within(rows()[0]).getByRole('button', {name: 'Elementdaten'}));
+        const dialog = screen.getByRole('dialog', {name: 'Elementdaten'});
+        expect(dialog).toHaveTextContent('Diagnose');
+        expect(dialog).not.toHaveTextContent('Vorgangsdaten');
+    });
+
     it('explains unavailable predecessor snapshots', async () => {
         renderDialog(runtime([task(1, ProcessTaskStatus.Completed, {
             previousProcessInstanceTaskId: 999,

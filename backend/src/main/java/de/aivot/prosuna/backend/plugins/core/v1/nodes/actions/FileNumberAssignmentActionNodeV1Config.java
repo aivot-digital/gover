@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -94,10 +95,6 @@ public class FileNumberAssignmentActionNodeV1Config {
 
     /** Group of people for the manual task. Without a selection, nobody can be assigned and the task fails. */
     @Nullable
-    @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-            @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe zur Eingabe des Aktenzeichens einer berechtigten Person aus diesem Personenkreis zu."),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true)
-    })
+    @AssignmentContextPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID)
     public AssignmentContextInputElementValue assignmentContext;
 }

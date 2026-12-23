@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessSubmissionBindingService;
 import de.aivot.prosuna.backend.process.services.ProcessVersionService;
+import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.process.utils.ProcessSubmissionCookieUtils;
 import de.aivot.prosuna.backend.theme.dtos.ResolvedThemeDTO;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -46,6 +47,7 @@ public class CustomerProcessInstanceViewController {
     private final ProcessVersionService processVersionService;
     private final ProcessService processService;
     private final ThemeService themeService;
+    private final ProcessTaskPaymentService payments;
     private final AssetService assetService;
     private final ProcessSubmissionBindingService processSubmissionBindingService;
 
@@ -55,7 +57,9 @@ public class CustomerProcessInstanceViewController {
                                                  ProcessService processService,
                                                  ThemeService themeService,
                                                  AssetService assetService,
-                                                 ProcessSubmissionBindingService processSubmissionBindingService) {
+                                                 ProcessSubmissionBindingService processSubmissionBindingService,
+                                                 @Nonnull ProcessTaskPaymentService payments) {
+        this.payments = payments;
         this.processInstanceService = processInstanceService;
         this.processInstanceTaskService = processInstanceTaskService;
         this.processVersionService = processVersionService;
@@ -70,7 +74,8 @@ public class CustomerProcessInstanceViewController {
             summary = "Retrieve Process Instance Status",
             description = "Retrieves the public status of a process instance. The task list only contains the task " +
                     "whose access key is passed as the task parameter and, for the browser that submitted the " +
-                    "instance, its first task. The tasks of other participants are never listed."
+                    "instance, its first task. The tasks of other participants are never listed. " +
+                    "paymentConfirmationAvailable indicates a read-only PDF download for the original payment link."
     )
     public ProcessInstanceStatusResponse retrieve(
             @Nonnull @PathVariable String procAccess,
@@ -91,7 +96,7 @@ public class CustomerProcessInstanceViewController {
 
         var tasks = listVisibleTasks(instance, taskAccessKey, submissionSecret)
                 .stream()
-                .map(ProcessInstanceTaskStatusResponse::of)
+                .map(task -> ProcessInstanceTaskStatusResponse.of(task, payments.hasPaymentConfirmation(instance, task)))
                 .toList();
 
         return new ProcessInstanceStatusResponse(
@@ -165,20 +170,19 @@ public class CustomerProcessInstanceViewController {
     ) {
     }
 
-    public record  ProcessInstanceTaskStatusResponse(
+    public record ProcessInstanceTaskStatusResponse(
             @Nonnull
             String accessKey,
             @Nonnull
             ProcessTaskStatus status,
             @Nullable
-            String statusOverride
+            String statusOverride,
+            boolean paymentConfirmationAvailable
     ) {
-        public static ProcessInstanceTaskStatusResponse of(ProcessInstanceTaskEntity task) {
-            return new ProcessInstanceTaskStatusResponse(
-                    task.getAccessKey(),
-                    task.getStatus(),
-                    task.getStatusOverride()
-            );
+        @Nonnull
+        public static ProcessInstanceTaskStatusResponse of(@Nonnull ProcessInstanceTaskEntity task, boolean paymentConfirmationAvailable) {
+            return new ProcessInstanceTaskStatusResponse(task.getAccessKey(), task.getStatus(),
+                    task.getStatusOverride(), paymentConfirmationAvailable);
         }
     }
 }

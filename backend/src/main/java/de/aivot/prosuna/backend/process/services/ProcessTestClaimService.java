@@ -85,8 +85,7 @@ public class ProcessTestClaimService implements EntityService<ProcessTestClaimEn
                 .findAllByCreatedForTestClaimId(entity.getId());
 
         for (var instance : allInstances) {
-            processInstanceService
-                    .deleteEntity(instance);
+            processInstanceService.deleteForTestClaim(instance.getId(), entity.getId());
         }
 
         repository.delete(entity);

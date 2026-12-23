@@ -85,6 +85,8 @@ interface ElementDerivationContextProps {
      * right before the event is handled.
      */
     onEvent?: (values: AuthoredElementValues, event: string, derivedData: DerivedRuntimeElementData) => Promise<boolean | void>;
+    /** Task actions lock the page before deriving the submitted values. */
+    onTaskEvent?: (values: AuthoredElementValues, event: string, validate: () => Promise<boolean>) => Promise<void>;
     mode?: ViewDispatcherMode;
     disableValidation?: boolean;
     disableVisibilities?: boolean;
@@ -164,6 +166,7 @@ export const ElementDerivationContext = forwardRef<
         suppressErrors,
         onDerive,
         onEvent,
+        onTaskEvent,
         mode: renderMode = ViewDispatcherMode.Viewer,
         disableValidation = false,
         disableVisibilities = false,
@@ -404,10 +407,8 @@ export const ElementDerivationContext = forwardRef<
             }
         }
 
-        return {
-            effectiveValues: {},
-            elementStates: {},
-        };
+        // A failed request must not be interpreted as a successful inline task validation.
+        return undefined;
     };
 
     const deriveWithMinimumVisibleDuration = (
@@ -420,7 +421,8 @@ export const ElementDerivationContext = forwardRef<
             runtimeCallback: (isRunning) => {
                 setMode(isRunning ? 'deriving' : 'idle');
             },
-            main: () => derive(authoredElementValues, skipErrorsForElements, undefined, preserveErrorsFrom),
+            main: async () => await derive(authoredElementValues, skipErrorsForElements, undefined, preserveErrorsFrom)
+                ?? createDerivedRuntimeElementData(),
         });
     };
 
@@ -494,6 +496,12 @@ export const ElementDerivationContext = forwardRef<
                     }
                     onEvent={(data, event) => {
                         const normalizedData = normalizeReplicatingContainerValues(element, data);
+                        if (onTaskEvent) {
+                            return onTaskEvent(normalizedData, event, async () => {
+                                const result = await derive(normalizedData);
+                                return result != null && !hasAnyErrorRecursively(result.elementStates);
+                            });
+                        }
 
                         return deriveWithMinimumVisibleDuration(normalizedData)
                             .then((derived) => {

@@ -9,7 +9,9 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
 import de.aivot.prosuna.backend.elements.models.elements.layout.*;
+import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -36,6 +38,7 @@ public record ProcessNodeDefinitionMetadata(
         List<InputVariableSuggestion> inputVariables
 ) {
     private static final String COMPLETE_FORM_LABEL = "Gesamtes Formular";
+    private static final String INTRODUCTION_LABEL = "Allgemeine Informationen";
     private static final String FALLBACK_UI_DEFINITION_LABEL = "UI-Definition";
     private static final int MAX_ATTACHMENT_SET_DATA_KEY_LENGTH = 255;
     private static final Pattern ELEMENT_ID_PATTERN = Pattern.compile("^[a-z][a-zA-Z0-9_]*$");
@@ -266,17 +269,13 @@ public record ProcessNodeDefinitionMetadata(
                 }
             }
 
-            if (e instanceof GenericStepElement s) {
+            if (e instanceof BaseStepElement step) {
                 var kind = resolveReusableUiDefinitionKind(parents);
                 if (kind != null) {
-                    this.addReusableUiDefinition(
-                            resolveStepTitle(s),
-                            null,
-                            createReusableGroupForStep(s),
-                            origin,
-                            kind,
-                            fieldId
-                    );
+                    var group = createReusableGroupForStep(step);
+                    if (group != null) {
+                        this.addReusableUiDefinition(Objects.requireNonNull(group.getName()), null, group, origin, kind, fieldId);
+                    }
                 }
             }
         });
@@ -391,9 +390,14 @@ public record ProcessNodeDefinitionMetadata(
             return;
         }
 
+        var introduction = formLayout.getIntroductionStep();
+        var description = introduction != null && !introduction.getChildren().isEmpty()
+                ? (group.getChildren().size() == 1 ? "Eigene Elemente aus " : "Alle Standardabschnitte und eigene Elemente aus ")
+                        + StringUtils.quote(INTRODUCTION_LABEL) + "."
+                : null;
         this.addReusableUiDefinition(
                 COMPLETE_FORM_LABEL,
-                null,
+                description,
                 group,
                 origin,
                 ReusableUiDefinitionKind.CompleteForm,
@@ -440,10 +444,10 @@ public record ProcessNodeDefinitionMetadata(
     public static GroupLayoutElement createReusableGroupForForm(@Nonnull FormLayoutElement formLayout) {
         var stepGroups = new LinkedList<BaseFormElement>();
         for (var child : formLayout.getChildren()) {
-            if (child instanceof GenericStepElement step) {
-                var stepGroup = createReusableGroupForStep(step);
+            var stepGroup = createReusableGroupForStep(child);
+            if (stepGroup != null) {
                 // The fields used by the rule are usually part of the form, unlike for a single section.
-                stepGroup.setVisibility(step.getVisibility());
+                stepGroup.setVisibility(child.getVisibility());
                 stepGroups.add(stepGroup);
             }
         }
@@ -455,29 +459,35 @@ public record ProcessNodeDefinitionMetadata(
         return group;
     }
 
-    @Nonnull
-    private static GroupLayoutElement createReusableGroupForStep(@Nonnull GenericStepElement step) {
-        var title = resolveStepTitle(step);
-
+    @Nullable
+    private static GroupLayoutElement createReusableGroupForStep(@Nonnull BaseStepElement step) {
         var group = new GroupLayoutElement();
-        group.setId(resolveElementId(step.getId(), "gp"));
+        String title;
+        List<BaseFormElement> elements;
+        if (step instanceof GenericStepElement section) {
+            group.setId(resolveElementId(section.getId(), "gp"));
+            title = section.getResolvedTitle();
+            elements = section.getChildren();
+        } else if (step instanceof IntroductionStepElement introduction && !introduction.getChildren().isEmpty()) {
+            // Only authored children are reusable. The step ID itself holds the privacy acknowledgement.
+            group.setId(createElementId(introduction.getId(), "gp"));
+            title = INTRODUCTION_LABEL;
+            elements = introduction.getChildren();
+        } else {
+            return null;
+        }
         group.setName(title);
 
-        var headline = new HeadlineContentElement();
+        var headline = new HeadlineContentElement().setOrigin(HeadlineContentElement.Origin.FormSection);
         headline.setId(createElementId(group.getId(), "hd"));
         headline.setContent(title);
 
         var children = new LinkedList<BaseFormElement>();
         children.add(headline);
-        children.addAll(step.getChildren());
+        children.addAll(elements);
         group.setChildren(children);
 
         return group;
-    }
-
-    @Nonnull
-    private static String resolveStepTitle(@Nonnull GenericStepElement step) {
-        return step.getResolvedTitle();
     }
 
     @Nonnull

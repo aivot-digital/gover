@@ -151,6 +151,11 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         vi.useRealTimers();
     });
 
+    it('places the editable task below the page title', async () => {
+        await renderPage({});
+        expect(screen.getByRole('heading', {name: 'Aufgabe bearbeiten', level: 2})).toBeInTheDocument();
+    });
+
     it('does not load an editable view for an already expired task', async () => {
         testState.item.task.status = ProcessTaskStatus.DeadlineExceeded;
         const getTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getStaffTaskView');
@@ -178,6 +183,31 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         expect(screen.queryByRole('button', {name: 'Werte ändern'})).not.toBeInTheDocument();
         expect(getTaskView).not.toHaveBeenCalled();
         expect(testState.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('shows progress while waiting for autosave and stops when the save reports an expired deadline', async () => {
+        const {putTaskView} = await renderPage({}, undefined, {events: [{event: 'accept', label: 'Akzeptieren'}]});
+        const autosave = Promise.withResolvers<TaskView>();
+        putTaskView.mockReturnValueOnce(autosave.promise);
+        vi.useFakeTimers();
+        testState.nextValues = {field: literalAuthoredValue('Late input')};
+        fireEvent.click(screen.getByRole('button', {name: 'Werte ändern'}));
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(putTaskView).toHaveBeenCalledOnce();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Akzeptieren'}));
+        expect(testState.dispatch).toHaveBeenCalledWith(expect.objectContaining({type: 'shell/setLoadingMessage'}));
+        await act(async () => {
+            autosave.reject({
+                status: 409,
+                message: 'Frist überschritten',
+                displayableToUser: true,
+                details: {reason: 'task_deadline_exceeded'},
+            });
+            await vi.advanceTimersByTimeAsync(550);
+        });
+        expect(putTaskView).toHaveBeenCalledOnce();
+        expect(testState.dispatch).toHaveBeenCalledWith(expect.objectContaining({type: 'shell/clearLoadingMessage'}));
     });
 
     it('stops autosave and refreshes the task when its deadline expires', async () => {
@@ -391,6 +421,25 @@ describe('ProcessTaskViewPageEdit events', () => {
         testState.item.task.status = ProcessTaskStatus.InProgress;
     });
 
+    it('blocks further actions during submission and releases them on error', async () => {
+        const {putTaskView} = await renderPage({}, undefined, {events: [{event: 'accept', label: 'Akzeptieren'}]});
+        let fail!: (error: Error) => void;
+        putTaskView.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+
+        const submit = screen.getByRole('button', {name: 'Akzeptieren'});
+        fireEvent.click(submit);
+        expect(submit.closest('[inert]')).toBeInTheDocument();
+        fireEvent.click(submit);
+        await waitFor(() => expect(putTaskView).toHaveBeenCalledOnce());
+        expect(testState.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'shell/setLoadingMessage',
+            payload: {message: 'Aktion wird verarbeitet: Akzeptieren', blocking: true, estimatedTime: 500},
+        }));
+        fail(new Error('network'));
+        await waitFor(() => expect(submit.closest('[inert]')).toBeNull());
+        expect(putTaskView).toHaveBeenCalledOnce();
+    });
+
     it('drops the errors of fields changed since the rejected event and keeps the others', async () => {
         const view: Partial<TaskView> = {
             layout: {
@@ -500,20 +549,19 @@ describe('ProcessTaskViewPageEdit attachment preview', () => {
         'downloads %s attachments instead of opening them on the application origin',
         async (mediaType) => {
             const previewWindow = mockPreviewWindow();
-            const getBlob = vi.spyOn(BaseApiService.prototype, 'getBlob')
-                .mockResolvedValue(new Blob(['<script>alert(1)</script>'], {type: mediaType}));
+            const blob = new Blob(['<script>alert(1)</script>'], {type: mediaType});
+            const getBlob = vi.spyOn(BaseApiService.prototype, 'getBlob').mockResolvedValue(blob);
             await renderPage({});
 
             fireEvent.click(screen.getByRole('button', {name: 'Anhang ansehen'}));
 
-            await waitFor(() => expect(getBlob).toHaveBeenLastCalledWith(
-                '/api/process-instance-attachments/attachment-key/file/?download=true',
-            ));
+            await waitFor(() => expect(createObjectURL).toHaveBeenCalledWith(blob));
+            expect(getBlob).toHaveBeenCalledExactlyOnceWith('/api/process-instance-attachments/attachment-key/file/?download=false');
             expect(previewWindow.close).toHaveBeenCalledOnce();
             expect(previewWindow.location.replace).not.toHaveBeenCalled();
             expect(testState.dispatch).toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({
-                    message: 'Dieser Dateityp kann nicht in der Vorschau angezeigt werden. Die Anlage wird stattdessen heruntergeladen.',
+                    message: 'Für diesen Dateityp ist keine Vorschau verfügbar. Die Datei wird heruntergeladen.',
                     severity: SnackbarSeverity.Warning,
                 }),
             }));

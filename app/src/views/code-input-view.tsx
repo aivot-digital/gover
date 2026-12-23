@@ -6,6 +6,7 @@ import {hasDerivableAspects} from '../utils/has-derivable-aspects';
 import {CodeInputFieldComponent} from '../components/code-input-field/code-input-field-component';
 import {type DynamicTextInputMethods} from '../components/dynamic-text/dynamic-text-metadata';
 import {useTemplateVariablePicker} from '../components/dynamic-text/use-template-variable-picker';
+import {DynamicTextIndicator} from '../components/input-mode-selector';
 import {useOptionalProcessNodeEditorContext} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 import {createProcessDataContextType} from '../utils/create-process-data-context-type';
 
@@ -20,20 +21,19 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
         isDeriving,
     } = props;
 
-    const isDisabled = useMemo(() => {
-        return element.disabled || isGloballyDisabled;
-    }, [element.disabled, isGloballyDisabled]);
+    const inputModeFieldProps = props.inputModeLiteralContext?.fieldProps;
+    const isDisabled = inputModeFieldProps?.disabled || element.disabled || isGloballyDisabled;
+    const isReadOnly = inputModeFieldProps?.readOnly;
+    const isBusy = inputModeFieldProps?.busy || (isDeriving && hasDerivableAspects(element));
 
-    const isBusy = useMemo(() => {
-        return isDeriving && hasDerivableAspects(element);
-    }, [isDeriving, element]);
-
-    const offersVariables = element.templateVariables === true;
+    const offersScriptVariables = element.scriptVariables === true;
+    const offersVariables = offersScriptVariables || element.templateVariables === true;
     const [editorReady, setEditorReady] = useState(false);
     const inputRef = useRef<DynamicTextInputMethods | null>(null);
     const {endAction, pickerDialog} = useTemplateVariablePicker(inputRef, {
         includeElementData: offersVariables,
-        readOnly: !offersVariables || !editorReady || Boolean(isDisabled || isBusy),
+        preserveMarkdown: offersScriptVariables,
+        readOnly: !offersVariables || !editorReady || Boolean(isDisabled || isBusy || isReadOnly),
     });
 
     const handleEditorMount = useCallback((codeEditor: editor.IStandaloneCodeEditor) => {
@@ -46,7 +46,10 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
                 }
 
                 codeEditor.pushUndoStop();
-                codeEditor.executeEdits('template-variable', [{range, text: `{{ ${reference} }}`}]);
+                codeEditor.executeEdits(
+                    offersScriptVariables ? 'script-variable' : 'template-variable',
+                    [{range, text: offersScriptVariables ? reference : `{{ ${reference} }}`}],
+                );
                 codeEditor.pushUndoStop();
                 codeEditor.focus();
             },
@@ -59,7 +62,7 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
                 setEditorReady(false);
             }
         });
-    }, []);
+    }, [offersScriptVariables]);
 
     const language = element.language ?? CodeInputFieldLanguage.Javascript;
     const processNodeEditor = useOptionalProcessNodeEditorContext();
@@ -80,11 +83,13 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
 
     return <>
         <CodeInputFieldComponent
-            label={element.label ?? ''}
-            hint={element.hint}
-            error={errors != null ? errors.join(' ') : undefined}
-            required={element.required}
+            {...inputModeFieldProps}
+            label={inputModeFieldProps?.label ?? element.label ?? ''}
+            hint={inputModeFieldProps?.hint ?? element.hint}
+            error={inputModeFieldProps?.error ?? (errors != null ? errors.join(' ') : undefined)}
+            required={inputModeFieldProps?.required ?? element.required}
             disabled={isDisabled}
+            readOnly={isReadOnly}
             busy={isBusy}
             value={value}
             onChange={setValue}
@@ -92,12 +97,12 @@ export function CodeInputView(props: BaseViewProps<CodeInputElement, string>) {
             language={language}
             height={editorHeight}
             wordWrap={element.wordWrap ?? false}
-            editorActions={offersVariables ? [{
-                label: endAction.tooltip,
-                icon: endAction.icon,
-                onClick: endAction.onClick,
-                disabled: !editorReady || Boolean(isDisabled || isBusy),
-            }] : undefined}
+            preserveWhitespace={element.preserveWhitespace ?? false}
+            labelAction={<>
+                {element.templateVariables === true && language === CodeInputFieldLanguage.PlainText && <DynamicTextIndicator/>}
+                {inputModeFieldProps?.labelAction}
+            </>}
+            editorAction={offersVariables ? {...endAction, disabled: !editorReady} : undefined}
             onEditorMount={offersVariables ? handleEditorMount : undefined}
             typeHints={typeHints}
         />

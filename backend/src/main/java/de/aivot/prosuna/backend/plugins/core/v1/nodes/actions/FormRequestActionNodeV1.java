@@ -14,7 +14,6 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
@@ -29,12 +28,12 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.enums.ElementType;
-import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -263,7 +262,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         ConfigLayoutElement layout;
         try {
             layout = ElementPOJOMapper
-                    .createFromPOJO(NodeConfig.class);
+                    .createFromPOJO(NodeConfig.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
@@ -292,11 +291,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
 
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
-                    SemiAutomaticMessageConfig.initConfigurationLayout(
-                            group,
-                            context.thisNode().getProcessId(),
-                            context.thisNode().getProcessVersion()
-                    );
+                    SemiAutomaticMessageConfig.initConfigurationLayout(group);
                     group.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
                             .ifPresent(field -> field.setHint("Beschreiben Sie, welche Angaben benötigt werden. Der Link zum Formular wird automatisch ergänzt."));
                     group.findChild(SemiAutomaticMessageConfig.ManualContent.CONTENT_FIELD_ID, RichTextInputElement.class)
@@ -755,15 +750,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     @Override
     public ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) {
         // Completed views are available without another identity check, so only expose a receipt, not submitted data.
-        var confirmation = new AlertContentElement()
-                .setTitle("Angaben übermittelt")
-                .setText("Die angeforderten Angaben wurden erfolgreich übermittelt.")
-                .setAlertType(AlertType.Success);
-        confirmation.setId("form-request-completed-" + context.getThisTask().getId());
-        var layout = new GroupLayoutElement();
-        layout.setId("form-request-completed-view-" + context.getThisTask().getId());
-        layout.addChild(confirmation);
-        return new ProcessNodeCustomerView(layout, List.of(), new AuthoredElementValues(), null);
+        var view = new ProcessNodeCustomerReceipt(
+                "Angaben übermittelt",
+                "Die angeforderten Angaben wurden erfolgreich übermittelt."
+        ).createView();
+        view.layout().setId("form-request-completed-view-" + context.getThisTask().getId());
+        return view;
     }
 
     @Nonnull
@@ -921,7 +913,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         configuration.remove(NodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID);
         configuration.remove(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID);
         configuration.remove(NodeConfig.NEW_IDENTITIES_FIELD_ID);
-        configuration.remove(SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;

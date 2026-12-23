@@ -751,6 +751,7 @@ public class FormTriggerControllerV1 {
             }
 
             var normalizedEffectiveValues = normalizedDerivedRuntimeElementData.getEffectiveValues();
+            FileUploadMultipartInputService.requireStoredFiles(normalizedDerivedRuntimeElementData);
             var attachments = normalizationResult.createdAttachments();
 
             var initialPayload = new HashMap<String, Object>();

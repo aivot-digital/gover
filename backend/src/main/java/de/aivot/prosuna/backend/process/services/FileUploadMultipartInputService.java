@@ -4,13 +4,16 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
@@ -23,6 +26,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.function.Predicate;
 
 @Service
 public class FileUploadMultipartInputService {
@@ -100,7 +104,8 @@ public class FileUploadMultipartInputService {
                                                @Nullable AuthoredElementValues trustedData) throws ResponseException {
         return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, new LinkedHashMap<>(), new LinkedHashMap<>(),
                 // Only new files need a group.
-                files == null || files.length == 0 || trustedData == null ? Map.of() : findStoredGroups(layout, trustedData, processInstanceId));
+                files == null || files.length == 0 || trustedData == null ? Map.of()
+                        : findStoredGroups(ElementStreamUtils.collectRuntimeInputs(layout, elementStates), trustedData, processInstanceId));
     }
 
     @Nonnull
@@ -158,7 +163,8 @@ public class FileUploadMultipartInputService {
         }
 
         if (processInstanceTaskId != null) {
-            updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, referencedAttachmentKeys, attachmentPositions);
+            updateRemovedUploads(ElementStreamUtils.collectRuntimeInputs(layout, elementStates),
+                    processInstanceId, processInstanceTaskId, referencedAttachmentKeys, attachmentPositions);
         }
 
         return new NormalizationResult(
@@ -257,7 +263,7 @@ public class FileUploadMultipartInputService {
                 var childAttachmentGroup = appendAttachmentGroup(attachmentGroup, rowId);
                 var childHasMissingAttachmentGroupPart = hasMissingAttachmentGroupPart || rowId == null;
                 var rowElementStates = resolveRowElementStates(rowStates, rowIndex, rowValue.getId());
-                for (var child : replicatingContainer.getChildren()) {
+                for (var child : ElementStreamUtils.findRuntimeChildren(replicatingContainer, elementStates)) {
                     normalizeElement(
                             child,
                             rowValues,
@@ -286,8 +292,8 @@ public class FileUploadMultipartInputService {
             return;
         }
 
-        if (element instanceof LayoutElement<?> layoutElement) {
-            for (var child : layoutElement.getChildren()) {
+        if (element instanceof LayoutElement<?>) {
+            for (var child : ElementStreamUtils.findRuntimeChildren(element, elementStates)) {
                 normalizeElement(
                         child,
                         values,
@@ -390,8 +396,38 @@ public class FileUploadMultipartInputService {
         var newGroup = end < 0
                 ? group
                 : resolveStoredGroup(group.substring(0, end), null, storedGroups, processInstanceTaskId) + group.substring(end);
-        // Tasks can give their rows the same IDs, and an export would overwrite the files of the other row.
+        // Tasks can give their rows the same IDs, and an export would mix the files of both rows.
         return storedGroups.containsValue(newGroup) ? newGroup + "-" + processInstanceTaskId : newGroup;
+    }
+
+    /**
+     * Rejects values with a file that was not stored. Storing the files can change values such as the file names, and
+     * an upload field that only appears through this change could not store its file. Fields that do not take their
+     * submitted value are left out: older process data can contain such a file, and nobody could replace it there.
+     *
+     * @param derived the data that were derived after the files were stored
+     */
+    public static void requireStoredFiles(@Nonnull DerivedRuntimeElementData derived) throws ResponseException {
+        requireStoredFiles(derived.getEffectiveValues(), derived.getElementStates());
+    }
+
+    private static void requireStoredFiles(@Nonnull Map<String, Object> effectiveValues,
+                                           @Nonnull ComputedElementStates elementStates) throws ResponseException {
+        for (var entry : effectiveValues.entrySet()) {
+            var state = elementStates.get(entry.getKey());
+            if (state == null || !state.isAuthoredValueAdopted() || !(entry.getValue() instanceof List<?> items)) {
+                continue;
+            }
+            for (var index = 0; index < items.size(); index++) {
+                if (items.get(index) instanceof FileUploadInputElementItem file && requiresUpload(file)) {
+                    throw ResponseException.badRequest("Die Datei „%s“ wurde noch nicht gespeichert. Prüfen Sie Ihre Angaben und laden Sie die Datei erneut hoch.",
+                            resolveDisplayName(file));
+                }
+                if (items.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                    requireStoredFiles(row.getValues(), state.getSubStates().get(index).getStates());
+                }
+            }
+        }
     }
 
     /**
@@ -415,7 +451,7 @@ public class FileUploadMultipartInputService {
             }
         }
 
-        if (items.stream().noneMatch(this::requiresUpload)) {
+        if (items.stream().noneMatch(FileUploadMultipartInputService::requiresUpload)) {
             return;
         }
 
@@ -513,7 +549,7 @@ public class FileUploadMultipartInputService {
                     resolveFileNameIndices(element, fileNumber)
             );
             // Stored uploads keep their names, so after a removal the number of the position can already be taken.
-            // Exports without own file names would otherwise overwrite the stored upload with the new one.
+            // Nobody could tell two files with the same name apart.
             while (Boolean.TRUE.equals(element.getIsMultifile()) && usedFileNames.contains(finalFileName)) {
                 fileNumber++;
                 finalFileName = resolveConfiguredSubmittedFileName(
@@ -539,6 +575,7 @@ public class FileUploadMultipartInputService {
             var attachmentSet = resolveAttachmentSet(element, attachmentSetDataKey, processInstanceId, processInstanceTaskId, attachmentSetsByDataKey);
             attachment.setAttachmentSetId(attachmentSet.getId());
 
+            processInstanceAttachmentService.deleteFileAfterRollback(attachment);
             var createdAttachment = processInstanceAttachmentService.create(attachment);
             createdAttachments.add(createdAttachment);
             referencedAttachmentKeys.add(createdAttachment.getKey());
@@ -604,17 +641,26 @@ public class FileUploadMultipartInputService {
     /**
      * Settles the attachments when a task replaces values of its instance. Attachments that only the earlier values
      * reference are hidden from later steps but retained, also those of other tasks. The task's own uploads follow the
-     * new values, even if the last inputs still contain files of fields that the task did not take.
+     * new values, even if the last inputs still contain files of fields that the task did not take. This covers all
+     * attachment sets of the task, because a dynamic structure may no longer contain the field of an earlier upload.
      *
      * @param earlierKeys the keys that the replaced values reference
      * @param currentKeys the keys that the new values reference
      */
-    public void replaceAttachments(@Nonnull BaseElement layout,
-                                   @Nonnull Long processInstanceId,
+    public void replaceAttachments(@Nonnull Long processInstanceId,
                                    @Nonnull Long processInstanceTaskId,
                                    @Nonnull Set<UUID> earlierKeys,
-                                   @Nonnull Set<UUID> currentKeys) throws ResponseException {
-        updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, currentKeys, Map.of());
+                                   @Nonnull Set<UUID> currentKeys) {
+        processInstanceAttachmentService.updateRemovedUploadsOfTask(
+                processInstanceTaskId,
+                processInstanceAttachmentSetService
+                        .findAllByProcessInstanceIdAndTaskId(processInstanceId, processInstanceTaskId)
+                        .stream()
+                        .map(ProcessInstanceAttachmentSetEntity::getId)
+                        .toList(),
+                currentKeys,
+                Map.of()
+        );
         processInstanceAttachmentService.replace(processInstanceId, earlierKeys
                 .stream()
                 .filter(key -> !currentKeys.contains(key))
@@ -625,6 +671,10 @@ public class FileUploadMultipartInputService {
      * Returns the keys of the stored attachments that the upload fields of the task view may remove. These are the
      * task's own uploads, which are flagged once its inputs no longer reference them. Documents of other tasks stay
      * protected.
+     *
+     * @param layout with a dynamic structure, the {@link ElementStreamUtils#collectRuntimeInputs runtime inputs} of the
+     *               layout, because the structure can contain other upload fields. The same applies to the other methods
+     *               that only take the layout.
      */
     @Nonnull
     public List<UUID> findRemovableAttachmentKeys(@Nonnull BaseElement layout,
@@ -638,10 +688,10 @@ public class FileUploadMultipartInputService {
     }
 
     /**
-     * Returns the keys of the stored attachments that the upload fields of a task view may reference: those that the
-     * trusted data of the view references and the task's own uploads. Uploads flagged as removed count as well, because
-     * the upload fields may reference them again. References in values that a customer submitted or saved grant
-     * nothing by themselves, so they have to be checked against these keys.
+     * Returns the keys of the stored attachments that the upload fields of a customer task view may reference: those
+     * that the trusted data of the view references and the uploads of customers in the task. Uploads flagged as removed
+     * count as well, because the upload fields may reference them again. References in values that a customer submitted
+     * or saved grant nothing by themselves, so they have to be checked against these keys.
      *
      * @param trustedData the data of the view from stable sources, without values the customer saved
      */
@@ -653,6 +703,9 @@ public class FileUploadMultipartInputService {
         var attachmentKeys = findReferencedAttachmentKeys(layout, trustedData);
         processInstanceAttachmentService
                 .findAllUploadsOfTaskIncludingRemoved(processInstanceTaskId, findUploadAttachmentSetIds(layout, processInstanceId, processInstanceTaskId))
+                .stream()
+                // Staff can work on the same task, and their internal files can be in a set with the same data key.
+                .filter(attachment -> attachment.getUploadedByUserId() == null)
                 .forEach(attachment -> attachmentKeys.add(attachment.getKey()));
         return attachmentKeys;
     }
@@ -664,15 +717,27 @@ public class FileUploadMultipartInputService {
     @Nonnull
     public Set<UUID> findReferencedAttachmentKeys(@Nonnull BaseElement layout,
                                                   @Nonnull AuthoredElementValues values) {
+        return findReferencedAttachmentKeys(layout, values, upload -> true);
+    }
+
+    /** @param filter decides which upload fields count */
+    @Nonnull
+    public Set<UUID> findReferencedAttachmentKeys(@Nonnull BaseElement layout,
+                                                  @Nonnull AuthoredElementValues values,
+                                                  @Nonnull Predicate<FileUploadInputElement> filter) {
         var attachmentKeys = new HashSet<UUID>();
-        collectReferencedAttachmentKeys(layout, values, attachmentKeys);
+        collectReferencedAttachmentKeys(layout, values, filter, attachmentKeys);
         return attachmentKeys;
     }
 
     private void collectReferencedAttachmentKeys(@Nonnull BaseElement element,
                                                  @Nonnull AuthoredElementValues values,
+                                                 @Nonnull Predicate<FileUploadInputElement> filter,
                                                  @Nonnull Set<UUID> attachmentKeys) {
         if (element instanceof FileUploadInputElement fileUploadElement) {
+            if (!filter.test(fileUploadElement)) {
+                return;
+            }
             var items = FileUploadInputElement._formatValue(values.getLiteral(fileUploadElement.getId()));
             if (items != null) {
                 for (var item : items) {
@@ -693,7 +758,7 @@ public class FileUploadMultipartInputService {
                         continue;
                     }
                     for (var child : replicatingContainer.getChildren()) {
-                        collectReferencedAttachmentKeys(child, rowValue.getValues(), attachmentKeys);
+                        collectReferencedAttachmentKeys(child, rowValue.getValues(), filter, attachmentKeys);
                     }
                 }
             }
@@ -702,7 +767,7 @@ public class FileUploadMultipartInputService {
 
         if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                collectReferencedAttachmentKeys(child, values, attachmentKeys);
+                collectReferencedAttachmentKeys(child, values, filter, attachmentKeys);
             }
         }
     }
@@ -1015,7 +1080,7 @@ public class FileUploadMultipartInputService {
         return filesByUri;
     }
 
-    private boolean requiresUpload(@Nonnull FileUploadInputElementItem item) {
+    private static boolean requiresUpload(@Nonnull FileUploadInputElementItem item) {
         var itemUri = item.getUri();
         return itemUri != null && itemUri.startsWith("blob:");
     }
@@ -1037,7 +1102,7 @@ public class FileUploadMultipartInputService {
     }
 
     @Nonnull
-    private String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
+    private static String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
         var itemName = item.getName();
         return itemName == null || itemName.isBlank() ? "Unbenannte Datei" : itemName;
     }

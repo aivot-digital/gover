@@ -10,7 +10,7 @@ import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -51,12 +51,14 @@ class ProcessInstanceAttachmentSetControllerTest {
                 "user-1",
                 ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ
         )).thenReturn(List.of(11L, 12L));
-        when(attachmentSetService.list(pageable, filter)).thenReturn(Page.empty(pageable));
+        var sets = List.of(new ProcessInstanceAttachmentSetEntity().setId(7).setProcessInstanceId(12L));
+        when(attachmentSetService.list(pageable, filter)).thenReturn(new PageImpl<>(sets, pageable, 1));
 
         controller.list(jwt, pageable, filter);
 
         assertEquals(List.of(12L), filter.getProcessInstanceIds());
         verify(attachmentSetService).list(pageable, filter);
+        verify(attachmentSetService).populateInterventions(sets);
     }
 
     @Test
@@ -67,6 +69,7 @@ class ProcessInstanceAttachmentSetControllerTest {
         when(attachmentSetService.retrieve(7)).thenReturn(Optional.of(attachmentSet));
 
         assertEquals(attachmentSet, controller.retrieve(jwt, 7));
+        verify(attachmentSetService).populateInterventions(List.of(attachmentSet));
         verify(permissionService).requireProcessInstancePermission(
                 "user-1",
                 12L,

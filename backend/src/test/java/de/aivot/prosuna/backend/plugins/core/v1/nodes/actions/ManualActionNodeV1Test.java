@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
@@ -119,7 +120,7 @@ class ManualActionNodeV1Test {
                 UiDefinitionInputElement.class).orElseThrow();
         assertEquals("Angaben zur Aufgabe", uiDefinition.getLabel());
         var assignmentContext = layout.findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID,
-                AssignmentContextInputElement.class).orElseThrow();
+                AssignmentContextPreset.class).orElseThrow();
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
                 assignmentContext.getText());
     }
@@ -725,7 +726,9 @@ class ManualActionNodeV1Test {
         var effectiveValues = new EffectiveElementValues();
         effectiveValues.put("task_description", configuration.getLiteral("task_description"));
         effectiveValues.put("ui_definition", configuration.getLiteral("ui_definition"));
-        effectiveValues.put("assignment_context", configuration.getLiteral("assignment_context"));
+        var assignment = (AssignmentContextInputElementValue) configuration.getLiteral("assignment_context");
+        effectiveValues.put(AssignmentContextPreset.selectionId("assignment_context"), assignment.getDomainAndUserSelection());
+        effectiveValues.put(AssignmentContextPreset.generalId("assignment_context"), assignment.getGeneralAssigneePreference());
         return ElementPOJOMapper.mapToPOJO(effectiveValues, ManualActionNodeV1Config.class);
     }
 

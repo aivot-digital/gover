@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -191,7 +192,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass());
+            layout = ElementPOJOMapper.createFromPOJO(getNodeConfigurationClass(), context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerErrorWithDetails(
                     e, "Die Einstellungen für die freie Aufgabe konnten nicht geladen werden.", null
@@ -205,26 +206,13 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
                     element.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
 
-        layout
-                .findChild(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(element -> {
-                    element.setHeadline("Verantwortlicher Personenkreis");
-                    element.setText("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.");
-                    element.setPlaceholder("Organisationseinheit, Team oder Mitarbeiter:in suchen");
-                    element.setAllowedTypes(List.of("orgUnit", "team", "user"));
-                    element.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
-                });
-
         return layout;
     }
 
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, ManualActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 
@@ -243,7 +231,7 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     @Nonnull
     @Override
     public Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull ManualActionNodeV1Config configuration) {
-        return Optional.ofNullable(AssignmentContextInputElement._formatValue(configuration.assignmentContext));
+        return Optional.ofNullable(configuration.assignmentContext);
     }
 
     @Nonnull
@@ -484,9 +472,8 @@ public class ManualActionNodeV1 implements ProcessNodeDefinition<ManualActionNod
     }
 
     @Nonnull
-    private static AssignmentContextInputElementValue resolveAssignmentContext(@Nullable Object rawAssignmentContext)
+    private static AssignmentContextInputElementValue resolveAssignmentContext(@Nullable AssignmentContextInputElementValue assignmentContext)
             throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var assignmentContext = AssignmentContextInputElement._formatValue(rawAssignmentContext);
         if (assignmentContext == null ||
                 assignmentContext.getDomainAndUserSelection() == null ||
                 assignmentContext.getDomainAndUserSelection().isEmpty()) {

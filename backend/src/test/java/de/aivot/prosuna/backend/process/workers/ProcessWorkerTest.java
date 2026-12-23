@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -31,9 +32,12 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.UnexpectedRollbackException;
 
 import java.lang.reflect.Proxy;
@@ -49,6 +53,45 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ProcessWorkerTest {
+    @Test
+    void lateFailureKeepsTheLockAndPreventsAutomaticRedispatch() {
+        var instance = runningInstance().setStatus(ProcessInstanceStatus.Locked);
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(instance));
+        var logger = mock(ProcessNodeExecutionLogger.class);
+        var factory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(factory.create(42L, null, null, null)).thenReturn(logger);
+        var worker = createWorker(instances, mock(ProcessInstanceTaskRepository.class), factory, passthrough());
+        worker.recordFailedExecution(42L, null, new UnexpectedRollbackException("rollback"));
+        assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
+        verify(logger).recordFailureWhileLocked();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Aborted", "Completed"})
+    void recordsLateFailureWithoutChangingFinishedInstanceOrTask(ProcessInstanceStatus status) {
+        var instance = runningInstance().setStatus(status);
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(instance));
+        var tasks = mock(ProcessInstanceTaskRepository.class);
+        var events = mock(ProcessInstanceHistoryEventRepository.class);
+        var factory = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(factory.create(42L, 100L, null, null)).thenReturn(new ProcessNodeExecutionLogger(42L, 100L, null, null, events));
+        var worker = createWorker(instances, tasks, factory, passthrough());
+
+        worker.recordFailedExecution(42L, 100L, new UnexpectedRollbackException("rollback"));
+
+        var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(42L, event.getValue().getProcessInstanceId());
+        assertEquals(100L, event.getValue().getProcessInstanceTaskId());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertEquals("rollback", event.getValue().getMessage());
+        assertEquals(status, instance.getStatus());
+        verify(instances, never()).save(any());
+        verifyNoInteractions(tasks);
+    }
+
     @Test
     void recordsFailedInstanceInANewTransaction() throws Exception {
         var instance = runningInstance();
@@ -97,9 +140,41 @@ class ProcessWorkerTest {
     }
 
     @Test
-    void resume_RecordsLateNotification_WhenTheDeadlineHasAlreadyEndedTheTask() throws Exception {
+    void handoffInvitationFailureIsVisibleAndPreservesTheCurrentTask() {
+        var instance = runningInstance();
+        var task = new ProcessInstanceTaskEntity().setId(100L).setStatus(ProcessTaskStatus.AwaitingCustomer)
+                .setAssignedCustomerIdentityId("recipient").setAccessKey("current-link")
+                .setNodeData(Map.of("signatures", List.of(Map.of("name", "Ada Beispiel"))));
+        var savedData = task.getNodeData();
+        var instances = mock(ProcessInstanceRepository.class);
+        var tasks = mock(ProcessInstanceTaskRepository.class);
+        var events = mock(ProcessInstanceHistoryEventRepository.class);
+        var loggers = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(loggers.create(42L, 100L, null, null)).thenReturn(new ProcessNodeExecutionLogger(42L, 100L, null, null, events));
+        var worker = createWorker(instances, tasks, loggers, mock(ProcessTaskExecutionService.class));
+
+        worker.recordHandoffInvitationFailureLocked(instance, task, HandoffInvitationFailure.DeliveryFailed, 3);
+
+        assertEquals(ProcessInstanceStatus.Failed, instance.getStatus());
+        verify(instances).save(instance);
+        verifyNoInteractions(tasks);
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        assertEquals("current-link", task.getAccessKey());
+        assertEquals(savedData, task.getNodeData());
+        var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
+        assertTrue(event.getValue().getHistoryRelevant());
+        assertEquals("Versand der Einladung fehlgeschlagen", event.getValue().getTitle());
+        assertEquals(Map.of("reason", "DeliveryFailed", "failedDeliveryAttempts", 3), event.getValue().getDetails());
+        assertFalse(event.getValue().getMessage().contains("current-link"));
+    }
+
+    @Test
+    void resume_DoesNotAssumeTheNotificationArrivedLateWhenProcessingWasDelayed() throws Exception {
         var task = new ProcessInstanceTaskEntity().setStatus(ProcessTaskStatus.DeadlineExceeded)
-                .setDeadline(Instant.parse("2030-05-01T10:00:00Z")).setDeadlineKey("payment").setAssignedUserId("staff");
+                .setDeadline(Instant.parse("2030-05-01T10:00:00Z")).setDeadlineKey("payment").setAssignedUserId("staff")
+                .setAssignedCustomerIdentityId("applicant");
         var taskRepository = mock(ProcessInstanceTaskRepository.class);
         when(taskRepository.findById(100L)).thenReturn(Optional.of(task));
         var events = mock(ProcessInstanceHistoryEventRepository.class);
@@ -112,7 +187,10 @@ class ProcessWorkerTest {
 
         var event = org.mockito.ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
         verify(events).save(event.capture());
-        assertEquals("Rückmeldung nach Fristablauf", event.getValue().getTitle());
+        assertEquals("Rückmeldung wegen Fristablaufs nicht verarbeitet", event.getValue().getTitle());
+        assertFalse(event.getValue().getMessage().contains("ist eine Rückmeldung zu dieser Aufgabe eingegangen"));
+        assertEquals("applicant", event.getValue().getConcernedIdentityId());
+        assertEquals("applicant", event.getValue().getConcernedIdentityTitle());
         assertEquals(ProcessNodeExecutionLogLevel.Warn, event.getValue().getLevel());
         assertTrue(event.getValue().getHistoryRelevant());
         assertEquals("staff", event.getValue().getConcernedUserId());
@@ -153,8 +231,8 @@ class ProcessWorkerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted"})
-    void queuedWork_DoesNotExecuteForTerminalInstance(ProcessInstanceStatus status) {
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Completed", "Aborted", "Locked"})
+    void queuedWork_DoesNotExecuteForTerminalOrLockedInstance(ProcessInstanceStatus status) {
         var instance = mock(ProcessInstanceEntity.class);
         when(instance.getStatus()).thenReturn(status);
         var instanceRepository = mock(ProcessInstanceRepository.class);
@@ -186,7 +264,8 @@ class ProcessWorkerTest {
 
     @ParameterizedTest
     @EnumSource(ExecutionFailure.class)
-    void doWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure) {
+    @ExtendWith(OutputCaptureExtension.class)
+    void doWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure, CapturedOutput output) {
         var processInstance = new ProcessInstanceEntity(
                 42L,
                 null,
@@ -208,7 +287,7 @@ class ProcessWorkerTest {
                 null
         );
 
-        var processNodeDefinition = new ThrowingProcessNodeDefinition();
+        var processNodeDefinition = new ThrowingProcessNodeDefinition(executionFailure == ExecutionFailure.MISSING_RESULT);
         var processNode = new ProcessNodeEntity()
                 .setId(11)
                 .setProcessId(7)
@@ -287,7 +366,7 @@ class ProcessWorkerTest {
                         JsonMapperTestUtils.createMapper()
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
-                new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
+                new TestProcessNodeService(executionFailure),
                 passthrough()
         );
 
@@ -301,19 +380,33 @@ class ProcessWorkerTest {
         var failedTask = savedTasks.getLast();
         assertEquals(ProcessTaskStatus.Failed, failedTask.getStatus());
         assertNotNull(failedTask.getFinished());
-        assertEquals(executionFailure == ExecutionFailure.PROVIDER, processNodeDefinition.wasInitCalled());
+        assertEquals(executionFailure == ExecutionFailure.PROVIDER || executionFailure == ExecutionFailure.MISSING_RESULT,
+                processNodeDefinition.wasInitCalled());
         assertFalse(resultHandler.wasHandleResultCalled());
 
         var errorEvents = savedEvents.stream()
                 .filter(event -> event.getLevel() == ProcessNodeExecutionLogLevel.Error)
                 .toList();
         assertEquals(1, errorEvents.size());
-        assertEquals(failedTask.getId(), errorEvents.getFirst().getProcessInstanceTaskId());
+        var event = errorEvents.getFirst();
+        assertEquals(failedTask.getId(), event.getProcessInstanceTaskId());
+        assertTrue(event.getMessage().contains(processNode.getName()));
+        assertEquals(processNodeDefinition.getName(), event.getDetails().get("providerName"));
+        if (executionFailure == ExecutionFailure.PROVIDER) {
+            assertTrue(event.getMessage().contains("nicht gestartet werden"));
+        }
+        if (executionFailure == ExecutionFailure.MISSING_RESULT) {
+            assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
+        assertFalse(output.getAll().contains(processNode.getName()));
+        assertFalse(output.getAll().contains(processNodeDefinition.getName()));
     }
 
     @ParameterizedTest
     @EnumSource(ExecutionFailure.class)
-    void resumeWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure) {
+    @ExtendWith(OutputCaptureExtension.class)
+    void resumeWork_MarksProcessInstanceAndTaskFailed_WhenExecutionFails(ExecutionFailure executionFailure, CapturedOutput output) {
         var processInstance = new ProcessInstanceEntity(
                 42L,
                 null,
@@ -335,7 +428,7 @@ class ProcessWorkerTest {
                 null
         );
 
-        var processNodeDefinition = new ThrowingProcessNodeDefinition();
+        var processNodeDefinition = new ThrowingProcessNodeDefinition(executionFailure == ExecutionFailure.MISSING_RESULT);
         var processNode = new ProcessNodeEntity()
                 .setId(11)
                 .setProcessId(7)
@@ -440,7 +533,7 @@ class ProcessWorkerTest {
                         JsonMapperTestUtils.createMapper()
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
-                new TestProcessNodeService(executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION),
+                new TestProcessNodeService(executionFailure),
                 passthrough()
         );
 
@@ -455,14 +548,27 @@ class ProcessWorkerTest {
         assertEquals(currentTask, failedTask);
         assertEquals(ProcessTaskStatus.Failed, failedTask.getStatus());
         assertNotNull(failedTask.getFinished());
-        assertEquals(executionFailure == ExecutionFailure.PROVIDER, processNodeDefinition.wasResumeCalled());
+        assertEquals(executionFailure == ExecutionFailure.PROVIDER || executionFailure == ExecutionFailure.MISSING_RESULT,
+                processNodeDefinition.wasResumeCalled());
         assertFalse(resultHandler.wasHandleResultCalled());
 
         var errorEvents = savedEvents.stream()
                 .filter(event -> event.getLevel() == ProcessNodeExecutionLogLevel.Error)
                 .toList();
         assertEquals(1, errorEvents.size());
-        assertEquals(failedTask.getId(), errorEvents.getFirst().getProcessInstanceTaskId());
+        var event = errorEvents.getFirst();
+        assertEquals(failedTask.getId(), event.getProcessInstanceTaskId());
+        assertTrue(event.getMessage().contains(processNode.getName()));
+        assertEquals(processNodeDefinition.getName(), event.getDetails().get("providerName"));
+        if (executionFailure == ExecutionFailure.PROVIDER) {
+            assertTrue(event.getMessage().contains("nicht fortgesetzt werden"));
+        }
+        if (executionFailure == ExecutionFailure.MISSING_RESULT) {
+            assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
+        assertFalse(output.getAll().contains(processNode.getName()));
+        assertFalse(output.getAll().contains(processNodeDefinition.getName()));
     }
 
     @ParameterizedTest
@@ -495,7 +601,7 @@ class ProcessWorkerTest {
         var dataService = mock(ProcessDataService.class);
         when(dataService.foldProcessInstanceData(same(instance), isNull(), any())).thenReturn(data);
         var nodeService = mock(ProcessNodeService.class);
-        when(nodeService.deriveRuntimeConfiguration(node, definition, null, false, data))
+        when(nodeService.deriveRuntimeConfiguration(same(node), same(definition), isNull(), eq(false), same(data), any(ProcessInstanceTaskEntity.class)))
                 .thenReturn(new ProcessNodeService.ProcessConfigurationDetails<>(effectiveConfiguration, new DerivedRuntimeElementData()));
         var executionLogger = mock(ProcessNodeExecutionLogger.class);
         when(executionLogger.withTaskId(100L)).thenReturn(executionLogger);
@@ -511,14 +617,16 @@ class ProcessWorkerTest {
             verify(definition).init(argThat(context -> context.getConfigurationOfExecutingNode() == effectiveConfiguration));
         }
 
-        verify(nodeService).deriveRuntimeConfiguration(node, definition, null, false, data);
+        verify(nodeService).deriveRuntimeConfiguration(same(node), same(definition), isNull(), eq(false), same(data), any(ProcessInstanceTaskEntity.class));
         verify(handler).handleResult(same(executionLogger), isNull(), same(definition), same(effectiveConfiguration),
                 same(node), same(instance), any(ProcessInstanceTaskEntity.class), isNull(), same(result));
     }
 
     private enum ExecutionFailure {
         RUNTIME_CONFIGURATION,
+        RUNTIME_CONFIGURATION_EXCEPTION,
         PROVIDER,
+        MISSING_RESULT,
     }
 
     private interface ProxyHandler {
@@ -549,8 +657,13 @@ class ProcessWorkerTest {
     }
 
     private static final class ThrowingProcessNodeDefinition implements ProcessNodeDefinition<AuthoredElementValues> {
+        private final boolean emptyResult;
         private boolean initCalled;
         private boolean resumeCalled;
+
+        private ThrowingProcessNodeDefinition(boolean emptyResult) {
+            this.emptyResult = emptyResult;
+        }
 
         @Override
         public String getParentPluginKey() {
@@ -603,12 +716,18 @@ class ProcessWorkerTest {
         @Override
         public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<AuthoredElementValues> context) {
             initCalled = true;
+            if (emptyResult) {
+                return null;
+            }
             throw new RuntimeException("init failure");
         }
 
         @Override
         public ProcessNodeExecutionResult resume(@Nonnull ProcessNodeExecutionInitContext<AuthoredElementValues> context) {
             resumeCalled = true;
+            if (emptyResult) {
+                return null;
+            }
             throw new RuntimeException("resume failure");
         }
 
@@ -628,11 +747,11 @@ class ProcessWorkerTest {
     }
 
     private static final class TestProcessNodeService extends ProcessNodeService {
-        private final boolean invalidRuntimeConfiguration;
+        private final ExecutionFailure executionFailure;
 
-        private TestProcessNodeService(boolean invalidRuntimeConfiguration) {
+        private TestProcessNodeService(ExecutionFailure executionFailure) {
             super(null, null, null, null, null, null, null, new ProsunaConfig(), null, null, null, null, null);
-            this.invalidRuntimeConfiguration = invalidRuntimeConfiguration;
+            this.executionFailure = executionFailure;
         }
 
         @Nonnull
@@ -642,12 +761,16 @@ class ProcessWorkerTest {
                 @Nonnull ProcessNodeDefinition<NodeConfig> provider,
                 UserEntity user,
                 @Nonnull Boolean skipErrors,
-                @Nonnull ProcessExecutionData processExecutionData
-        ) {
+                @Nonnull ProcessExecutionData processExecutionData,
+                ProcessInstanceTaskEntity task
+        ) throws ResponseException {
+            if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION_EXCEPTION) {
+                throw ResponseException.badRequest("invalid node configuration");
+            }
             @SuppressWarnings("unchecked")
             var configuration = (NodeConfig) new AuthoredElementValues();
             var derivedRuntimeElementData = new DerivedRuntimeElementData();
-            if (invalidRuntimeConfiguration) {
+            if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
                 derivedRuntimeElementData.putError("configuration", "invalid runtime configuration");
             }
             return new ProcessConfigurationDetails<>(configuration, derivedRuntimeElementData);
@@ -658,7 +781,7 @@ class ProcessWorkerTest {
         private boolean handleResultCalled;
 
         private TestProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

@@ -5,11 +5,9 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
@@ -92,8 +90,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * Get the Personenkreis responsible for this node's staff task. Staff see its members first when reassigning
      * the task; it groups the options but never restricts them. Return empty if the node creates no staff task.
      *
-     * @param configuration The configuration derived without process data. Values of dynamic input modes are empty,
-     *                      so the Personenkreis must be read from literal-only fields.
+     * @param configuration The resolved configuration when assigning a task, or the configuration derived without
+     *                      process data for literal groups in the reassignment dialog. Dynamic groups use the task snapshot.
      */
     @Nonnull
     default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
@@ -146,6 +144,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues();
+    }
+
+    /**
+     * Checks the submitted node configuration, including when saving an incomplete draft. The previous
+     * configuration comes from the stored node before an update and is absent for new, imported, or replaced nodes.
+     */
+    default void requireConfigurationForSave(@Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
     }
 
     /**
@@ -311,7 +317,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
 
     /**
      * Returns whether a task takes the files out of use that its task views replace. New files in a list row can then
-     * join the attachment group of the row. If the replaced files stay in use, exports by group would overwrite them.
+     * join the attachment group of the row. If the replaced files stay in use, exports by group would mix both versions.
+     * The upload fields that staff can edit may also remove files of earlier tasks.
      */
     default boolean retiresReplacedFiles() {
         return false;
@@ -322,7 +329,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * depending on other inputs. This applies while staff edit the view and when they trigger an event.
      *
      * @param context The context for the view.
-     * @param inputs  The current inputs of the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
      * @param options The options to change.
      */
     default void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
@@ -337,11 +344,12 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Checks the inputs of a staff task event before their files are stored and the event is handled. The default
-     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     * Checks the inputs of a staff task event before their files are stored, and again with the stored files before the
+     * event is handled, because other inputs can depend on the names of the files. The default rejects every invalid
+     * input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
-     * @param update  The submitted task view data. Its uploads are not stored yet.
+     * @param update  The submitted task view data. At first its uploads are not stored yet.
      * @param derived The derived runtime element data for the submitted task view data.
      * @param event   The event that triggered the update.
      * @throws ResponseException If the event must not be handled with these inputs.
@@ -419,22 +427,12 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     default ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) throws ResponseException {
-        var alert = new AlertContentElement()
-                .setTitle("Aufgabe abgeschlossen")
-                .setText("Sie haben diese Aufgabe erfolgreich abgeschlossen.")
-                .setAlertType(AlertType.Success);
-        alert.setId(getKey() + "-completed-customer-task-alert");
-
-        var layout = new GroupLayoutElement();
-        layout.setId(getKey() + "-completed-customer-task-view");
-        layout.addChild(alert);
-
-        return new ProcessNodeCustomerView(
-                layout,
-                List.of(),
-                new AuthoredElementValues(),
-                null
-        );
+        var view = new ProcessNodeCustomerReceipt(
+                "Aufgabe abgeschlossen",
+                "Sie haben diese Aufgabe erfolgreich abgeschlossen."
+        ).createView();
+        view.layout().setId(getKey() + "-completed-customer-task-view");
+        return view;
     }
 
     /**
@@ -462,7 +460,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * customer edits the view, when inputs are saved and when an event is triggered.
      *
      * @param context The context for the view.
-     * @param inputs  The current inputs of the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
      * @param options The options to change.
      */
     default void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
@@ -471,8 +469,9 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     }
 
     /**
-     * Checks the inputs of a customer task view before their files are stored and the update is handled. The default
-     * rejects every invalid input. Override this only if some events must accept invalid inputs.
+     * Checks the inputs of a customer task view before their files are stored, and again with the stored files before
+     * the update is handled, because other inputs can depend on the names of the files. The default rejects every
+     * invalid input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
      * @param derived The derived runtime element data for the submitted task view data.

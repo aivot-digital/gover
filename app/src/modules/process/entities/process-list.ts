@@ -22,6 +22,7 @@ export interface ProcessInstanceListEntry extends ProcessListEntry {
 }
 export interface ProcessTaskListEntry extends ProcessListEntry {
     processInstanceId: number;
+    instanceStatus?: ProcessInstanceStatus;
     taskName: string;
     taskType: string | null;
     description: string | null;
@@ -42,4 +43,5 @@ export interface ProcessListFilter {
     instanceId?: number;
     assignee?: string;
     includeTests?: boolean;
+    includeLocked?: boolean;
 }

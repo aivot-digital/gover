@@ -21,6 +21,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.operators.secrets.NoCodeSecretsG
 import de.aivot.prosuna.backend.plugins.core.v1.operators.text.*;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.user.NoCodeUserEmailOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.user.NoCodeSelectionIncludesOperator;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.user.NoCodeAssignmentSelectionOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.user.NoCodeUserFullNameOperator;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -195,6 +196,7 @@ public class CommonOperatorsV1 implements NoCodeOperatorsProvider {
                 // User
                 new NoCodeUserEmailOperator(userRepository),
                 new NoCodeUserFullNameOperator(userRepository),
+                new NoCodeAssignmentSelectionOperator(),
                 new NoCodeSelectionIncludesOperator(),
         };
     }

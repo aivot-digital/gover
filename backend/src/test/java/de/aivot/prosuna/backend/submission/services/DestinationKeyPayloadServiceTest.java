@@ -152,7 +152,7 @@ class DestinationKeyPayloadServiceTest {
                         Map.of("id", "c2", "values", Map.of("childName", "Robyn")))))));
 
         var updated = service.buildUpdatedProcessData(
-                createRoot(families),
+                List.of(createRoot(families)),
                 new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
                 Map.of("families", List.of(
                         Map.of("code", "A", "children", List.of(Map.of("name", "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2))),
@@ -180,7 +180,7 @@ class DestinationKeyPayloadServiceTest {
             effectiveValues.put("names", List.of(Map.of("id", "n2", "values", Map.of("childName", "Robin"))));
             effectiveValues.put("schools", List.of(Map.of("id", "s2", "values", Map.of("school", "B"))));
 
-            var updated = service.buildUpdatedProcessData(createRoot(group), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
+            var updated = service.buildUpdatedProcessData(List.of(createRoot(group)), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
                     Map.of("children", List.of(
                             Map.of("name", "Kim", "school", "A", "ref", 1),
                             Map.of("name", "Robin", "school", "B", "ref", 2))),
@@ -206,7 +206,7 @@ class DestinationKeyPayloadServiceTest {
                 Map.of("id", "p1", "values", Map.of("firstName", "Kim", "title", "Bäckerin")),
                 Map.of("id", "p2", "values", Map.of("firstName", "Robin"))));
 
-        var updated = service.buildUpdatedProcessData(createRoot(people), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues), processData,
+        var updated = service.buildUpdatedProcessData(List.of(createRoot(people)), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues), processData,
                 new AuthoredElementValues().putLiteral("people", List.of(row("p1", "firstName", "Kim"), row("p2", "firstName", "Robin"))));
 
         assertEquals(processData, updated);
@@ -224,7 +224,7 @@ class DestinationKeyPayloadServiceTest {
                 Map.of("id", "same", "values", Map.of("petName", "Rex"))));
 
         var updated = service.buildUpdatedProcessData(
-                createRoot(container("pets", "pets", "petName", "name")),
+                List.of(createRoot(container("pets", "pets", "petName", "name"))),
                 new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
                 Map.of("pets", List.of(Map.of("name", "Bello", "amount", 100), Map.of("name", "Mia", "amount", 2), Map.of("name", "Rex", "amount", 3))),
                 currentValues);

@@ -1,4 +1,5 @@
 import {type AnyElement} from '../models/elements/any-element';
+import {ElementType} from '../data/element-type/element-type';
 import {generateElementIdForType} from './id-utils';
 import {isAnyElementWithChildren} from '../models/elements/any-element-with-children';
 import {type ConditionSet} from '../models/functions/conditions/condition-set';
@@ -11,7 +12,7 @@ export function cloneElement<T extends AnyElement>(element: T, skipSuffix?: bool
         clone,
         idMap,
     } = deepCloneElement(element, skipSuffix);
-    return fixNoCodeReferences(clone, idMap);
+    return fixElementReferences(clone, idMap);
 }
 
 type IdMap = Record<string, string>;
@@ -54,10 +55,15 @@ function deepCloneElement<T extends AnyElement>(
     };
 }
 
-function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
+function fixElementReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
     let fixedElement = {
         ...element,
     };
+
+    if (fixedElement.type === ElementType.Select && fixedElement.dependsOnSelectFieldId != null &&
+        Object.hasOwn(idMap, fixedElement.dependsOnSelectFieldId)) {
+        fixedElement.dependsOnSelectFieldId = idMap[fixedElement.dependsOnSelectFieldId];
+    }
 
     if (fixedElement.visibility != null) {
         if (fixedElement.visibility.conditionSet != null) {
@@ -123,7 +129,7 @@ function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T 
     if (isAnyElementWithChildren(fixedElement)) {
         fixedElement = {
             ...fixedElement,
-            children: (fixedElement.children ?? []).map((c) => fixNoCodeReferences(c, idMap)),
+            children: (fixedElement.children ?? []).map((c) => fixElementReferences(c, idMap)),
         };
     }
 

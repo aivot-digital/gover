@@ -74,6 +74,7 @@ function page<T>(content: T[], totalElements = content.length): Page<T> {
     };
 }
 
+const paymentWarnings = vi.fn<() => Promise<Page<ProcessInstanceHistoryEvent>>>();
 const historyEvents = vi.fn<() => Promise<Page<ProcessInstanceHistoryEvent>>>();
 let historyTasks: ProcessInstanceTaskEntity[] = [];
 
@@ -203,7 +204,9 @@ describe('Process instance history preview', () => {
         mocks.instanceGrantId = 17;
         vi.spyOn(ProcessDefinitionApiService.prototype, 'retrieve').mockResolvedValue(ProcessDefinitionApiService.initialize());
         historyEvents.mockReset().mockResolvedValue(page([]));
+        paymentWarnings.mockReset().mockResolvedValue(page([]));
         vi.spyOn(ProcessInstanceEventApiService.prototype, 'listHistory').mockImplementation(async (_instanceId, options) => {
+            if (options.scope === ProcessHistoryEventScope.PaymentWarnings) return paymentWarnings();
             const response = await historyEvents();
             const ancestors = new Set<number>();
             let current = historyTasks.find(task => task.id === options.taskId);
@@ -226,6 +229,17 @@ describe('Process instance history preview', () => {
             provider(ProcessNodeType.Termination),
             provider(ProcessNodeType.Action, 'approval'),
         ]);
+    });
+
+    it.each(['instance', 'system', 'other', 'read only'])('gates export on instance read and export grants (%s)', async grant => {
+        if (grant === 'system') mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'instance' || grant === 'other') mocks.permissions.add(Permission.PROCESS_INSTANCE_EXPORT);
+        if (grant === 'other') {
+            mocks.instanceGrantId = 99;
+            mocks.systemPermissions.add(Permission.PROCESS_INSTANCE_READ);
+        }
+        await renderHistory([node(1, 'Prüfung')], [], [task(1, 1)]);
+        expect(Boolean(screen.queryByRole('button', {name: 'Vorgang exportieren'}))).toBe(grant === 'system' || grant === 'instance');
     });
 
     describe('loading and model failures', () => {
@@ -549,6 +563,34 @@ describe('Process instance history preview', () => {
             expect(screen.getByRole('dialog', {name: 'Start fehlgeschlagen'})).toHaveTextContent('Das Prozesselement ist nicht verfügbar.');
         });
 
+        it('shows refund notices even if the restarted payment task has no visible successor', async () => {
+            paymentWarnings.mockResolvedValue(page([
+                {...historyEvent(), id: 8, processInstanceTaskId: 45, level: ProcessNodeExecutionLogLevel.Warn,
+                    title: 'Bestätigte Zahlung bei manueller Beendigung', details: {transactionKey: 'tx'},
+                    message: 'Prüfen Sie, ob eine Erstattung erforderlich ist.', timestamp: '2026-10-01T10:05:00Z'},
+            ]));
+            await renderHistory([], [], [], {instance: {status: ProcessInstanceStatus.Aborted}});
+            const section = within(screen.getByRole('region', {name: 'Hinweise zu Zahlungen'}));
+            expect(section.getByRole('alert')).toHaveTextContent('Prüfen Sie, ob eine Erstattung erforderlich ist.');
+            expect(screen.queryByRole('region', {name: 'Fehler auf Vorgangsebene'})).not.toBeInTheDocument();
+            await userEvent.click(section.getByRole('button', {name: 'Details anzeigen'}));
+            expect(screen.getByRole('dialog')).toHaveTextContent('Bestätigte Zahlung bei manueller Beendigung');
+        });
+
+        it('shows a late payment warning when the open history of a terminated instance refreshes', async () => {
+            const {eventChannel} = await renderHistory([], [], [], {instance: {status: ProcessInstanceStatus.Aborted}});
+            expect(screen.queryByRole('region', {name: 'Hinweise zu Zahlungen'})).not.toBeInTheDocument();
+
+            paymentWarnings.mockResolvedValue(page([
+                {...historyEvent(), processInstanceTaskId: 45, level: ProcessNodeExecutionLogLevel.Warn,
+                    title: 'Zahlung für beendete Aufgabe eingegangen', message: 'Prüfen Sie, ob eine Erstattung erforderlich ist.'},
+            ]));
+            act(() => eventChannel.emitEvent('refresh'));
+
+            const section = await screen.findByRole('region', {name: 'Hinweise zu Zahlungen'});
+            expect(within(section).getByRole('alert')).toHaveTextContent('Prüfen Sie, ob eine Erstattung erforderlich ist.');
+        });
+
         it('does not label task errors or manual interventions as instance errors', async () => {
             historyEvents.mockResolvedValue(page([
                 {...historyEvent(), id: 1, processInstanceTaskId: 1,
@@ -692,6 +734,32 @@ describe('Process instance history preview', () => {
                 processInstanceId: 17, processInstanceTaskId: 42, historyRelevant: undefined,
                 includeRestartHistory: true,
             })));
+        });
+
+        it.each([{}, {info: 'Entwurf'}])('does not present a failed attempt with %j as the removal of its incoming attachments', async processData => {
+            await renderHistory([node(1, 'Eingang'), node(2, 'Text mit KI erstellen')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {anlagen: [{name: 'Nachweis.pdf'}]}},
+                {...task(2, 2, ProcessTaskStatus.Failed), processData, previousProcessInstanceTaskId: 1, finished: '2026-10-01T11:00:00Z'},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Text mit KI erstellen:/}));
+            await userEvent.click(screen.getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Die Aufgabe ist fehlgeschlagen. Es wurden keine Änderungen an den Vorgangsdaten übernommen.');
+            expect(dialog).not.toHaveTextContent(/Entfernte Felder|Nachweis\.pdf|\{\}|Zwischenstand|Entwurf/);
+            expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
+        });
+
+        it('still shows a real removal when a completed task returns an empty object', async () => {
+            await renderHistory([node(1, 'Prüfung')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {entwurf: 'Text'}},
+                {...task(2, 1, ProcessTaskStatus.Completed), previousProcessInstanceTaskId: 1, finished: '2026-10-01T11:00:00Z'},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Prüfung:/}));
+            await userEvent.click(screen.getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Entfernte Felder: 1');
+            expect(dialog.querySelector('[data-diff-kind="removed"]')).not.toBeNull();
+            expect(dialog).toHaveTextContent('entwurf');
         });
 
         it('compares with the linked predecessor even when it is a hidden restarted attempt', async () => {

@@ -4,6 +4,9 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
+import de.aivot.prosuna.backend.process.repositories.ProcessTestClaimRepository;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.enums.CaseNumberType;
@@ -77,6 +80,18 @@ class ProcessInstanceServiceTest {
     @AfterEach
     void tearDown() {
         ApplicationTimeZone.configure(originalZone);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void deleteRechecksForAHoldAfterAcquiringTheInstanceLock(ProcessInstanceStatus status) {
+        instance.setId(42L).setStatus(ProcessInstanceStatus.Running);
+        when(repository.lockAccessById(42L)).thenReturn(Optional.of(42L));
+        when(repository.existsByIdAndStatus(42L, ProcessInstanceStatus.Locked)).thenReturn(status == ProcessInstanceStatus.Locked);
+        when(repository.existsByIdAndStatusAndKeepUntilAfter(eq(42L), eq(ProcessInstanceStatus.Aborted), any()))
+                .thenReturn(status == ProcessInstanceStatus.Aborted);
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class, () -> service.deleteEntity(instance)).getStatus());
+        verify(repository, never()).delete(any(ProcessInstanceEntity.class));
     }
 
     @Test
@@ -227,6 +242,7 @@ class ProcessInstanceServiceTest {
         var setRepository = mock(ProcessInstanceAttachmentSetRepository.class);
         var attachmentService = mock(ProcessInstanceAttachmentService.class);
         var deletedInstance = new ProcessInstanceEntity().setId(42L);
+        when(repository.lockAccessById(42L)).thenReturn(Optional.of(42L));
         var attachment = new ProcessInstanceAttachmentEntity();
         var set = new ProcessInstanceAttachmentSetEntity();
         when(attachmentRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(attachment));
@@ -250,6 +266,7 @@ class ProcessInstanceServiceTest {
         var setRepository = mock(ProcessInstanceAttachmentSetRepository.class);
         var attachmentService = mock(ProcessInstanceAttachmentService.class);
         var deletedInstance = new ProcessInstanceEntity().setId(42L);
+        when(repository.lockAccessById(42L)).thenReturn(Optional.of(42L));
         var attachment = new ProcessInstanceAttachmentEntity();
         when(attachmentRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(attachment));
         doThrow(ResponseException.internalServerError("Speicherfehler"))
@@ -283,5 +300,31 @@ class ProcessInstanceServiceTest {
     private static DataIntegrityViolationException uniqueViolation(String constraintName) {
         return new DataIntegrityViolationException("duplicate",
                 new ConstraintViolationException("duplicate", new SQLException("duplicate", "23505"), constraintName));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void endingTestSessionDeletesItsLockedAndRetainedInstances(ProcessInstanceStatus status) throws Exception {
+        instance.setId(42L).setCreatedForTestClaimId(8).setStatus(status).setKeepUntil(Instant.now().plusSeconds(86400));
+        when(repository.findAllByCreatedForTestClaimId(8)).thenReturn(List.of(instance));
+        when(repository.lockAccessById(42L)).thenReturn(Optional.of(42L));
+        when(repository.findById(42L)).thenReturn(Optional.of(instance));
+        var claims = mock(ProcessTestClaimRepository.class);
+        var claim = new ProcessTestClaimEntity().setId(8);
+        new ProcessTestClaimService(claims, repository, service).performDelete(claim);
+        var order = inOrder(repository, claims);
+        order.verify(repository).lockAccessById(42L);
+        order.verify(repository).delete(instance);
+        order.verify(claims).delete(claim);
+    }
+
+    @Test
+    void testCleanupCannotDeleteRealInstancesOrInstancesOfAnotherSession() {
+        when(repository.lockAccessById(42L)).thenReturn(Optional.of(42L));
+        when(repository.findById(42L)).thenReturn(Optional.of(instance.setId(42L)));
+        assertThrows(ResponseException.class, () -> service.deleteForTestClaim(42L, 8));
+        instance.setCreatedForTestClaimId(9);
+        assertThrows(ResponseException.class, () -> service.deleteForTestClaim(42L, 8));
+        verify(repository, never()).delete(any(ProcessInstanceEntity.class));
     }
 }

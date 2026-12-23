@@ -40,7 +40,7 @@ export function ProcessInstanceDetailsPagePermissions() {
         <GenericDetailsSkeleton />
     ) : (
         <InstancePermissions
-            key={item.instance.id}
+            key={item.instance.id + '-' + (item.currentLock?.id ?? 'unlocked')}
             item={item}
         />
     );
@@ -49,7 +49,7 @@ export function ProcessInstanceDetailsPagePermissions() {
 function InstancePermissions({item}: {item: ProcessInstanceDetails}) {
     const instanceId = item.instance.id;
     const canRead = useHasProcessInstancePermission(instanceId, Permission.PROCESS_INSTANCE_READ);
-    const canEdit = useHasProcessInstancePermission(instanceId, Permission.PROCESS_INSTANCE_UPDATE);
+    const canEdit = useHasProcessInstancePermission(instanceId, Permission.PROCESS_INSTANCE_UPDATE) && !item.currentLock;
     const refreshPermissions = useRefreshPermissionSet();
     const dispatch = useAppDispatch();
     const [permissions, setPermissions] = useState<PermissionEntry[]>([]);
@@ -186,8 +186,9 @@ function InstancePermissions({item}: {item: ProcessInstanceDetails}) {
                     severity="info"
                     sx={{mb: 2}}
                 >
-                    Sie können die Berechtigungen einsehen. Zum Bearbeiten benötigen Sie die Berechtigung „Vorgang
-                    bearbeiten“.
+                    {item.currentLock
+                        ? 'Während der Sperre können Sie die Berechtigungen nur einsehen.'
+                        : 'Sie können die Berechtigungen einsehen. Zum Bearbeiten benötigen Sie die Berechtigung „Vorgang bearbeiten“.'}
                 </Alert>
             )}
             {lookupFailed && (

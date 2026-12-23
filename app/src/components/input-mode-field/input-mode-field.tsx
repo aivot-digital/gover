@@ -48,6 +48,8 @@ import {
 import {type DynamicTextInsertion} from '../dynamic-text/dynamic-text-metadata';
 import {RadioFieldComponent} from '../radio-field/radio-field-component';
 import {type NoCodeOperand} from '../../models/functions/no-code-expression';
+import {ElementType} from '../../data/element-type/element-type';
+import {AssignmentSuggestionProvider} from '../../modules/nocode/hooks/use-assignment-suggestions';
 import {NoCodeEditorDialog} from '../../modules/nocode/components/no-code-editor-dialog';
 import {NoCodeDataType} from '../../data/no-code-data-type';
 import {type AnyElement} from '../../models/elements/any-element';
@@ -365,7 +367,9 @@ export function InputModeField<T>(props: InputModeFieldProps<T>) {
     const fieldProps: InputModeLiteralFieldProps = {
         id: controlId,
         label,
-        hint,
+        hint: props.element?.type === ElementType.DomainAndUserSelect && value.type !== InputMode.Literal
+            ? 'Geben Sie eine Liste mit Typ und ID zurück, zum Beispiel [{"type":"team","id":"17"}]. Erlaubte Typen sind „orgUnit“, „team“ und „user“.'
+            : hint,
         error,
         required,
         disabled,
@@ -420,34 +424,38 @@ export function InputModeField<T>(props: InputModeFieldProps<T>) {
             }}
         />
 
-        {noCodeEditorOpen && <NoCodeEditorDialog
-            title={`Ausdruck für „${label}“`}
-            rootElement={props.rootElement}
-            returnType={props.noCodeReturnType ?? NoCodeDataType.Runtime}
-            value={drafts.NoCode}
-            required={Boolean(required) || !canRemoveNoCode}
-            contextType="PROCESS"
-            readOnly={Boolean(disabled || readOnly)}
-            busy={busy}
-            onClose={() => setNoCodeEditorOpen(false)}
-            onApply={(noCode) => {
-                if (editingDisabled) return;
-                // Without a removable expression, the dialog stays open and shows that an expression is required.
-                if (noCode == null && !canRemoveNoCode) return;
-                if (noCode == null) {
-                    setDrafts((current) => ({
-                        ...current,
-                        NoCode: null,
-                        Literal: null,
-                    }));
-                    onChange({
-                        type: InputMode.Literal,
-                        value: null,
-                    });
-                } else updateDraft(InputMode.NoCode, noCode);
-                setNoCodeEditorOpen(false);
-            }}
-        />}
+        {noCodeEditorOpen && <AssignmentSuggestionProvider
+            constraint={props.element?.type === ElementType.DomainAndUserSelect ? props.element.processAccessConstraint : null}
+        >
+            <NoCodeEditorDialog
+                title={`Ausdruck für „${label}“`}
+                rootElement={props.rootElement}
+                returnType={props.noCodeReturnType ?? NoCodeDataType.Runtime}
+                value={drafts.NoCode}
+                required={Boolean(required) || !canRemoveNoCode}
+                contextType="PROCESS"
+                readOnly={Boolean(disabled || readOnly)}
+                busy={busy}
+                onClose={() => setNoCodeEditorOpen(false)}
+                onApply={(noCode) => {
+                    if (editingDisabled) return;
+                    // Without a removable expression, the dialog stays open and shows that an expression is required.
+                    if (noCode == null && !canRemoveNoCode) return;
+                    if (noCode == null) {
+                        setDrafts((current) => ({
+                            ...current,
+                            NoCode: null,
+                            Literal: null,
+                        }));
+                        onChange({
+                            type: InputMode.Literal,
+                            value: null,
+                        });
+                    } else updateDraft(InputMode.NoCode, noCode);
+                    setNoCodeEditorOpen(false);
+                }}
+            />
+        </AssignmentSuggestionProvider>}
 
         <LowCodeEditorDialog
             open={lowCodeEditorOpen}

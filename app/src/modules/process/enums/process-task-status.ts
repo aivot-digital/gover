@@ -1,3 +1,5 @@
+import {isProcessInstanceBlocked, type ProcessInstanceStatus} from './process-instance-status';
+
 export enum ProcessTaskStatus {
     Running = 'Running',
     Paused = 'Paused',
@@ -19,8 +21,8 @@ const StaffEditableProcessTaskStatuses: ReadonlySet<ProcessTaskStatus> = new Set
     ProcessTaskStatus.AwaitingStaff,
 ]);
 
-export function isProcessTaskEditableByStaff(status: ProcessTaskStatus | null | undefined): boolean {
-    return status != null && StaffEditableProcessTaskStatuses.has(status);
+export function isProcessTaskEditableByStaff(status: ProcessTaskStatus | null | undefined, instanceStatus?: ProcessInstanceStatus): boolean {
+    return !isProcessInstanceBlocked(instanceStatus) && status != null && StaffEditableProcessTaskStatuses.has(status);
 }
 
 export const ProcessTaskStatusLabels: Record<ProcessTaskStatus, string> = {

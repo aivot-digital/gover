@@ -1,5 +1,10 @@
-import {useMemo} from 'react';
+import {useContext, useMemo} from 'react';
 import {BaseViewProps} from './base-view';
+import {
+    resolveViewDispatcherValueScope,
+    ViewDispatcherContext,
+    type ViewDispatcherContextType,
+} from '../components/view-dispatcher/view-dispatcher.context';
 import {
     useOptionalProcessNodeEditorContext,
 } from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
@@ -7,6 +12,7 @@ import {hasDerivableAspects} from '../utils/has-derivable-aspects';
 import {SelectFieldComponent} from '../components/select-field/select-field-component';
 import {type SelectFieldComponentOption} from '../components/select-field/select-field-component-option';
 import {type ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
+import {getLiteralElementValue, resolveAuthoredReplicatingContainerElementValues} from '../models/element-data';
 import {
     type ProcessNodeDefinitionMetadataForwardedIdentity,
 } from '../modules/process/entities/process-node-definition-metadata';
@@ -24,6 +30,7 @@ export function ProcessIdentityIdInputFieldView(props: BaseViewProps<ProcessIden
     const processNodeEditorContext = useOptionalProcessNodeEditorContext();
     const incomingMetadata = processNodeEditorContext?.incomingMetadata;
     const selectedIdentityId = normalizeIdentityId(value);
+    const dispatcherContext = useContext(ViewDispatcherContext);
 
     const {
         options,
@@ -50,11 +57,16 @@ export function ProcessIdentityIdInputFieldView(props: BaseViewProps<ProcessIden
             });
         }
 
+        const selectedAcrossRows = element.uniqueAcrossRows
+            ? collectSelectedIdentitiesAcrossRows(dispatcherContext, element.id)
+            : null;
         return {
-            options: Array.from(optionsByIdentityId.values()),
+            options: Array.from(optionsByIdentityId.values()).filter(option =>
+                option.value === selectedIdentityId || !selectedAcrossRows?.has(option.value),
+            ),
             forwardedIdentityIds,
         };
-    }, [incomingMetadata, selectedIdentityId]);
+    }, [dispatcherContext, element.id, element.uniqueAcrossRows, incomingMetadata, selectedIdentityId]);
 
     const selectedIdentityIsUnavailable = (
         incomingMetadata != null &&
@@ -108,9 +120,31 @@ export function ProcessIdentityIdInputFieldView(props: BaseViewProps<ProcessIden
     );
 }
 
-function normalizeIdentityId(value: string | null | undefined): string | null {
-    const normalizedValue = value?.trim();
-    return normalizedValue == null || normalizedValue.length === 0 ? null : normalizedValue;
+function collectSelectedIdentitiesAcrossRows(context: ViewDispatcherContextType | null, elementId: string): Set<string> {
+    const result = new Set<string>();
+    const rowScope = context?.rowScopes?.at(-1);
+    if (context == null || rowScope == null) return result;
+
+    const containerId = rowScope.containerId;
+    const parentScope = resolveViewDispatcherValueScope(context, containerId);
+    if (parentScope == null) return result;
+
+    const authoredRows = getLiteralElementValue(parentScope.authoredElementValues, containerId);
+    const rows = authoredRows === undefined ? parentScope.derivedData.effectiveValues[containerId] : authoredRows;
+    if (!Array.isArray(rows)) return result;
+
+    for (const row of rows) {
+        const values = resolveAuthoredReplicatingContainerElementValues(row);
+        if (values == null) continue;
+        const identityId = normalizeIdentityId(getLiteralElementValue(values, elementId));
+        if (identityId != null) result.add(identityId);
+    }
+    return result;
+}
+
+function normalizeIdentityId(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    return value.trim() || null;
 }
 
 function createIdentityOption(

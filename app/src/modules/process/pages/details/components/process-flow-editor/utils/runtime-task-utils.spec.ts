@@ -46,6 +46,42 @@ function createTask(
 }
 
 describe('getTransferredProcessDataComparisonForEdge', () => {
+    it.each([ProcessTaskStatus.Failed, ProcessTaskStatus.Aborted, ProcessTaskStatus.Restarted])(
+        'never treats an empty %s attempt as a transferred snapshot or comparison baseline', status => {
+            const previous = createTask(1, 5, {}, {status});
+            const source = createTask(2, 10, {value: 1}, {
+                previousProcessInstanceTaskId: 1, previousProcessNodeId: 5, previousProcessNodePortKey: 'next',
+            });
+            const target = createTask(3, 20, {}, {
+                previousProcessInstanceTaskId: 2, previousProcessNodeId: 10, previousProcessNodePortKey: 'next',
+                status: ProcessTaskStatus.Failed,
+            });
+            const tasks = [previous, source, target];
+            expect(getTransferredProcessDataComparisonForEdge(tasks, 5, 10, 'next')).toBeNull();
+            expect(getTransferredProcessDataComparisonForEdge(tasks, 10, 20, 'next'))
+                .toEqual({currentValue: {value: 1}, previousValue: null});
+        });
+
+    it.each([ProcessTaskStatus.Failed, ProcessTaskStatus.Aborted, ProcessTaskStatus.Restarted])(
+        'never presents a saved %s draft as transferred data', status => {
+            const source = createTask(1, 10, {info: 'Entwurf'}, {status});
+            const target = createTask(2, 20, {}, {
+                previousProcessInstanceTaskId: 1, previousProcessNodeId: 10, previousProcessNodePortKey: 'next',
+            });
+            expect(getTransferredProcessDataComparisonForEdge([source, target], 10, 20, 'next')).toBeNull();
+        });
+
+    it.each([ProcessTaskStatus.Completed, ProcessTaskStatus.DeadlineExceeded])(
+        'keeps an empty snapshot that was actually passed on via %s', status => {
+            const previous = createTask(1, 5, {value: 1});
+            const source = createTask(2, 10, {}, {previousProcessInstanceTaskId: 1, status});
+            const target = createTask(3, 20, {}, {
+                previousProcessInstanceTaskId: 2, previousProcessNodeId: 10, previousProcessNodePortKey: 'next',
+            });
+            expect(getTransferredProcessDataComparisonForEdge([previous, source, target], 10, 20, 'next'))
+                .toEqual({currentValue: {}, previousValue: {value: 1}});
+        });
+
     it('returns complete snapshots from the source task and its predecessor', () => {
         const previousTask = createTask(1, 5, {status: 'old'});
         const sourceTask = createTask(2, 10, {status: 'new'}, {

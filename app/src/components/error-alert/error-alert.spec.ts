@@ -2,7 +2,26 @@ import {describe, expect, it} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {createDerivedRuntimeElementData, literalAuthoredValue} from '../../models/element-data';
 import {type IntroductionStepElement} from '../../models/elements/steps/introduction-step-element';
+import {followElementAnchor} from '../../utils/element-anchor';
 import {collectErrors} from './error-alert';
+
+it('focuses an ordinary field or its section when following an error outside a review', () => {
+    const section = document.createElement('div');
+    section.id = 'field';
+    const input = document.createElement('input');
+    section.append(input);
+    document.body.append(section);
+    try {
+        followElementAnchor('field');
+        expect(input).toHaveFocus();
+        input.disabled = true;
+        followElementAnchor('field');
+        expect(section).toHaveFocus();
+        expect(section.tabIndex).toBe(-1);
+    } finally {
+        section.remove();
+    }
+});
 
 function createIntroductionStepElement(id: string): IntroductionStepElement {
     return {
@@ -93,7 +112,8 @@ describe('collectErrors', () => {
         }, derivedData)).toEqual([
             {
                 id: 'street',
-                label: 'Street',
+                rowKeys: ['row-1'],
+                label: 'Datensatz 1 › Street',
                 error: 'Street is required',
             },
         ]);
@@ -123,6 +143,6 @@ describe('collectErrors', () => {
 
         expect(collectErrors(element, {
             rows: literalAuthoredValue([{id: 'row-1', values: {street: literalAuthoredValue('Hauptstraße')}}]),
-        }, derivedData)).toEqual([{id: 'street', label: 'Street', error: 'Street is required'}]);
+        }, derivedData)).toEqual([{id: 'street', rowKeys: ['row-2'], label: 'Datensatz 2 › Street', error: 'Street is required'}]);
     });
 });

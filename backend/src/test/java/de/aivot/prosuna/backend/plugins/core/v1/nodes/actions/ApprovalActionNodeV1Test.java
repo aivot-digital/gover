@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.audit.services.AuditService;
@@ -16,7 +18,6 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessExecutionSummaryContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.MultiCheckboxInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.MultiCheckboxInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
@@ -420,7 +421,9 @@ class ApprovalActionNodeV1Test {
         assertTrue(selection.getHint().startsWith("Ohne Auswahl zeigt die Aufgabe die jüngste verfügbare Zusammenfassung"));
         assertEquals(List.of("receive", "check"), selection.getOptions().stream()
                 .map(MultiCheckboxInputElementOption::getValue).toList());
-        var assignment = layout.findChild("assignmentContext", AssignmentContextInputElement.class).orElseThrow();
+        var group = layout.findChild("assignmentContext", AssignmentContextPreset.class).orElseThrow();
+        var assignment = group.findChild(AssignmentContextPreset.selectionId(group.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals(List.of("process_instance.edit_task", "process_instance.read"),
                 assignment.getProcessAccessConstraint().getRequiredPermissions());
         var configuration = historyModeConfiguration(List.of("check"));
@@ -533,7 +536,7 @@ class ApprovalActionNodeV1Test {
         var error = deriveReferencingNode(source, target)
                 .getElementStates().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID).getError();
 
-        assertTrue(error.contains("Die UI-Struktur verweist auf sich selbst."), error);
+        assertTrue(error.contains("Die UI-Definition verweist auf sich selbst."), error);
     }
 
     private DerivedRuntimeElementData deriveReferencingNode(ProcessNodeEntity source, ProcessNodeEntity target) throws Exception {
@@ -847,7 +850,9 @@ class ApprovalActionNodeV1Test {
         effectiveValues.put("contentMode", configuration.getLiteral("contentMode"));
         effectiveValues.put("dataContent", configuration.getLiteral("dataContent"));
         effectiveValues.put("customContent", configuration.getLiteral("customContent"));
-        effectiveValues.put("assignmentContext", configuration.getLiteral("assignmentContext"));
+        var assignment = (AssignmentContextInputElementValue) configuration.getLiteral("assignmentContext");
+        effectiveValues.put(AssignmentContextPreset.selectionId("assignmentContext"), assignment.getDomainAndUserSelection());
+        effectiveValues.put(AssignmentContextPreset.generalId("assignmentContext"), assignment.getGeneralAssigneePreference());
         effectiveValues.put("previousNodes", configuration.getLiteral("previousNodes"));
         return ElementPOJOMapper.mapToPOJO(effectiveValues, ApprovalActionNodeV1Config.class);
     }
