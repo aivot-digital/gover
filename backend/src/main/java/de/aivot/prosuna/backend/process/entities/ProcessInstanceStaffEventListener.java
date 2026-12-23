@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.entities;
 
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.staffEvents.models.StaffEvent;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.PostPersist;
@@ -38,8 +39,14 @@ public class ProcessInstanceStaffEventListener {
     }
 
     private void publish(@Nonnull Object entity) {
+        // A late payment can add a warning without changing the terminated instance or any task.
+        // Ordinary log entries should not trigger a reload of the staff views.
+        if (entity instanceof ProcessInstanceEventEntity event && event.getEventType() != ProcessInstanceEventType.PaymentReviewRequired) {
+            return;
+        }
         var instanceId = switch (entity) {
             case ProcessInstanceEntity instance -> instance.getId();
+            case ProcessInstanceEventEntity event -> event.getProcessInstanceId();
             case ProcessInstanceTaskEntity task -> task.getProcessInstanceId();
             case ProcessInstanceAttachmentEntity attachment -> attachment.getProcessInstanceId();
             case ProcessInstanceAttachmentSetEntity attachmentSet -> attachmentSet.getProcessInstanceId();

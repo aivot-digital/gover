@@ -5,17 +5,24 @@ import CheckBox from '@aivot/mui-material-symbols-400-n25-outlined/CheckBox';
 import CheckBoxOutlineBlank from '@aivot/mui-material-symbols-400-n25-outlined/CheckBoxOutlineBlank';
 import {IconButton} from '../../../components/icon-button/icon-button';
 
-export function ProcessListFilterMenu({tasks = false, includeTests, onChange}: {
-    tasks?: boolean;
+export function ProcessListFilterMenu({tasks, includeTests, includeLocked, onChange}: {
+    tasks: boolean;
     includeTests: boolean;
-    onChange: (includeTests: boolean) => void;
+    includeLocked: boolean;
+    onChange: (key: 'includeTests' | 'includeLocked', include: boolean) => void;
 }) {
     const id = useId();
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const open = anchor != null;
-    const tooltip = includeTests
-        ? 'Weitere Filter'
-        : tasks ? 'Weitere Filter: Testaufgaben ausgeblendet' : 'Weitere Filter: Testvorgänge ausgeblendet';
+    const options = [
+        {key: 'includeTests', checked: includeTests, label: tasks ? 'Testaufgaben' : 'Testvorgänge'},
+        {key: 'includeLocked', checked: includeLocked, label: tasks ? 'Aufgaben gesperrter Vorgänge' : 'Gesperrte Vorgänge'},
+    ] as const;
+    const hidden = options.filter(option => !option.checked);
+    const filtered = hidden.length > 0;
+    const tooltip = filtered
+        ? `Weitere Filter: ${hidden.map(option => `${option.label} ausgeblendet`).join(' · ')}`
+        : 'Weitere Filter';
 
     return (
         <>
@@ -26,11 +33,11 @@ export function ProcessListFilterMenu({tasks = false, includeTests, onChange}: {
                     'aria-haspopup': 'menu',
                     'aria-controls': open ? `${id}-menu` : undefined,
                     'aria-expanded': open,
-                    color: includeTests ? 'default' : 'primary',
+                    color: filtered ? 'primary' : 'default',
                     onClick: (event) => setAnchor(event.currentTarget),
                 }}
                 tooltipProps={{title: tooltip}}
-                badgeProps={{variant: 'dot', color: 'primary', invisible: includeTests}}
+                badgeProps={{variant: 'dot', color: 'primary', invisible: !filtered}}
             >
                 <FilterAlt />
             </IconButton>
@@ -40,19 +47,22 @@ export function ProcessListFilterMenu({tasks = false, includeTests, onChange}: {
                 onClose={() => setAnchor(null)}
                 slotProps={{list: {id: `${id}-menu`, 'aria-labelledby': id}}}
             >
-                <MenuItem
-                    role="menuitemcheckbox"
-                    aria-checked={includeTests}
-                    onClick={() => {
-                        onChange(!includeTests);
-                        setAnchor(null);
-                    }}
-                >
-                    <ListItemIcon>
-                        {includeTests ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}
-                    </ListItemIcon>
-                    <ListItemText>{tasks ? 'Testaufgaben anzeigen' : 'Testvorgänge anzeigen'}</ListItemText>
-                </MenuItem>
+                {options.map(({key, checked, label}) => (
+                    <MenuItem
+                        key={key}
+                        role="menuitemcheckbox"
+                        aria-checked={checked}
+                        onClick={() => {
+                            onChange(key, !checked);
+                            setAnchor(null);
+                        }}
+                    >
+                        <ListItemIcon>
+                            {checked ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}
+                        </ListItemIcon>
+                        <ListItemText>{label} anzeigen</ListItemText>
+                    </MenuItem>
+                ))}
             </Menu>
         </>
     );

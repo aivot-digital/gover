@@ -1,14 +1,47 @@
 import React from 'react';
 import {render, screen, within} from '@testing-library/react';
 import {
+    buildProcessInstanceAttachmentSetItems,
+    buildTaskProcessInstanceAttachmentSetItems,
     ProcessInstanceAttachmentSetList,
     type ProcessInstanceAttachmentSetListItem,
 } from './process-instance-attachment-set-list';
 import type {ProcessInstanceAttachmentEntity} from '../entities/process-instance-attachment-entity';
 import type {ProcessInstanceAttachmentSetEntity} from '../entities/process-instance-attachment-set-entity';
+import {ProcessInstanceApiService} from '../services/process-instance-api-service';
+import {ProcessInstanceTaskApiService} from '../services/process-instance-task-api-service';
 import {describe, expect, it} from 'vitest';
 
 describe('ProcessInstanceAttachmentSetList', () => {
+    it('credits the intervention actor and keeps the node labels for trigger and task uploads', () => {
+        const items = buildProcessInstanceAttachmentSetItems([
+            {...createAttachmentSet(), intervention: {actor: 'Kim Müller'}},
+            {...createAttachmentSet(), id: 2, intervention: {actor: null}},
+            {...createAttachmentSet(), id: 3},
+            {...createAttachmentSet(), id: 4, processInstanceTaskId: 5},
+        ], [], {includeEmpty: true, getNodeLabel: (taskId) => taskId == null ? 'Eingang' : 'Prüfung'});
+
+        render(<ProcessInstanceAttachmentSetList items={items} />);
+
+        expect(screen.getByText('Erstellt durch: Kim Müller')).toBeInTheDocument();
+        expect(screen.getByText('Erstellt durch: Manuelle Intervention')).toBeInTheDocument();
+        expect(screen.getByText('Erstellt durch: Eingang')).toBeInTheDocument();
+        expect(screen.getByText('Erstellt durch: Prüfung')).toBeInTheDocument();
+    });
+
+    it('does not attribute intervention evidence to the initial task', () => {
+        const instance = {...new ProcessInstanceApiService().initialize(), initialNodeId: 11};
+        const task = {...new ProcessInstanceTaskApiService().initialize(), id: 5, processNodeId: 11};
+        const trigger = createAttachmentSet();
+        const intervention = {...createAttachmentSet(), id: 2, intervention: {actor: null}};
+        const items = buildTaskProcessInstanceAttachmentSetItems(instance, task, [trigger, intervention], [
+            createAttachment('1', 'eingang.pdf'),
+            {...createAttachment('2', 'nachweis.pdf'), attachmentSetId: 2},
+        ]);
+
+        expect(items.map((item) => item.attachmentSet)).toEqual([trigger]);
+    });
+
     it('should render attachments without groups flat', () => {
         render(
             <ProcessInstanceAttachmentSetList

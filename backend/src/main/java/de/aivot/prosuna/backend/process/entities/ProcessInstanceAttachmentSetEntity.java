@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.entities;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.*;
@@ -38,6 +39,14 @@ public class ProcessInstanceAttachmentSetEntity {
     @Nullable
     private Long processInstanceTaskId;
 
+    @Transient
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Intervention intervention;
+
+    public record Intervention(@Nullable String actor) {
+    }
+
     public ProcessInstanceAttachmentSetEntity() {
     }
 
@@ -51,6 +60,16 @@ public class ProcessInstanceAttachmentSetEntity {
         this.dataKey = dataKey;
         this.processInstanceId = processInstanceId;
         this.processInstanceTaskId = processInstanceTaskId;
+    }
+
+    @Nullable
+    public Intervention getIntervention() {
+        return intervention;
+    }
+
+    public ProcessInstanceAttachmentSetEntity setIntervention(@Nullable Intervention intervention) {
+        this.intervention = intervention;
+        return this;
     }
 
     @Nonnull

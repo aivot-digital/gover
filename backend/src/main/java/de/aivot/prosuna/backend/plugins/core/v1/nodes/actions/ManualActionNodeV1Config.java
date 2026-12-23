@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import jakarta.annotation.Nullable;
@@ -35,11 +37,7 @@ public class ManualActionNodeV1Config {
     public GroupLayoutElement uiDefinition;
 
     /** Eligible group and preferences for task assignment. A missing runtime value makes the configuration invalid. */
-    @InputElementPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-            @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-            @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-            @ElementPOJOBindingProperty(key = "required", boolValue = true)
-    })
+    @AssignmentContextPOJOBinding(id = ASSIGNMENT_CONTEXT_FIELD_ID)
     @Nullable
-    public Object assignmentContext;
+    public AssignmentContextInputElementValue assignmentContext;
 }

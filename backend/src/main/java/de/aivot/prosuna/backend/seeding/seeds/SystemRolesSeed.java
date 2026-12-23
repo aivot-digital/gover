@@ -183,6 +183,7 @@ public class SystemRolesSeed implements SeedProvider {
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_UPDATE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_DELETE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_PAUSE_RESUME,
+                        ProcessInstancePermissionProvider.PROCESS_INSTANCE_TERMINATE,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_REASSIGN,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_COMMUNICATION_INTERNAL,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_COMMUNICATION_EXTERNAL,
@@ -190,6 +191,7 @@ public class SystemRolesSeed implements SeedProvider {
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_RESTART_FAILED,
                         ProcessInstancePermissionProvider.PROCESS_INSTANCE_MIGRATE,
+                        ProcessInstancePermissionProvider.PROCESS_INSTANCE_EXPORT,
 
                         StoragePermissionProvider.STORAGE_PROVIDER_READ,
                         StoragePermissionProvider.STORAGE_PROVIDER_UPDATE,

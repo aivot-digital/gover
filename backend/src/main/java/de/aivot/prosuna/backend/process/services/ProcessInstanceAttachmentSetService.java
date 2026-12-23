@@ -12,8 +12,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
-import java.util.Optional;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ProcessInstanceAttachmentSetService implements ReadEntityService<ProcessInstanceAttachmentSetEntity, Integer> {
@@ -47,6 +49,25 @@ public class ProcessInstanceAttachmentSetService implements ReadEntityService<Pr
     @Override
     public Optional<ProcessInstanceAttachmentSetEntity> retrieve(@Nonnull Specification<ProcessInstanceAttachmentSetEntity> specification) throws ResponseException {
         return repository.findOne(specification);
+    }
+
+    // Taskless sets also include trigger uploads. Only the intervention event identifies the actual source.
+    public void populateInterventions(@Nonnull List<ProcessInstanceAttachmentSetEntity> sets) {
+        var taskless = sets.stream().filter(set -> set.getProcessInstanceTaskId() == null)
+                .collect(Collectors.toMap(ProcessInstanceAttachmentSetEntity::getId, Function.identity()));
+        if (taskless.isEmpty()) {
+            return;
+        }
+
+        var instanceIds = taskless.values().stream().map(ProcessInstanceAttachmentSetEntity::getProcessInstanceId).distinct().toList();
+        for (var event : repository.findInterventions(instanceIds)) {
+            if (event.getDetails().get("attachmentSetId") instanceof Number id) {
+                var set = taskless.get(id.intValue());
+                if (set != null && set.getProcessInstanceId().equals(event.getProcessInstanceId())) {
+                    set.setIntervention(new ProcessInstanceAttachmentSetEntity.Intervention(event.getActor()));
+                }
+            }
+        }
     }
 
     @Nonnull

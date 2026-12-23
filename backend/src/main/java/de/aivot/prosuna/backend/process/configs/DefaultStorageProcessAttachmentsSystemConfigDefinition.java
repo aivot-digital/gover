@@ -113,7 +113,7 @@ public class DefaultStorageProcessAttachmentsSystemConfigDefinition implements S
         }
 
         var runningProcesses = processInstanceRepository
-                .countAllByStatusIs(ProcessInstanceStatus.Running);
+                .countAllByStatusIn(List.of(ProcessInstanceStatus.Running, ProcessInstanceStatus.Locked));
 
         if (runningProcesses > 0) {
             throw ResponseException.conflict(

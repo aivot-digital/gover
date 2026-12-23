@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.PostgresTestDatabase;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
@@ -126,20 +127,6 @@ class ProcessTaskDeadlineServiceTest {
     }
 
     @Test
-    void namesTheIdentityWhoseDeadlineExpired() {
-        var identities = new IdentityDataMap();
-        identities.put("customer-id", new IdentityData("session", "customer-id", IdentityType.Email, null, null, null,
-                "person@example.test", Map.of(), null, Map.of(), "Antragstellende Person"));
-        instance.setIdentities(identities);
-
-        service.expireIfDue(instance, task);
-
-        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
-        verify(events).save(event.capture());
-        assertEquals("Antragstellende Person", event.getValue().getConcernedIdentityTitle());
-    }
-
-    @Test
     void doesNotExpireBeforeDeadline() {
         when(clock.instant()).thenReturn(DEADLINE.minusNanos(1));
         service.expireIfDue(instance, task);
@@ -214,5 +201,42 @@ class ProcessTaskDeadlineServiceTest {
         assertFalse(task.getNodeData().containsKey(ProcessTaskDeadlineExceededData.NODE_DATA_KEY));
         verifyNoInteractions(workRequests);
         verify(events).save(any());
+    }
+
+    @Test
+    void expiryLogsTheAssignedIdentityTitle() {
+        var identities = new IdentityDataMap();
+        var customer = new IdentityData(null, "customer-id", IdentityType.Email, null, null, null,
+                "user@example.org", Map.of(), null, Map.of(), "Antragstellende");
+        identities.put("customer-id", customer);
+        service.expireIfDue(instance.setIdentities(identities), task);
+
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals("customer-id", event.getValue().getConcernedIdentityId());
+        assertEquals("Antragstellende", event.getValue().getConcernedIdentityTitle());
+    }
+
+    @Test
+    void expiryOfOlderIdentitySatisfiesMigratedEventConstraints() throws Exception {
+        try (var database = PostgresTestDatabase.create()) {
+            database.migrate(null);
+            service.expireIfDue(instance, task);
+            var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+            verify(events).save(event.capture());
+            try (var connection = database.connect(); var sql = connection.createStatement()) {
+                // Exercise the real check constraints without depending on unrelated foreign keys.
+                sql.execute("create temporary table expiry_events (like process_instance_events including defaults including constraints)");
+                try (var insert = connection.prepareStatement("""
+                        insert into expiry_events (id, process_instance_id, title, concerned_identity_id, concerned_identity_title)
+                        values (1, 1, ?, ?, ?)
+                        """)) {
+                    insert.setString(1, event.getValue().getTitle());
+                    insert.setString(2, event.getValue().getConcernedIdentityId());
+                    insert.setString(3, event.getValue().getConcernedIdentityTitle());
+                    assertEquals(1, insert.executeUpdate());
+                }
+            }
+        }
     }
 }

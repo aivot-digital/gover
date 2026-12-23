@@ -8,10 +8,11 @@ import {Box, Button, Container, Paper, Stack, Tab, Tabs, Typography} from '@mui/
 import React, {type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Api, useApi} from '../../hooks/use-api';
 import {GenericPageHeader} from '../generic-page-header/generic-page-header';
+import {AlertComponent} from '../alert/alert-component';
 import {generatePath, Link, matchPath, Outlet, useLocation, useNavigate, useParams} from 'react-router-dom';
 import {GenericDetailsPageContext} from './generic-details-page-context';
 import {createGenericDetailsPageEventChannel} from './generic-details-page-events';
-import {ApiError, isApiError} from '../../models/api-error';
+import {ApiError, isApiError, isRetryableReadError} from '../../models/api-error';
 import NotFoundIllustration from './resource-not-found-illustration.svg?react';
 import ArrowBackOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ArrowBack';
 import FormatListBulletedOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/FormatListBulleted';
@@ -31,6 +32,7 @@ import {useRecordRecentSearchItem} from '../../modules/search/hooks/use-record-r
 
 export const DEFAULT_ID_PARAM = 'id';
 export const NEW_ID_INDICATOR = 'new';
+const backgroundRetryDelays = [3000, 6000, 12000];
 
 interface DataFetchResult<ItemType, AdditionalData> {
     item: ItemType;
@@ -174,17 +176,19 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
     const [isBusy, setIsBusy] = useState(false);
     const [item, setItem] = useState<ItemType>();
     const [additionalData, setAdditionalData] = useState<AdditionalData>();
-    const [refreshCounter, setRefreshCounter] = useState(0);
+    const [{refreshCounter, background}, setRefresh] = useState({refreshCounter: 0, background: false});
+    const [backgroundRefreshFailed, setBackgroundRefreshFailed] = useState(false);
     const [eventChannel] = useState(() => createGenericDetailsPageEventChannel<Events>());
-    const loadScopeRef = useRef({api, id, refreshCounter});
-    const [completedRefresh, setCompletedRefresh] = useState<typeof loadScopeRef.current>();
+    const loadScopeRef = useRef({api, id, refreshCounter, loaded: false});
+    const [completedRefresh, setCompletedRefresh] = useState<{api: Api; id: ID; refreshCounter: number}>();
     const notifiedRefreshRef = useRef(0);
     const propsRef = useRef(props);
 
     useLayoutEffect(() => {
         if (loadScopeRef.current.api !== api || loadScopeRef.current.id !== id) {
             // A resource/authentication change consumes old refresh requests instead of replaying them.
-            loadScopeRef.current = {api, id, refreshCounter};
+            loadScopeRef.current = {api, id, refreshCounter, loaded: false};
+            setBackgroundRefreshFailed(false);
         }
     }, [api, id, refreshCounter]);
 
@@ -192,8 +196,8 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
         propsRef.current = props;
     }, [props]);
 
-    const refresh = useCallback(() => {
-        setRefreshCounter(currentCounter => currentCounter + 1);
+    const refresh = useCallback((options?: {background?: boolean}) => {
+        setRefresh(current => ({refreshCounter: current.refreshCounter + 1, background: options?.background === true}));
     }, []);
 
     useEffect(() => {
@@ -262,14 +266,21 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
             return;
         }
 
+        const scope = loadScopeRef.current;
+        // An event during initial loading must never fall back to another resource or session.
+        const inBackground = background && scope.loaded;
         let isActive = true;
-        setIsBusy(true);
+        let retryTimer: number | undefined;
+        let failures = 0;
+        setIsBusy(!inBackground);
         setLoadError(undefined);
-        fetchData<ItemType, ID, AdditionalData, Events>(api, id, currentProps)
+        const load = () => fetchData<ItemType, ID, AdditionalData, Events>(api, id, currentProps)
             .then(({item, additionalData}) => {
                 if (!isActive) {
                     return;
                 }
+                scope.loaded = true;
+                setBackgroundRefreshFailed(false);
                 setItem(item);
                 setAdditionalData(additionalData);
                 setNotFound(false);
@@ -296,6 +307,17 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
                 }
                 console.error(error);
 
+                if (inBackground && isRetryableReadError(error)) {
+                    setBackgroundRefreshFailed(true);
+                    const delay = backgroundRetryDelays[failures++];
+                    if (delay != null) {
+                        retryTimer = window.setTimeout(load, delay);
+                    }
+                    return;
+                }
+
+                scope.loaded = false;
+                setBackgroundRefreshFailed(false);
                 if (isApiError(error) && error.status === 404) {
                     setNotFound(true);
                     setLoadError(undefined);
@@ -313,16 +335,17 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
                     });
             })
             .finally(() => {
-                if (!isActive) {
-                    return;
+                if (isActive && !inBackground) {
+                    setIsBusy(false);
                 }
-                setIsBusy(false);
             });
 
+        void load();
         return () => {
             isActive = false;
+            window.clearTimeout(retryTimer);
         };
-    }, [api, id, refreshCounter]);
+    }, [api, id, refreshCounter, background]);
 
     useEffect(() => {
         if (
@@ -383,6 +406,15 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
         <>
             <Container>
                 <GenericPageHeader {...resolvedHeader} title={isBusy ? "Wird geladen…" : headerTitle} isBusy={isBusy} />
+
+                {backgroundRefreshFailed && (
+                    <AlertComponent color="warning" sx={{mt: 2}} title="Aktualisierung fehlgeschlagen">
+                        Die angezeigten Daten sind möglicherweise veraltet.
+                        <Button size="small" sx={{ml: 1}} onClick={() => refresh({background: true})}>
+                            Erneut versuchen
+                        </Button>
+                    </AlertComponent>
+                )}
 
                 <Paper
                     sx={{

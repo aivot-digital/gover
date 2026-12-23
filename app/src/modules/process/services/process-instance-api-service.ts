@@ -5,6 +5,31 @@ import {BaseReadApiService} from '../../../services/base-read-api-service';
 import {type ProcessInstanceEntity} from '../entities/process-instance-entity';
 import {ProcessInstanceStatus} from '../enums/process-instance-status';
 
+export enum ProcessInstanceIntervention {
+    Lock = 'InstanceLocked',
+    Unlock = 'InstanceUnlocked',
+    Terminate = 'InstanceTerminated',
+}
+
+export interface ProcessInstanceInterventionResult {
+    eventId: number;
+    status: ProcessInstanceStatus;
+}
+
+export enum DeadlineStrategy {
+    Keep = 'Keep',
+    Extend = 'Extend',
+    Recalculate = 'Recalculate',
+    Set = 'Set',
+}
+
+export interface DeadlineChange {
+    taskId: number | null;
+    strategy: DeadlineStrategy;
+    date: string | null;
+    confirmExpiry: boolean;
+}
+
 interface ProcessInstanceFilter {
     id: number;
     accessKey: string;
@@ -59,6 +84,20 @@ export class ProcessInstanceApiService extends BaseReadApiService<
 
     public retrieveDetails(id: number): Promise<ProcessInstanceDetails> {
         return this.get(`${this.buildPath(id)}details/`);
+    }
+
+    public intervene(item: ProcessInstanceDetails, intervention: ProcessInstanceIntervention, note: string,
+                     deadlines: DeadlineChange[], files: File[]): Promise<ProcessInstanceInterventionResult> {
+        const data = new FormData();
+        data.append('request', new Blob([JSON.stringify({
+            intervention, expectedStatus: item.instance.status,
+            lastLockEventId: item.lastLockEventId ?? item.currentLock?.id ?? null,
+            paidTaskIds: item.paidTaskIds ?? [],
+            pendingPaymentTaskIds: item.pendingPaymentTaskIds ?? [],
+            note, deadlines,
+        })], {type: 'application/json'}));
+        for (const file of files) data.append('files', file);
+        return this.postFormData(`${this.buildPath(item.instance.id)}interventions/`, data);
     }
 
     public restartFailedInstance(id: number): Promise<ProcessInstanceEntity> {

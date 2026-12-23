@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInpu
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.PaymentGroupPreset;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
@@ -306,17 +307,13 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         ConfigLayoutElement layout;
         try {
             layout = ElementPOJOMapper
-                    .createFromPOJO(PaymentRequestActionNodeConfig.class);
+                    .createFromPOJO(PaymentRequestActionNodeConfig.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerErrorWithDetails(e, "Die Einstellungen für „Zahlung anfordern“ konnten nicht geladen werden.", null);
         }
 
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
-                .ifPresent(group -> SemiAutomaticMessageConfig.initConfigurationLayout(
-                        group,
-                        context.thisNode().getProcessId(),
-                        context.thisNode().getProcessVersion()
-                ));
+                .ifPresent(SemiAutomaticMessageConfig::initConfigurationLayout);
 
         layout.findChild(SemiAutomaticMessageConfig.AutomaticContent.CONTENT_FIELD_ID, RichTextInputElement.class)
                 .ifPresent(field -> field.setHint("Formulieren Sie die Zahlungsaufforderung. Angaben aus dem Vorgang können über Variablen eingefügt werden. Der Link zur Zahlung wird automatisch ergänzt."));
@@ -624,12 +621,11 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
         if (paymentStatus != XBezahldienstStatus.PAYED) {
             var message = paymentStatus == XBezahldienstStatus.CANCELED
-                    ? "Die Zahlung wurde abgebrochen. Transaktionsschlüssel: %s."
-                    : "Die Zahlung ist fehlgeschlagen. Transaktionsschlüssel: %s.";
-            var key = StringUtils.quote(transaction.getKey());
+                    ? "Die Zahlung wurde abgebrochen."
+                    : "Die Zahlung ist fehlgeschlagen.";
             var statusDetail = transaction.getPaymentInformation().getStatusDetail();
             if (statusDetail != null && !statusDetail.isBlank()) {
-                throw new ProcessNodeExecutionExceptionIO(new ExternalServiceResponseException(statusDetail), message, key);
+                throw new ProcessNodeExecutionExceptionIO(new ExternalServiceResponseException(statusDetail), "%s", message);
             }
 
             // A processing error can predate the callback that supplied the final payment status.
@@ -637,9 +633,9 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
             if (processingError != null && !processingError.isBlank()) {
                 var cause = new PaymentException("Letzter technischer Fehler der Zahlungsabwicklung: %s",
                         StringUtils.diagnosticExcerpt(processingError));
-                throw new ProcessNodeExecutionExceptionIO(cause, message, key);
+                throw new ProcessNodeExecutionExceptionIO(cause, "%s", message);
             }
-            throw new ProcessNodeExecutionExceptionIO(message, key);
+            throw new ProcessNodeExecutionExceptionIO(message);
         }
 
         var nodeData = new LinkedHashMap<>(context.getThisTask().getNodeData());
@@ -746,7 +742,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
         configuration.remove(PaymentRequestActionNodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID);
         configuration.remove(PaymentRequestActionNodeConfig.PAYMENT_FIELD_ID);
-        configuration.remove(SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;
@@ -1051,8 +1047,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         return paymentTransactionService
                 .retrieve(String.valueOf(transactionKey))
                 .orElseThrow(() -> new ProcessNodeExecutionExceptionMissingValue(
-                        "Die hinterlegte Zahlung konnte nicht gefunden werden. Transaktionsschlüssel: %s.",
-                        StringUtils.quote(String.valueOf(transactionKey))
+                        "Die hinterlegte Zahlung konnte nicht gefunden werden."
                 ));
     }
 

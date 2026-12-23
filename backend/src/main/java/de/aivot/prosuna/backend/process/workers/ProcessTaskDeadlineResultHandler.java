@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskReposito
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -34,8 +35,8 @@ public class ProcessTaskDeadlineResultHandler {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void handle(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
-                       @Nonnull ProcessNodeDeadlineDefinition definition, @Nonnull ProcessEdgeEntity edge,
-                       @Nonnull Instant now, @Nonnull ProcessNodeExecutionLogger logger) {
+                       @Nonnull ProcessNodeDeadlineDefinition definition,
+                       @Nonnull ProcessEdgeEntity edge, @Nonnull Instant now, @Nonnull ProcessNodeExecutionLogger logger) {
         var data = new ProcessTaskDeadlineExceededData(definition.key(), definition.label(), task.getDeadline(), now);
         var nodeData = new LinkedHashMap<>(task.getNodeData());
         nodeData.put(ProcessTaskDeadlineExceededData.NODE_DATA_KEY, data.toMap());
@@ -49,8 +50,11 @@ public class ProcessTaskDeadlineResultHandler {
         workRequests.enqueueTransition(task.getProcessInstanceId(), task.getId(), edge.getViaPort(), edge.getToNodeId());
         var details = new LinkedHashMap<>(data.toMap());
         details.put("viaPort", edge.getViaPort());
-        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(task.getAssignedCustomerIdentityId());
+        var identityId = task.getAssignedCustomerIdentityId();
+        var identity = identityId == null || instance.getIdentities() == null ? null : instance.getIdentities().get(identityId);
+        // PostgreSQL requires a matching title even for older identities without a slot title.
+        var identityTitle = identityId == null ? null : ProcessHistoryLabels.nameOrId(identityId, identity == null ? null : identity.title());
         logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, task.getAssignedUserId(),
-                task.getAssignedCustomerIdentityId(), identity == null ? null : identity.title(), "Frist überschritten", details, "%s", summary);
+                identityId, identityTitle, "Frist überschritten", details, "%s", summary);
     }
 }

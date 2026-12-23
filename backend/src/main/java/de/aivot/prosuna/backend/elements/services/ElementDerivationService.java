@@ -11,8 +11,12 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.InputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CodeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
@@ -339,6 +343,12 @@ public class ElementDerivationService {
                 // absent so it can defer only value-dependent checks instead of treating the field as empty.
                 elementState.setInputValueDeferred(resolvedValue.skipValueValidation() && resolvedValue.dynamic());
                 if (!resolvedValue.skipValueValidation()) {
+                    if (resolvedValue.dynamic() && inputElement instanceof DomainAndUserSelectInputElement
+                            && !DomainAndUserSelectInputElement.isValidSelectionList(effectiveValue)) {
+                        effectiveElementValues.remove(currentElement.getId());
+                        throw new DerivationException(actualElement,
+                                "Geben Sie für den Personenkreis eine nicht leere Liste mit Typ und ID je Eintrag zurück.");
+                    }
                     var hasEffectiveRows = resolvedValue.dynamic() || elementState.getValueSource() == EffectiveValueSource.Derived;
                     childRowValuesAlreadyResolved |= hasEffectiveRows;
                     effectiveValue = hasEffectiveRows && inputElement instanceof ReplicatingContainerLayoutElement
@@ -354,13 +364,21 @@ public class ElementDerivationService {
                                 "Der dynamische Eingabewert kann nicht in den Typ des Feldes konvertiert werden."
                         );
                     }
-                    if (effectiveValue instanceof String s) {
+                    if (effectiveValue instanceof String s
+                            && !(inputElement instanceof CodeInputElement code && Boolean.TRUE.equals(code.getPreserveWhitespace()))) {
                         effectiveValue = s.trim();
                     }
                 }
                 effectiveElementValues.put(currentElement.getId(), effectiveValue);
 
-                if (!resolvedValue.skipValueValidation()) {
+                // A required expression may resolve to empty text. Missing inputs and blank literals
+                // still need the ordinary required check, even when deriving an existing configuration.
+                boolean emptyResolvedText = inputModeContext == InputModeEvaluationContext.Runtime
+                        && currentElement instanceof TextInputElement text && text.allowsEmptyResolvedValue()
+                        && (effectiveValue == null || "".equals(effectiveValue))
+                        && (resolvedValue.dynamic() || text.getDynamicTextPolicy() != null
+                                && authoredValue instanceof LiteralAuthoredInputValue(_, String template) && !template.isBlank());
+                if (!resolvedValue.skipValueValidation() && !emptyResolvedText) {
                     var validatedValue = effectiveValue;
                     Runnable validation = () -> {
                         var err = deriveError(
@@ -487,6 +505,8 @@ public class ElementDerivationService {
                 }
             } else if (actualElement instanceof LayoutElement<?> layoutElement) {
                 var children = layoutElement.getChildren();
+                var childValues = layoutElement instanceof AssignmentContextPreset assignment
+                        ? assignment.childValues(authoredElementValues) : authoredElementValues;
                 for (var child : children) {
                     derive(
                             javascriptEngine,
@@ -495,7 +515,7 @@ public class ElementDerivationService {
                             scope,
                             selectDependencies,
                             processExecutionData,
-                            authoredElementValues,
+                            childValues,
                             effectiveElementValues,
                             computedElementStates,
                             childOptions,
@@ -505,6 +525,11 @@ public class ElementDerivationService {
                             inputModeContext,
                             valuesAlreadyResolved
                     );
+                }
+                if (isVisible && layoutElement instanceof AssignmentContextPreset assignment
+                        && assignment.hasUnsupportedRepeatPreference(childValues)) {
+                    computedElementStates.get(AssignmentContextPreset.generalId(assignment.getId()))
+                            .setError("Eine Bevorzugung bei erneuter Ausführung ist hier nicht zulässig.");
                 }
             }
         } catch (Exception e) {
@@ -1083,9 +1108,10 @@ public class ElementDerivationService {
                 if (noCode.operand() == null) {
                     throw new IllegalArgumentException("Es wurde kein No-Code-Ausdruck angegeben.");
                 }
-                var validationError = noCode.operand().validate();
-                if (!validationError.isValid()) {
-                    throw new IllegalArgumentException("Der No-Code-Ausdruck ist strukturell ungültig.");
+                var validationError = noCode.operand().validate().firstError();
+                if (validationError != null) {
+                    throw new IllegalArgumentException(baseElement instanceof DomainAndUserSelectInputElement
+                            ? validationError : "Der No-Code-Ausdruck ist strukturell ungültig.");
                 }
                 if (inputModeContext == InputModeEvaluationContext.Authoring) {
                     return ResolvedInputValue.deferred();

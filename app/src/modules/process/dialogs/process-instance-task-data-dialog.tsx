@@ -2,7 +2,8 @@ import {Alert, Button, Dialog, DialogActions, DialogContent, Stack, Typography} 
 import {useId} from 'react';
 import {DialogTitleWithClose} from '../../../components/dialog-title-with-close/dialog-title-with-close';
 import {ExpandableCodeBlock} from '../../../components/expandable-code-block/expandable-code-block';
-import {compareProcessData} from '../utils/process-data-comparison';
+import {compareProcessData, getTaskProcessData, isUnsuccessfulAttempt} from '../utils/process-data-comparison';
+import {ProcessTaskStatus} from '../enums/process-task-status';
 import {
     ProcessInstanceAttachmentSetList,
     type ProcessInstanceAttachmentSetListItem,
@@ -11,6 +12,12 @@ import {type ProcessInstanceAttachmentEntity} from '../entities/process-instance
 import {type ProcessInstanceTaskEntity} from '../entities/process-instance-task-entity';
 
 export type ProcessInstanceTaskDataKind = 'changes' | 'element-data' | 'process-data';
+
+const outcomeMessages = {
+    [ProcessTaskStatus.Failed]: 'Die Aufgabe ist fehlgeschlagen.',
+    [ProcessTaskStatus.Aborted]: 'Die Aufgabe wurde abgebrochen.',
+    [ProcessTaskStatus.Restarted]: 'Die Aufgabe wurde neu gestartet.',
+};
 
 interface ProcessInstanceTaskDataDialogProps {
     task: ProcessInstanceTaskEntity;
@@ -33,8 +40,9 @@ export function ProcessInstanceTaskDataDialog({
                                               }: ProcessInstanceTaskDataDialogProps) {
     const titleId = useId();
     const isComparison = kind === 'changes';
-    const value = kind === 'element-data' ? task.nodeData : task.processData;
-    const comparison = isComparison ? compareProcessData(previousProcessData, task.processData) : null;
+    const value = kind === 'element-data' ? task.nodeData : getTaskProcessData(task, isComparison ? 'result' : 'snapshot');
+    const comparison = isComparison && value != null ? compareProcessData(previousProcessData, value) : null;
+    const outcome = isUnsuccessfulAttempt(task.status) ? outcomeMessages[task.status] : null;
 
     return (
         <Dialog open
@@ -51,12 +59,19 @@ export function ProcessInstanceTaskDataDialog({
                     <Typography sx={{overflowWrap: 'anywhere'}}>
                         {taskLabel}
                     </Typography>
-                    {task.finished == null && (
+                    {outcome != null && kind !== 'element-data' && (
+                        <Alert severity="info">
+                            {outcome} {value == null
+                                ? 'Es wurden keine Änderungen an den Vorgangsdaten übernommen.'
+                                : 'Sie sehen den zuletzt gespeicherten Zwischenstand dieser Aufgabe.'}
+                        </Alert>
+                    )}
+                    {outcome == null && task.finished == null && (
                         <Alert severity="info">
                             Die Aufgabe ist noch nicht abgeschlossen. Die angezeigten Daten sind ein Zwischenstand.
                         </Alert>
                     )}
-                    {isComparison && previousProcessData == null && (
+                    {comparison != null && previousProcessData == null && (
                         <Alert severity="info">
                             Der vorherige Datenstand ist nicht verfügbar. Es werden nur die gespeicherten Vorgangsdaten
                             dieser Aufgabe angezeigt.
@@ -71,7 +86,7 @@ export function ProcessInstanceTaskDataDialog({
                             Felder: {comparison.counts.changed} · Entfernte Felder: {comparison.counts.removed}
                         </Typography>
                     )}
-                    {kind === 'element-data' && Object.keys(value).length === 0 ? (
+                    {value != null && (kind === 'element-data' && Object.keys(value).length === 0 ? (
                         <Alert severity="info">Für diese Aufgabe sind keine Elementdaten gespeichert.</Alert>
                     ) : (
                         <ExpandableCodeBlock
@@ -79,7 +94,7 @@ export function ProcessInstanceTaskDataDialog({
                             previousValue={comparison?.previousJson}
                             language="json"
                         />
-                    )}
+                    ))}
                     {kind === 'element-data' && attachmentItems != null &&
                         <ProcessInstanceAttachmentSetList items={attachmentItems}
                                                           onDownload={onDownloadAttachment}/>}

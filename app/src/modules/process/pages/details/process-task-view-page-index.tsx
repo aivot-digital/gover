@@ -42,6 +42,8 @@ import {
 } from '../../components/process-detail-values';
 
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
+import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessInstanceDeadlineValue} from '../../components/process-instance-deadline-value';
 import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
 import {type IdentityDataMap} from '../../../identity/models/identity-data';
@@ -228,7 +230,7 @@ export function ProcessTaskViewPageIndex(): ReactNode {
 
     if (item == null) return <GenericDetailsSkeleton />;
 
-    const isEditableTaskStatus = isProcessTaskEditableByStaff(item.task.status);
+    const isEditableTaskStatus = isProcessTaskEditableByStaff(item.task.status, item?.instance?.status);
     const canEditTask = isEditableTaskStatus && isEditable;
     const editDisabledTooltip = !isEditableTaskStatus
         ? PROCESS_TASK_NOT_EDITABLE_MESSAGE
@@ -242,6 +244,9 @@ export function ProcessTaskViewPageIndex(): ReactNode {
                 pt: 1,
             }}
         >
+            {item.instance?.status === ProcessInstanceStatus.Locked && (
+                <ProcessInstanceLockAlert lock={item.currentLock} task />
+            )}
             <Box
                 component="section"
                 aria-labelledby={`${sectionId}-instance`}
@@ -344,6 +349,7 @@ export function ProcessTaskViewPageIndex(): ReactNode {
 
                 <ProcessAssignmentButton
                     instanceId={item.task.processInstanceId}
+                    instanceStatus={item.instance?.status}
                     taskId={item.task.id}
                     taskStatus={item.task.status}
                     assignedUserId={item.task.assignedUserId}

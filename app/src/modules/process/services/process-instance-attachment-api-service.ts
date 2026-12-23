@@ -19,6 +19,10 @@ export class ProcessInstanceAttachmentApiService extends BaseReadApiService<
         super('/api/process-instance-attachments/');
     }
 
+    download(key: string): Promise<Blob> {
+        return this.getBlob(`${this.path}${encodeURIComponent(key)}/file/`);
+    }
+
     preview(key: string): Promise<Blob> {
         return this.getBlob(`${this.path}${encodeURIComponent(key)}/file/?download=false`);
     }

@@ -8,4 +8,5 @@ public enum ProcessInstanceStatus {
     Completed,
     Aborted,
     Failed,
+    Locked,
 }

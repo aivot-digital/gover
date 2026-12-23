@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.enums.ProcessHistoryEventScope;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -83,7 +84,7 @@ public class ProcessInstanceRestartHistoryTest {
         sql("""
                 create table process_instance_events (
                     id bigint primary key, process_instance_id bigint, process_instance_task_id bigint,
-                    level smallint, is_technical boolean default false, is_audit boolean default false,
+                    event_type varchar(32), level smallint, is_technical boolean default false, is_audit boolean default false,
                     is_history_relevant boolean default true, title varchar(96), message varchar(4096),
                     details text default '{}', timestamp timestamp with time zone,
                     triggering_user_id varchar(36), concerned_user_id varchar(36),
@@ -117,6 +118,18 @@ public class ProcessInstanceRestartHistoryTest {
         when(nodes.findAllById(any())).thenReturn(List.of(node));
         service = new ProcessInstanceEventLogService(events, instances, tasks, nodes,
                 mock(ProcessNodeDefinitionService.class), mock(UserRepository.class));
+    }
+
+    @Test
+    void latestLockUsesTheEventTypeWithinTheInstanceAndBreaksTimestampTiesById() {
+        var events = new JpaRepositoryFactory(em).getRepository(ProcessInstanceHistoryEventRepository.class);
+        sql("update process_instance_events set event_type = 'InstanceLocked' where id in (11, 12, 15)");
+        sql("update process_instance_events set event_type = 'ExecutionFailedWhileLocked' where id = 13");
+        var lock = events.findFirstByProcessInstanceIdAndEventTypeOrderByTimestampDescIdDesc(12L, ProcessInstanceEventType.InstanceLocked)
+                .orElseThrow();
+        assertEquals(12L, lock.getId());
+        assertTrue(events.existsByProcessInstanceIdAndEventTypeAndIdGreaterThan(12L, ProcessInstanceEventType.ExecutionFailedWhileLocked, lock.getId()));
+        assertFalse(events.existsByProcessInstanceIdAndEventTypeAndIdGreaterThan(99L, ProcessInstanceEventType.ExecutionFailedWhileLocked, lock.getId()));
     }
 
     @Test
@@ -181,6 +194,17 @@ public class ProcessInstanceRestartHistoryTest {
 
     public static String jsonbExtractPathText(String json, String key) {
         return json == null ? null : new org.json.JSONObject(json).optString(key, null);
+    }
+
+    @Test
+    void paymentWarningsRemainVisibleWithoutAReplacementTaskAndStayScopedToTheInstance() throws Exception {
+        sql("update process_instance_tasks set status = 5 where id = 4");
+        sql("update process_instance_events set event_type = 'PaymentReviewRequired', level = 2 where id in (14, 15)");
+        var page = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "timestamp"));
+        assertFalse(history.getTasks("actor", 12L, page, null).tasks().stream().anyMatch(task -> task.getId() == 4L));
+        var warnings = service.getHistoryEvents(12L, ProcessHistoryEventScope.PaymentWarnings, null, page);
+        assertEquals(List.of(14L), warnings.map(ProcessInstanceEventLogDTO.Entry::id).getContent());
+        assertThrows(ResponseException.class, () -> service.getHistoryEvents(12L, ProcessHistoryEventScope.PaymentWarnings, 4L, page));
     }
 
     @Test

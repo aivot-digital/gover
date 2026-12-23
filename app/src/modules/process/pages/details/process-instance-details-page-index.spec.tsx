@@ -1,23 +1,25 @@
 import userEvent from '@testing-library/user-event';
 import {copyToClipboardText} from '../../../../utils/copy-to-clipboard';
-import {render, screen, waitFor, within} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {GenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
-import {ProcessInstanceApiService} from '../../services/process-instance-api-service';
+import {DeadlineStrategy, ProcessInstanceApiService, ProcessInstanceIntervention} from '../../services/process-instance-api-service';
 import {ProcessInstanceEventApiService} from '../../services/process-instance-event-api-service';
 import {type ProcessInstanceDetails} from '../../entities/process-instance-details';
+import {RetentionTimeUnit} from '../../enums/retention-time-unit';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessInstanceDetailsPageIndex} from './process-instance-details-page-index';
 
-vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
+const dispatch = vi.hoisted(() => vi.fn());
+vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => dispatch}));
 vi.mock('../../../../utils/copy-to-clipboard', () => ({copyToClipboardText: vi.fn().mockResolvedValue(true)}));
 
-const access = vi.hoisted(() => ({canReadProcess: false}));
+const access = vi.hoisted(() => ({canReadProcess: false, canManage: false}));
 vi.mock('../../../permissions/hooks/use-permissions', () => ({
     useHasProcessPermission: () => access.canReadProcess,
-    useHasProcessInstancePermission: () => false,
+    useHasProcessInstancePermission: () => access.canManage,
 }));
 vi.mock('../../components/process-assignee', () => ({
     ProcessAssignee: ({userId}: {userId: string | null}) => userId ?? 'Nicht zugewiesen',
@@ -37,10 +39,12 @@ const createItem = (): ProcessInstanceDetails => ({
     departmentName: 'Bauamt',
     triggerName: 'Antrag eingegangen',
     triggerType: 'Formulareingang',
+    paidTaskIds: [],
+    pendingPaymentTaskIds: [],
     activeTasks: [],
 });
-function renderItem(item: ProcessInstanceDetails) {
-    return render(
+function itemView(item: ProcessInstanceDetails) {
+    return (
         <MemoryRouter>
             <GenericDetailsPageContext.Provider
                 value={{
@@ -56,15 +60,302 @@ function renderItem(item: ProcessInstanceDetails) {
             >
                 <ProcessInstanceDetailsPageIndex />
             </GenericDetailsPageContext.Provider>
-        </MemoryRouter>,
+        </MemoryRouter>
     );
+}
+
+function renderItem(item: ProcessInstanceDetails) {
+    return render(itemView(item));
 }
 
 describe('Process instance information', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        dispatch.mockClear();
         access.canReadProcess = false;
+        access.canManage = false;
         vi.spyOn(ProcessInstanceEventApiService.prototype, 'list').mockResolvedValue({content: []} as never);
+    });
+
+    it('requires a note and submits all evidence in one lock action', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Running;
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene').mockResolvedValue({eventId: 1, status: ProcessInstanceStatus.Locked});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang sperren'}));
+        const dialog = screen.getByRole('dialog');
+        const submit = within(dialog).getByRole('button', {name: 'Vorgang sperren'});
+        expect(submit).toBeDisabled();
+        expect(submit.nextElementSibling).toHaveTextContent('Abbrechen');
+        fireEvent.change(within(dialog).getByRole('textbox', {name: /Vermerk/}), {target: {value: '  Rückfrage  '}});
+        const files = ['A.pdf', 'B.pdf'].map(name => new File(['abc'], name, {type: 'application/pdf'}));
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type=file]')!, {target: {files}});
+        await user.click(submit);
+        await waitFor(() => expect(intervene).toHaveBeenCalledWith(item, ProcessInstanceIntervention.Lock, 'Rückfrage', [], files));
+    });
+
+    it('explains who can still act and shows the configured retention after the evidence field', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Failed;
+        item.lastLockEventId = 123;
+        item.retentionTimeValue = 2;
+        item.retentionTimeUnit = RetentionTimeUnit.Years;
+        const post = vi.spyOn(ProcessInstanceApiService.prototype, 'postFormData').mockResolvedValue({eventId: 1, status: ProcessInstanceStatus.Aborted});
+        const user = userEvent.setup();
+        renderItem(item);
+        expect(screen.getByRole('button', {name: 'Vorgang sperren'})).toBeDisabled();
+        await user.click(screen.getByRole('button', {name: 'Vorgang beenden'}));
+        const dialog = within(screen.getByRole('dialog'));
+        expect(dialog.getByText(/Mitarbeiter:innen und Beteiligte können anschließend keine Aufgaben mehr bearbeiten/))
+            .toHaveTextContent('Das System kann bereits begonnene Verarbeitungsschritte noch abschließen.');
+        const retention = dialog.getByText(/Gemäß den Einstellungen der Prozessversion/);
+        expect(retention).toHaveTextContent('für 2 Jahre aufbewahrt');
+        expect(dialog.getByText(/Nachweise/).compareDocumentPosition(retention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Doppelt erfasst'}});
+        await user.click(dialog.getByRole('button', {name: 'Vorgang beenden'}));
+        await waitFor(() => expect(post).toHaveBeenCalledWith('/api/process-instances/17/interventions/', expect.any(FormData)));
+        const data = post.mock.calls[0]![1];
+        expect(data.getAll('files')).toHaveLength(0);
+        const request = data.get('request') as File;
+        expect(request.type).toBe('application/json');
+        const reader = new FileReader();
+        const json = new Promise<string>((resolve, reject) => {
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+        });
+        reader.readAsText(request);
+        expect(JSON.parse(await json)).toEqual({
+            intervention: ProcessInstanceIntervention.Terminate, expectedStatus: ProcessInstanceStatus.Failed,
+            lastLockEventId: 123, paidTaskIds: [], pendingPaymentTaskIds: [], note: 'Doppelt erfasst', deadlines: [],
+        });
+    });
+
+    it.each([null, 2])('explains cleanup of test evidence regardless of retention (%s years)', async years => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Running;
+        item.instance.createdForTestClaimId = 23;
+        item.retentionTimeValue = years;
+        item.retentionTimeUnit = years == null ? null : RetentionTimeUnit.Years;
+        renderItem(item);
+        await userEvent.setup().click(screen.getByRole('button', {name: 'Vorgang beenden'}));
+        const dialog = within(screen.getByRole('dialog'));
+        expect(dialog.getByText(/Beim Beenden der Testsitzung/)).toHaveTextContent(/alle zugehörigen Anlagen einschließlich der Nachweise gelöscht/);
+        expect(dialog.queryByText(/für 2 Jahre aufbewahrt|nicht automatisch gelöscht/)).not.toBeInTheDocument();
+    });
+
+    it('updates the failure notice for the same lock without discarding the note', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Locked;
+        const lock = {id: 42, timestamp: '2026-01-01T00:00:00Z', actor: null, message: 'Prüfung'};
+        item.currentLock = lock;
+        const {rerender} = renderItem(item);
+        await userEvent.setup().click(screen.getByRole('button', {name: 'Vorgang entsperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        const note = dialog.getByRole('textbox', {name: /Vermerk/});
+        fireEvent.change(note, {target: {value: 'Geprüft'}});
+        expect(dialog.getByText(/an der bisherigen Stelle fortgesetzt/)).toBeVisible();
+        rerender(itemView({...item, currentLock: {...lock, executionFailed: true}}));
+        expect(dialog.getByText(/manuell neu/)).toBeVisible();
+        expect(note).toHaveValue('Geprüft');
+    });
+
+    it('warns when the server reports a failed execution on unlock before a refresh arrives', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Locked;
+        item.currentLock = {id: 42, timestamp: '2026-01-01T00:00:00Z', actor: null, message: 'Prüfung'};
+        vi.spyOn(ProcessInstanceApiService.prototype, 'intervene').mockResolvedValue({eventId: 43, status: ProcessInstanceStatus.Failed});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang entsperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Geprüft'}});
+        await user.click(dialog.getByRole('button', {name: 'Vorgang entsperren'}));
+        await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({severity: 'warning', message: expect.stringMatching(/entsperrt.*manuell fort/)}),
+        })));
+    });
+
+    it('blocks unlocking when an individual date becomes invalid after a valid keyboard entry', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Locked;
+        item.instance.deadline = '2026-03-01T10:00:00Z';
+        item.currentLock = {id: 42, timestamp: '2026-01-01T00:00:00Z', actor: null, message: 'Prüfung'};
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene').mockResolvedValue({eventId: 1, status: ProcessInstanceStatus.Locked});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang entsperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Geprüft'}});
+        await user.click(dialog.getByRole('combobox', {name: /Umgang mit der Frist/}));
+        await user.click(await screen.findByRole('option', {name: 'Frist individuell festlegen'}));
+        const submit = dialog.getByRole('button', {name: 'Vorgang entsperren'});
+        const sections = dialog.getAllByRole('spinbutton');
+        const enter = async (index: number, value: string) => {
+            await user.click(sections[index]);
+            await user.keyboard(value);
+        };
+        for (const [index, value] of ['31', '01', '2099', '12', '30'].entries()) await enter(index, value);
+        expect(submit).toBeEnabled();
+        await enter(1, '02');
+        expect(dialog.getByText(/Datum oder die eingegebene Uhrzeit ist ungültig/)).toBeVisible();
+        expect(submit).toBeDisabled();
+        expect(intervene).not.toHaveBeenCalled();
+        await enter(0, '27');
+        expect(submit).toBeEnabled();
+    });
+
+    it('requires confirmation of a paid failed task even if there are no active tasks', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Failed;
+        item.paidTaskIds = [47];
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang beenden'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Prüfung'}});
+        expect(dialog.getByText(/Erstattung erforderlich/)).toBeVisible();
+        expect(dialog.getByRole('button', {name: 'Vorgang beenden'})).toBeDisabled();
+    });
+
+    it('preserves the note and requires fresh confirmation if payment arrives during termination', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Running;
+        item.lastLockEventId = 92;
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene')
+            .mockRejectedValueOnce({status: 409, message: 'Zahlung', displayableToUser: true,
+                details: {reason: 'payments_changed', paidTaskIds: [17], pendingPaymentTaskIds: []}})
+            .mockResolvedValueOnce({eventId: 1, status: ProcessInstanceStatus.Aborted});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang beenden'}));
+        const dialog = within(screen.getByRole('dialog'));
+        const note = dialog.getByRole('textbox', {name: /Vermerk/});
+        fireEvent.change(note, {target: {value: 'Berechtigt'}});
+        const files = [new File(['test'], 'Nachweis.pdf', {type: 'application/pdf'})];
+        fireEvent.change(screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type=file]')!, {target: {files}});
+        const submit = dialog.getByRole('button', {name: 'Vorgang beenden'});
+        await user.click(submit);
+        expect(await dialog.findByText(/Zahlungsstatus hat sich geändert/)).toBeVisible();
+        expect(note).toHaveValue('Berechtigt');
+        expect(submit).toBeDisabled();
+        await user.click(dialog.getByRole('checkbox', {name: /trotz bestätigter Zahlung/}));
+        await user.click(submit);
+        expect(intervene).toHaveBeenLastCalledWith({...item, paidTaskIds: [17]}, ProcessInstanceIntervention.Terminate, 'Berechtigt', [], files);
+    });
+
+    it('warns before locking if a payment was requested while the dialog was open', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Running;
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene')
+            .mockRejectedValueOnce({status: 409, message: 'Zahlung', displayableToUser: true,
+                details: {reason: 'payments_changed', paidTaskIds: [], pendingPaymentTaskIds: [18]}})
+            .mockResolvedValueOnce({eventId: 2, status: ProcessInstanceStatus.Locked});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang sperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Prüfung'}});
+        const submit = dialog.getByRole('button', {name: 'Vorgang sperren'});
+        await user.click(submit);
+        expect(await dialog.findByText(/Inzwischen wurde eine Zahlung angefordert/)).toBeVisible();
+        expect(dialog.getByText(/beim Zahlungsdienstleister/)).toBeVisible();
+        expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument();
+        await user.click(submit);
+        expect(intervene).toHaveBeenLastCalledWith({...item, pendingPaymentTaskIds: [18]},
+            ProcessInstanceIntervention.Lock, 'Prüfung', [], []);
+    });
+
+    it('requires review of a new pending payment and keeps the note and files for resubmission', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Running;
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene')
+            .mockRejectedValueOnce({status: 409, message: 'Zahlung', displayableToUser: true,
+                details: {reason: 'payments_changed', paidTaskIds: [], pendingPaymentTaskIds: [18]}})
+            .mockResolvedValueOnce({eventId: 2, status: ProcessInstanceStatus.Aborted});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang beenden'}));
+        const dialog = within(screen.getByRole('dialog'));
+        const note = dialog.getByRole('textbox', {name: /Vermerk/});
+        fireEvent.change(note, {target: {value: 'Rücknahme'}});
+        const files = [new File(['test'], 'Nachweis.pdf', {type: 'application/pdf'})];
+        fireEvent.change(screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type=file]')!, {target: {files}});
+        const submit = dialog.getByRole('button', {name: 'Vorgang beenden'});
+        await user.click(submit);
+        expect(await dialog.findByText(/Inzwischen wurde eine Zahlung angefordert/)).toBeVisible();
+        expect(dialog.getByText(/beim Zahlungsdienstleister/)).toBeVisible();
+        expect(note).toHaveValue('Rücknahme');
+        expect(submit).toBeDisabled();
+        await user.click(dialog.getByRole('checkbox', {name: /Zahlungsaufforderungen geprüft/}));
+        await user.click(submit);
+        expect(intervene).toHaveBeenLastCalledWith({...item, pendingPaymentTaskIds: [18]},
+            ProcessInstanceIntervention.Terminate, 'Rücknahme', [], files);
+    });
+
+    it('resets the expiry confirmation if a payment arrived since the unlock dialog opened', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Locked;
+        item.currentLock = {id: 42, timestamp: '2021-10-01T00:00:00Z', actor: null, message: 'Prüfung'};
+        item.activeTasks = [{
+            id: 8, name: 'Zahlung', status: ProcessTaskStatus.AwaitingPayment,
+            assignedUserId: null, assignedUserDeputies: [], assignedCustomerIdentityId: null,
+            deadline: '2021-10-03T00:00:00Z', deadlineStrict: true,
+        }];
+        vi.spyOn(ProcessInstanceApiService.prototype, 'intervene').mockRejectedValueOnce({
+            status: 409, message: 'Zahlung', displayableToUser: true, details: {reason: 'payments_changed', paidTaskIds: [8], pendingPaymentTaskIds: []},
+        });
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang entsperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Prüfung'}});
+        const submit = dialog.getByRole('button', {name: 'Vorgang entsperren'});
+        const confirm = dialog.getByRole('checkbox', {name: /Ich bestätige/});
+        await user.click(confirm);
+        await user.click(submit);
+        expect(await dialog.findByText(/Die Zahlung wurde bereits bestätigt/)).toBeVisible();
+        expect(confirm).not.toBeChecked();
+        expect(submit).toBeDisabled();
+    });
+
+    it('requires an explicit confirmation to keep an expired hard deadline while retaining the instance deadline', async () => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = ProcessInstanceStatus.Locked;
+        item.instance.deadline = '2021-10-10T00:00:00Z';
+        item.currentLock = {id: 42, timestamp: '2021-10-01T00:00:00Z', actor: 'Kim', message: 'Rückfrage'};
+        item.activeTasks = [{
+            id: 8, name: 'Unterlagen prüfen', status: ProcessTaskStatus.AwaitingCustomer,
+            assignedUserId: null, assignedUserDeputies: [], assignedCustomerIdentityId: null,
+            deadline: '2021-10-03T00:00:00Z', deadlineStrict: true, deadlineDays: 2,
+        }];
+        const intervene = vi.spyOn(ProcessInstanceApiService.prototype, 'intervene').mockResolvedValue({eventId: 2, status: ProcessInstanceStatus.Running});
+        const user = userEvent.setup();
+        renderItem(item);
+        await user.click(screen.getByRole('button', {name: 'Vorgang entsperren'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByRole('textbox', {name: /Vermerk/}), {target: {value: 'Geklärt'}});
+        expect(dialog.getAllByRole('combobox', {name: /Umgang mit der Frist/})).toHaveLength(2);
+        const submit = dialog.getByRole('button', {name: 'Vorgang entsperren'});
+        expect(submit).toBeDisabled();
+        await user.click(dialog.getByRole('checkbox', {name: /Ich bestätige/}));
+        await user.click(submit);
+        await waitFor(() => expect(intervene).toHaveBeenCalledWith(item, ProcessInstanceIntervention.Unlock, 'Geklärt', [
+            {taskId: null, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: false},
+            {taskId: 8, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: true},
+        ], []));
     });
 
     it.each([null, 'Unterlagen angefordert'])('resolves the active task identity from instance data (%s)', async statusOverride => {
@@ -210,6 +501,11 @@ describe('Process instance information', () => {
         expect(screen.queryByText('Test-Vorgang')).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', {name: 'Vorgangskennung kopieren'}));
         expect(copyToClipboardText).toHaveBeenLastCalledWith('V-2026-17');
+        const first = screen.getByRole('button', {name: 'Aktenzeichen AZ-42 kopieren'});
+        await user.hover(first);
+        expect(await screen.findByRole('tooltip', {name: 'Aktenzeichen kopieren'})).toBeInTheDocument();
+        await user.click(first);
+        expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-42');
         await user.click(screen.getByRole('button', {name: 'Aktenzeichen AZ-43 kopieren'}));
         expect(copyToClipboardText).toHaveBeenLastCalledWith('AZ-43');
         await screen.findByText('Noch kein Ereignis vorhanden');
