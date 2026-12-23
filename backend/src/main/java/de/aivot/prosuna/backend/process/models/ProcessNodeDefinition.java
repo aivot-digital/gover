@@ -317,7 +317,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
 
     /**
      * Returns whether a task takes the files out of use that its task views replace. New files in a list row can then
-     * join the attachment group of the row. If the replaced files stay in use, exports by group would overwrite them.
+     * join the attachment group of the row. If the replaced files stay in use, exports by group would mix both versions.
      */
     default boolean retiresReplacedFiles() {
         return false;

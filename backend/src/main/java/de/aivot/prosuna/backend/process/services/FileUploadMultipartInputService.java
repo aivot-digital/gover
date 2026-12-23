@@ -395,7 +395,7 @@ public class FileUploadMultipartInputService {
         var newGroup = end < 0
                 ? group
                 : resolveStoredGroup(group.substring(0, end), null, storedGroups, processInstanceTaskId) + group.substring(end);
-        // Tasks can give their rows the same IDs, and an export would overwrite the files of the other row.
+        // Tasks can give their rows the same IDs, and an export would mix the files of both rows.
         return storedGroups.containsValue(newGroup) ? newGroup + "-" + processInstanceTaskId : newGroup;
     }
 
@@ -541,7 +541,7 @@ public class FileUploadMultipartInputService {
                     resolveFileNameIndices(element, fileNumber)
             );
             // Stored uploads keep their names, so after a removal the number of the position can already be taken.
-            // Exports without own file names would otherwise overwrite the stored upload with the new one.
+            // Nobody could tell two files with the same name apart.
             while (Boolean.TRUE.equals(element.getIsMultifile()) && usedFileNames.contains(finalFileName)) {
                 fileNumber++;
                 finalFileName = resolveConfiguredSubmittedFileName(
