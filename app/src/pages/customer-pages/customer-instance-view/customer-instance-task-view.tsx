@@ -61,6 +61,7 @@ export function CustomerInstanceTaskView() {
     const dispatch = useAppDispatch();
     const navigate = useNavigate();
     const {
+        beginTaskSubmission,
         refreshInstanceStatus,
         invalidateInstanceTasks,
         taskIsActive,
@@ -68,6 +69,7 @@ export function CustomerInstanceTaskView() {
     const taskApi = useMemo(() => new CustomerTaskViewApiService(), []);
 
     const [taskView, setTaskView] = useState<TaskViewResponse | null | 'failed'>(null);
+    const showingHandoffReceipt = taskView != null && taskView !== 'failed' && taskView.handoffReceipt === true;
     const [identityStepDismissed, setIdentityStepDismissed] = useState(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
     const [editedAuthoredValues, setEditedAuthoredValues] = useState<AuthoredElementValues | null>(null);
@@ -104,6 +106,14 @@ export function CustomerInstanceTaskView() {
                 return null;
             }
 
+            if (isApiError(error) && error.status === 409 && error.details?.reason === 'instance_blocked') {
+                // A lock or termination can commit between the status request and the task request.
+                // Keep the parent route polling even if this immediate refresh fails.
+                invalidateInstanceTasks();
+                void refreshInstanceStatus().catch(() => { /* The next status poll retries. */ });
+                return null;
+            }
+
             if (isApiError(error) && error.displayableToUser) {
                 dispatch(setErrorMessage({
                     message: error.message,
@@ -118,7 +128,7 @@ export function CustomerInstanceTaskView() {
             setTaskView('failed');
             return null;
         }
-    }, [dispatch, instanceAccessKey, taskAccessKey, taskApi]);
+    }, [dispatch, instanceAccessKey, invalidateInstanceTasks, refreshInstanceStatus, taskAccessKey, taskApi]);
 
     useEffect(() => {
         let active = true;
@@ -162,7 +172,8 @@ export function CustomerInstanceTaskView() {
         if (
             previousTaskState.instanceAccessKey === instanceAccessKey &&
             previousTaskState.taskAccessKey === taskAccessKey &&
-            previousTaskState.taskIsActive !== taskIsActive
+            previousTaskState.taskIsActive !== taskIsActive &&
+            !showingHandoffReceipt
         ) {
             if (taskIsActive) {
                 // The reload would discard what somebody enters in the outdated view until it finishes.
@@ -170,7 +181,7 @@ export function CustomerInstanceTaskView() {
             }
             void retrieveTaskView();
         }
-    }, [instanceAccessKey, retrieveTaskView, taskAccessKey, taskIsActive]);
+    }, [instanceAccessKey, retrieveTaskView, showingHandoffReceipt, taskAccessKey, taskIsActive]);
 
     const handleRequiredIdentityAuthentication = useCallback((error: unknown): boolean => {
         if (!isRequiredIdentityAuthenticationError(error)) {
@@ -247,6 +258,8 @@ export function CustomerInstanceTaskView() {
         if (submittingRef.current) return;
         submittingRef.current = true;
         const loadGeneration = taskViewLoadGenerationRef.current;
+        const finishSubmission = beginTaskSubmission();
+        let keepHandoffReceipt = false;
         setSubmission(taskEventLoadingMessage(event));
 
         latestAuthoredValuesRef.current = values;
@@ -266,6 +279,10 @@ export function CustomerInstanceTaskView() {
             const updatedTaskView = await withTaskEventMinimumDuration(submit());
             if (!updatedTaskView || loadGeneration !== taskViewLoadGenerationRef.current) return;
 
+            keepHandoffReceipt = updatedTaskView.handoffReceipt === true;
+            if (keepHandoffReceipt) {
+                taskViewLoadGenerationRef.current += 1;
+            }
             setTaskView(updatedTaskView);
             setDerivedErrors(null);
             if (hasCustomerTaskViewContent(updatedTaskView)) {
@@ -276,6 +293,8 @@ export function CustomerInstanceTaskView() {
                 setEditedAuthoredValues(null);
                 latestAuthoredValuesRef.current = {};
             }
+
+            if (keepHandoffReceipt) return;
 
             try {
                 await refreshInstanceStatus();
@@ -298,10 +317,12 @@ export function CustomerInstanceTaskView() {
                 dispatch(showApiErrorSnackbar(error, 'Die Aufgabe konnte nicht verarbeitet werden.'));
             }
         } finally {
+            finishSubmission(keepHandoffReceipt);
             submittingRef.current = false;
             setSubmission(undefined);
         }
     }, [
+        beginTaskSubmission,
         dispatch,
         handleDeadlineExceeded,
         handleDerive,
@@ -338,8 +359,8 @@ export function CustomerInstanceTaskView() {
         taskView != null && taskView !== 'failed' ? taskView.removableAttachmentKeys ?? [] : [],
     ), [taskView]);
 
-    const downloadAttachment = useCallback((attachmentKey: string): Promise<Blob> => (
-        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey)
+    const downloadAttachment = useCallback((attachmentKey: string, download?: boolean): Promise<Blob> => (
+        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey, download)
     ), [instanceAccessKey, taskAccessKey, taskApi]);
 
     if (deadlineExceeded) {
@@ -380,6 +401,7 @@ export function CustomerInstanceTaskView() {
     }
 
     const authoredValues = editedAuthoredValues ?? taskView.data;
+    const canEditTask = taskIsActive && !showingHandoffReceipt;
 
     return (
         <>
@@ -392,17 +414,17 @@ export function CustomerInstanceTaskView() {
                             authoredElementValues={authoredValues}
                             onAuthoredElementValuesChange={handleAuthoredValuesChange}
                             computedErrors={derivedErrors?.elementStates}
-                            onDerive={(values, derivationOptions) => handleDerive(values, derivationOptions.skipErrorsForElementIds)}
-                            onTaskEvent={taskIsActive ? handleInlineEvent : undefined}
+                            onDerive={showingHandoffReceipt ? undefined : (values, derivationOptions) => handleDerive(values, derivationOptions.skipErrorsForElementIds)}
+                            onTaskEvent={canEditTask ? handleInlineEvent : undefined}
                             taskViewMode="customer"
                             showErrorSummary
-                            readOnly={!taskIsActive}
+                            readOnly={!canEditTask}
                         />
                     </FileUploadAttachmentDownloadProvider>
                 </RemovableFileUploadAttachmentsProvider>
 
                 {
-                    taskIsActive &&
+                    canEditTask &&
                     <TaskViewEventButtons
                         events={taskView.events}
                         onEvent={handleEventClick}

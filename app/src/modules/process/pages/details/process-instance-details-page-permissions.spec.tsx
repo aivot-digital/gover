@@ -38,15 +38,16 @@ const entry = {
     lockVersion: 2,
 };
 
-function renderPermissions() {
+function permissionsView(locked = false) {
     const item = {
         instance: {
             ...new ProcessInstanceApiService().initialize(),
             id: 17,
         },
         departmentId: 1,
+        currentLock: locked ? {id: 42} : null,
     };
-    return render(
+    return (
         <GenericDetailsPageContext.Provider
             value={{
                 item,
@@ -60,8 +61,12 @@ function renderPermissions() {
             }}
         >
             <ProcessInstanceDetailsPagePermissions />
-        </GenericDetailsPageContext.Provider>,
+        </GenericDetailsPageContext.Provider>
     );
+}
+
+function renderPermissions() {
+    return render(permissionsView());
 }
 
 describe('Instance permissions', () => {
@@ -108,6 +113,20 @@ describe('Instance permissions', () => {
         expect(ProcessInstanceAccessControlApiService.prototype.listAll).toHaveBeenCalledWith({
             targetProcessInstanceId: 17,
         });
+    });
+
+    it('discards unsaved grants when the instance is locked and reloads them after unlock', async () => {
+        const {rerender} = renderPermissions();
+        const checkbox = () => screen.findByRole('checkbox', {name: 'Vorgang bearbeiten für Prüfteam'});
+        await userEvent.setup().click(await checkbox());
+        expect(await checkbox()).toBeChecked();
+        rerender(permissionsView(true));
+        expect(await checkbox()).toBeDisabled();
+        expect(await checkbox()).not.toBeChecked();
+        rerender(permissionsView());
+        expect(await checkbox()).toBeEnabled();
+        expect(await checkbox()).not.toBeChecked();
+        expect(screen.getByRole('button', {name: 'Berechtigungen speichern'})).toBeDisabled();
     });
 
     it('saves instance rights and refreshes permissions across tabs', async () => {

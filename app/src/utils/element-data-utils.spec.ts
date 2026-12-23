@@ -3,6 +3,7 @@ import {ElementType} from '../data/element-type/element-type';
 import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue} from '../models/element-data';
 import {
     applyElementErrorSuppressions,
+    cleanAuthoredElementValues,
     collectChangedElementErrorSuppressionTargets,
     collectTransientFileUploadItems,
     mapAuthoredElementValues,
@@ -1033,6 +1034,41 @@ describe('collectTransientFileUploadItems', () => {
         expect(collectTransientFileUploadItems(root, authoredValues, derivedData)).toEqual([transientFile, secondRowFile]);
     });
 
+    it('should collect the items of the upload fields that a dynamic structure contains, which can differ from row to row', () => {
+        const dynamic = (id: string, childId: string) => (
+            {id, type: ElementType.GroupLayout, children: [{id: childId, type: ElementType.FileUpload}]} as AnyElement
+        );
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                dynamic('dynamic', 'placeholder'),
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [dynamic('rowGroup', 'rowPlaceholder')]},
+            ],
+        } as AnyElement;
+        const values = {
+            placeholder: literalAuthoredValue([secondRowFile]),
+            proof: literalAuthoredValue([transientFile]),
+            rows: literalAuthoredValue([
+                {id: 'row-1', values: {rowProof: literalAuthoredValue([firstRowFile])}},
+                {id: 'row-2', values: {rowProof: literalAuthoredValue([secondRowFile])}},
+            ]),
+        };
+
+        expect(collectTransientFileUploadItems(layout, values, createDerivedRuntimeElementData({
+            elementStates: {
+                dynamic: {visible: true, override: dynamic('dynamic', 'proof')},
+                rows: {
+                    visible: true,
+                    subStates: [
+                        {id: 'row-1', states: {rowGroup: {override: dynamic('rowGroup', 'rowProof')}}},
+                        {id: 'row-2', states: {rowGroup: {visible: true}}},
+                    ],
+                },
+            },
+        }))).toEqual([transientFile, firstRowFile]);
+    });
+
     it('should collect the items of rows whose state does not match the row', () => {
         const derivedData = createDerivedRuntimeElementData({
             elementStates: {
@@ -1085,5 +1121,29 @@ describe('collectTransientFileUploadItems', () => {
         });
 
         expect(collectTransientFileUploadItems(disabledUpload, authoredValues, derivedData)).toEqual([transientFile]);
+    });
+});
+
+describe('cleanAuthoredElementValues', () => {
+    it('should remove the files of upload fields that only a dynamic structure contains, also in rows', () => {
+        const file = {name: 'scan.pdf', size: 1, uri: 'blob:scan'};
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                {id: 'dynamic', type: ElementType.GroupLayout, children: [{id: 'placeholder', type: ElementType.FileUpload}]},
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [{id: 'name', type: ElementType.Text}]},
+            ],
+        } as AnyElement;
+
+        expect(cleanAuthoredElementValues(layout, {
+            placeholder: literalAuthoredValue([file]),
+            proof: literalAuthoredValue([file]),
+            rows: literalAuthoredValue([
+                {id: 'row-1', values: {name: literalAuthoredValue('Kim'), rowProof: literalAuthoredValue([file])}},
+            ]),
+        })).toEqual({
+            rows: literalAuthoredValue([{id: 'row-1', values: {name: literalAuthoredValue('Kim')}}]),
+        });
     });
 });

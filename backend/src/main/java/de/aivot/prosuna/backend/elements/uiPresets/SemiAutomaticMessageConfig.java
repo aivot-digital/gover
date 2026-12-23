@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.elements.uiPresets;
 
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -16,7 +17,6 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
-import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -25,9 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 public class SemiAutomaticMessageConfig {
-    public static void initConfigurationLayout(@Nonnull final GroupLayoutElement layout,
-                                               @Nonnull final Integer processId,
-                                               @Nonnull final Integer processVersion) {
+    public static void initConfigurationLayout(@Nonnull final GroupLayoutElement layout) {
         layout
                 .findChild(LayoutConfig.EXECUTION_TYPE_FIELD_ID, SelectInputElement.class)
                 .ifPresent(executionType -> executionType.setOptions(List.of(
@@ -46,20 +44,6 @@ public class SemiAutomaticMessageConfig {
                 .ifPresent(group -> group.setVisibility(createExecutionTypeVisibility(
                         LayoutConfig.EXECUTION_TYPE_MANUAL
                 )));
-
-        layout
-                .findChild(ManualContent.ASSIGNMENT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(assignment -> {
-                    assignment.setAllowedTypes(List.of(
-                            AssignmentContextInputElement.ALLOWED_TYPE_ORG_UNIT,
-                            AssignmentContextInputElement.ALLOWED_TYPE_TEAM,
-                            AssignmentContextInputElement.ALLOWED_TYPE_USER
-                    ));
-                    assignment.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(processId)
-                            .setProcessVersion(processVersion)
-                            .setRequiredPermissions(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)));
-                });
     }
 
     public static boolean isAutomatic(@Nullable final LayoutConfig config) {
@@ -297,12 +281,8 @@ public class SemiAutomaticMessageConfig {
         /**
          * Staff assignment context used when the node enters manual mode; null or unresolved values fail assignment.
          */
-        @InputElementPOJOBinding(id = ASSIGNMENT_FIELD_ID, type = ElementType.AssignmentContext, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Verantwortlicher Personenkreis"),
-                @ElementPOJOBindingProperty(key = "text", strValue = "Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu."),
-                @ElementPOJOBindingProperty(key = "placeholder", strValue = "Organisationseinheit, Team oder Mitarbeiter:in suchen"),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true)
-        })
+        @AssignmentContextPOJOBinding(id = ASSIGNMENT_FIELD_ID)
+        @Nullable
         public AssignmentContextInputElementValue assignmentContext;
     }
 }

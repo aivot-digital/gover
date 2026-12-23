@@ -409,4 +409,80 @@ describe('ReviewFrameView', () => {
         expect(within(bello).getByRole('button', {name: /Nicht bewertet/})).toHaveFocus();
         expect(JSON.stringify(onChange.mock.lastCall?.[0]).match(/"pet-frame"/g)).toHaveLength(1);
     });
+
+    it('keeps a correction with its computed row and shows the notice when the rows change', async () => {
+        const list = {
+            id: 'people',
+            type: ElementType.ReplicatingContainer,
+            label: 'Personen',
+            headlineTemplate: 'Person #',
+            value: {type: 'NoCode', referencedIds: ['source']},
+            children: [{id: 'firstName', type: ElementType.Text, label: 'Vorname'}],
+        };
+        const frame = {
+            id: 'people-frame',
+            type: ElementType.ReviewFrame,
+            label: 'Bewertung: Personen',
+            required: true,
+            options: [{value: 'correct', label: 'Korrekt', tone: ReviewFrameTone.Success, icon: ReviewFrameIcon.Check}],
+            children: [list],
+        };
+        const alert = {id: 'changed-rows', type: ElementType.Alert, alertType: 'warning', title: 'Datensätze haben sich geändert', text: 'Bewerten Sie alle noch offenen Datensätze.'};
+        const root = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [{id: 'source', type: ElementType.Text, label: 'Quelle'}, frame],
+        } as unknown as AnyElement;
+        const Review = () => {
+            const [values, setValues] = useState<AuthoredElementValues>({
+                source: literalAuthoredValue('Ada, Kim, Tom'),
+                people: literalAuthoredValue(['Ada', 'Kim', 'Tom'].map((name) => (
+                    {id: name, values: {firstName: literalAuthoredValue(name === 'Kim' ? 'Kimberly' : name)}}
+                ))),
+            });
+            return (
+                <ElementDerivationContext
+                    element={root}
+                    authoredElementValues={values}
+                    onAuthoredElementValuesChange={setValues}
+                    onDerive={(inputs) => {
+                        const source = getLiteralElementValue(inputs, 'source') as string;
+                        const names = source.split(', ');
+                        return Promise.resolve({
+                            effectiveValues: {
+                                source,
+                                people: names.map((name) => ({id: name, values: {firstName: name === 'Kim' ? 'Kimberly' : name}})),
+                            },
+                            elementStates: {
+                                root: {visible: true},
+                                source: {visible: true},
+                                'people-frame': {visible: true, override: names.length < 3 ? {...frame, children: [list, alert]} : undefined},
+                                'changed-rows': {visible: true},
+                                people: {
+                                    visible: true,
+                                    rowsFixed: true,
+                                    subStates: names.map((name) => ({id: name, states: {firstName: {visible: true, disabled: name !== 'Kim'}}})),
+                                },
+                            },
+                        } as never);
+                    }}
+                />
+            );
+        };
+        render(<Review/>);
+        const names = () => screen.getAllByRole('textbox', {name: /Vorname/}).map((input) => (input as HTMLInputElement).value);
+        await waitFor(() => expect(names()).toEqual(['Ada', 'Kimberly', 'Tom']));
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Quelle/})).toBeEnabled());
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        const source = screen.getByRole('textbox', {name: /Quelle/});
+        fireEvent.change(source, {target: {value: 'Kim, Tom'}});
+        fireEvent.blur(source);
+
+        await waitFor(() => expect(names()).toEqual(['Kimberly', 'Tom']), {timeout: 3000});
+        expect(screen.getByRole('alert')).toHaveTextContent('Datensätze haben sich geändert');
+        expect(screen.getByRole('alert')).toHaveTextContent('Bewerten Sie alle noch offenen Datensätze.');
+        expect(screen.getAllByRole('textbox', {name: /Vorname/})[0]).toBeEnabled();
+        expect(screen.getAllByRole('textbox', {name: /Vorname/})[1]).toBeDisabled();
+    });
 });

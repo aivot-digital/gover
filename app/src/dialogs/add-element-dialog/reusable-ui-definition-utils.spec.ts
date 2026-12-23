@@ -94,6 +94,25 @@ describe('reusable UI definition utilities', () => {
         })).toEqual([]);
     });
 
+    it('does not offer definitions with unresolved UI structure references in rows', () => {
+        const reference = generateElementWithDefaultValues(ElementType.UiStructureReference);
+        const nestedReference = createGroup('gp_nested', [reference]);
+        const complete = createDefinition(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.UiDefinition, nestedReference);
+        const section = createDefinition(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.FormSection, createGroup('gp_section', [nestedReference]));
+        const root = createGroup('gp_root', []);
+        const rows = generateElementWithDefaultValues(ElementType.ReplicatingContainer);
+        const createOptions = (allParents: AnyElement[]) => createReusableUiDefinitionOptions([complete, section], {
+            parentType: allParents.at(-1)!.type,
+            parentElement: allParents.at(-1),
+            allParents,
+            displayContext: ElementDisplayContext.CustomerFacing,
+        });
+
+        expect(createOptions([root, createGroup('gp_target', [])])).toHaveLength(2);
+        expect(createOptions([root, rows])).toEqual([]);
+        expect(createOptions([root, rows, createGroup('gp_target', [])])).toEqual([]);
+    });
+
     it('allows a complete stepper definition at a staff-facing configuration root', () => {
         const configLayout = {
             ...generateElementWithDefaultValues(ElementType.ConfigLayout),

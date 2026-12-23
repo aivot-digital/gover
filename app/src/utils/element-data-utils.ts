@@ -500,13 +500,46 @@ export function walkAuthoredElementValues(
 }
 
 /**
+ * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
+ * the layout does not contain the upload fields that a dynamic structure adds.
+ *
+ * @param callback receives the items of an upload field and its path, which contains the index of each row. Without a
+ * return value, the field is left out.
+ */
+export function mapFileUploadItems(
+    authoredElementValues: AuthoredElementValues,
+    callback: (items: unknown[], path: string) => unknown[] | undefined,
+    parentPath = '',
+): AuthoredElementValues {
+    return Object.fromEntries(Object.entries(authoredElementValues).flatMap(([id, authoredValue]) => {
+        const value = getLiteralAuthoredValue(authoredValue);
+        if (!Array.isArray(value)) {
+            return [[id, authoredValue]];
+        }
+
+        const path = parentPath + id;
+        const mappedValue = value.some(isFileUploadElementItem)
+            ? callback(value, path)
+            : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
+                ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
+                : row);
+        return mappedValue === undefined ? [] : [[id, {type: InputMode.Literal, value: mappedValue}]];
+    }));
+}
+
+export function isTransientFileUploadItem(item: unknown): item is FileUploadElementItem {
+    return isFileUploadElementItem(item) && item.uri.startsWith('blob:');
+}
+
+/**
  * Collects the file items of upload fields whose files a submission of the authored values must send, which are those
  * with a transient `blob:` URI.
  *
  * The backend stores files only for upload fields whose value its derivation takes and discards the others. With the
  * derived data of exactly these values, the files of hidden and locked upload fields and of rows that the server does
- * not retain are left out. Fields with an unknown state count as visible and unlocked, because the backend rejects a
- * submission that lacks the file of an upload field it takes.
+ * not retain are left out, and dynamic structures count with the upload fields that they contain. Fields with an unknown
+ * state count as visible and unlocked, because the backend rejects a submission that lacks the file of an upload field
+ * it takes. Without derived data, this applies to all files in the values.
  */
 export function collectTransientFileUploadItems(
     element: AnyElement,
@@ -514,16 +547,25 @@ export function collectTransientFileUploadItems(
     derivedData?: DerivedRuntimeElementData | null,
 ): FileUploadElementItem[] {
     const items: FileUploadElementItem[] = [];
-    collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData ?? createDerivedRuntimeElementData(), items);
+    if (derivedData == null) {
+        // Used as a walk only.
+        mapFileUploadItems(authoredElementValues, (fieldItems) => {
+            items.push(...fieldItems.filter(isTransientFileUploadItem));
+            return fieldItems;
+        });
+    } else {
+        collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData, items);
+    }
     return items;
 }
 
 function collectTransientFileUploadItemsOfElement(
-    element: AnyElement,
+    originalElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
     derivedData: DerivedRuntimeElementData,
     items: FileUploadElementItem[],
 ): void {
+    const element = resolveOverride(originalElement, derivedData);
     const elementState = resolveElementState(element, derivedData);
     if (elementState?.visible === false) {
         return;
@@ -538,9 +580,7 @@ function collectTransientFileUploadItemsOfElement(
 
     if (element.type === ElementType.FileUpload) {
         if (Array.isArray(value)) {
-            items.push(...value.filter((item): item is FileUploadElementItem => (
-                isFileUploadElementItem(item) && item.uri.startsWith('blob:')
-            )));
+            items.push(...value.filter(isTransientFileUploadItem));
         }
         return;
     }
@@ -762,9 +802,8 @@ export function filterEffectiveElementValues(
 }
 
 export function cleanAuthoredElementValues(rootElement: AnyElement, authoredElementValues: AuthoredElementValues): AuthoredElementValues {
-    const cleanedElementValues = {
-        ...authoredElementValues,
-    };
+    // The layout does not contain the upload fields that a dynamic structure adds, so the values show where files are.
+    const cleanedElementValues = mapFileUploadItems(authoredElementValues, () => undefined);
 
     delete cleanedElementValues[IdentityCustomerInputKey];
 

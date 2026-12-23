@@ -1,5 +1,5 @@
 import {useApi} from '../../../../hooks/use-api';
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useContext, useEffect, useMemo, useState} from 'react';
 import {NoCodeApiService} from '../../../../services/no-code-api-service';
 import {NoCodeOperatorDetailsDTO} from '../../../../models/dtos/no-code-operator-details-dto';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
@@ -17,6 +17,7 @@ import {
 import {NoCodeEditor} from '../../../../modules/nocode/components/no-code-editor';
 import {AnyElement} from '../../../../models/elements/any-element';
 
+import {NoCodeCalculationReferencesContext} from '../../../../modules/nocode/components/no-code-calculation-references-context';
 import {noCodeEditorElements} from '../../../../modules/nocode/utils/no-code-editor-elements';
 import {readsFormElementState} from '../../../../modules/nocode/utils/no-code-options';
 import {validateNoCode} from '../../../../modules/nocode/utils/validate-no-code';
@@ -87,7 +88,8 @@ export function NoCodeEditorWrapper(props: NoCodeEditorWrapperProps) {
         };
     }, [loadAttempt]);
 
-    const allElements = useMemo(() => noCodeEditorElements(parents), [parents]);
+    const calculationReferences = useContext(NoCodeCalculationReferencesContext);
+    const allElements = useMemo(() => [...noCodeEditorElements(parents), ...calculationReferences], [parents, calculationReferences]);
 
     const validation = useMemo(() => validateNoCode(noCode, operators, allElements, props.required ?? false),
         [noCode, operators, allElements, props.required]);

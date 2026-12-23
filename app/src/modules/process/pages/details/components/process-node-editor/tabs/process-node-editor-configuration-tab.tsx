@@ -2,11 +2,18 @@ import {Box} from '@mui/material';
 import {TextFieldComponent} from '../../../../../../../components/text-field/text-field-component';
 import {useProcessNodeEditorContext} from '../process-node-editor-context';
 import {ElementDerivationContext} from '../../../../../../elements/components/element-derivation-context';
-import {useCallback} from 'react';
+import {useCallback, useMemo, useRef} from 'react';
 import {useProcessDetailsPageContext} from '../../../process-details-page-context';
-import {AuthoredElementValues} from '../../../../../../../models/element-data';
+import {
+    type AuthoredElementValues,
+    getLiteralElementValue,
+    isReplicatingContainerElementValue,
+    literalAuthoredValue,
+    resolveAuthoredReplicatingContainerElementValues,
+} from '../../../../../../../models/element-data';
 import {ProcessNodeApiService} from '../../../../../services/process-node-api-service';
 import {ElementEditorSectionHeader} from '../../../../../../../components/element-editor-section-header/element-editor-section-header';
+import {generateUUIDv7} from '../../../../../../../utils/id-utils';
 
 export function ProcessNodeEditorConfigurationTab() {
     const {
@@ -22,12 +29,19 @@ export function ProcessNodeEditorConfigurationTab() {
         showNodeProblemsForNodes,
     } = useProcessDetailsPageContext();
 
+    const isEditableNoCodeAction = isEditable && localNode.processNodeDefinitionKey === 'de.aivot.core.no-code' && layout.id === 'no-code';
+    const legacyRowIds = useRef(new Map<string, string>());
+
     const handleAuthoredElementValuesChange = useCallback((authoredElementValues: AuthoredElementValues) => {
         setLocalNode({
             ...localNode,
             configuration: authoredElementValues,
         }, false);
     }, [localNode]);
+
+    const editableConfiguration = useMemo(() => isEditableNoCodeAction
+        ? assignMissingCalculationRowIds(localNode.configuration, localNode.id, legacyRowIds.current)
+        : localNode.configuration, [isEditableNoCodeAction, localNode.configuration, localNode.id]);
 
     return (
         <Box
@@ -74,7 +88,7 @@ export function ProcessNodeEditorConfigurationTab() {
             <ElementDerivationContext
                 key={localNode.id}
                 element={layout}
-                authoredElementValues={localNode.configuration}
+                authoredElementValues={editableConfiguration}
                 onAuthoredElementValuesChange={handleAuthoredElementValuesChange}
                 computedErrors={problems?.derivedRuntimeElementData.elementStates}
                 suppressErrors={!localNode.savedWithErrors && !showNodeProblemsForNodes[localNode.id]}
@@ -86,4 +100,30 @@ export function ProcessNodeEditorConfigurationTab() {
             />
         </Box>
     );
+}
+
+function assignMissingCalculationRowIds(configuration: AuthoredElementValues, nodeId: number, legacyRowIds: Map<string, string>): AuthoredElementValues {
+    const rows = getLiteralElementValue<unknown[]>(configuration, 'variables');
+    if (!Array.isArray(rows)) {
+        return configuration;
+    }
+
+    // Keep derived values matched to legacy rows when saving other node fields returns a fresh configuration.
+    const updatedRows = rows.map((row, index) => {
+        if (isReplicatingContainerElementValue(row) && typeof row.id === 'string' && row.id.trim()) {
+            return row;
+        }
+        const values = resolveAuthoredReplicatingContainerElementValues(row);
+        if (values == null) {
+            return row;
+        }
+        const key = `${nodeId}:${index}`;
+        const id = legacyRowIds.get(key) ?? generateUUIDv7();
+        legacyRowIds.set(key, id);
+        return {id, values};
+    });
+
+    return updatedRows.some((row, index) => row !== rows[index])
+        ? {...configuration, variables: literalAuthoredValue(updatedRows)}
+        : configuration;
 }

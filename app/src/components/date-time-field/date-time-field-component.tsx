@@ -25,6 +25,8 @@ export interface DateTimeFieldComponentProps extends FormFieldLayoutProps {
     allowLegacyLocalValue?: boolean;
     onChange: (value: InstantIso | null) => void;
     onBlur?: (value: InstantIso | null) => void;
+    /** Invalid text stays in the picker. Consumers can block submission until the next valid change. */
+    onInvalidInput?: () => void;
     autoFocus?: boolean;
     hint?: string;
     hideHelperText?: boolean;
@@ -84,6 +86,7 @@ export function DateTimeFieldComponent(props: DateTimeFieldComponentProps) {
         }
 
         if (!date.isValid) {
+            props.onInvalidInput?.();
             setTemporalError(
                 date.invalidReason === NONEXISTENT_LOCAL_DATETIME_REASON
                     ? 'Diese lokale Uhrzeit existiert wegen der Zeitumstellung nicht.'
@@ -95,6 +98,7 @@ export function DateTimeFieldComponent(props: DateTimeFieldComponentProps) {
         const resolution = resolvePickerDateTime(date, applicationTimeZone, precision);
 
         if (!resolution.resolved) {
+            props.onInvalidInput?.();
             setTemporalError(
                 resolution.reason === 'nonexistent'
                     ? 'Diese lokale Uhrzeit existiert wegen der Zeitumstellung nicht.'
@@ -156,7 +160,7 @@ export function DateTimeFieldComponent(props: DateTimeFieldComponentProps) {
             : null;
         const pickedIso = pickedResolution?.resolved ? pickedResolution.value : null;
 
-        if (currentIso !== pickedIso) {
+        if (currentIso !== pickedIso || temporalError != null) {
             triggerChange(pickedDate);
         }
     };

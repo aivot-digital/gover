@@ -1,11 +1,12 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessInstanceAttachmentSetSelectElement;
@@ -193,12 +194,14 @@ class CommunicationMessageActionNodeV1Test {
                 GroupLayoutElement.class
         ).orElseThrow().getVisibility());
 
-        var assignment = layout.findChild(
+        var group = layout.findChild(
                 SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID,
-                AssignmentContextInputElement.class
+                AssignmentContextPreset.class
         ).orElseThrow();
+        var assignment = group.findChild(AssignmentContextPreset.selectionId(group.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals("Wählen Sie Organisationseinheiten, Teams oder Mitarbeiter:innen aus. Prosuna weist die Aufgabe einer berechtigten Person aus diesem Personenkreis zu.",
-                assignment.getText());
+                group.getText());
         assertEquals(List.of("orgUnit", "team", "user"), assignment.getAllowedTypes());
         assertEquals(PROCESS_ID, assignment.getProcessAccessConstraint().getProcessId());
         assertEquals(PROCESS_VERSION, assignment.getProcessAccessConstraint().getProcessVersion());

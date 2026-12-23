@@ -1,6 +1,6 @@
 # Recipe: Immediate action
 
-The node does its work inside `init` and completes the task right away. Examples include computing, mapping, generating a document, calling an external system, or writing to storage.
+The node finishes its work within one call to `init`. This can take time, for example when generating a document, calling an external system or writing to storage.
 
 - **Reference:** `plugins/core/v1/nodes/actions/CounterActionNodeV1.java` and its test.
 - **Related:** `DataMappingActionNodeV1` (process data rules), `PdfActionNodeV1` (conditional fields via post-processing), `WriteExternalStorageActionNodeV1` (external I/O). `HttpActionNodeV1` is a JSON-layout legacy case: do not copy its layout approach.
@@ -24,7 +24,7 @@ Nothing else. No views, no deadlines, no assignment context.
    1. Read the configuration once and normalize defaults (`DEFAULT_…` constants).
    2. Read previous values through small private helpers.
    3. Convert values with the shared utilities (`NumberUtils`, `StringUtils`, `ProcessDataValueUtils`). Throw `ProcessNodeExecutionExceptionInvalidDataType` or `…MissingValue` when conversion fails.
-   4. For external calls, map failures to `ProcessNodeExecutionExceptionIO` or `…Timeout` with a German message. Keep raw responses and internal details out of the message; attach a short technical cause the way `PaymentRequestActionNodeV1#resume` does (`StringUtils.diagnosticExcerpt`).
+   4. For external calls, map failures to `ProcessNodeExecutionExceptionIO` or `…Timeout` with a German message. The history can also store exception causes. Keep credentials, raw responses and sensitive input out of both the message and the cause.
    5. Build `nodeData` from the output constants.
    6. Write process data only to the configured destination.
    7. Return `new ProcessNodeExecutionResultTaskCompleted().setViaPort(PORT_OUTPUT).setProcessData(execData.getProcessData()).setNodeData(nodeData)`.

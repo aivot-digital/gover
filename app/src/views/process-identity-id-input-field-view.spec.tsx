@@ -4,9 +4,14 @@ import {fireEvent, render, screen, within} from '@testing-library/react';
 import {ProcessIdentityIdInputFieldView} from './process-identity-id-input-field-view';
 import {ProcessNodeEditorProvider} from '../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 import {ElementType} from '../data/element-type/element-type';
-import {createDerivedRuntimeElementData} from '../models/element-data';
+import {createDerivedRuntimeElementData, literalAuthoredValue} from '../models/element-data';
+import {
+    ViewDispatcherContextProvider,
+    ViewDispatcherMode,
+} from '../components/view-dispatcher/view-dispatcher.context';
 import {type BaseViewProps} from './base-view';
 import {type ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
+import {type ReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
 import {type ProcessNodeEntity} from '../modules/process/entities/process-node-entity';
 import {type ProcessNodeDefinitionMetadata} from '../modules/process/entities/process-node-definition-metadata';
 
@@ -69,6 +74,60 @@ describe('ProcessIdentityIdInputFieldView', () => {
 
         expect(await screen.findByText('Bürgerkonto')).toBeInTheDocument();
         expect(screen.queryByText('Duplikat')).not.toBeInTheDocument();
+    });
+
+    it.each([
+        {uniqueAcrossRows: true, value: null, showsCitizen: false},
+        {uniqueAcrossRows: true, value: 'citizen', showsCitizen: true},
+        {uniqueAcrossRows: false, value: null, showsCitizen: true},
+    ])('filters sibling selections when enabled and preserves the current selection ($uniqueAcrossRows, $value)', async (
+        {uniqueAcrossRows, value, showsCitizen},
+    ) => {
+        const props = createBaseProps({element: {uniqueAcrossRows}, value});
+        const container = {
+            id: 'recipients', type: ElementType.ReplicatingContainer, children: [props.element],
+        } as ReplicatingContainerLayout;
+        const currentRow = value == null ? {} : {identity: literalAuthoredValue(value)};
+        const metadata = createMetadata();
+        renderWithEditorMetadata(
+            <ViewDispatcherContextProvider value={{
+                mode: ViewDispatcherMode.Editor,
+                rootElement: container,
+                allElements: [container, props.element],
+                rootAuthoredElementValues: {
+                    recipients: literalAuthoredValue([
+                        {id: 'first', values: {identity: literalAuthoredValue('citizen')}},
+                        {id: 'current', values: currentRow},
+                    ]),
+                },
+                rootDerivedData: createDerivedRuntimeElementData(),
+                rowScopes: [{
+                    containerId: container.id,
+                    rowKey: 'current',
+                    authoredElementValues: currentRow,
+                    derivedData: createDerivedRuntimeElementData(),
+                }],
+            }}>
+                <ProcessIdentityIdInputFieldView {...props}/>
+            </ViewDispatcherContextProvider>,
+            {
+                ...metadata,
+                forwardedIdentities: [
+                    ...metadata.forwardedIdentities,
+                    {...metadata.forwardedIdentities[0], identityId: 'representative', label: 'Vertretung'},
+                ],
+            },
+        );
+
+        fireEvent.mouseDown(screen.getByRole('combobox', {name: /^Prozessidentitaeten/}));
+        const listbox = await screen.findByRole('listbox');
+        expect(within(listbox).getByRole('option', {name: /Vertretung/})).toBeInTheDocument();
+        const citizen = within(listbox).queryByRole('option', {name: /Bürgerkonto/});
+        if (showsCitizen) {
+            expect(citizen).toBeInTheDocument();
+        } else {
+            expect(citizen).not.toBeInTheDocument();
+        }
     });
 
     it('should preserve and invalidate identity IDs missing from loaded metadata', () => {

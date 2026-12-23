@@ -7,6 +7,8 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.AuthoredInputValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
@@ -15,6 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -183,7 +186,7 @@ public class AuthoredInputValueService {
 
         var prefilledIds = prefilledRows.stream().map(ReplicatingContainerLayoutElementValue::getId).toList();
         var earlierRows = rows.stream()
-                .filter(row -> !prefilledIds.contains(row.getId()) && !isUuidV7(row.getId()))
+                .filter(row -> !prefilledIds.contains(row.getId()) && !isAddedRowId(row.getId()))
                 .toList();
         if (earlierRows.isEmpty()) {
             return true;
@@ -205,11 +208,6 @@ public class AuthoredInputValueService {
         }
         inputs.putLiteral(list.getId(), rows);
         return true;
-    }
-
-    private static boolean isUuidV7(@Nullable String id) {
-        // The version is the first digit of the third group.
-        return id != null && id.length() == 36 && id.charAt(14) == '7';
     }
 
     /**
@@ -235,7 +233,7 @@ public class AuthoredInputValueService {
                 }
 
                 var rowPath = path + element.getId() + "/" + index + "/";
-                row.setId(positionalRowId(rowPath));
+                row.setId(rowId(rowPath));
                 if (row.getValues() != null) {
                     for (var child : replicatingContainer.getChildren()) {
                         assignPositionalRowIds(child, row.getValues(), rowPath);
@@ -252,8 +250,43 @@ public class AuthoredInputValueService {
         }
     }
 
+    /**
+     * Gives computed rows without an ID one that belongs to their contents, so that callers can match a row in the next
+     * derivation, also after other rows were added, removed or moved. A row with other contents could belong to someone
+     * else, so it gets another ID. The same applies to rows with equal contents as soon as anything in the list changes,
+     * because nobody can tell which one of them was removed or moved.
+     * <p>
+     * IDs that the computation returns are kept, such as those of the rows of another container, unless they are empty
+     * or repeated and therefore match no single row.
+     * <p>
+     * shortcut: rows whose contents differ in each derivation, such as the current time, never match. The computation has to return IDs then.
+     */
+    static void assignComputedRowIds(@Nonnull String containerId, @Nonnull List<?> rows) {
+        var contents = rows.stream().map(ComparableElementValue::toJson).toList();
+        var computedIds = rows.stream().map(row -> row instanceof ReplicatingContainerLayoutElementValue value ? value.getId() : null).toList();
+        var listId = rowId(contents.toString());
+        for (var index = 0; index < rows.size(); index++) {
+            var computedId = computedIds.get(index);
+            if (rows.get(index) instanceof ReplicatingContainerLayoutElementValue row
+                    && (StringUtils.isNullOrEmpty(computedId) || Collections.frequency(computedIds, computedId) > 1)) {
+                var content = contents.get(index);
+                var isUnique = Collections.frequency(contents, content) == 1;
+                row.setId(rowId("computed/" + containerId + "/" + (isUnique ? content : index + "/" + listId)));
+            }
+        }
+    }
+
+    /**
+     * Whether someone added the row in a form. The browser gives such a row a UUIDv7, which computed rows only have if
+     * their computation returns the ID of an added row.
+     */
+    public static boolean isAddedRowId(@Nullable String id) {
+        // The version is the first digit of the third group.
+        return id != null && id.length() == 36 && id.charAt(14) == '7';
+    }
+
     @Nonnull
-    static String positionalRowId(@Nonnull String rowPath) {
+    private static String rowId(@Nonnull String rowPath) {
         return UUID.nameUUIDFromBytes(rowPath.getBytes(StandardCharsets.UTF_8)).toString();
     }
 

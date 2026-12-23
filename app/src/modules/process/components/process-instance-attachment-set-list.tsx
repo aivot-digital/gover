@@ -26,6 +26,7 @@ interface ProcessInstanceAttachmentSetListProps {
 
 interface BuildProcessInstanceAttachmentSetItemsOptions {
     includeEmpty?: boolean;
+    getNodeLabel?: (taskId: number | null) => string;
 }
 
 export function buildProcessInstanceAttachmentSetItems(
@@ -44,6 +45,9 @@ export function buildProcessInstanceAttachmentSetItems(
         .map((attachmentSet) => ({
             attachmentSet,
             attachments: attachmentsBySetId.get(attachmentSet.id) ?? [],
+            createdByLabel: attachmentSet.intervention == null
+                ? options?.getNodeLabel?.(attachmentSet.processInstanceTaskId)
+                : attachmentSet.intervention.actor?.trim() || 'Manuelle Intervention',
         }))
         .filter(({attachments}) => options?.includeEmpty === true || attachments.length > 0);
 }
@@ -59,7 +63,7 @@ export function buildTaskProcessInstanceAttachmentSetItems(
     return buildProcessInstanceAttachmentSetItems(
         attachmentSets.filter((attachmentSet) => (
             attachmentSet.processInstanceTaskId === task.id ||
-            (attachmentSet.processInstanceTaskId == null && isInitialTask)
+            (attachmentSet.processInstanceTaskId == null && isInitialTask && attachmentSet.intervention == null)
         )),
         attachments,
     );

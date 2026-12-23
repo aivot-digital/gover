@@ -18,7 +18,7 @@ import {
 } from '../../../../models/element-data';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage} from '../../../../slices/shell-slice';
-import {showApiErrorSnackbar, showErrorSnackbar, showWarningSnackbar} from '../../../../slices/snackbar-slice';
+import {showApiErrorSnackbar, showErrorSnackbar} from '../../../../slices/snackbar-slice';
 import {withDelay} from '../../../../utils/with-delay';
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
 import {
@@ -31,7 +31,7 @@ import {
 import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import {dispatchProcessAssignedTaskCountRefreshEvent} from '../../utils/process-assigned-task-count-events';
 import {taskEventLoadingMessage, withTaskEventMinimumDuration} from '../../utils/task-view-event-progress';
-import {getPreviewableAttachmentMediaType} from '../../utils/process-attachment-preview';
+import {useProcessAttachmentActions} from '../../hooks/use-process-attachment-actions';
 import {isApiError, isApiUnreachableError, isOfflineApiError} from '../../../../models/api-error';
 import {
     ProcessTaskInputSaveState,
@@ -46,8 +46,9 @@ import type {ProcessInstanceAttachmentSetEntity} from '../../entities/process-in
 import {ProcessInstanceAttachmentApiService} from '../../services/process-instance-attachment-api-service';
 import {ProcessInstanceAttachmentSetApiService} from '../../services/process-instance-attachment-set-api-service';
 import {ProcessTaskViewAttachmentProvider} from './process-task-view-attachment-context';
-import {BaseApiService} from '../../../../services/base-api-service';
 import {TaskViewEventButtons} from '../../components/task-view-event-buttons';
+import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {isTaskDeadlineExceededError} from '../../utils/task-deadline-error';
 import {
     collectStoredTaskViewFileUploadItems,
@@ -158,7 +159,13 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         ),
     );
 
-    const handleDeadlineExceeded = useCallback((error: unknown): boolean => {
+    const handleBlockedTask = useCallback((error: unknown): boolean => {
+        if (isApiError(error) && error.details?.reason === 'instance_blocked') {
+            pendingOfflineRetryRef.current = false;
+            skipChangeBlockerRef.current = true;
+            refresh();
+            return true;
+        }
         if (!isTaskDeadlineExceededError(error)) return false;
         deadlineExceededRef.current = true;
         setDeadlineExceeded(true);
@@ -225,7 +232,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             return values;
         }
 
-        return replaceStoredTaskViewFileUploadItems(taskView.layout, values, storedFileItemsRef.current);
+        return replaceStoredTaskViewFileUploadItems(values, storedFileItemsRef.current);
     }, [taskView]);
 
     // Each update stores the files it sends, so later updates must reference the stored attachments instead of
@@ -233,12 +240,11 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const adoptSavedTaskView = useCallback((payload: AuthoredElementValues, updatedTaskView: TaskView, recipientRevision?: number): AuthoredElementValues => {
         let persistedPayload = payload;
         if (taskView != null) {
-            const storedFileItems = collectStoredTaskViewFileUploadItems(taskView.layout, payload, updatedTaskView.data);
+            const storedFileItems = collectStoredTaskViewFileUploadItems(payload, updatedTaskView.data);
             storedFileItems.forEach((storedItem, uri) => storedFileItemsRef.current.set(uri, storedItem));
             if (storedFileItems.size > 0) {
-                persistedPayload = replaceStoredTaskViewFileUploadItems(taskView.layout, payload, storedFileItems);
+                persistedPayload = replaceStoredTaskViewFileUploadItems(payload, storedFileItems);
                 latestTaskInputDataRef.current = replaceStoredTaskViewFileUploadItems(
-                    taskView.layout,
                     latestTaskInputDataRef.current,
                     storedFileItems,
                 );
@@ -246,7 +252,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             }
 
             // Stored and removed files change the attachments of the instance, e.g. for attachment displays.
-            if (haveTaskViewFileUploadItemsChanged(taskView.layout, lastPersistedTaskInputDataRef.current, persistedPayload)) {
+            if (haveTaskViewFileUploadItemsChanged(lastPersistedTaskInputDataRef.current, persistedPayload)) {
                 setTaskAttachmentsReloadCount((count) => count + 1);
             }
 
@@ -345,7 +351,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                         return false;
                     }
 
-                    if (handleDeadlineExceeded(err)) return false;
+                    if (handleBlockedTask(err)) return false;
 
                     if (isOfflineApiError(err)) {
                         pendingOfflineRetryRef.current = true;
@@ -371,7 +377,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
             return await savePromise;
         },
-        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, handleDeadlineExceeded, item, manualAssignment, refresh],
+        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, handleBlockedTask, item, manualAssignment, refresh],
     );
 
     const flushCurrentTaskInputData = useCallback(async (): Promise<boolean> => {
@@ -477,7 +483,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         lastPersistedTaskInputDataRef.current = {};
 
         // The route remains reachable by URL, but the backend rejects staff task views outside staff statuses.
-        if (!isProcessTaskEditableByStaff(item.task.status)) {
+        if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
             skipChangeBlockerRef.current = true;
             return () => {
                 cancelled = true;
@@ -523,7 +529,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             cancelled = true;
         };
     }, [clearUnavailableRecipient, dispatch, manualAssignment, item?.task.id, item?.task.processInstanceId, item?.task.status === ProcessTaskStatus.DeadlineExceeded,
-        isProcessTaskEditableByStaff(item?.task.status)]);
+        isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status)]);
 
     useEffect(() => {
         const handleOnline = () => {
@@ -624,76 +630,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         ];
     }, [item]);
 
-    const handleDownloadAttachment = useCallback(
-        async (attachment: ProcessInstanceAttachmentEntity): Promise<void> => {
-            try {
-                const blob = await new BaseApiService().getBlob(
-                    `/api/process-instance-attachments/${encodeURIComponent(attachment.key)}/file/?download=true`,
-                );
-                const objectUrl = URL.createObjectURL(blob);
-
-                const link = document.createElement('a');
-                link.href = objectUrl;
-                link.download = attachment.fileName;
-                link.style.display = 'none';
-
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-
-                URL.revokeObjectURL(objectUrl);
-            } catch (error) {
-                dispatch(showApiErrorSnackbar(error, 'Die Anlage konnte nicht heruntergeladen werden.'));
-            }
-        },
-        [dispatch],
-    );
-
-    const handleViewAttachment = useCallback(
-        async (attachment: ProcessInstanceAttachmentEntity): Promise<void> => {
-            const previewWindow = window.open('', '_blank');
-            if (previewWindow == null) {
-                dispatch(
-                    showErrorSnackbar(
-                        'Die Anlage konnte nicht geöffnet werden. Bitte erlauben Sie Pop-ups für diese Seite.',
-                    ),
-                );
-                return;
-            }
-
-            previewWindow.opener = null;
-            previewWindow.document.title = attachment.fileName;
-            previewWindow.document.body.textContent = 'Anlage wird geladen …';
-
-            try {
-                const blob = await new BaseApiService().getBlob(
-                    `/api/process-instance-attachments/${encodeURIComponent(attachment.key)}/file/?download=false`,
-                );
-
-                // A blob URL belongs to the application origin. Opening active content such as HTML or SVG
-                // there would execute its scripts with the session of the staff user, so only inert media
-                // types are previewed. All other attachments are downloaded instead.
-                const previewMediaType = getPreviewableAttachmentMediaType(blob.type);
-                if (previewMediaType == null) {
-                    previewWindow.close();
-                    dispatch(showWarningSnackbar('Dieser Dateityp kann nicht in der Vorschau angezeigt werden. Die Anlage wird stattdessen heruntergeladen.'));
-                    await handleDownloadAttachment(attachment);
-                    return;
-                }
-
-                const objectUrl = URL.createObjectURL(new Blob([blob], {type: previewMediaType}));
-                previewWindow.location.replace(objectUrl);
-
-                window.setTimeout(() => {
-                    URL.revokeObjectURL(objectUrl);
-                }, 60_000);
-            } catch (error) {
-                previewWindow.close();
-                dispatch(showApiErrorSnackbar(error, 'Die Anlage konnte nicht angezeigt werden.'));
-            }
-        },
-        [dispatch, handleDownloadAttachment],
-    );
+    const {viewAttachment: handleViewAttachment, downloadAttachment: handleDownloadAttachment} = useProcessAttachmentActions();
 
     const taskViewAttachmentContextValue = useMemo(
         () => ({
@@ -784,7 +721,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 }, 1);
             })
             .catch((err) => {
-                if (session !== taskSessionRef.current || handleDeadlineExceeded(err)) {
+                if (session !== taskSessionRef.current || handleBlockedTask(err)) {
                     return;
                 }
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
@@ -892,8 +829,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
             dispatch(clearLoadingMessage());
 
-            // After a deadline expiry only the expiry notice is rendered, so the confirmation dialog could never resolve it.
-            if (deadlineExceededRef.current || !hasUnsavedUserInput()) {
+            // A blocked task only renders a notice, so the confirmation dialog could never resolve a navigation.
+            if (skipChangeBlockerRef.current || deadlineExceededRef.current || !hasUnsavedUserInput()) {
                 blockedNavigation.proceed?.();
                 return;
             }
@@ -957,11 +894,19 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         return <GenericDetailsSkeleton />;
     }
 
+    if (item.instance?.status === ProcessInstanceStatus.Aborted) {
+        return <Alert severity="info">Der Vorgang wurde manuell beendet. Sie können diese Aufgabe nicht mehr bearbeiten.</Alert>;
+    }
+
+    if (item.instance?.status === ProcessInstanceStatus.Locked) {
+        return <ProcessInstanceLockAlert lock={item.currentLock} task />;
+    }
+
     if (deadlineExceeded || item.task.status === ProcessTaskStatus.DeadlineExceeded) {
         return <Alert severity="error">Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen. Eine Bearbeitung ist nicht mehr möglich.</Alert>;
     }
 
-    if (!isProcessTaskEditableByStaff(item.task.status)) {
+    if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
         return <Alert severity="info">{PROCESS_TASK_NOT_EDITABLE_MESSAGE}</Alert>;
     }
 

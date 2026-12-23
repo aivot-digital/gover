@@ -24,12 +24,12 @@ import static org.mockito.Mockito.when;
 
 class DefaultStorageProcessAttachmentsSystemConfigDefinitionTest {
     @Test
-    void validateChangeShouldRejectUnconfirmedChangeWithRunningProcesses() {
+    void validateChangeRequiresConfirmationEvenIfOnlyOneLockedInstanceRemains() {
         var processInstanceRepository = mock(ProcessInstanceRepository.class);
         var definition = createDefinition(processInstanceRepository);
 
-        when(processInstanceRepository.countAllByStatusIs(ProcessInstanceStatus.Running))
-                .thenReturn(2L);
+        when(processInstanceRepository.countAllByStatusIn(List.of(ProcessInstanceStatus.Running, ProcessInstanceStatus.Locked)))
+                .thenReturn(1L);
 
         var exception = assertThrows(
                 ResponseException.class,

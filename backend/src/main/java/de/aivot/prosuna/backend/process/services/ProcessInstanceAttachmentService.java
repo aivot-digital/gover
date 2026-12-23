@@ -204,13 +204,16 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 extension
         ));
 
+        // A provider can finish writing and then fail when retrieving metadata. Rollback cleanup
+        // needs the UUID-based target even if storeDocument never returns the effective path.
+        entity.setStorageProviderId(defaultStorageProviderId);
+        entity.setStoragePathFromRoot(filePath);
         var doc = storageService
                 .storeDocument(defaultStorageProviderId,
                         filePath,
                         entity.getFileBytes(),
                         StorageItemMetadata.empty()); // TODO: Think of and specify metadata
 
-        entity.setStorageProviderId(defaultStorageProviderId);
         entity.setStoragePathFromRoot(doc.getPathFromRoot());
 
         // endregion
@@ -220,6 +223,36 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         savedEntity.setSizeInBytes(doc.getSizeInBytes());
         logAttachmentCreationEvent(savedEntity);
         return savedEntity;
+    }
+
+    /**
+     * Deletes the file of an attachment again if the current transaction rolls back, because external storage does not
+     * participate in it. Call this before {@link #create}, which can also fail after it stored the file.
+     */
+    public void deleteFileAfterRollback(@Nonnull ProcessInstanceAttachmentEntity attachment) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK || attachment.getStoragePathFromRoot() == null) {
+                    return;
+                }
+                try {
+                    Objects.requireNonNull(fileDeletionTransaction).executeWithoutResult(transaction -> {
+                        try {
+                            storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                        } catch (ResponseException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    logger.warn("Failed to delete the file of the rolled back attachment {}.", attachment.getKey(), e);
+                }
+            }
+        });
     }
 
     private void logAttachmentCreationEvent(@Nonnull ProcessInstanceAttachmentEntity attachment) {
@@ -312,6 +345,11 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                         .toList())
                 .forEach(item -> sizes.put(item.getKey(), item.getSizeInBytes()));
         attachments.forEach(attachment -> attachment.setSizeInBytes(sizes.get(attachment.getKey())));
+    }
+
+    /** Includes removed attachments because their upload fields can still restore them. */
+    public boolean hasAttachmentsOfTask(@Nonnull Long taskId) {
+        return processInstanceAttachmentRepository.existsByProcessInstanceTaskId(taskId);
     }
 
     /**

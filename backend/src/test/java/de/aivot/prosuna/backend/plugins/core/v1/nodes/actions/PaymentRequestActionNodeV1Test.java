@@ -1,15 +1,16 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
@@ -203,10 +204,12 @@ class PaymentRequestActionNodeV1Test {
             assertTrue(message.getHint().contains("Der Link zur Zahlung wird automatisch ergänzt."));
         }
 
-        var assignment = layout.findChild(
+        var group = layout.findChild(
                 SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID,
-                AssignmentContextInputElement.class
+                AssignmentContextPreset.class
         ).orElseThrow();
+        var assignment = group.findChild(AssignmentContextPreset.selectionId(group.getId()),
+                DomainAndUserSelectInputElement.class).orElseThrow();
         assertEquals(List.of("orgUnit", "team", "user"), assignment.getAllowedTypes());
         assertEquals(PROCESS_ID, assignment.getProcessAccessConstraint().getProcessId());
         assertEquals(PROCESS_VERSION, assignment.getProcessAccessConstraint().getProcessVersion());
@@ -818,7 +821,7 @@ class PaymentRequestActionNodeV1Test {
         assertEquals(
                 transactionKey.isEmpty()
                         ? "Für diese Zahlungsaufforderung ist keine Zahlung hinterlegt."
-                        : "Die hinterlegte Zahlung konnte nicht gefunden werden. Transaktionsschlüssel: „tx-missing“.",
+                        : "Die hinterlegte Zahlung konnte nicht gefunden werden.",
                 exception.getMessage()
         );
     }
@@ -959,7 +962,7 @@ class PaymentRequestActionNodeV1Test {
                 nodeConfiguration(paymentConfig(transaction.getPaymentProviderKey()), "automatic"), new ProcessExecutionData(),
                 processInstance(recipientIdentity()),
                 task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"), Map.of(), Map.of()))));
-        assertEquals(message + " Transaktionsschlüssel: „tx-1“.", exception.getMessage());
+        assertEquals(message, exception.getMessage());
 
         var history = mock(ProcessInstanceHistoryEventRepository.class);
         new ProcessNodeExecutionLogger(42L, 9L, null, null, history).logException(exception);
@@ -1012,9 +1015,14 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig, "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
+        var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Zahlung bestätigt", heading.getContent());
+        var confirmation = layout.findChild("rtx", RichTextContentElement.class).orElseThrow();
+        assertTrue(confirmation.getContent().contains("Danke **Ada**"));
         var downloadButton = layout.findChild("download", LinkButtonContentElement.class).orElseThrow();
         assertEquals(
                 "https://example.test/api/public/processes/instance-access/tasks/task-access/payment-confirmation/",
@@ -1034,16 +1042,12 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         ));
 
-        var alert = view.layout()
-                .findChild(
-                        node.getKey() + "-completed-customer-task-alert",
-                        AlertContentElement.class
-                )
-                .orElseThrow();
-        assertEquals("Aufgabe abgeschlossen", alert.getTitle());
+        var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
+        assertEquals("Aufgabe abgeschlossen", heading.getContent());
         assertTrue(view.events().isEmpty());
     }
 

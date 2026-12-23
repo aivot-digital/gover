@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHisto
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
@@ -37,7 +38,6 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -102,20 +102,47 @@ final class DataReviewForm {
         return (T) JsonMapperFactory.getInstance().convertValue(element, BaseElement.class);
     }
 
+    /**
+     * The definition as a copy whose fields are disabled as displayed in these states, because the dynamic structure of
+     * a field can also disable or enable it. The states of a row apply to the fields in that row.
+     */
     @Nonnull
-    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
-        var fields = new ArrayList<BaseFormElement>();
-        mapFields(copy(definition), field -> {
-            fields.add(field);
+    @SuppressWarnings("unchecked")
+    static <T extends BaseFormElement> T withDisplayedLocks(@Nonnull T definition, @Nonnull ComputedElementStates states) {
+        return (T) mapFields(copy(definition), field -> {
+            if (field instanceof BaseInputElement<?> input && current(field, states) instanceof BaseInputElement<?> displayed) {
+                input.setDisabled(displayed.getDisabled());
+            }
             return field;
         });
+    }
+
+    @Nonnull
+    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
+        return fields(definition, new ComputedElementStates());
+    }
+
+    /** @param states decide whether a field is disabled, see {@link #withDisplayedLocks} */
+    @Nonnull
+    static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        return listFields(List.of(withDisplayedLocks(definition, states)));
+    }
+
+    @Nonnull
+    private static List<BaseFormElement> listFields(@Nonnull List<BaseFormElement> elements) {
+        var fields = new ArrayList<BaseFormElement>();
+        elements.forEach(element -> mapFields(element, field -> {
+            fields.add(field);
+            return field;
+        }));
         return fields;
     }
 
     /**
      * The field as a container whose rows are rated field by field, or {@code null}. A container inside a row is a field
      * of that row, and its own rows are rated the same way. A container that the UI definition disables stays a whole,
-     * because the form disables everything inside it, including the choices.
+     * because the form disables everything inside it, including the choices. If the container has a dynamic structure,
+     * pass it with its {@link #withDisplayedLocks displayed locks}.
      */
     @Nullable
     static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
@@ -124,15 +151,27 @@ final class DataReviewForm {
                 : null;
     }
 
-    /** The fields in each row of a container, as fresh copies. */
+    /** The fields in a row of a container, as fresh copies. */
     @Nonnull
-    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container) {
-        var fields = new ArrayList<BaseFormElement>();
-        copy(container).getChildren().forEach(child -> mapFields(child, field -> {
-            fields.add(field);
-            return field;
-        }));
-        return fields;
+    static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
+        return listFields(rowElements(container, rowStates));
+    }
+
+    /** The elements in a row of a container, as fresh copies. The dynamic structure of a field can differ from row to row. */
+    @Nonnull
+    static List<BaseFormElement> rowElements(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
+        return container.getChildren().stream().map(child -> withDisplayedLocks(child, rowStates)).toList();
+    }
+
+    /** The states of the elements in a row, which are empty for an unknown row. */
+    @Nonnull
+    static ComputedElementStates rowStates(@Nonnull ComputedElementStates states, @Nonnull String containerId, @Nullable String rowId) {
+        var state = states.get(containerId);
+        return state == null || state.getSubStates() == null || rowId == null ? new ComputedElementStates() : state.getSubStates().stream()
+                .filter(row -> rowId.equals(row.getId()))
+                .findFirst()
+                .map(ComputedElementSubState::getStates)
+                .orElseGet(ComputedElementStates::new);
     }
 
     /** Frames the fields in the rows of a list and of the lists inside these rows. Other fields have no rows to frame. */
@@ -474,8 +513,8 @@ final class DataReviewForm {
                                 @Nonnull Map<String, Object> before, @Nonnull DerivedRuntimeElementData after) {
         return inputs(field, after.getElementStates())
                 .filter(input -> !Objects.equals(
-                        normalize(DataReviewState.toJsonValue(before.get(input.getId()))),
-                        normalize(DataReviewState.toJsonValue(after.getEffectiveValues().get(input.getId())))
+                        ComparableElementValue.of(before.get(input.getId())),
+                        ComparableElementValue.of(after.getEffectiveValues().get(input.getId()))
                 ))
                 .map(input -> {
                     var oldValue = before.get(input.getId());
@@ -619,36 +658,6 @@ final class DataReviewForm {
         return current instanceof GroupLayoutElement group
                 ? group.getChildren().stream().flatMap(child -> inputs(child, states))
                 : Stream.empty();
-    }
-
-    /**
-     * Treats values alike that people cannot tell apart, such as a missing and an empty text. Forms send one or the
-     * other depending on whether a field was touched.
-     */
-    @Nullable
-    private static Object normalize(@Nullable Object value) {
-        return switch (value) {
-            case null -> null;
-            case Boolean bool -> bool ? true : null;
-            case Number number -> new BigDecimal(number.toString()).stripTrailingZeros();
-            case String string -> string.isBlank() ? null : string.trim();
-            case List<?> list -> list.isEmpty() ? null : list.stream().map(DataReviewForm::normalize).collect(Collectors.toCollection(ArrayList::new));
-            case Map<?, ?> map -> {
-                // The ID of a row is technical and can change with every form.
-                if (map.size() == 2 && map.containsKey("id") && map.containsKey("values")) {
-                    yield normalize(map.get("values"));
-                }
-                var normalized = new LinkedHashMap<Object, Object>();
-                map.forEach((key, entry) -> {
-                    var normalizedEntry = normalize(entry);
-                    if (normalizedEntry != null) {
-                        normalized.put(key, normalizedEntry);
-                    }
-                });
-                yield normalized.isEmpty() ? null : normalized;
-            }
-            default -> value;
-        };
     }
 
     @Nonnull

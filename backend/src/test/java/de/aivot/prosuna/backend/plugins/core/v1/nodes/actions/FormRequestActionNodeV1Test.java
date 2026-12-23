@@ -9,7 +9,6 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
@@ -345,10 +344,11 @@ class FormRequestActionNodeV1Test {
 
         var view = node.getCompletedCustomerTaskView(context);
 
-        assertEquals(1, view.layout().getChildren().size());
-        var confirmation = assertInstanceOf(AlertContentElement.class, view.layout().getChildren().getFirst());
-        assertEquals("Angaben übermittelt", confirmation.getTitle());
-        assertEquals("Die angeforderten Angaben wurden erfolgreich übermittelt.", confirmation.getText());
+        assertEquals(2, view.layout().getChildren().size());
+        var heading = assertInstanceOf(HeadlineContentElement.class, view.layout().getChildren().getFirst());
+        assertEquals("Angaben übermittelt", heading.getContent());
+        var confirmation = assertInstanceOf(RichTextContentElement.class, view.layout().getChildren().getLast());
+        assertEquals("Die angeforderten Angaben wurden erfolgreich übermittelt.", confirmation.getContent());
         assertTrue(view.data().isEmpty());
         assertTrue(view.trustedData().isEmpty());
         assertTrue(view.events().isEmpty());
@@ -1101,7 +1101,7 @@ class FormRequestActionNodeV1Test {
             FormRequestActionNodeV1.NodeConfig configuration, ProcessInstanceEntity instance) {
         return new ProcessNodeExecutionContextUICustomer<>(
                 new ProcessNodeExecutionLogger(PROCESS_INSTANCE_ID, PROCESS_INSTANCE_TASK_ID, null, RECIPIENT_IDENTITY_ID, historyRepository),
-                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null);
+                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null, new ProcessExecutionData());
     }
 
     private ProcessInstanceEventEntity captureHistoryEvent() {
