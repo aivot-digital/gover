@@ -4,6 +4,7 @@ import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.p
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -387,6 +388,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         provider.acceptsInvalidInputs = true;
         var elementDerivationService = new TestElementDerivationService();
         elementDerivationService.result.getEffectiveValues().put("proof", List.of(new FileUploadInputElementItem().setName("scan.pdf").setUri("blob:scan")));
+        elementDerivationService.result.getElementStates().put("proof", new ComputedElementState().setAuthoredValueAdopted(true));
         var fixture = createFixture(provider, elementDerivationService);
 
         fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);

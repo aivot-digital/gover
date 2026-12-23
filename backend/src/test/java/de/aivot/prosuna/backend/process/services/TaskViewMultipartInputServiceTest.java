@@ -6,7 +6,7 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
-import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
@@ -14,8 +14,6 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
-import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -336,15 +334,23 @@ class FileUploadMultipartInputServiceTest {
 
     @Test
     void requireStoredFiles_RejectsFilesThatWereNotStored() throws Exception {
-        var stored = Map.<String, Object>of("proof", List.of(new FileUploadInputElementItem().setName("a.pdf").setUri("process-instance-attachment:1")));
-        FileUploadMultipartInputService.requireStoredFiles(stored);
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(createUpload("rowProof", "Nachweis")));
+        var layout = createLayout(createUpload("proof", "Nachweis"), rows);
+        var inputs = new AuthoredElementValues()
+                .putLiteral("proof", List.of(createFileItem("a.pdf", "process-instance-attachment:1", 1)))
+                .putLiteral("rows", List.of(createReplicatingRow("row-1", Map.of("rowProof", List.of(createFileItem("b.pdf", "blob:b", 1))))));
 
-        var row = new EffectiveReplicatingContainerLayoutElementValue();
-        row.setValues(new EffectiveElementValues());
-        row.getValues().put("proof", List.of(new FileUploadInputElementItem().setName("b.pdf").setUri("blob:b")));
-        var error = assertThrows(ResponseException.class, () -> FileUploadMultipartInputService.requireStoredFiles(Map.of("rows", List.of(row))));
-
+        var error = assertThrows(ResponseException.class,
+                () -> FileUploadMultipartInputService.requireStoredFiles(derive(layout, inputs, new ElementDerivationOptions())));
         assertTrue(error.getMessage().contains("„b.pdf“"), error.getMessage());
+
+        // Older process data can contain such a file. Nobody could replace it in a locked field.
+        FileUploadMultipartInputService.requireStoredFiles(derive(layout, inputs, new ElementDerivationOptions()
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setLockedElementIds(Set.of("rowProof"))
+                .setTrustedAuthoredValues(inputs)));
     }
 
     @Test
@@ -1391,6 +1397,10 @@ class FileUploadMultipartInputServiceTest {
     private static ComputedElementStates deriveStates(BaseElement layout,
                                                       AuthoredElementValues inputs,
                                                       ElementDerivationOptions options) {
+        return derive(layout, inputs, options).getElementStates();
+    }
+
+    private static DerivedRuntimeElementData derive(BaseElement layout, AuthoredElementValues inputs, ElementDerivationOptions options) {
         return new ElementDerivationService(
                 new JavascriptEngineFactoryService(List.of()),
                 new NoCodeEvaluationService(List.of()),
@@ -1400,8 +1410,7 @@ class FileUploadMultipartInputServiceTest {
                 new InputVariableResolver(),
                 new AssetSelectionValidationService(Mockito.mock(AssetRepository.class))
         )
-                .derive(new ElementDerivationRequest(layout, inputs, options))
-                .getElementStates();
+                .derive(new ElementDerivationRequest(layout, inputs, options));
     }
 
     private static void hideElement(BaseElement element) {

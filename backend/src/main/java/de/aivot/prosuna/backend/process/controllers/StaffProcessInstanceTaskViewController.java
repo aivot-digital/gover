@@ -267,7 +267,7 @@ public class StaffProcessInstanceTaskViewController {
         if (cleanEvent != null) {
             // The stored files can have other names, and other fields can depend on them.
             var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
-            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData.getEffectiveValues());
+            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
         }
 

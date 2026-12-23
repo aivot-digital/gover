@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
@@ -401,22 +402,29 @@ public class FileUploadMultipartInputService {
 
     /**
      * Rejects values with a file that was not stored. Storing the files can change values such as the file names, and
-     * an upload field that only appears through this change could not store its file.
+     * an upload field that only appears through this change could not store its file. Fields that do not take their
+     * submitted value are left out: older process data can contain such a file, and nobody could replace it there.
      *
-     * @param effectiveValues the derived values after the files were stored
+     * @param derived the data that were derived after the files were stored
      */
-    public static void requireStoredFiles(@Nonnull Map<String, Object> effectiveValues) throws ResponseException {
-        for (var value : effectiveValues.values()) {
-            if (!(value instanceof List<?> items)) {
+    public static void requireStoredFiles(@Nonnull DerivedRuntimeElementData derived) throws ResponseException {
+        requireStoredFiles(derived.getEffectiveValues(), derived.getElementStates());
+    }
+
+    private static void requireStoredFiles(@Nonnull Map<String, Object> effectiveValues,
+                                           @Nonnull ComputedElementStates elementStates) throws ResponseException {
+        for (var entry : effectiveValues.entrySet()) {
+            var state = elementStates.get(entry.getKey());
+            if (state == null || !state.isAuthoredValueAdopted() || !(entry.getValue() instanceof List<?> items)) {
                 continue;
             }
-            for (var item : items) {
-                if (item instanceof FileUploadInputElementItem file && requiresUpload(file)) {
+            for (var index = 0; index < items.size(); index++) {
+                if (items.get(index) instanceof FileUploadInputElementItem file && requiresUpload(file)) {
                     throw ResponseException.badRequest("Die Datei „%s“ wurde noch nicht gespeichert. Prüfen Sie Ihre Angaben und laden Sie die Datei erneut hoch.",
                             resolveDisplayName(file));
                 }
-                if (item instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
-                    requireStoredFiles(row.getValues());
+                if (items.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                    requireStoredFiles(row.getValues(), state.getSubStates().get(index).getStates());
                 }
             }
         }
