@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
@@ -394,6 +395,40 @@ class StaffProcessInstanceTaskViewControllerTest {
 
         fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), new AuthoredElementValues(), null);
         assertSame(provider.prefilledValues, elementDerivationService.lastRequest.derivationOptions().getPrefilledValues());
+    }
+
+    @Test
+    void update_ReportsAnUnmatchedNestedListInTheRowOfThePage() {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.nestedList = new ReplicatingContainerLayoutElement();
+        provider.nestedList.setId("nested");
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues()),
+                new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues().putLiteral("nested", List.of(
+                        new ReplicatingContainerLayoutElementValue().setId("second-1").setValues(new AuthoredElementValues()),
+                        new ReplicatingContainerLayoutElementValue().setId("second-2").setValues(new AuthoredElementValues()))))));
+        var elementDerivationService = new TestElementDerivationService();
+        var rows = new ComputedElementState().setSubStates(List.of(
+                ComputedElementSubState.of("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", new ComputedElementStates()),
+                ComputedElementSubState.of("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", new ComputedElementStates())));
+        elementDerivationService.result.getElementStates().put("list", rows);
+        var fixture = createFixture(provider, elementDerivationService);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), """
+                        {"list": {"type": "Literal", "value": [
+                            {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values": {}},
+                            {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", "values": {"nested": {"type": "Literal", "value": [
+                                {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a03", "values": {}}]}}}]}}""", null, null, "complete", null));
+
+        assertInstanceOf(DerivedRuntimeElementData.class, exception.getDetails());
+        assertNull(rows.getError());
+        assertTrue(rows.getSubStates().getFirst().getStates().isEmpty());
+        assertTrue(rows.getSubStates().getLast().getStates().get("nested").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden."));
+        // The page only finds the row by the ID that it sent.
+        var derivedRows = ReplicatingContainerLayoutElement._formatValue(elementDerivationService.lastRequest.authoredElementValues().getLiteral("list"));
+        assertEquals("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", derivedRows.getLast().getId());
+        assertFalse(provider.eventInvoked);
     }
 
     @Test
@@ -1112,6 +1147,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean acceptsInvalidInputs;
         private boolean retiresReplacedFiles;
         private AuthoredElementValues prefilledValues;
+        private ReplicatingContainerLayoutElement nestedList;
         private List<FileUploadInputElement> uploads = List.of();
         private final AuthoredElementValues data = new AuthoredElementValues();
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
@@ -1208,6 +1244,9 @@ class StaffProcessInstanceTaskViewControllerTest {
                 var list = new ReplicatingContainerLayoutElement();
                 list.setId("list");
                 list.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("element")));
+                if (nestedList != null) {
+                    list.addChild(nestedList);
+                }
                 layout.addChild(list);
                 return ProcessNodeStaffView.ofPrefilled(context, layout, List.of(new TaskViewEvent("Complete", "complete")), prefilledValues);
             }

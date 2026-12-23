@@ -620,20 +620,11 @@ class DataChangeActionNodeV1Test {
 
     @Test
     void listRowsKeepTheirOtherDataWhenRowsAreRemovedMovedAndAdded() throws Exception {
-        var petName = new TextInputElement();
-        petName.setId("petName");
-        petName.setDestinationKey("name");
-        var pets = new ReplicatingContainerLayoutElement();
-        pets.setId("petsList");
-        pets.setDestinationKey("pets");
-        pets.setChildren(List.of(petName));
-        var members = ListRowTestSupport.membersList();
-        members.setChildren(List.of(members.getChildren().getFirst(), pets));
         var processData = Map.<String, Object>of("members", List.of(
                 Map.of("name", "Ada", "age", 33),
                 Map.of("name", "Bob", "age", 41, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
                 Map.of("name", "Cem", "age", 52, "pets", List.of(Map.of("name", "Kim", "chip", 3)))));
-        var context = staffContext(configuration(List.of(members), null), processData);
+        var context = staffContext(configuration(List.of(ListRowTestSupport.membersListWithPets()), null), processData);
 
         var rows = ListRowTestSupport.rows(node.getStaffTaskView(context).data());
         var bob = rows.get(1);
@@ -686,20 +677,65 @@ class DataChangeActionNodeV1Test {
         var bob = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", "values", authored("memberName", "Bob"));
         var configuration = configuration(List.of(ListRowTestSupport.membersList()), null);
 
-        var complete = draftContext(configuration, authored("membersList", List.of(ada, bob), "dataChangeRemark", "Notiz"));
+        var complete = draftContext(configuration, authored("membersList", List.of(ada, bob), "dataChangeRemark", "Notiz"), ListRowTestSupport.PROCESS_DATA);
         var result = node.onEventFromStaffTaskView(complete, node.getStaffTaskView(complete).data(), "complete").orElseThrow();
         assertEquals(List.of(Map.of("name", "Ada L.", "age", 33), Map.of("name", "Bob", "age", 41)), result.getProcessData().get("members"));
 
         // Nothing shows whether Ada or Bob is left, so the list starts over and the other inputs stay.
-        var view = node.getStaffTaskView(draftContext(configuration, authored("membersList", List.of(bob), "dataChangeRemark", "Notiz")));
+        var view = node.getStaffTaskView(draftContext(configuration, authored("membersList", List.of(bob), "dataChangeRemark", "Notiz"),
+                ListRowTestSupport.PROCESS_DATA));
         assertEquals(List.of("Ada", "Bob"), ListRowTestSupport.rows(view.data()).stream()
                 .map(row -> row.getValues().getLiteral("memberName")).toList());
         assertEquals("Notiz", view.data().getLiteral("dataChangeRemark"));
     }
 
+    @Test
+    void draftsWithTheRowIdsOfTheProcessDataKeepTheirRows() throws Exception {
+        // Earlier versions prefilled rows with their own IDs, which can look like those of rows that someone added.
+        var ada = Map.<String, Object>of("id", "019b0000-0000-7000-8000-0000000000a1", "name", "Ada", "age", 33);
+        var bob = Map.<String, Object>of("id", "b-2", "name", "Bob", "age", 41);
+        var cem = Map.<String, Object>of("name", "Cem", "age", 52);
+        var added = Map.of("id", "019b0000-0000-7000-8000-000000000001", "values", authored("memberName", "Dana"));
+        var adaRow = Map.of("id", ada.get("id"), "values", authored("memberName", "Ada"));
+        var bobRow = Map.of("id", "b-2", "values", authored("memberName", "Bob"));
+        var cemRow = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values", authored("memberName", "Cem"));
+
+        assertEquals(List.of(ada, bob), completeDraft(List.of(adaRow, bobRow), List.of(ada, bob)));
+        assertEquals(List.of(bob, Map.of("name", "Dana")), completeDraft(List.of(bobRow, added), List.of(ada, bob)));
+        assertEquals(List.of(ada, bob, cem), completeDraft(List.of(adaRow, bobRow, cemRow), List.of(ada, bob, cem)));
+        // Rows that share their ID can only be told apart by their position.
+        var twin = Map.<String, Object>of("id", ada.get("id"), "name", "Ada", "age", 41);
+        assertEquals(List.of(ada, twin), completeDraft(List.of(adaRow, adaRow), List.of(ada, twin)));
+    }
+
+    private Object completeDraft(List<?> rows, List<?> members) throws Exception {
+        var context = draftContext(configuration(List.of(ListRowTestSupport.membersList()), null), authored("membersList", rows), Map.of("members", members));
+        return node.onEventFromStaffTaskView(context, node.getStaffTaskView(context).data(), "complete").orElseThrow().getProcessData().get("members");
+    }
+
+    @Test
+    void onlyTheNestedListOfADraftStartsOverIfItsRowsCannotBeMatched() throws Exception {
+        var processData = Map.<String, Object>of("members", List.of(
+                Map.of("name", "Ada", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
+                Map.of("name", "Bob", "age", 41, "pets", List.of(Map.of("name", "Kim", "chip", 3)))));
+        var rex = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a11", "values", authored("petName", "Rex"));
+        var kim = Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a12", "values", authored("petName", "Kimi"));
+        var draft = authored("membersList", List.of(
+                Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values", authored("memberName", "Ada L.", "petsList", List.of(rex))),
+                Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", "values", authored("memberName", "Bob B.", "petsList", List.of(kim)))));
+        var context = draftContext(configuration(List.of(ListRowTestSupport.membersListWithPets()), null), draft, processData);
+
+        var result = node.onEventFromStaffTaskView(context, node.getStaffTaskView(context).data(), "complete").orElseThrow();
+
+        assertEquals(List.of(
+                Map.of("name", "Ada L.", "age", 33, "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2))),
+                Map.of("name", "Bob B.", "age", 41, "pets", List.of(Map.of("name", "Kimi", "chip", 3)))
+        ), result.getProcessData().get("members"));
+    }
+
     private static ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> draftContext(AuthoredElementValues configuration,
-                                                                                                 AuthoredElementValues draft) throws Exception {
-        var processData = ListRowTestSupport.PROCESS_DATA;
+                                                                                                 AuthoredElementValues draft,
+                                                                                                 Map<String, Object> processData) throws Exception {
         return new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
                 task(77L, Map.of(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY, draft), Map.of(), processData),
                 null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));

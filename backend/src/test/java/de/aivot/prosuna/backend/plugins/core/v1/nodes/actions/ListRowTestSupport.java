@@ -30,6 +30,20 @@ final class ListRowTestSupport {
         return members;
     }
 
+    /** The list with the names of the pets that each member has, while the process data also contain their chip. */
+    static ReplicatingContainerLayoutElement membersListWithPets() {
+        var petName = new TextInputElement();
+        petName.setId("petName");
+        petName.setDestinationKey("name");
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("petsList");
+        pets.setDestinationKey("pets");
+        pets.setChildren(List.of(petName));
+        var members = membersList();
+        members.setChildren(List.of(members.getChildren().getFirst(), pets));
+        return members;
+    }
+
     /** The rows of the task view, which the browser sends back with their IDs. */
     static List<ReplicatingContainerLayoutElementValue> rows(AuthoredElementValues viewData) {
         return new ArrayList<>(ReplicatingContainerLayoutElement._formatValue(viewData.getLiteral("membersList")));

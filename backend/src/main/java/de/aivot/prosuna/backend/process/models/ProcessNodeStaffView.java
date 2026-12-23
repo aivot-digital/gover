@@ -60,9 +60,8 @@ public record ProcessNodeStaffView(
                                                    @Nonnull List<TaskViewEvent> events,
                                                    @Nonnull AuthoredElementValues prefilledValues) {
         var data = of(context, layout, events, prefilledValues).data();
-        // A draft from before rows had fixed IDs may not show which rows are left, so these lists start over.
-        AuthoredInputValueService.adoptPrefilledRowIds((BaseElement) layout, data, prefilledValues)
-                .forEach(listId -> data.put(listId, prefilledValues.get(listId)));
+        // Lists of a draft from before rows had fixed IDs start over if the draft does not show which rows are left.
+        AuthoredInputValueService.adoptPrefilledRowIds((BaseElement) layout, data, prefilledValues);
         return new ProcessNodeStaffView(layout, events, data, prefilledValues);
     }
 }

@@ -18,10 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -151,63 +150,104 @@ public class AuthoredInputValueService {
         return values;
     }
 
-    /**
-     * Matches rows of inputs from before prefilled rows had the same IDs each time. Their random IDs match no prefilled
-     * row, but the browser gives the rows that someone adds a UUIDv7. If no prefilled row was removed or moved, the
-     * others get the ID of the prefilled row at the same position.
-     *
-     * @return the IDs of the lists with rows that could belong to several prefilled rows
-     */
-    @Nonnull
-    public static Set<String> adoptPrefilledRowIds(@Nonnull BaseElement rootElement,
-                                                   @Nonnull AuthoredElementValues inputs,
-                                                   @Nonnull AuthoredElementValues prefilledValues) {
-        if (rootElement instanceof ReplicatingContainerLayoutElement list) {
-            return adoptPrefilledRowIdsOfList(list, inputs, prefilledValues) ? Set.of() : Set.of(list.getId());
-        }
-
-        var unmatchedListIds = new LinkedHashSet<String>();
-        if (rootElement instanceof LayoutElement<?> layoutElement) {
-            for (var child : layoutElement.getChildren()) {
-                unmatchedListIds.addAll(adoptPrefilledRowIds(child, inputs, prefilledValues));
-            }
-        }
-        return unmatchedListIds;
+    /** A list whose rows could not be matched, with the rows of the surrounding lists that contain it. */
+    public record UnmatchedList(@Nonnull List<RowPosition> surroundingRows, @Nonnull String listId) {
     }
 
-    private static boolean adoptPrefilledRowIdsOfList(@Nonnull ReplicatingContainerLayoutElement list,
-                                                      @Nonnull AuthoredElementValues inputs,
-                                                      @Nonnull AuthoredElementValues prefilledValues) {
+    public record RowPosition(@Nonnull String listId, int index) {
+    }
+
+    /**
+     * Matches rows of inputs from before prefilled rows had the same IDs each time. Such rows have the ID from the process
+     * data, or else a random one that matches no prefilled row. If none of the latter was removed or moved, they get the ID
+     * of the prefilled row at the same position. The browser gives the rows that someone adds a UUIDv7.
+     * <p>
+     * A list with rows that could belong to several prefilled rows starts over with the prefilled rows. The lists around it
+     * keep their inputs.
+     *
+     * @return the lists that start over
+     */
+    @Nonnull
+    public static List<UnmatchedList> adoptPrefilledRowIds(@Nonnull BaseElement rootElement,
+                                                           @Nonnull AuthoredElementValues inputs,
+                                                           @Nonnull AuthoredElementValues prefilledValues) {
+        var unmatchedLists = new ArrayList<UnmatchedList>();
+        adoptPrefilledRowIds(rootElement, inputs, prefilledValues, List.of(), unmatchedLists);
+        return unmatchedLists;
+    }
+
+    private static void adoptPrefilledRowIds(@Nonnull BaseElement element,
+                                             @Nonnull AuthoredElementValues inputs,
+                                             @Nonnull AuthoredElementValues prefilledValues,
+                                             @Nonnull List<RowPosition> surroundingRows,
+                                             @Nonnull List<UnmatchedList> unmatchedLists) {
+        if (!(element instanceof ReplicatingContainerLayoutElement list)) {
+            if (element instanceof LayoutElement<?> layoutElement) {
+                for (var child : layoutElement.getChildren()) {
+                    adoptPrefilledRowIds(child, inputs, prefilledValues, surroundingRows, unmatchedLists);
+                }
+            }
+            return;
+        }
+
         var prefilledRows = ReplicatingContainerLayoutElement._formatValue(prefilledValues.getLiteral(list.getId()));
         var rows = ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral(list.getId()));
         if (prefilledRows == null || rows == null) {
-            return true;
+            return;
         }
 
         var prefilledIds = prefilledRows.stream().map(ReplicatingContainerLayoutElementValue::getId).toList();
-        var earlierRows = rows.stream()
-                .filter(row -> !prefilledIds.contains(row.getId()) && !isAddedRowId(row.getId()))
-                .toList();
-        if (earlierRows.isEmpty()) {
-            return true;
-        }
-        if (earlierRows.size() != prefilledRows.size() || Boolean.TRUE.equals(list.getSortable())) {
-            return false;
+        var sourceIds = prefilledRows.stream().map(ReplicatingContainerLayoutElementValue::getSourceId).toList();
+        // The process data can also contain a UUIDv7, so only an unknown one shows that someone added the row.
+        var addedRows = rows.stream().filter(row -> isAddedRowId(row.getId()) && !sourceIds.contains(row.getId())).toList();
+        if (rows.stream().allMatch(row -> prefilledIds.contains(row.getId()) || addedRows.contains(row))) {
+            return;
         }
 
-        for (var index = 0; index < earlierRows.size(); index++) {
-            var row = earlierRows.get(index);
-            var prefilledRow = prefilledRows.get(index);
+        var matches = new HashMap<ReplicatingContainerLayoutElementValue, ReplicatingContainerLayoutElementValue>();
+        for (var row : rows) {
+            var prefilledRow = findPrefilledRow(prefilledRows, row.getId());
+            if (prefilledRow != null) {
+                matches.put(row, prefilledRow);
+            }
+        }
+        var openRows = rows.stream().filter(row -> !matches.containsKey(row) && !addedRows.contains(row)).toList();
+        var openPrefilledRows = prefilledRows.stream().filter(row -> !matches.containsValue(row)).toList();
+        if (!openRows.isEmpty() && (openRows.size() != openPrefilledRows.size() || Boolean.TRUE.equals(list.getSortable()))) {
+            unmatchedLists.add(new UnmatchedList(surroundingRows, list.getId()));
+            inputs.put(list.getId(), prefilledValues.get(list.getId()));
+            return;
+        }
+        for (var index = 0; index < openRows.size(); index++) {
+            matches.put(openRows.get(index), openPrefilledRows.get(index));
+        }
+
+        for (var index = 0; index < rows.size(); index++) {
+            var row = rows.get(index);
+            var prefilledRow = matches.get(row);
+            if (prefilledRow == null) {
+                continue;
+            }
             row.setId(prefilledRow.getId());
-            for (var child : list.getChildren()) {
-                if (row.getValues() != null && prefilledRow.getValues() != null
-                        && !adoptPrefilledRowIds(child, row.getValues(), prefilledRow.getValues()).isEmpty()) {
-                    return false;
+            if (row.getValues() != null && prefilledRow.getValues() != null) {
+                var rowsAroundChildren = new ArrayList<>(surroundingRows);
+                rowsAroundChildren.add(new RowPosition(list.getId(), index));
+                for (var child : list.getChildren()) {
+                    adoptPrefilledRowIds(child, row.getValues(), prefilledRow.getValues(), rowsAroundChildren, unmatchedLists);
                 }
             }
         }
         inputs.putLiteral(list.getId(), rows);
-        return true;
+    }
+
+    /** The prefilled row that has this ID in the form or in the process data, unless several have it. */
+    @Nullable
+    private static ReplicatingContainerLayoutElementValue findPrefilledRow(@Nonnull List<ReplicatingContainerLayoutElementValue> prefilledRows,
+                                                                           @Nullable String id) {
+        var matches = prefilledRows.stream()
+                .filter(row -> id != null && (id.equals(row.getId()) || id.equals(row.getSourceId())))
+                .toList();
+        return matches.size() == 1 ? matches.getFirst() : null;
     }
 
     /**
@@ -233,7 +273,7 @@ public class AuthoredInputValueService {
                 }
 
                 var rowPath = path + element.getId() + "/" + index + "/";
-                row.setId(rowId(rowPath));
+                row.setSourceId(row.getId()).setId(rowId(rowPath));
                 if (row.getValues() != null) {
                     for (var child : replicatingContainer.getChildren()) {
                         assignPositionalRowIds(child, row.getValues(), rowPath);

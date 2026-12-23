@@ -3,6 +3,8 @@ package de.aivot.prosuna.backend.process.controllers;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
@@ -230,30 +232,26 @@ public class StaffProcessInstanceTaskViewController {
             throw ResponseException.internalServerError("Die Aufgabenansicht muss ein Basis-Element sein.");
         }
 
-        AuthoredElementValues inputs;
-        try {
-            inputs = JsonMapperFactory
-                    .getInstance()
-                    .readValue(rawInputs, AuthoredElementValues.class);
-        } catch (JacksonException e) {
-            throw ResponseException.badRequest("Ungültige Eingabedaten.", e);
-        }
-
+        var inputs = parseInputs(rawInputs);
         var cleanEvent = resolveValidStaffEvent(rootLayout, staffView.events(), rawEvent);
         if (rawEvent != null && cleanEvent == null) {
             throw taskViewData.provider.unavailableStaffTaskEvent(rawEvent, inputs);
         }
         // A page that was opened before an update still sends the random row IDs of the earlier version.
-        var unmatchedListIds = staffView.prefilledValues() == null ? Set.<String>of()
+        var unmatchedLists = staffView.prefilledValues() == null ? List.<AuthoredInputValueService.UnmatchedList>of()
                 : AuthoredInputValueService.adoptPrefilledRowIds(rootLayout, inputs, staffView.prefilledValues());
+        if (cleanEvent != null && !unmatchedLists.isEmpty()) {
+            // The page finds the errors in rows by the IDs that it sent.
+            var submittedElementData = deriveStaffInputs(taskViewData, context, staffView, parseInputs(rawInputs), new ElementDerivationOptions());
+            unmatchedLists.forEach(list -> putUnmatchedListError(submittedElementData.getElementStates(), list));
+            throw ResponseException.badRequest(submittedElementData);
+        }
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
         var derivationOptions = new ElementDerivationOptions();
         var derivedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, derivationOptions);
 
         if (cleanEvent != null) {
-            unmatchedListIds.forEach(listId -> derivedElementData.putError(listId,
-                    "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und nehmen Sie Ihre Änderungen an dieser Liste erneut vor."));
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
@@ -371,6 +369,34 @@ public class StaffProcessInstanceTaskViewController {
         return elementDerivationService.derive(
                 new ElementDerivationRequest((BaseElement) view.layout(), inputs, options, taskViewData.processExecutionData())
         );
+    }
+
+    @Nonnull
+    private static AuthoredElementValues parseInputs(@Nonnull String rawInputs) throws ResponseException {
+        try {
+            return JsonMapperFactory
+                    .getInstance()
+                    .readValue(rawInputs, AuthoredElementValues.class);
+        } catch (JacksonException e) {
+            throw ResponseException.badRequest("Ungültige Eingabedaten.", e);
+        }
+    }
+
+    private static void putUnmatchedListError(@Nonnull ComputedElementStates rootStates,
+                                              @Nonnull AuthoredInputValueService.UnmatchedList list) {
+        var states = rootStates;
+        var listId = list.listId();
+        for (var row : list.surroundingRows()) {
+            var surroundingList = states.get(row.listId());
+            // A list that is not visible has no rows, so its page shows no errors in them.
+            if (surroundingList == null || surroundingList.getSubStates() == null || surroundingList.getSubStates().size() <= row.index()) {
+                listId = row.listId();
+                break;
+            }
+            states = surroundingList.getSubStates().get(row.index()).getStates();
+        }
+        states.computeIfAbsent(listId, ignored -> new ComputedElementState())
+                .setError("Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und nehmen Sie Ihre Änderungen an dieser Liste erneut vor.");
     }
 
     @Nullable
