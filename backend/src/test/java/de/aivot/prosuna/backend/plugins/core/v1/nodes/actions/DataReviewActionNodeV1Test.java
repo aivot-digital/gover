@@ -1036,6 +1036,26 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aMessageCannotBeSentWithTheRequestThatReplacedItsOwn() throws Exception {
+        useManualMessage();
+        requestCityCorrection();
+        var outdatedTab = staffView().data().putLiteral(MESSAGE_SUBJECT_FIELD_ID, "Ort korrigieren");
+        staffSave(outdatedTab.clone());
+        assertEquals(outdatedTab.getLiteral(REVISION), staffView().data().getLiteral(REVISION), "Saving a draft keeps the request");
+
+        // Another tab goes back and requests a correction of the name instead.
+        staffEvent(EVENT_BACK_TO_REVIEW, staffView().data());
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("city"), "correct")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+
+        assertOutdated(() -> staffEvent(EVENT_SEND_MESSAGE, outdatedTab.clone()));
+        assertOutdated(() -> staffEvent(EVENT_BACK_TO_REVIEW, outdatedTab.clone()));
+        assertOutdated(() -> staffSave(outdatedTab.clone()));
+        var sent = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_SEND_MESSAGE, staffView().data()));
+        assertEquals("Bitte anpassen", sent.getCommunicationRequest().message().subject());
+    }
+
+    @Test
     void requestingACorrectionNeedsAValidDispatchMode() {
         configuration.messageConfig.executionType = null;
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.onEventFromStaffTaskView(staffContext(),

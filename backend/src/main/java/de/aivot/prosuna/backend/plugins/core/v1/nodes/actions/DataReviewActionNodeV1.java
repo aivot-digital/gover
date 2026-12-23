@@ -142,6 +142,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static final String REVISION_FIELD_ID = DataReviewForm.id("revision");
     /** The review inputs of a correction request whose message staff still edit. */
     private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
+    /** Tells the requests apart that staff prepare one after another, so that no message is sent with another request. */
+    private static final String REQUEST_ID_RUNTIME_KEY = "dataReviewRequestId";
 
     private static final List<ReviewFrameStatus> PARTICIPANT_CHOICES = List.of(
             new ReviewFrameStatus(Action.Changed.key(), "Angabe ändern", ReviewFrameTone.Info, ReviewFrameIcon.Edit),
@@ -1125,7 +1127,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 if (SemiAutomaticMessageConfig.isManual(messageConfig)) {
                     // The review inputs wait on the server, because the message step neither shows nor sends them.
                     yield new ProcessNodeExecutionResultTaskUpdated()
-                            .setRuntimeData(Map.of(REQUEST_RUNTIME_KEY, update))
+                            .setRuntimeData(Map.of(
+                                    REQUEST_RUNTIME_KEY, update,
+                                    REQUEST_ID_RUNTIME_KEY, UUID.randomUUID().toString()))
                             .setNodeData(new LinkedHashMap<>(task.getNodeData()))
                             .setProcessData(task.getProcessData())
                             .asOptional();
@@ -1882,12 +1886,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /**
      * Identifies what a task view shows. The values and ratings to answer only change with the round, and within a round
-     * the message step replaces the review.
+     * the message step of each prepared request replaces the review.
      */
     @Nonnull
     private static String revision(@Nonnull ProcessNodeExecutionContextBase context) {
-        var task = context.getThisTask();
-        return DataReviewState.from(task.getNodeData()).round() + (task.getRuntimeData().containsKey(REQUEST_RUNTIME_KEY) ? "-message" : "");
+        var runtimeData = context.getThisTask().getRuntimeData();
+        // Requests that were prepared before they got an ID have none.
+        return DataReviewState.from(context.getThisTask().getNodeData()).round()
+                + (runtimeData.containsKey(REQUEST_RUNTIME_KEY) ? "-message" + Objects.toString(runtimeData.get(REQUEST_ID_RUNTIME_KEY), "") : "");
     }
 
     /** Rejects inputs from a view that shows something else by now, because they would apply to values nobody saw there. */
