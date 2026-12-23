@@ -840,6 +840,111 @@ class DataReviewActionNodeV1Test {
         assertEquals("Neustadt", result.getProcessData().get("city"));
     }
 
+    @Test
+    void summariesInTheInternalInformationDoNotKeepAReplacedFileInUse() throws Exception {
+        var submitted = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        configuration.dataDefinition = group("data", upload("document"));
+        var shown = upload("shownDocument");
+        shown.setDestinationKey("document");
+        configuration.internalInformation = group("internal", summary(shown), text("note", "Notiz"));
+        task.getProcessData().put("document", List.of(file(submitted, "antrag.pdf")));
+
+        staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("note", "Ersetzt")
+                .putLiteral("document", List.of(file(replacement, "antrag-neu.pdf")))
+                .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei"));
+
+        assertEquals(Set.of(replacement), FileUploadMultipartInputService.findAttachmentKeys(task.getProcessData().get("document")));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(replacement), Map.of());
+        verify(attachmentService).replace(17L, List.of(submitted));
+    }
+
+    @Test
+    void summariesDoNotKeepAFileInUseThatTheOtherSideReplaced() throws Exception {
+        // Without a data key, the summary shows the file that the reviewed field contains.
+        var shown = upload("shownDocument");
+        shown.setDestinationKey(null);
+        shown.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript)
+                .setJavascriptCode(JavascriptCode.of("ctx.effectiveValues.document")));
+        for (var internal : List.of(false, true)) {
+            var byStaff = UUID.randomUUID();
+            var byParticipant = UUID.randomUUID();
+            clearInvocations(attachmentService);
+            task.setNodeData(Map.of());
+            task.getProcessData().put("document", List.of(file(UUID.randomUUID(), "antrag.pdf")));
+            configuration.dataDefinition = group("data", text("city", "Ort"), upload("document"));
+            configuration.internalInformation = null;
+            if (internal) {
+                configuration.internalInformation = group("internal", summary(shown));
+            } else {
+                configuration.dataDefinition.addChild(summary(shown));
+            }
+
+            staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                    .putLiteral("document", List.of(file(byStaff, "antrag-neu.pdf")))
+                    .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei")
+                    .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+            verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byStaff), Map.of());
+            var view = participantView();
+            participantEvent(view, changeCity(view).putLiteral(choice("document"), "changed")
+                    .putLiteral("document", List.of(file(byParticipant, "antrag-final.pdf"))));
+
+            verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(byParticipant), Map.of());
+        }
+    }
+
+    @Test
+    void theProcessDataDecideWhichFilesOfFieldsWithTheSameDataKeyStayInUse() throws Exception {
+        var submitted = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        var internalReplacement = UUID.randomUUID();
+        var withoutKey = UUID.randomUUID();
+        var internalInRow = UUID.randomUUID();
+        var sameKey = upload("internalDocument");
+        sameKey.setDestinationKey("document");
+        var noKey = upload("attachment");
+        noKey.setDestinationKey(null);
+        var noKeyInRow = upload("rowAttachment");
+        noKeyInRow.setDestinationKey(null);
+        var notes = new ReplicatingContainerLayoutElement();
+        notes.setId("notes");
+        notes.setDestinationKey("notes");
+        notes.setChildren(List.of(noKeyInRow));
+        configuration.dataDefinition = group("data", upload("document"), noKey);
+        configuration.internalInformation = group("internal", sameKey, notes);
+        var row = new ReplicatingContainerLayoutElementValue().setId("row")
+                .setValues(new AuthoredElementValues().putLiteral("rowAttachment", List.of(file(internalInRow, "vermerk.pdf"))));
+
+        for (var changesInternalField : List.of(false, true)) {
+            clearInvocations(attachmentService);
+            task.setNodeData(Map.of());
+            task.getProcessData().put("document", List.of(file(submitted, "antrag.pdf")));
+            var update = staffView().data()
+                    .putLiteral("document", List.of(file(replacement, "antrag-neu.pdf")))
+                    .putLiteral(choice("document"), "corrected").putLiteral(note("document"), "Falsche Datei")
+                    .putLiteral("attachment", List.of(file(withoutKey, "anhang.pdf")))
+                    .putLiteral(choice("attachment"), "corrected").putLiteral(note("attachment"), "Fehlte")
+                    .putLiteral("notes", List.of(row));
+            if (changesInternalField) {
+                update.putLiteral("internalDocument", List.of(file(internalReplacement, "antrag-intern.pdf")));
+            }
+            staffEvent(EVENT_ACCEPT, update);
+
+            assertEquals(Set.of(replacement), FileUploadMultipartInputService.findAttachmentKeys(task.getProcessData().get("document")));
+            verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(replacement, withoutKey, internalInRow), Map.of());
+            verify(attachmentService).replace(17L, List.of(submitted));
+            // The recorded values still show the file that lost, so it is not deleted.
+            verify(attachmentService).retain(17L, Set.of(changesInternalField ? internalReplacement : submitted));
+        }
+    }
+
+    private static SummaryLayoutElement summary(BaseFormElement... children) {
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(children));
+        return summary;
+    }
+
     // endregion
 
     // region Rules for participants

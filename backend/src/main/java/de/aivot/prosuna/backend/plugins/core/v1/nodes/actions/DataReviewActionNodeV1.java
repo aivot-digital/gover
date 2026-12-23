@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertConte
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
@@ -1276,13 +1277,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                               @Nonnull Review review,
                                               @Nonnull String port) throws ResponseException {
         var configuration = context.getConfigurationOfExecutingNode();
-        var definition = DataReviewForm.copy(configuration.dataDefinition);
         var derived = review.derived();
-        DataReviewForm.removeSummaries(definition);
-        DataReviewForm.removeSummaries(derived.getElementStates());
-        var internalDefinition = configuration.internalInformation == null ? null : DataReviewForm.copy(configuration.internalInformation);
-        var internalDerived = internalDefinition == null ? null : deriveInternalInformation(context, update);
+        var definition = withoutSummaries(configuration.dataDefinition, derived);
+        var internalDerived = configuration.internalInformation == null ? null : deriveInternalInformation(context, update);
         var internalValues = internalValues(configuration, internalDerived, id -> true);
+        var internalDefinition = internalDerived == null ? null : withoutSummaries(configuration.internalInformation, internalDerived);
         var accepted = PORT_ACCEPTED.equals(port);
         var state = recordStaffReview(context, update, review, internalValues, !accepted, null);
 
@@ -1297,19 +1296,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
         nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
 
-        // Fields without a data key have their files only here. The process data also cover hidden fields and data keys
-        // outside the review, which may reference the same file.
-        var currentFiles = attachmentKeys(inputs, derived.getEffectiveValues());
+        // Fields without a data key have their files only here. For all others the process data decide, because several
+        // fields can have the same data key. They also cover hidden fields and data keys outside the review.
+        var currentFiles = filesWithoutDataKey(inputs, derived.getEffectiveValues());
         GroupLayoutElement internalInputs = null;
         // The reviewed data come first, so that they win where the internal information uses the same data key.
         var definitions = new ArrayList<>(List.of(definition));
         var values = new EffectiveElementValues();
         var states = new ComputedElementStates();
         if (internalDefinition != null) {
-            currentFiles.addAll(attachmentKeys(runtimeInputs(internalDefinition, internalDerived), internalValues));
-            DataReviewForm.removeSummaries(internalDefinition);
-            DataReviewForm.removeSummaries(internalDerived.getElementStates());
             internalInputs = runtimeInputs(internalDefinition, internalDerived);
+            currentFiles.addAll(filesWithoutDataKey(internalInputs, internalValues));
             definitions.add(internalDefinition);
             values.putAll(internalValues);
             states.putAll(internalDerived.getElementStates());
@@ -1320,9 +1317,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var processData = elementDataTransformService.buildUpdatedProcessData(definitions,
                 new DerivedRuntimeElementData(values, states), earlierData, earlierValues);
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
+        var instanceId = context.getThisProcessInstance().getId();
         fileUploadMultipartInputService.replaceAttachments(staffLayout(inputs, internalInputs),
-                context.getThisProcessInstance().getId(), context.getThisTask().getId(),
+                instanceId, context.getThisTask().getId(),
                 FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(earlierData)), currentFiles);
+        // Another field with the same data key can win, but the recorded values still show the file that lost.
+        var lostFiles = FileUploadMultipartInputService.findAttachmentKeys(
+                Arrays.asList(nodeData.get(DataReviewState.VALUES), nodeData.get(DataReviewState.INTERNAL_VALUES)));
+        lostFiles.removeAll(currentFiles);
+        processInstanceAttachmentService.retain(instanceId, lostFiles);
 
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
@@ -1352,8 +1355,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                @Nonnull DataReviewState state,
                                @Nonnull DerivedRuntimeElementData derived) throws ResponseException {
         var instanceId = context.getThisProcessInstance().getId();
-        var inputs = runtimeInputs(configuration.dataDefinition, derived);
-        var files = attachmentKeys(inputs, Objects.requireNonNullElse(state.values(), Map.of()));
+        var inputs = runtimeInputs(withoutSummaries(configuration.dataDefinition, derived), derived);
+        var files = attachmentKeys(inputs, Objects.requireNonNullElse(state.values(), Map.of()), upload -> true);
         var currentFiles = new HashSet<>(files);
         // The dynamic structure of the internal information is unknown while participants answer, but not its files.
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(state.internalValues())));
@@ -1363,9 +1366,27 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     @Nonnull
-    private Set<UUID> attachmentKeys(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values) {
+    private Set<UUID> filesWithoutDataKey(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values) {
+        return attachmentKeys(definition, values, upload -> StringUtils.isNullOrEmpty(upload.getDestinationKey()));
+    }
+
+    @Nonnull
+    private Set<UUID> attachmentKeys(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values,
+                                     @Nonnull Predicate<FileUploadInputElement> filter) {
         return fileUploadMultipartInputService.findReferencedAttachmentKeys(definition,
-                authoredInputValueService.toLiteralAuthoredElementValues(definition, values));
+                authoredInputValueService.toLiteralAuthoredElementValues(definition, values), filter);
+    }
+
+    /**
+     * Copies the definition without summaries, which only show the values of other inputs and may lag behind them. This
+     * also removes them from the dynamic structures in the derived data.
+     */
+    @Nonnull
+    private static GroupLayoutElement withoutSummaries(@Nonnull GroupLayoutElement definition, @Nonnull DerivedRuntimeElementData derived) {
+        var copy = DataReviewForm.copy(definition);
+        DataReviewForm.removeSummaries(copy);
+        DataReviewForm.removeSummaries(derived.getElementStates());
+        return copy;
     }
 
     @Nonnull

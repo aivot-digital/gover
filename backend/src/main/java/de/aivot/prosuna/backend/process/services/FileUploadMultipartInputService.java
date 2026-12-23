@@ -25,6 +25,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.function.Predicate;
 
 @Service
 public class FileUploadMultipartInputService {
@@ -699,15 +700,27 @@ public class FileUploadMultipartInputService {
     @Nonnull
     public Set<UUID> findReferencedAttachmentKeys(@Nonnull BaseElement layout,
                                                   @Nonnull AuthoredElementValues values) {
+        return findReferencedAttachmentKeys(layout, values, upload -> true);
+    }
+
+    /** @param filter decides which upload fields count */
+    @Nonnull
+    public Set<UUID> findReferencedAttachmentKeys(@Nonnull BaseElement layout,
+                                                  @Nonnull AuthoredElementValues values,
+                                                  @Nonnull Predicate<FileUploadInputElement> filter) {
         var attachmentKeys = new HashSet<UUID>();
-        collectReferencedAttachmentKeys(layout, values, attachmentKeys);
+        collectReferencedAttachmentKeys(layout, values, filter, attachmentKeys);
         return attachmentKeys;
     }
 
     private void collectReferencedAttachmentKeys(@Nonnull BaseElement element,
                                                  @Nonnull AuthoredElementValues values,
+                                                 @Nonnull Predicate<FileUploadInputElement> filter,
                                                  @Nonnull Set<UUID> attachmentKeys) {
         if (element instanceof FileUploadInputElement fileUploadElement) {
+            if (!filter.test(fileUploadElement)) {
+                return;
+            }
             var items = FileUploadInputElement._formatValue(values.getLiteral(fileUploadElement.getId()));
             if (items != null) {
                 for (var item : items) {
@@ -728,7 +741,7 @@ public class FileUploadMultipartInputService {
                         continue;
                     }
                     for (var child : replicatingContainer.getChildren()) {
-                        collectReferencedAttachmentKeys(child, rowValue.getValues(), attachmentKeys);
+                        collectReferencedAttachmentKeys(child, rowValue.getValues(), filter, attachmentKeys);
                     }
                 }
             }
@@ -737,7 +750,7 @@ public class FileUploadMultipartInputService {
 
         if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                collectReferencedAttachmentKeys(child, values, attachmentKeys);
+                collectReferencedAttachmentKeys(child, values, filter, attachmentKeys);
             }
         }
     }
