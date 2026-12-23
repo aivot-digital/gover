@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.dtos;
 
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessRetentionTimeUnit;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
@@ -15,6 +16,13 @@ public record ProcessInstanceDetailsDTO(
         @Nullable String departmentName,
         @Nonnull String triggerName,
         @Nullable String triggerType,
+        @Nullable ProcessInstanceLockDTO currentLock,
+        @Nullable Long lastLockEventId,
+        @Nonnull List<Long> paidTaskIds,
+        @Nonnull List<Long> pendingPaymentTaskIds,
+        @Nullable Integer instanceDeadlineDays,
+        @Nullable Integer retentionTimeValue,
+        @Nullable ProcessRetentionTimeUnit retentionTimeUnit,
         @Nonnull List<ActiveTask> activeTasks
 ) {
     public record ActiveTask(
@@ -25,7 +33,9 @@ public record ProcessInstanceDetailsDTO(
             @Nullable String assignedUserId,
             @Nonnull List<ProcessDeputyDTO> assignedUserDeputies,
             @Nullable String assignedCustomerIdentityId,
-            @Nullable Instant deadline
+            @Nullable Instant deadline,
+            @Nullable Integer deadlineDays,
+            boolean deadlineStrict
     ) {
     }
 }

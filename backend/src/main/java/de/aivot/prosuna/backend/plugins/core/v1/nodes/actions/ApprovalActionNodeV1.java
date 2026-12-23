@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -56,7 +57,6 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
-import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
@@ -79,7 +79,6 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     private static final String LABEL_DATA_VIEW = "Datenansicht";
     private static final String LABEL_HISTORY_EXCERPT = "Auszug aus dem Vorgangsverlauf";
     private static final String LABEL_CUSTOM_TEXT = "Eigener Text";
-    private static final List<String> TASK_VIEW_PERMISSIONS = List.of(PROCESS_INSTANCE_EDIT_TASK, PROCESS_INSTANCE_READ);
 
     private static final String PORT_APPROVED = "approved";
     private static final String PORT_REJECTED = "rejected";
@@ -245,7 +244,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     public ConfigLayoutElement getConfigurationLayout(@Nonnull ProcessNodeDefinitionConfigurationLayoutContext context) throws ResponseException {
         ConfigLayoutElement layout;
         try {
-            layout = ElementPOJOMapper.createFromPOJO(ApprovalActionNodeV1Config.class);
+            layout = ElementPOJOMapper.createFromPOJO(ApprovalActionNodeV1Config.class, context);
         } catch (ElementDataConversionException e) {
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
@@ -285,16 +284,6 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                 .ifPresent(field -> {
                     field.setVisibility(buildModeVisibility(MODE_PREVIOUS_NODES));
                     field.setOptions(reviewHistory.options(context.thisNode()));
-                });
-
-        layout
-                .findChild(ApprovalActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID, AssignmentContextInputElement.class)
-                .ifPresent(assignmentContextField -> {
-                    assignmentContextField.setAllowedTypes(List.of("orgUnit", "team", "user"));
-                    assignmentContextField.setProcessAccessConstraint(new DomainAndUserSelectProcessAccessConstraint()
-                            .setProcessId(context.processDefinition().getId())
-                            .setProcessVersion(context.processDefinitionVersion().getProcessVersion())
-                            .setRequiredPermissions(TASK_VIEW_PERMISSIONS));
                 });
 
         return layout;
@@ -604,7 +593,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
     @Nonnull
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
-        configuration.remove(ApprovalActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
+        AssignmentContextPreset.removeForExport(configuration, ApprovalActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         return configuration;
     }
 

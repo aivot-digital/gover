@@ -4,11 +4,9 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
-import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
@@ -91,8 +89,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * Get the Personenkreis responsible for this node's staff task. Staff see its members first when reassigning
      * the task; it groups the options but never restricts them. Return empty if the node creates no staff task.
      *
-     * @param configuration The configuration derived without process data. Values of dynamic input modes are empty,
-     *                      so the Personenkreis must be read from literal-only fields.
+     * @param configuration The resolved configuration when assigning a task, or the configuration derived without
+     *                      process data for literal groups in the reassignment dialog. Dynamic groups use the task snapshot.
      */
     @Nonnull
     default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
@@ -136,6 +134,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues();
+    }
+
+    /**
+     * Checks the submitted node configuration, including when saving an incomplete draft. The previous
+     * configuration comes from the stored node before an update and is absent for new, imported, or replaced nodes.
+     */
+    default void requireConfigurationForSave(@Nonnull ProcessNodeEntity node,
+                                             @Nullable AuthoredElementValues previousConfiguration) throws ResponseException {
     }
 
     /**
@@ -369,22 +375,12 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     default ProcessNodeCustomerView getCompletedCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) throws ResponseException {
-        var alert = new AlertContentElement()
-                .setTitle("Aufgabe abgeschlossen")
-                .setText("Sie haben diese Aufgabe erfolgreich abgeschlossen.")
-                .setAlertType(AlertType.Success);
-        alert.setId(getKey() + "-completed-customer-task-alert");
-
-        var layout = new GroupLayoutElement();
-        layout.setId(getKey() + "-completed-customer-task-view");
-        layout.addChild(alert);
-
-        return new ProcessNodeCustomerView(
-                layout,
-                List.of(),
-                new AuthoredElementValues(),
-                null
-        );
+        var view = new ProcessNodeCustomerReceipt(
+                "Aufgabe abgeschlossen",
+                "Sie haben diese Aufgabe erfolgreich abgeschlossen."
+        ).createView();
+        view.layout().setId(getKey() + "-completed-customer-task-view");
+        return view;
     }
 
     /**

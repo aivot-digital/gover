@@ -21,6 +21,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -28,8 +29,10 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +42,8 @@ import java.util.concurrent.TimeUnit;
 public class PaymentTransactionService implements
         ReadEntityService<PaymentTransactionEntity, String>,
         DeleteEntityService<PaymentTransactionEntity, String> {
+    private static final int MAX_CALLBACK_ATTEMPTS = 3;
+
     private final ScopedAuditService auditService;
 
     private final List<PaymentTransactionChangeListener> paymentTransactionChangeListeners;
@@ -313,28 +318,45 @@ public class PaymentTransactionService implements
             paymentInformation.setTransactionTimestamp(
                     providerDefinition.fixTransactionTimestamp(paymentInformation.getTransactionTimestamp())
             );
-            transaction.setPaymentInformation(paymentInformation);
-
-            // Listeners request follow-up work, such as resuming the task waiting for this payment. The new status and
-            // that work commit together: if a listener fails, the status remains unchanged, so the next poll or
-            // callback detects the change and notifies the listeners again.
-            var failure = transactionTemplate.execute(status -> {
-                var updatedTransaction = paymentTransactionRepository.save(transaction);
-
-                for (var listener : paymentTransactionChangeListeners) {
-                    try {
-                        listener.onChange(updatedTransaction);
-                    } catch (ResponseException e) {
-                        status.setRollbackOnly();
-                        return new PaymentException(e, "Der Zahlungsstatus für die Zahlung %s konnte nicht weiterverarbeitet werden.", updatedTransaction.getKey());
-                    }
-                }
-                return null;
-            });
-            if (failure != null) {
-                throw failure;
+            if (persistCallback(transaction.getKey(), originalPaymentStatus, paymentInformation)) {
+                transaction.setPaymentInformation(paymentInformation);
+                meterRegistry.counter("prosuna.payments", "status", String.valueOf(updatedPaymentStatus)).increment();
             }
-            meterRegistry.counter("prosuna.payments", "status", String.valueOf(updatedPaymentStatus)).increment();
+        }
+    }
+
+    private boolean persistCallback(@Nonnull String key, @Nonnull XBezahldienstStatus previous,
+                                    @Nonnull XBezahldienstePaymentInformation information) throws PaymentException {
+        // The instance lock in the listener can invalidate a REPEATABLE READ snapshot. Only the owner
+        // of the transaction can retry it. Keep the provider call outside the retry, including for push-only providers.
+        int maxAttempts = TransactionSynchronizationManager.isActualTransactionActive() ? 1 : MAX_CALLBACK_ATTEMPTS;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                    var stored = paymentTransactionRepository.findForUpdateByKey(key).orElse(null);
+                    // A concurrent callback may already have applied this result or superseded it.
+                    if (stored == null || stored.getStatus() == information.getStatus()
+                            || (stored.getStatus() != previous && information.getStatus() != XBezahldienstStatus.PAYED)) {
+                        return false;
+                    }
+                    var updated = paymentTransactionRepository.save(stored.setPaymentInformation(information));
+                    for (var listener : paymentTransactionChangeListeners) {
+                        try {
+                            listener.onChange(updated);
+                        } catch (ResponseException exception) {
+                            throw new IllegalStateException(exception);
+                        }
+                    }
+                    return true;
+                }));
+            } catch (RuntimeException exception) {
+                if (attempt < maxAttempts
+                        && NestedExceptionUtils.getMostSpecificCause(exception) instanceof SQLException sql
+                        && "40001".equals(sql.getSQLState())) {
+                    continue;
+                }
+                throw new PaymentException(exception, "Der Zahlungsstatus für die Zahlung %s konnte nicht weiterverarbeitet werden.", key);
+            }
         }
     }
 

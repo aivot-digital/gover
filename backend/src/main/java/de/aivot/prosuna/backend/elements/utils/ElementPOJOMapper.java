@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.elements.utils;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.annotations.AssignmentContextPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -14,12 +15,15 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.input.InputModePolicy;
 import de.aivot.prosuna.backend.elements.models.input.DynamicTextPolicy;
+import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.enums.ElementType;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.utils.ReflectionUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -57,7 +61,9 @@ public class ElementPOJOMapper {
             Object valueToSet;
 
             // Check if the field has the relevant annotations and extract the value accordingly
-            if (field.isAnnotationPresent(InputElementPOJOBinding.class)) {
+            if (field.isAnnotationPresent(AssignmentContextPOJOBinding.class)) {
+                valueToSet = AssignmentContextPreset.mapValue(assignmentBinding(field), effectiveElementValues);
+            } else if (field.isAnnotationPresent(InputElementPOJOBinding.class)) {
                 valueToSet = extractInputFieldValue(effectiveElementValues, field);
             } else if (field.isAnnotationPresent(ReplicatingContainerRowIdPOJOBinding.class)) {
                 valueToSet = rowId;
@@ -256,6 +262,22 @@ public class ElementPOJOMapper {
     }
 
     public static <T extends LayoutElement<C>, C extends BaseElement, S> T createFromPOJO(Class<S> pojoClass) throws ElementDataConversionException {
+        return createFromPOJO(pojoClass, null);
+    }
+
+    @Nonnull
+    private static AssignmentContextPOJOBinding assignmentBinding(@Nonnull Field field) throws ElementDataConversionException {
+        var binding = field.getAnnotation(AssignmentContextPOJOBinding.class);
+        if (field.getType() != AssignmentContextInputElementValue.class || binding.id().isBlank()
+                || field.isAnnotationPresent(InputElementPOJOBinding.class)) {
+            throw new ElementDataConversionException("Invalid assignment context binding on %s.", field);
+        }
+        return binding;
+    }
+
+    public static <T extends LayoutElement<C>, C extends BaseElement, S> T createFromPOJO(
+            @Nonnull Class<S> pojoClass, @Nullable ProcessNodeDefinitionConfigurationLayoutContext context
+    ) throws ElementDataConversionException {
         ElementType targetType;
         String targetId;
         ElementPOJOBindingProperty[] targetProperties;
@@ -310,7 +332,12 @@ public class ElementPOJOMapper {
 
         for (var field : fields) {
             BaseElement fieldElement;
-            if (field.isAnnotationPresent(InputElementPOJOBinding.class)) {
+            if (field.isAnnotationPresent(AssignmentContextPOJOBinding.class)) {
+                if (context == null) {
+                    throw new ElementDataConversionException("Assignment context binding on %s requires the process node layout context.", field);
+                }
+                fieldElement = new AssignmentContextPreset(assignmentBinding(field), context);
+            } else if (field.isAnnotationPresent(InputElementPOJOBinding.class)) {
                 var annotation = field
                         .getAnnotation(InputElementPOJOBinding.class);
 
@@ -354,7 +381,7 @@ public class ElementPOJOMapper {
                 var annotation = genericTypeClass
                         .getAnnotation(ReplicatingContainerLayoutElementElementPOJOBinding.class);
 
-                fieldElement = createFromPOJO(genericTypeClass);
+                fieldElement = createFromPOJO(genericTypeClass, context);
                 applyInputModePolicy(fieldElement, annotation.allowedInputModes(), annotation.defaultInputMode(),
                         annotation.allowedVariableSources(), field, pojoClass);
 
@@ -376,7 +403,7 @@ public class ElementPOJOMapper {
                 var layoutPojoType = field
                         .getType();
 
-                fieldElement = createFromPOJO(layoutPojoType);
+                fieldElement = createFromPOJO(layoutPojoType, context);
 
                 try {
                     applyPropertiesToElement(fieldElement, annotation.properties());

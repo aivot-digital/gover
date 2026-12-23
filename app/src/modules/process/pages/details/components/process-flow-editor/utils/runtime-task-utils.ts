@@ -1,4 +1,5 @@
 import {compareTaskExecutionOrder} from '../../../../../utils/process-task-executions';
+import {getTaskProcessData} from '../../../../../utils/process-data-comparison';
 import {type ProcessInstanceTaskEntity} from '../../../../../entities/process-instance-task-entity';
 
 function pickLatestTask(
@@ -59,13 +60,14 @@ export function getTransferredProcessDataComparisonForEdge(
 
     const sourceTask = tasks.find(task => task.id === targetTask.previousProcessInstanceTaskId && task.processNodeId === fromNodeId);
 
-    if (sourceTask == null) {
+    const currentValue = getTaskProcessData(sourceTask, 'result');
+    if (sourceTask == null || currentValue == null) {
         return null;
     }
 
     if (sourceTask.previousProcessInstanceTaskId == null) {
         return {
-            currentValue: sourceTask.processData,
+            currentValue,
             previousValue: {},
         };
     }
@@ -73,9 +75,9 @@ export function getTransferredProcessDataComparisonForEdge(
     const previousTask = tasks.find((task) => task.id === sourceTask.previousProcessInstanceTaskId);
 
     return {
-        currentValue: sourceTask.processData,
+        currentValue,
         // If permissions or response shaping omit the predecessor, showing no diff is safer than deriving one from
         // the custom and potentially ambiguous processDataDiff representation.
-        previousValue: previousTask?.processData ?? null,
+        previousValue: getTaskProcessData(previousTask),
     };
 }

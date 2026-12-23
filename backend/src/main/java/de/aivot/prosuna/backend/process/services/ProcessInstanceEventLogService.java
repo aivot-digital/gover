@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.enums.ProcessHistoryEventScope;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryInterventions;
@@ -131,6 +132,8 @@ public class ProcessInstanceEventLogService {
                             builder.equal(root.get("processInstanceTaskId"), processInstanceTaskId),
                             builder.isTrue(root.get("isHistoryRelevant"))));
                     case ManualInterventions -> manual;
+                    // The original task can be hidden by a restart, even if the retry never ran.
+                    case PaymentWarnings -> builder.equal(root.get("eventType"), ProcessInstanceEventType.PaymentReviewRequired);
                     case InstanceErrors -> builder.and(builder.isNull(root.get("processInstanceTaskId")),
                             builder.equal(root.get("level"), ProcessNodeExecutionLogLevel.Error), builder.not(manual));
                 };

@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.lib.services.EntityService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.entities.ProcessSlugHistoryEntity;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -31,6 +32,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -220,6 +222,13 @@ public class ProcessService implements EntityService<ProcessEntity, Integer> {
         var process = retrieve(id).orElseThrow(ResponseException::notFound);
 
         var instances = processInstanceRepository.findAllByProcessId(id);
+        // Each deletion commits separately. Reject known holds before deleting any instances or files.
+        var now = Instant.now();
+        if (instances.stream().anyMatch(instance -> instance.getStatus() == ProcessInstanceStatus.Locked
+                || (instance.getStatus() == ProcessInstanceStatus.Aborted && instance.getKeepUntil() != null
+                    && instance.getKeepUntil().isAfter(now)))) {
+            throw ResponseException.conflict("Der Prozess enthält gesperrte Vorgänge oder manuell beendete Vorgänge mit laufender Aufbewahrungsfrist.");
+        }
         var deletedInstances = 0;
         for (var instance : instances) {
             try {

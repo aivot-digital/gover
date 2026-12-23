@@ -26,6 +26,10 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
     @Query(value = "SELECT id FROM process_instances WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Long> lockAccessById(@Param("id") Long id);
 
+    boolean existsByIdAndStatusAndKeepUntilAfter(@Nonnull Long id, @Nonnull ProcessInstanceStatus status, @Nonnull Instant now);
+
+    boolean existsByIdAndStatus(@Nonnull Long id, @Nonnull ProcessInstanceStatus status);
+
     List<ProcessInstanceEntity> findAllByStatus(ProcessInstanceStatus status);
 
     Optional<ProcessInstanceEntity> findByAccessKey(String accessKey);
@@ -34,11 +38,11 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
 
     boolean existsByInboundReference(String inboundReference);
 
-    List<ProcessInstanceEntity> findAllByStatusAndKeepUntilLessThanEqual(ProcessInstanceStatus status,
+    List<ProcessInstanceEntity> findAllByStatusInAndKeepUntilLessThanEqual(@Nonnull Collection<ProcessInstanceStatus> statuses,
                                                                          Instant keepUntil,
                                                                          Pageable pageable);
 
-    long countByStatusAndKeepUntilLessThanEqual(ProcessInstanceStatus status,
+    long countByStatusInAndKeepUntilLessThanEqual(@Nonnull Collection<ProcessInstanceStatus> statuses,
                                                 Instant keepUntil);
 
     List<ProcessInstanceEntity> findAllByCreatedForTestClaimId(Integer createdForTestClaimId);
@@ -46,8 +50,6 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
     List<ProcessInstanceEntity> findAllByProcessId(Integer processId);
 
     boolean existsByProcessId(Integer processId);
-
-    long countAllByStatusIs(ProcessInstanceStatus status);
 
     long countAllByStatusIn(Collection<ProcessInstanceStatus> statuses);
 

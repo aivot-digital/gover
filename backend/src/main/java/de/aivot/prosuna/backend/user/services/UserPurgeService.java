@@ -30,6 +30,7 @@ public class UserPurgeService {
             ProcessInstanceStatus.Created,
             ProcessInstanceStatus.Running,
             ProcessInstanceStatus.Paused,
+            ProcessInstanceStatus.Locked,
             ProcessInstanceStatus.Failed
     );
 
