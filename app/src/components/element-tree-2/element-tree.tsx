@@ -28,6 +28,7 @@ import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
+import {wouldPlaceReferenceInRows} from '../../modules/elements/utils/ui-structure-reference-utils';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
 
 export interface ElementTreeProps<T extends AnyElement> {
@@ -683,6 +684,11 @@ function canDropElementInTree(
 
     const acceptedChildren = ElementChildOptions[displayContext][targetParent.type] ?? [];
     if (tree.type !== ElementType.ConfigLayout && !acceptedChildren.includes(sourceInfo.element.type)) {
+        return false;
+    }
+
+    const targetParents = targetParentPath.flatMap((_, index) => findElementAtPath(tree, targetParentPath.slice(0, index + 1)) ?? []);
+    if (wouldPlaceReferenceInRows(sourceInfo.element, targetParents)) {
         return false;
     }
 

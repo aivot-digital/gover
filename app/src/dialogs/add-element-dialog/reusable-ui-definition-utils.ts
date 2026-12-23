@@ -4,6 +4,7 @@ import {getElementNameForType} from '../../data/element-type/element-names';
 import {getSingleUseSectionAddDisabledReason} from '../../data/element-type/single-use-section-types';
 import {type AnyElement} from '../../models/elements/any-element';
 import {isGroupLayout} from '../../models/elements/form/layout/group-layout';
+import {wouldPlaceReferenceInRows} from '../../modules/elements/utils/ui-structure-reference-utils';
 import {
     type ProcessNodeDefinitionMetadataReusableUiDefinition,
     ProcessNodeDefinitionMetadataReusableUiDefinitionKind,
@@ -156,6 +157,11 @@ function getElementInsertionDisabledReason(
 
     if (target.limitElementTypes != null && !target.limitElementTypes.includes(element.type)) {
         return `Der Elementtyp „${getElementNameForType(element.type)}“ ist für diese Auswahl nicht freigegeben.`;
+    }
+
+    // A copied definition still contains the references that could not be resolved in its source.
+    if (wouldPlaceReferenceInRows(element, target.allParents)) {
+        return 'UI-Definitionen können nicht innerhalb einer Feldgruppe für mehrere Einträge eingebunden werden.';
     }
 
     return getSingleUseSectionAddDisabledReason(target.parentElement, element.type);

@@ -3,7 +3,7 @@ import {type AnyElement} from '../../../models/elements/any-element';
 import {isAnyElementWithChildren} from '../../../models/elements/any-element-with-children';
 import {type UiStructureReferenceElement} from '../../../models/elements/form/content/ui-structure-reference-element';
 import {type GroupLayout} from '../../../models/elements/form/layout/group-layout';
-import {type ElementWithParents, flattenElementsWithParents} from '../../../utils/flatten-elements';
+import {type ElementWithParents, flattenElements, flattenElementsWithParents} from '../../../utils/flatten-elements';
 import {isStringNullOrEmpty} from '../../../utils/string-utils';
 import {
     type ProcessNodeDefinitionMetadataReusableUiDefinition,
@@ -34,7 +34,17 @@ export function getReferenceableElements(uiDefinition: AnyElement): ElementWithP
     return flattenElementsWithParents(uiDefinition, [])
         .filter(({element, parents}) => parents.length > 0 &&
             element.type !== ElementType.UiStructureReference &&
-            !parents.some((parent) => parent.type === ElementType.ReplicatingContainer));
+            !isInRows(parents));
+}
+
+/** The backend rejects references anywhere in rows. `ElementChildOptions` only covers the direct parent. */
+export function wouldPlaceReferenceInRows(element: AnyElement, parents: AnyElement[]): boolean {
+    return isInRows(parents) &&
+        flattenElements(element).some(({type}) => type === ElementType.UiStructureReference);
+}
+
+function isInRows(parents: AnyElement[]): boolean {
+    return parents.some((parent) => parent.type === ElementType.ReplicatingContainer);
 }
 
 /**
