@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.*;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
@@ -35,6 +36,7 @@ import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -1589,6 +1591,37 @@ class CustomerProcessInstanceTaskViewControllerTest {
         );
 
         assertNotNull(fixture.fileUploadMultipartInputService().receivedInputs);
+    }
+
+    @Test
+    void uploadFieldsOfADynamicStructureGrantOnlyTheirTrustedAttachments() throws Exception {
+        var placeholder = new FileUploadInputElement();
+        placeholder.setId("placeholder");
+        var group = new GroupLayoutElement();
+        group.setId("group");
+        group.setChildren(List.of(placeholder));
+        group.setOverride(new ElementOverrideFunctions().setJavascriptCode(
+                JavascriptCode.of("({...element, children: [{...element.children[0], id: 'upload'}]})")));
+        var layout = new GroupLayoutElement();
+        layout.setId("customer-root");
+        layout.setChildren(List.of(group));
+        var provider = new NoOpCustomerProcessNodeDefinition();
+        provider.customerView = new ProcessNodeCustomerView(layout, List.of(),
+                JsonMapperTestUtils.createMapper().readValue(uploadInputs(REFERENCED_ATTACHMENT_KEY), AuthoredElementValues.class), null);
+        var fixture = createFixture(provider, new AuthoredElementValues(), new TestElementDerivationService());
+        when(fixture.processInstanceAttachmentService().retrieve(REFERENCED_ATTACHMENT_KEY))
+                .thenReturn(Optional.of(storedAttachment(REFERENCED_ATTACHMENT_KEY, 42L)));
+        when(fixture.storageService().getDocumentContent(3, "attachments/antrag.pdf"))
+                .thenReturn(new ByteArrayInputStream("content".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(HttpStatus.OK, fixture.controller().downloadAttachment(
+                fixture.procAccess(), fixture.taskAccess(), REFERENCED_ATTACHMENT_KEY, true, null, null).getStatusCode());
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.procAccess(), fixture.taskAccess(), uploadInputs(UUID.fromString("00000000-0000-0000-0000-0000000000a2")),
+                null, null, null, Map.of(), null, new MockHttpServletResponse()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertNull(fixture.fileUploadMultipartInputService().receivedInputs);
     }
 
     private static String uploadInputs(UUID... attachmentKeys) {

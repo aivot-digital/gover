@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadIn
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
@@ -100,7 +101,8 @@ public class FileUploadMultipartInputService {
                                                @Nullable AuthoredElementValues trustedData) throws ResponseException {
         return normalizeInputs(layout, inputs, elementStates, files, fileUris, processInstanceId, processInstanceTaskId, uploadedByUserId, new LinkedHashMap<>(), new LinkedHashMap<>(),
                 // Only new files need a group.
-                files == null || files.length == 0 || trustedData == null ? Map.of() : findStoredGroups(layout, trustedData, processInstanceId));
+                files == null || files.length == 0 || trustedData == null ? Map.of()
+                        : findStoredGroups(ElementStreamUtils.collectRuntimeInputs(layout, elementStates), trustedData, processInstanceId));
     }
 
     @Nonnull
@@ -158,7 +160,8 @@ public class FileUploadMultipartInputService {
         }
 
         if (processInstanceTaskId != null) {
-            updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, referencedAttachmentKeys, attachmentPositions);
+            updateRemovedUploads(ElementStreamUtils.collectRuntimeInputs(layout, elementStates),
+                    processInstanceId, processInstanceTaskId, referencedAttachmentKeys, attachmentPositions);
         }
 
         return new NormalizationResult(
@@ -257,7 +260,7 @@ public class FileUploadMultipartInputService {
                 var childAttachmentGroup = appendAttachmentGroup(attachmentGroup, rowId);
                 var childHasMissingAttachmentGroupPart = hasMissingAttachmentGroupPart || rowId == null;
                 var rowElementStates = resolveRowElementStates(rowStates, rowIndex, rowValue.getId());
-                for (var child : replicatingContainer.getChildren()) {
+                for (var child : ElementStreamUtils.findRuntimeChildren(replicatingContainer, elementStates)) {
                     normalizeElement(
                             child,
                             rowValues,
@@ -286,8 +289,8 @@ public class FileUploadMultipartInputService {
             return;
         }
 
-        if (element instanceof LayoutElement<?> layoutElement) {
-            for (var child : layoutElement.getChildren()) {
+        if (element instanceof LayoutElement<?>) {
+            for (var child : ElementStreamUtils.findRuntimeChildren(element, elementStates)) {
                 normalizeElement(
                         child,
                         values,
@@ -625,6 +628,10 @@ public class FileUploadMultipartInputService {
      * Returns the keys of the stored attachments that the upload fields of the task view may remove. These are the
      * task's own uploads, which are flagged once its inputs no longer reference them. Documents of other tasks stay
      * protected.
+     *
+     * @param layout with a dynamic structure, the {@link ElementStreamUtils#collectRuntimeInputs runtime inputs} of the
+     *               layout, because the structure can contain other upload fields. The same applies to the other methods
+     *               that only take the layout.
      */
     @Nonnull
     public List<UUID> findRemovableAttachmentKeys(@Nonnull BaseElement layout,

@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -287,6 +288,46 @@ class FileUploadMultipartInputServiceTest {
         var documents = (List<Map<String, Object>>) normalized.getLiteral("documents");
         assertEquals("Dynamische Anlage.pdf", documents.getFirst().get("name"));
         assertEquals("Dynamische Anlage.pdf", attachmentService.createdAttachments().getFirst().getFileName());
+    }
+
+    @Test
+    void normalizeInputs_StoresUploadsThatOnlyADynamicStructureContains() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(dynamicGroup("rowGroup",
+                "ctx.effectiveValues.rowProof === undefined ? element.children : [{...element.children[0], id: 'rowProof'}]", createUpload("rowPlaceholder", "Nachweis"))));
+        var layout = createLayout(
+                dynamicGroup("group", "[{...element.children[0], id: 'proof'}]", createUpload("placeholder", "Nachweis")), rows);
+        // The structure left out the placeholder after someone chose a file for it.
+        var inputs = new AuthoredElementValues()
+                .putLiteral("placeholder", List.of(createFileItem("vorher.pdf", "blob:before", 1)))
+                .putLiteral("proof", List.of(createFileItem("a.pdf", "blob:a", 1)))
+                .putLiteral("rows", List.of(createReplicatingRow("row-1", Map.of("rowPlaceholder", List.of(createFileItem("b.pdf", "blob:b", 1))))));
+        var names = List.of("before", "a", "b");
+
+        var normalized = service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user"
+        ).inputs();
+
+        var stored = attachmentService.createdAttachments();
+        assertEquals(List.of("a.pdf", "b.pdf"), stored.stream().map(ProcessInstanceAttachmentEntity::getOriginalFileName).toList());
+        assertNull(normalized.getLiteral("placeholder"));
+        var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, deriveStates(layout, normalized));
+        assertEquals(stored.stream().map(ProcessInstanceAttachmentEntity::getKey).collect(Collectors.toSet()),
+                service.findReferencedAttachmentKeys(runtimeInputs, normalized));
+        // Removing the file later flags it, so the sets of the dynamic upload fields must be known.
+        assertEquals(attachmentSetService.createdSets().stream().map(ProcessInstanceAttachmentSetEntity::getId).toList(),
+                attachmentService.removedUploadUpdates().getLast().attachmentSetIds());
     }
 
     @Test
@@ -1394,6 +1435,14 @@ class FileUploadMultipartInputServiceTest {
 
     private static ProcessInstanceAttachmentEntity storedAttachment(String fileName, String group) {
         return ProcessInstanceAttachmentEntity.of(fileName, fileName, group, 1, 42L, null, new byte[]{1});
+    }
+
+    /** @param children the JavaScript expression for the children that the structure has at runtime */
+    private static GroupLayoutElement dynamicGroup(String id, String children, BaseFormElement... placeholders) {
+        var group = createLayout(placeholders);
+        group.setId(id);
+        group.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, children: " + children + "})")));
+        return group;
     }
 
     private static GroupLayoutElement createLayout(BaseFormElement... children) {

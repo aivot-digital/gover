@@ -232,7 +232,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             return values;
         }
 
-        return replaceStoredTaskViewFileUploadItems(taskView.layout, values, storedFileItemsRef.current);
+        return replaceStoredTaskViewFileUploadItems(values, storedFileItemsRef.current);
     }, [taskView]);
 
     // Each update stores the files it sends, so later updates must reference the stored attachments instead of
@@ -240,12 +240,11 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const adoptSavedTaskView = useCallback((payload: AuthoredElementValues, updatedTaskView: TaskView, recipientRevision?: number): AuthoredElementValues => {
         let persistedPayload = payload;
         if (taskView != null) {
-            const storedFileItems = collectStoredTaskViewFileUploadItems(taskView.layout, payload, updatedTaskView.data);
+            const storedFileItems = collectStoredTaskViewFileUploadItems(payload, updatedTaskView.data);
             storedFileItems.forEach((storedItem, uri) => storedFileItemsRef.current.set(uri, storedItem));
             if (storedFileItems.size > 0) {
-                persistedPayload = replaceStoredTaskViewFileUploadItems(taskView.layout, payload, storedFileItems);
+                persistedPayload = replaceStoredTaskViewFileUploadItems(payload, storedFileItems);
                 latestTaskInputDataRef.current = replaceStoredTaskViewFileUploadItems(
-                    taskView.layout,
                     latestTaskInputDataRef.current,
                     storedFileItems,
                 );
@@ -253,7 +252,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             }
 
             // Stored and removed files change the attachments of the instance, e.g. for attachment displays.
-            if (haveTaskViewFileUploadItemsChanged(taskView.layout, lastPersistedTaskInputDataRef.current, persistedPayload)) {
+            if (haveTaskViewFileUploadItemsChanged(lastPersistedTaskInputDataRef.current, persistedPayload)) {
                 setTaskAttachmentsReloadCount((count) => count + 1);
             }
 
