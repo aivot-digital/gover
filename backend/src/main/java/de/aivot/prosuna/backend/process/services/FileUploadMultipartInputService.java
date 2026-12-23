@@ -633,17 +633,26 @@ public class FileUploadMultipartInputService {
     /**
      * Settles the attachments when a task replaces values of its instance. Attachments that only the earlier values
      * reference are hidden from later steps but retained, also those of other tasks. The task's own uploads follow the
-     * new values, even if the last inputs still contain files of fields that the task did not take.
+     * new values, even if the last inputs still contain files of fields that the task did not take. This covers all
+     * attachment sets of the task, because a dynamic structure may no longer contain the field of an earlier upload.
      *
      * @param earlierKeys the keys that the replaced values reference
      * @param currentKeys the keys that the new values reference
      */
-    public void replaceAttachments(@Nonnull BaseElement layout,
-                                   @Nonnull Long processInstanceId,
+    public void replaceAttachments(@Nonnull Long processInstanceId,
                                    @Nonnull Long processInstanceTaskId,
                                    @Nonnull Set<UUID> earlierKeys,
-                                   @Nonnull Set<UUID> currentKeys) throws ResponseException {
-        updateRemovedUploads(layout, processInstanceId, processInstanceTaskId, currentKeys, Map.of());
+                                   @Nonnull Set<UUID> currentKeys) {
+        processInstanceAttachmentService.updateRemovedUploadsOfTask(
+                processInstanceTaskId,
+                processInstanceAttachmentSetService
+                        .findAllByProcessInstanceIdAndTaskId(processInstanceId, processInstanceTaskId)
+                        .stream()
+                        .map(ProcessInstanceAttachmentSetEntity::getId)
+                        .toList(),
+                currentKeys,
+                Map.of()
+        );
         processInstanceAttachmentService.replace(processInstanceId, earlierKeys
                 .stream()
                 .filter(key -> !currentKeys.contains(key))

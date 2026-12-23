@@ -176,6 +176,7 @@ class DataReviewActionNodeV1Test {
     private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
     private final ProsunaConfig prosunaConfig = mock(ProsunaConfig.class);
     private final ProcessInstanceAttachmentService attachmentService = mock(ProcessInstanceAttachmentService.class);
+    private final ProcessInstanceAttachmentSetService attachmentSetService = mock(ProcessInstanceAttachmentSetService.class);
 
     private final ProcessNodeEntity nodeEntity = new ProcessNodeEntity().setId(1).setProcessId(2).setProcessVersion(3)
             .setName("Antrag prüfen").setDescription("Antragsdaten prüfen.");
@@ -2724,7 +2725,7 @@ class DataReviewActionNodeV1Test {
     private DataReviewActionNodeV1 createNode(AssignmentContextAssigneeResolverService resolver) {
         return new DataReviewActionNodeV1(resolver, assignmentService, new ElementDataTransformService(),
                 derivationService, new AuthoredInputValueService(JsonMapperTestUtils.createMapper()), mock(VDepartmentShadowedService.class), prosunaConfig,
-                new FileUploadMultipartInputService(attachmentService, mock(ProcessInstanceAttachmentSetService.class), null), attachmentService);
+                new FileUploadMultipartInputService(attachmentService, attachmentSetService, null), attachmentService);
     }
 
     private static AssignmentContextInputElementValue selection(String type, String id) {
@@ -2814,6 +2815,30 @@ class DataReviewActionNodeV1Test {
         assertEquals(Set.of(byStaff), FileUploadMultipartInputService.findAttachmentKeys(result.getProcessData().get("proof")));
         assertEquals(Set.of(internal), FileUploadMultipartInputService.findAttachmentKeys(result.getProcessData().get("evidence")));
         verify(attachmentService).replace(17L, List.of(submitted));
+    }
+
+    @Test
+    void dropsTheFilesOfFieldsThatADynamicStructureNoLongerContains() throws Exception {
+        configuration.dataDefinition = group("data", text("kind", "Art"), text("name", "Name"), dynamic("details",
+                "ctx.effectiveValues.kind === 'A' ? [{...element.children[0], id: 'proof', destinationKey: 'proof'}] : element.children", upload("placeholder")));
+        task.getProcessData().put("kind", "A");
+        var kept = UUID.randomUUID();
+        // An earlier automatic save stored a file for the field.
+        when(attachmentSetService.findAllByProcessInstanceIdAndTaskId(17L, 5L))
+                .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(3).setDataKey("proof")));
+
+        var update = staffView().data()
+                .putLiteral("kind", "B").putLiteral(choice("kind"), "corrected").putLiteral(note("kind"), "Falsche Art")
+                .putLiteral("proof", List.of(file(UUID.randomUUID(), "scan.pdf")))
+                .putLiteral(choice("details"), "corrected").putLiteral(note("details"), "Fehlte")
+                .putLiteral("placeholder", List.of(file(kept, "anlage.pdf")));
+        staffEvent(EVENT_REQUEST_CORRECTION, update.clone().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(3), Set.of(kept), Map.of());
+        clearInvocations(attachmentService);
+
+        task.setNodeData(Map.of()).setStatus(ProcessTaskStatus.AwaitingStaff);
+        staffEvent(EVENT_ACCEPT, update.putLiteral(choice("name"), "correct"));
+        verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(3), Set.of(kept), Map.of());
     }
 
     private static FileUploadInputElement upload(String id) {

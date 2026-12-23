@@ -1282,7 +1282,7 @@ class FileUploadMultipartInputServiceTest {
         var replacedKey = UUID.fromString("00000000-0000-0000-0000-00000000000a");
         var keptKey = UUID.fromString("00000000-0000-0000-0000-00000000000b");
 
-        service.replaceAttachments(layout, 42L, 9L, Set.of(replacedKey, keptKey), Set.of(keptKey, ownKey));
+        service.replaceAttachments(42L, 9L, Set.of(replacedKey, keptKey), Set.of(keptKey, ownKey));
 
         assertEquals(List.of(replacedKey), attachmentService.replacedKeys);
         assertEquals(

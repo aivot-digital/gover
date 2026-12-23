@@ -1326,13 +1326,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Fields without a data key have their files only here. For all others the process data decide, because several
         // fields can have the same data key. They also cover hidden fields and data keys outside the review.
         var currentFiles = filesWithoutDataKey(inputs, derived.getEffectiveValues());
-        GroupLayoutElement internalInputs = null;
         // The reviewed data come first, so that they win where the internal information uses the same data key.
         var definitions = new ArrayList<>(List.of(definition));
         var values = new EffectiveElementValues();
         var states = new ComputedElementStates();
         if (internalDefinition != null) {
-            internalInputs = runtimeInputs(internalDefinition, internalDerived);
+            var internalInputs = runtimeInputs(internalDefinition, internalDerived);
             currentFiles.addAll(filesWithoutDataKey(internalInputs, internalValues));
             definitions.add(internalDefinition);
             values.putAll(internalValues);
@@ -1345,8 +1344,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 new DerivedRuntimeElementData(values, states), earlierData, earlierValues);
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         var instanceId = context.getThisProcessInstance().getId();
-        fileUploadMultipartInputService.replaceAttachments(staffLayout(inputs, internalInputs),
-                instanceId, context.getThisTask().getId(),
+        fileUploadMultipartInputService.replaceAttachments(instanceId, context.getThisTask().getId(),
                 FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(earlierData)), currentFiles);
         // Another field with the same data key can win, but the recorded values still show the file that lost.
         var lostFiles = FileUploadMultipartInputService.findAttachmentKeys(
@@ -1380,15 +1378,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private void handOverFiles(@Nonnull ProcessNodeExecutionContextBase context,
                                @Nonnull DataReviewActionNodeV1Config configuration,
                                @Nonnull DataReviewState state,
-                               @Nonnull DerivedRuntimeElementData derived) throws ResponseException {
+                               @Nonnull DerivedRuntimeElementData derived) {
         var instanceId = context.getThisProcessInstance().getId();
         var inputs = runtimeInputs(withoutSummaries(configuration.dataDefinition, derived), derived);
         var files = attachmentKeys(inputs, Objects.requireNonNullElse(state.values(), Map.of()), upload -> true);
         var currentFiles = new HashSet<>(files);
         // The dynamic structure of the internal information is unknown while participants answer, but not its files.
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(state.internalValues())));
-        fileUploadMultipartInputService.replaceAttachments(staffLayout(inputs, configuration.internalInformation),
-                instanceId, context.getThisTask().getId(), Set.of(), currentFiles);
+        fileUploadMultipartInputService.replaceAttachments(instanceId, context.getThisTask().getId(), Set.of(), currentFiles);
         processInstanceAttachmentService.retain(instanceId, files);
     }
 
