@@ -326,6 +326,9 @@ Changes to the app will be hot-reloaded automatically.
 Changes to the `backend/mails` module require a rebuild by running `npm run build:dev --prefix ./backend/mails` again from the repository root.
 Changes to the backend require a restart of the Prosuna application.
 
+The [Playwright guide](../app/playwright/README.md) covers isolated browser integration tests and local
+end-to-end tests. Only the latter require a running development or QA installation.
+
 ## 5 View API Documentation
 
 You can view the API documentation for the backend application at [http://localhost:9595/api/public/docs/swagger.html](http://localhost:9595/api/public/docs/swagger.html) after starting the backend application.

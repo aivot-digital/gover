@@ -1,0 +1,47 @@
+# Prosuna Playwright tests
+
+Follow the repository instructions and [the QA guide](README.md). Run commands from `app/`.
+
+## Choosing a test
+
+- Keep live end-to-end scenarios under `e2e/<area>/<behavior>.spec.ts`. Use kebab-case paths and English test titles.
+- Put exploratory work in `e2e/.local/` when requested. Move a reproducible regression into its subject area for review.
+- Test one observable outcome per scenario. Reproduce the original failure when adding a regression test.
+- For E2E tests use the running installation. Never start, stop or reconfigure services without an explicit request.
+  Keep real Prosuna requests intact in `e2e/`. Avoid API mocks, direct database changes and authentication shortcuts.
+- Keep isolated browser tests in `integration/`. Use the built frontend and intercept requests at the browser
+  context so new tabs use the same synthetic responses. Fail on unexpected requests. Never import E2E fixtures,
+  read local credentials or depend on a running installation in this suite.
+
+## Fixtures and interactions
+
+- Import `expect` from `@playwright/test`. For live tests import `test` from [fixtures/test.ts](fixtures/test.ts) so the environment checks run.
+- For an authenticated browser, import `staffTest as test` from [fixtures/staff.ts](fixtures/staff.ts)
+  and tag the scenario `@requires-auth`. Use the real login flow in [pages/staff-login.ts](pages/staff-login.ts) for login tests.
+- Tag tests that change application data `@writes`. Use [fixtures/team.ts](fixtures/team.ts) as the example
+  for checking permissions, tracking a created resource and cleaning it up even when an assertion fails.
+  Reserve `@smoke` for short checks that leave application data unchanged.
+- Reuse existing fixtures and page helpers. Prefer accessible roles, names and labels, retrying assertions and specific
+  responses. Avoid fixed sleeps, generated CSS selectors, position-based clicks and dependencies on test order.
+- Keep each test independent. Use relative URLs, synthetic inputs and generated identifiers. Never rely on
+  a developer's saved session, a particular database ID, pre-existing records or another test's changes.
+
+## Protecting data
+
+- Use only approved development or QA targets. Do not change the user's local environment file or enable writes
+  on a different target to make a test pass. Never use live external payments or real recipients.
+- Only remove data created by the current test. Verify ownership by ID and unique test marker before cleanup.
+  For process tests, use a dedicated process version. Never reuse or end another person's test session.
+- Keep credentials, private URLs, session state, recorded inputs and artifacts out of source, logs and PRs.
+  Keep credential entry in the shared login helper. Playwright includes `fill()` values in HTML step titles.
+  Run sign-in scenarios from the CLI or in headed mode. UI mode enables live traces even with tracing disabled
+  in the configuration. Treat codegen output as a draft. Replace hard-coded values and add meaningful assertions
+  before sharing it.
+
+## Verification
+
+- Run `npm run test:playwright:typecheck`. Run isolated tests on both projects with `npm run test:integration`.
+  For a live test use `npm run test:e2e -- <file>.spec.ts --repeat-each=2`.
+  For local drafts use `E2E_LOCAL_ONLY=1 npm run test:e2e -- <file>.spec.ts`.
+- Report passed, skipped and failed tests separately. State missing prerequisites. Never weaken a check,
+  add a retry or enable a write target just to turn a failing run green.
