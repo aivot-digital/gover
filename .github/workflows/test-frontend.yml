@@ -7,34 +7,68 @@ on:
         required: true
         type: string
 
+env:
+  BUILD_VERSION: ${{ inputs.build_version }}
+
 jobs:
-  testFrontend:
-    name: Run frontend checks
+  vitest:
+    name: Vitest (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
-    env:
-      BUILD_VERSION: ${{ inputs.build_version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up Node.js
+      - &setupNode
+        name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 26.7.0
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: Install dependencies
+      - &installDependencies
+        name: Install dependencies
         working-directory: app
         run: npm ci
+
+      - name: Run unit tests
+        working-directory: app
+        run: npm test -- --shard=${{ matrix.shard }}/2
+
+  typecheckAndBrowser:
+    name: Typecheck and editor drafts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - *setupNode
+      - *installDependencies
 
       - name: Run typecheck
         working-directory: app
         run: npm run typecheck
 
-      - name: Run unit tests
+      - name: Test editor drafts in Chrome
         working-directory: app
-        run: npm test
+        run: npm run test:editor-drafts:browser
+
+  assets:
+    name: Asset compression and delivery
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      # The compression test uses only Node.js built-ins.
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26.7.0
 
       - name: Test asset compression
         working-directory: app
@@ -47,3 +81,16 @@ jobs:
         run: |
           docker run --rm --network none prosuna-nginx-test
           docker run --rm --network none -e PROSUNA_CSP_REPORTING_ENABLED=true prosuna-nginx-test
+
+  # Keep the existing check name for branch protection and report failures from every parallel job.
+  testFrontend:
+    name: Run frontend checks
+    runs-on: ubuntu-24.04
+    needs: [vitest, typecheckAndBrowser, assets]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Require all frontend checks to pass
+        run: |
+          test "${{ needs.vitest.result }}" = success
+          test "${{ needs.typecheckAndBrowser.result }}" = success
+          test "${{ needs.assets.result }}" = success

@@ -137,6 +137,7 @@ Run the finite Nginx HTTP regression check from the repository root:
 ```sh
 docker build -f container/Containerfile.nginx-test -t prosuna-nginx-test .
 docker run --rm --network none prosuna-nginx-test
+docker run --rm --network none -e PROSUNA_CSP_REPORTING_ENABLED=true prosuna-nginx-test
 ```
 
 This script creates fixtures and starts Nginx only inside the disposable
