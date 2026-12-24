@@ -9,9 +9,19 @@ Follow the repository instructions and [the QA guide](README.md). Run commands f
 - Test one observable outcome per scenario. Reproduce the original failure when adding a regression test.
 - For E2E tests use the running installation. Never start, stop or reconfigure services without an explicit request.
   Keep real Prosuna requests intact in `e2e/`. Avoid API mocks, direct database changes and authentication shortcuts.
-- Keep isolated browser tests in `integration/`. Use the built frontend and intercept requests at the browser
+- Keep browser integration tests in `integration/`. Use the built frontend and intercept requests at the browser
   context so new tabs use the same synthetic responses. Fail on unexpected requests. Never import E2E fixtures,
   read local credentials or depend on a running installation in this suite.
+- Use `isolated-e2e/<area>/` and [its configuration](../playwright.isolated-e2e.config.ts) for complete
+  flows requiring a disposable installation. Always use `@isolated`, `@requires-auth`, `@writes` and
+  the relevant `@database`, `@fault-injection`, `@restart`, `@external-service` or `@identity-admin` tags.
+  Check `requireIsolated` in infrastructure helpers. Use `isolatedQuery` and `verifiedBackendControl` for
+  direct database access and restarts. Never provision the installation as part of normal test discovery.
+- Cover independent component states in colocated Vitest tests and independent service rules in JUnit.
+  Preserve end-to-end outcomes that depend on the interaction of multiple components.
+- Give each scenario a unique English behaviour title within its file. Use tags for requirements.
+  When changing a Vitest or JUnit check with [manual steps](reporting/unit-guides.mjs), verify that
+  the report still identifies the right variant. Keep raw test inputs and error messages out of tickets.
 
 ## Fixtures and interactions
 
@@ -25,6 +35,14 @@ Follow the repository instructions and [the QA guide](README.md). Run commands f
   responses. Avoid fixed sleeps, generated CSS selectors, position-based clicks and dependencies on test order.
 - Keep each test independent. Use relative URLs, synthetic inputs and generated identifiers. Never rely on
   a developer's saved session, a particular database ID, pre-existing records or another test's changes.
+- Tag the additional account, test mailbox and participant identity requirements with
+  `@requires-denied-staff`, `@mailpit` and `@requires-oidc` respectively.
+- Write manual steps in English and quote the exact German controls. Use `checkStep` or `press`
+  from [scenario.ts](reporting/scenario.ts) for each safe business action and visible outcome,
+  including successful steps. Use `test.step` alone for timing-sensitive or nonvisual checks.
+  Select only reviewed synthetic regions. Exclude credentials, identity pages, private links, free text
+  from others and whole-page screenshots. Never put runtime secrets or user input in step titles.
+  Keep observed results separate from expectations and report uncertain impact as unknown.
 
 ## Protecting data
 
@@ -40,8 +58,9 @@ Follow the repository instructions and [the QA guide](README.md). Run commands f
 
 ## Verification
 
-- Run `npm run test:playwright:typecheck`. Run isolated tests on both projects with `npm run test:integration`.
+- Run `npm run test:playwright:typecheck` and `npm run test:qa:check`. Run browser integration tests on both projects with `npm run test:integration`.
   For a live test use `npm run test:e2e -- <file>.spec.ts --repeat-each=2`.
+  For an explicitly approved disposable target use `npm run test:e2e:isolated -- <file>.spec.ts --repeat-each=2`.
   For local drafts use `E2E_LOCAL_ONLY=1 npm run test:e2e -- <file>.spec.ts`.
 - Report passed, skipped and failed tests separately. State missing prerequisites. Never weaken a check,
   add a retry or enable a write target just to turn a failing run green.

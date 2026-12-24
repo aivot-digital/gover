@@ -10,6 +10,7 @@ export default defineConfig({
     outputDir: './test-results/e2e',
     reporter: [
         ['list'],
+        ['./playwright/reporting/qa-reporter.ts', {suite: 'e2e'}],
         ['html', {outputFolder: 'playwright-report/e2e', open: 'never'}],
     ],
     forbidOnly: !!process.env.CI,

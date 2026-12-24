@@ -1,4 +1,4 @@
-import {renderHook, waitFor} from '@testing-library/react';
+import {render, renderHook, screen, waitFor} from '@testing-library/react';
 import {type ReactNode} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import {loadDomainAndUserSelectOptions} from '../../../components/domain-user-select-field/domain-user-select-options';
@@ -37,6 +37,36 @@ describe('assignment suggestions', () => {
         rerender({type: null});
         expect(result.current.suggestions).toEqual([[], []]);
         expect(loadDomainAndUserSelectOptions).toHaveBeenCalledExactlyOnceWith(false, constraint);
+    });
+
+    it('keeps the assignment inputs available when suggestions cannot be loaded', async () => {
+        const constraint = {processId: 7, processVersion: 2, requiredPermissions: ['process_instance.edit_task']};
+        vi.mocked(loadDomainAndUserSelectOptions)
+            .mockResolvedValueOnce([
+                {key: 'user:abc', value: {type: 'user', id: 'abc'}, label: 'Ada', group: 'Mitarbeitende'},
+            ])
+            .mockRejectedValueOnce(new Error('Suggestions unavailable'));
+
+        function AssignmentInputs() {
+            const suggestions = useAssignmentSuggestions('assignment-selection', {type: 'NoCodeStaticValue', value: 'user'});
+            return <output>{JSON.stringify(suggestions)}</output>;
+        }
+
+        const {rerender} = render(
+            <AssignmentSuggestionProvider constraint={constraint}>
+                <AssignmentInputs />
+            </AssignmentSuggestionProvider>,
+        );
+        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Ada'));
+
+        const newVersion = {...constraint, processVersion: 3};
+        rerender(
+            <AssignmentSuggestionProvider constraint={newVersion}>
+                <AssignmentInputs />
+            </AssignmentSuggestionProvider>,
+        );
+        expect(loadDomainAndUserSelectOptions).toHaveBeenLastCalledWith(false, newVersion);
+        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('[[],[]]'));
     });
 
     it('never loads an unrestricted directory outside an assignment field', () => {

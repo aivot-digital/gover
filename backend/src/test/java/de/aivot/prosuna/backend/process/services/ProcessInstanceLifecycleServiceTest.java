@@ -151,6 +151,43 @@ class ProcessInstanceLifecycleServiceTest {
         verifyNoInteractions(tasks, events, work, audit, evidence);
     }
 
+    @ParameterizedTest
+    @EnumSource(ProcessInstanceIntervention.class)
+    void invalidNotesLeaveTheInstanceEvidenceAndHistoryUnchanged(ProcessInstanceIntervention action) {
+        grant(PROCESS_INSTANCE_PAUSE_RESUME);
+        grant(PROCESS_INSTANCE_TERMINATE);
+        if (action == InstanceUnlocked) locked();
+        var initialStatus = instance.getStatus();
+        var files = new MultipartFile[]{mock(MultipartFile.class)};
+        for (var note : List.of("", " \n ", "Öffentliche Prüfung\n" + "ä".repeat(4087 - "Öffentliche Prüfung\n".length()) + "ß")) {
+            var request = new ProcessInstanceInterventionRequest(action, initialStatus, action == InstanceUnlocked ? 79L : null,
+                    List.of(), List.of(), note, List.of());
+            assertEquals(HttpStatus.BAD_REQUEST,
+                    assertThrows(ResponseException.class, () -> service.intervene(17L, actor, request, files)).getStatus());
+            assertEquals(initialStatus, instance.getStatus());
+        }
+        verify(instances, never()).save(any());
+        verifyNoInteractions(events, work, evidence, audit, attachments);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProcessInstanceIntervention.class)
+    void recordsTheFullNoteAtTheCharacterLimit(ProcessInstanceIntervention action) throws Exception {
+        grant(PROCESS_INSTANCE_PAUSE_RESUME);
+        grant(PROCESS_INSTANCE_TERMINATE);
+        if (action == InstanceUnlocked) locked();
+        var prefix = "Öffentliche Prüfung\n";
+        var note = prefix + "ä".repeat(4087 - prefix.length());
+        var request = new ProcessInstanceInterventionRequest(action, instance.getStatus(), action == InstanceUnlocked ? 79L : null,
+                List.of(), List.of(), note, List.of());
+        service.intervene(17L, actor, request, null);
+        var event = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events).save(event.capture());
+        assertEquals(action.eventType(), event.getValue().getEventType());
+        assertEquals("Vermerk: " + note, event.getValue().getMessage());
+        verify(audit).addRequiredAuditEntry(any());
+    }
+
     @Test
     void rejectsBlankNotesAndStaleDialogs() {
         locked();

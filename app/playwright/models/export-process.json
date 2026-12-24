@@ -1,0 +1,670 @@
+{
+  "appVersion": "",
+  "appBuildNumber": "",
+  "exportTimestamp": "2026-12-22T14:19:56Z",
+  "createdByVendor": "Testprozess",
+  "process": {
+    "id": 0,
+    "internalTitle": "Testprozess – Vorgangsverlauf exportieren",
+    "departmentId": null,
+    "accessKey": null,
+    "slug": "test-vorgangsverlauf-export",
+    "versionCount": 0,
+    "draftedVersion": null,
+    "publishedVersion": null,
+    "created": "2026-12-22T14:19:56Z",
+    "updated": "2026-12-22T14:19:56Z"
+  },
+  "version": {
+    "processId": 0,
+    "processVersion": 1,
+    "status": "Drafted",
+    "publicTitle": "Testprozess – Vorgangsverlauf exportieren",
+    "caseNumberType": "CROCKFORD_BASE32",
+    "caseNumberTemplate": null,
+    "notes": null,
+    "retentionTimeValue": 30,
+    "retentionTimeUnit": "Days",
+    "instanceDeadlineDays": null,
+    "themeId": null,
+    "legalSupportDepartmentId": null,
+    "technicalSupportDepartmentId": null,
+    "imprintDepartmentId": null,
+    "privacyDepartmentId": null,
+    "accessibilityDepartmentId": null,
+    "processSpecificPrivacyStatement": null,
+    "processSpecificAccessibilityStatement": null,
+    "created": "2026-12-22T14:19:56Z",
+    "updated": "2026-12-22T14:19:56Z",
+    "published": null,
+    "revoked": null
+  },
+  "nodes": [
+    {
+      "id": 1,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Testformular übermitteln",
+      "description": "Erfasst Beispiele für veränderliche, zu entfernende und unveränderte Vorgangsdaten sowie optional Anlagen.",
+      "dataKey": "eingang",
+      "processNodeDefinitionKey": "de.aivot.form.form",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "formSlug": {
+          "type": "Literal",
+          "value": "exporttest"
+        },
+        "formLayout": {
+          "type": "Literal",
+          "value": {
+            "type": 0,
+            "id": "export-test-form",
+            "publicTitle": "Testformular – Vorgangsverlauf",
+            "showOnFormIndexPage": false,
+            "children": [
+              {
+                "type": 1,
+                "id": "test-angaben",
+                "title": "Angaben und Anlagen",
+                "children": [
+                  {
+                    "type": 15,
+                    "id": "titel",
+                    "label": "Bezeichnung der Veranstaltung",
+                    "destinationKey": "veranstaltung.titel",
+                    "weight": 12,
+                    "hint": "Beispiel: Frühlingsfest – Musik & Begegnung",
+                    "required": true
+                  },
+                  {
+                    "type": 15,
+                    "id": "ort",
+                    "label": "Ursprünglicher Veranstaltungsort",
+                    "destinationKey": "veranstaltung.ort",
+                    "weight": 12,
+                    "hint": "Beispiel: Rathaus",
+                    "required": true
+                  },
+                  {
+                    "type": 15,
+                    "id": "neuer-ort",
+                    "label": "Neuer Veranstaltungsort",
+                    "destinationKey": "veranstaltung.neuerOrt",
+                    "weight": 12,
+                    "hint": "Beispiel: Stadtpark. Dieser Wert ersetzt später den ursprünglichen Veranstaltungsort.",
+                    "required": true
+                  },
+                  {
+                    "type": 15,
+                    "id": "vorlaeufig",
+                    "label": "Vorläufige Angabe",
+                    "destinationKey": "veranstaltung.vorlaeufig",
+                    "weight": 12,
+                    "hint": "Beispiel: Entwurf 1. Diese Angabe wird bei der automatischen Verarbeitung entfernt.",
+                    "required": true
+                  },
+                  {
+                    "type": 8,
+                    "id": "teilnehmende",
+                    "label": "Anzahl der Teilnehmenden",
+                    "destinationKey": "veranstaltung.teilnehmende",
+                    "weight": 12,
+                    "hint": "Beispiel: 42. Dieser Wert bleibt während des gesamten Vorgangs erhalten.",
+                    "required": true,
+                    "decimalPlaces": 0
+                  },
+                  {
+                    "type": 15,
+                    "id": "beschreibung",
+                    "label": "Beschreibung",
+                    "destinationKey": "veranstaltung.beschreibung",
+                    "weight": 12,
+                    "hint": "Erfassen Sie einen kurzen mehrzeiligen Text. Verwenden Sie bei Bedarf Umlaute und Sonderzeichen.",
+                    "isMultiline": true
+                  },
+                  {
+                    "type": 22,
+                    "id": "nachweis-a",
+                    "label": "Anlage A (PDF)",
+                    "destinationKey": "nachweise.a",
+                    "weight": 12,
+                    "hint": "Optional. Wählen Sie eine kleine PDF-Datei aus.",
+                    "extensions": [
+                      "pdf"
+                    ],
+                    "isMultifile": false,
+                    "minFiles": 0,
+                    "maxFiles": 1,
+                    "submittedFileName": "Nachweis"
+                  },
+                  {
+                    "type": 22,
+                    "id": "nachweis-b",
+                    "label": "Anlage B (PDF)",
+                    "destinationKey": "nachweise.b",
+                    "weight": 12,
+                    "hint": "Optional. Wählen Sie eine zweite PDF-Datei mit anderem Inhalt aus. Beide Anlagen erhalten den Namen Nachweis.pdf.",
+                    "extensions": [
+                      "pdf"
+                    ],
+                    "isMultifile": false,
+                    "minFiles": 0,
+                    "maxFiles": 1,
+                    "submittedFileName": "Nachweis"
+                  },
+                  {
+                    "type": 22,
+                    "id": "zip-anlage",
+                    "label": "Weitere Anlage (ZIP)",
+                    "destinationKey": "nachweise.zip",
+                    "weight": 12,
+                    "hint": "Optional. Diese gewöhnliche ZIP-Anlage soll später im Vorgangspaket enthalten sein.",
+                    "extensions": [
+                      "zip"
+                    ],
+                    "isMultifile": false,
+                    "minFiles": 0,
+                    "maxFiles": 1,
+                    "submittedFileName": "Weitere-Anlage"
+                  }
+                ]
+              },
+              {
+                "type": 19,
+                "id": "test-zusammenfassung"
+              },
+              {
+                "type": 18,
+                "id": "test-uebermittlung"
+              }
+            ]
+          }
+        },
+        "identities": {
+          "type": "Literal",
+          "value": []
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 2,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Testaktenzeichen vergeben",
+      "description": "Ordnet dem Vorgang das Aktenzeichen AZ-EXPORT-TEST-001 zu, damit es in PDF und ZIP geprüft werden kann.",
+      "dataKey": "aktenzeichen",
+      "processNodeDefinitionKey": "de.aivot.core.assign_file_number",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "mode": {
+          "type": "Literal",
+          "value": "existing"
+        },
+        "existingFileNumber": {
+          "type": "Literal",
+          "value": "AZ-EXPORT-TEST-001"
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 3,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Angaben prüfen und ergänzen",
+      "description": "Erster Haltepunkt. Ermöglicht einen manuellen Export während der Bearbeitung und erzeugt einen nachvollziehbaren Vermerk.",
+      "dataKey": "pruefung",
+      "processNodeDefinitionKey": "de.aivot.core.manual_action",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "task_description": {
+          "type": "Literal",
+          "value": "<p>Der Vorgang befindet sich jetzt am ersten Haltepunkt. Öffnen Sie vor dem Abschluss dieser Aufgabe den Vorgangsverlauf und exportieren Sie das Verlaufsprotokoll sowie beide ZIP-Pakete.</p><p>Ergänzen Sie anschließend die Beschreibung und das Prüfergebnis. Erfassen Sie im Vermerk einen eindeutigen Text, zum Beispiel „Vermerk vor dem Export – geprüft“. Für den Test eines mehrseitigen PDF-Dokuments können Sie einen längeren, formatierten Vermerk verwenden.</p>"
+        },
+        "ui_definition": {
+          "type": "Literal",
+          "value": {
+            "type": 3,
+            "id": "pruefung-angaben",
+            "name": "Prüfung",
+            "weight": 12,
+            "children": [
+              {
+                "type": 15,
+                "id": "pruefung-beschreibung",
+                "label": "Beschreibung ergänzen",
+                "destinationKey": "veranstaltung.beschreibung",
+                "weight": 12,
+                "hint": "Ergänzen Sie die ursprünglichen Angaben.",
+                "isMultiline": true
+              },
+              {
+                "type": 15,
+                "id": "pruefung-ergebnis",
+                "label": "Prüfergebnis",
+                "destinationKey": "pruefung.ergebnis",
+                "weight": 12,
+                "hint": "Beispiel: Fachlich geprüft.",
+                "required": true
+              }
+            ]
+          }
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 4,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Vorgangsdaten gezielt verändern",
+      "description": "Ersetzt den Veranstaltungsort durch den neuen Ort, ergänzt den freigegebenen Ort in den Prüfdaten und entfernt die vorläufige Angabe.",
+      "dataKey": "datenAendern",
+      "processNodeDefinitionKey": "de.aivot.core.data_mapping",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "cleanupEmptyContainers": {
+          "type": "Literal",
+          "value": false
+        },
+        "rules": {
+          "type": "Literal",
+          "value": [
+            {
+              "id": "regel-ort-ersetzen",
+              "values": {
+                "operation": {
+                  "type": "Literal",
+                  "value": "copy"
+                },
+                "source": {
+                  "type": "Literal",
+                  "value": "veranstaltung.neuerOrt"
+                },
+                "target": {
+                  "type": "Literal",
+                  "value": "veranstaltung.ort"
+                }
+              }
+            },
+            {
+              "id": "regel-ort-ergaenzen",
+              "values": {
+                "operation": {
+                  "type": "Literal",
+                  "value": "copy"
+                },
+                "source": {
+                  "type": "Literal",
+                  "value": "veranstaltung.ort"
+                },
+                "target": {
+                  "type": "Literal",
+                  "value": "pruefung.freigegebenerOrt"
+                }
+              }
+            },
+            {
+              "id": "regel-vorlaeufig-loeschen",
+              "values": {
+                "operation": {
+                  "type": "Literal",
+                  "value": "delete"
+                },
+                "source": {
+                  "type": "Literal",
+                  "value": "veranstaltung.vorlaeufig"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 5,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Fachlichen Prüfnachweis erstellen",
+      "description": "Erstellt eine gewöhnliche PDF-Anlage mit einem bekannten Text. Die Ausgangsdaten enthalten außerdem technische Speicherreferenzen für die Prüfung der Exportfilter.",
+      "dataKey": "pruefnachweis",
+      "processNodeDefinitionKey": "de.aivot.core.pdf",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "file_name": {
+          "type": "Literal",
+          "value": "Prüfnachweis.pdf"
+        },
+        "content_html_source": {
+          "type": "Literal",
+          "value": "contentHtml"
+        },
+        "content_html_code": {
+          "type": "Literal",
+          "value": "<!doctype html><html lang=\"de\"><head><meta charset=\"UTF-8\"><title>Prüfnachweis</title></head><body><h1>Prüfnachweis</h1><p>TEST-NACHWEIS – Ä Ö Ü ß &amp; Sonderzeichen</p><p>Dieser fachliche Nachweis wurde vor dem Export des Vorgangsverlaufs erstellt.</p></body></html>"
+        }
+      },
+      "outputMappings": {
+        "fileName": "pruefung.nachweisDateiname",
+        "storagePathFromRoot": "interneTestdaten.speicherpfad",
+        "storageProviderId": "interneTestdaten.speicheranbieter"
+      },
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 6,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Verlaufsprotokoll vollständig erstellen",
+      "description": "Erstellt ein vollständiges PDF mit dem bisherigen Verlauf. Der Dateiname wird aus der Vorgangskennung gebildet.",
+      "dataKey": "pdfVoll",
+      "processNodeDefinitionKey": "de.aivot.core.export_process_instance",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "scope": {
+          "type": "Literal",
+          "value": "Pdf"
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 7,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Verlaufsprotokoll als Ausschnitt erstellen",
+      "description": "Der Ausschnitt beginnt mit der Mitarbeitendenaufgabe „Angaben prüfen und ergänzen“. Er verwendet einen eigenen Dateinamen mit Sonderzeichen.",
+      "dataKey": "pdfAusschnitt",
+      "processNodeDefinitionKey": "de.aivot.core.export_process_instance",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "scope": {
+          "type": "Literal",
+          "value": "Pdf"
+        },
+        "firstDataKey": {
+          "type": "Literal",
+          "value": "pruefung"
+        },
+        "fileName": {
+          "type": "Literal",
+          "value": "Verlaufsprotokoll – Prüfausschnitt.pdf"
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 8,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Verlaufspaket erstellen",
+      "description": "Erstellt das ZIP-Paket mit dem bisherigen Verlauf, den Aufgabendaten, den Ereignissen und dem Anlagenverzeichnis.",
+      "dataKey": "verlaufspaket",
+      "processNodeDefinitionKey": "de.aivot.core.export_process_instance",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "scope": {
+          "type": "Literal",
+          "value": "History"
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 9,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Vorgangspaket erstellen",
+      "description": "Erstellt das ZIP-Paket mit den verfügbaren Anlagen. Das vorherige Verlaufspaket wird im Anlagenverzeichnis aufgeführt und von den Dateiinhalten ausgeschlossen.",
+      "dataKey": "vorgangspaket",
+      "processNodeDefinitionKey": "de.aivot.core.export_process_instance",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "scope": {
+          "type": "Literal",
+          "value": "Instance"
+        },
+        "fileName": {
+          "type": "Literal",
+          "value": "Vorgangspaket – Exportprüfung"
+        }
+      },
+      "outputMappings": {
+        "fileName": "exportErgebnis.dateiname",
+        "sizeBytes": "exportErgebnis.dateigroesse",
+        "taskCount": "exportErgebnis.aufgabenanzahl",
+        "exportedAt": "exportErgebnis.exportzeitpunkt"
+      },
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 10,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Exportdateien prüfen und Abschluss vorbereiten",
+      "description": "Zweiter Haltepunkt. Stellt die erzeugten Dateien in der Mitarbeitendenaufgabe bereit und erfasst ein Ergebnis nach den Exporten.",
+      "dataKey": "exportPruefen",
+      "processNodeDefinitionKey": "de.aivot.core.manual_action",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {
+        "task_description": {
+          "type": "Literal",
+          "value": "<p>Die vier automatischen Exportdateien wurden erstellt. Laden Sie sie einzeln herunter und vergleichen Sie die enthaltenen Aufgaben, Ereignisse und Datenstände mit dem Vorgangsverlauf.</p><p>Prüfen Sie im Vorgangspaket insbesondere die vollständigen Anlagen, die frühere PDF-Datei und den Ausschluss des früheren Verlaufspakets. Erstellen Sie auch manuell ein Vorgangspaket mit einer Anlagenauswahl.</p><p>Erfassen Sie ein Ergebnis der Exportprüfung und einen neuen Vermerk, schließen Sie die Aufgabe ab und exportieren Sie den abgeschlossenen Vorgang. Vergleichen Sie diesen Export mit den zuvor erzeugten Dateien.</p>"
+        },
+        "ui_definition": {
+          "type": "Literal",
+          "value": {
+            "type": 3,
+            "id": "export-pruefung-angaben",
+            "name": "Exportprüfung",
+            "weight": 12,
+            "children": [
+              {
+                "type": 45,
+                "id": "anzeige-pruefnachweis",
+                "label": "Fachlicher Prüfnachweis",
+                "attachmentSetKey": "pruefnachweis",
+                "weight": 12
+              },
+              {
+                "type": 45,
+                "id": "anzeige-pdf-voll",
+                "label": "Vollständiges Verlaufsprotokoll",
+                "attachmentSetKey": "pdfVoll",
+                "weight": 12
+              },
+              {
+                "type": 45,
+                "id": "anzeige-pdf-ausschnitt",
+                "label": "PDF-Ausschnitt",
+                "attachmentSetKey": "pdfAusschnitt",
+                "weight": 12
+              },
+              {
+                "type": 45,
+                "id": "anzeige-verlaufspaket",
+                "label": "Verlaufspaket (ZIP)",
+                "attachmentSetKey": "verlaufspaket",
+                "weight": 12
+              },
+              {
+                "type": 45,
+                "id": "anzeige-vorgangspaket",
+                "label": "Vorgangspaket (ZIP)",
+                "attachmentSetKey": "vorgangspaket",
+                "weight": 12
+              },
+              {
+                "type": 15,
+                "id": "export-dateiname",
+                "label": "Dateiname des Vorgangspakets",
+                "destinationKey": "exportErgebnis.dateiname",
+                "weight": 12,
+                "hint": "Ausgangsdaten der automatischen Exportaufgabe.",
+                "disabled": true
+              },
+              {
+                "type": 8,
+                "id": "export-aufgabenanzahl",
+                "label": "Anzahl der Aufgaben im Vorgangspaket",
+                "destinationKey": "exportErgebnis.aufgabenanzahl",
+                "weight": 12,
+                "disabled": true,
+                "decimalPlaces": 0
+              },
+              {
+                "type": 15,
+                "id": "abschluss-ergebnis",
+                "label": "Ergebnis der Exportprüfung",
+                "destinationKey": "abschluss.ergebnis",
+                "weight": 12,
+                "hint": "Beispiel: Exportdateien geprüft und heruntergeladen.",
+                "required": true,
+                "isMultiline": true
+              }
+            ]
+          }
+        }
+      },
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    },
+    {
+      "id": 11,
+      "processId": 0,
+      "processVersion": 1,
+      "name": "Testvorgang abschließen",
+      "description": "Beendet den Testvorgang. Ein anschließender manueller Export enthält auch die abschließende Prüfung und den Abschluss.",
+      "dataKey": "abschluss",
+      "processNodeDefinitionKey": "de.aivot.core.default-termination",
+      "processNodeDefinitionVersion": 1,
+      "configuration": {},
+      "outputMappings": {},
+      "deadlines": {},
+      "requirements": null,
+      "notes": null,
+      "savedWithErrors": false
+    }
+  ],
+  "edges": [
+    {
+      "id": 1,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 1,
+      "toNodeId": 2,
+      "viaPort": "input"
+    },
+    {
+      "id": 2,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 2,
+      "toNodeId": 3,
+      "viaPort": "output"
+    },
+    {
+      "id": 3,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 3,
+      "toNodeId": 4,
+      "viaPort": "output"
+    },
+    {
+      "id": 4,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 4,
+      "toNodeId": 5,
+      "viaPort": "output"
+    },
+    {
+      "id": 5,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 5,
+      "toNodeId": 6,
+      "viaPort": "output"
+    },
+    {
+      "id": 6,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 6,
+      "toNodeId": 7,
+      "viaPort": "output"
+    },
+    {
+      "id": 7,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 7,
+      "toNodeId": 8,
+      "viaPort": "output"
+    },
+    {
+      "id": 8,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 8,
+      "toNodeId": 9,
+      "viaPort": "output"
+    },
+    {
+      "id": 9,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 9,
+      "toNodeId": 10,
+      "viaPort": "output"
+    },
+    {
+      "id": 10,
+      "processId": 0,
+      "processVersion": 1,
+      "fromNodeId": 10,
+      "toNodeId": 11,
+      "viaPort": "output"
+    }
+  ]
+}

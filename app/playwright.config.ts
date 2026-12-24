@@ -7,6 +7,7 @@ export default defineConfig({
     outputDir: './test-results/integration',
     reporter: [
         ['list'],
+        ['./playwright/reporting/qa-reporter.ts', {suite: 'integration'}],
         ['html', {outputFolder: 'playwright-report/integration', open: 'never'}],
     ],
     forbidOnly: !!process.env.CI,

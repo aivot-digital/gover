@@ -15,7 +15,7 @@ export async function openStaffLogin(page: Page) {
     return form;
 }
 
-async function enterCredential(field: Locator, value: string) {
+export async function enterCredential(field: Locator, value: string) {
     // Playwright includes fill() values in HTML report step titles, even for password fields.
     await expect(field).toBeEditable();
     await field.evaluate((input: HTMLInputElement, text) => {
@@ -25,8 +25,7 @@ async function enterCredential(field: Locator, value: string) {
     }, value);
 }
 
-export async function signIn(page: Page) {
-    const credentials = environment.staff;
+export async function signIn(page: Page, credentials = environment.staff) {
     if (!credentials) {
         throw new Error('Staff login requires E2E_STAFF_USERNAME and E2E_STAFF_PASSWORD.');
     }
