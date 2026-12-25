@@ -1068,8 +1068,30 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 forEachRow(field, "", trusted, states, (rowFields, rowId, key, rowValues, rowStates) ->
                         putDefaultRows(rowFields, DataReviewForm.rowValues(values.get(field.getId()), rowId), rowValues, rowStates));
             } else if (values.get(field.getId()) instanceof List<?> rows) {
-                trusted.putLiteral(field.getId(), authoredInputValueService.toLiteralReplicatingContainerRows(
-                        Objects.requireNonNull(DataReviewForm.rowContainer(field)), rows));
+                // Dynamic structures in the rows can contain further lists.
+                var inputs = ElementStreamUtils.collectRuntimeInputs(field, states);
+                var computedRows = authoredInputValueService.toLiteralReplicatingContainerRows(
+                        (ReplicatingContainerLayoutElement) inputs.getChildren().getFirst(), rows);
+                markAsComputed(computedRows);
+                trusted.putLiteral(field.getId(), computedRows);
+            }
+        }
+    }
+
+    /**
+     * Changes the IDs of computed rows that look like those of rows that someone added, see
+     * {@link AuthoredInputValueService#isAddedRowId}. Otherwise nobody could tell both apart once a row is no longer
+     * computed. The new ID is the same in each derivation.
+     */
+    private static void markAsComputed(@Nonnull List<?> rows) {
+        for (var row : rows) {
+            if (row instanceof ReplicatingContainerLayoutElementValue computedRow) {
+                if (AuthoredInputValueService.isAddedRowId(computedRow.getId())) {
+                    computedRow.setId("computed-" + computedRow.getId());
+                }
+                if (computedRow.getValues() instanceof AuthoredElementValues values) {
+                    values.keySet().stream().map(values::getLiteral).filter(List.class::isInstance).forEach(value -> markAsComputed((List<?>) value));
+                }
             }
         }
     }

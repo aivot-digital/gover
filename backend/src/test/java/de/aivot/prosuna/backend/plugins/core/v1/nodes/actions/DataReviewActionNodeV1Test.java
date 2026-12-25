@@ -2148,6 +2148,32 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void rowsThatAreComputedWithAUuidV7DoNotCountAsAddedByStaff() throws Exception {
+        usePeople("Ada", "Kim", "Tom");
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setValue(new ElementValueFunctions()
+                .setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of("""
+                        ctx.effectiveValues.people.map(row => ({
+                            id: '019b4a00-0000-7000-8000-00000000000' + {A: 1, K: 2, T: 3}[row.firstName[0]], values: {firstName: row.firstName}
+                        }))""")));
+        var update = correctKim().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Eine Person fehlt");
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000009")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Eve").putLiteral(choice("firstName"), "correct")));
+        assertNull(changedRowsNotice(update));
+
+        // A changed name keeps the ID that the computation returns.
+        correctPeople(update, "Ada", "Kai", "Tom");
+        assertNull(changedRowsNotice(update));
+        assertEquals(List.of("Ada", "Kimberly", "Tom", "Eve"), firstNames(deriveStaffInputs(staffView(), update)));
+
+        correctPeople(update, "Ada", "Tom");
+        assertEquals(changedRowsNotice(update), listError(EVENT_ACCEPT, update));
+        assertTrue(changedRowsNotice(update).contains("(Datensatz 2)"), changedRowsNotice(update));
+        rows(update).remove(1);
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Ada", "Tom", "Eve"), acceptedNames());
+    }
+
+    @Test
     void correctionsStayWithTheirRowInComputedListsInsideRows() throws Exception {
         usePets();
         var children = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
