@@ -905,7 +905,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var trusted = staffData(context, state, states);
             putMissingInputs(layout, states, trusted, inputs);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-            var locked = DataReviewForm.lockedElementIds(DataReviewForm.withDisplayedLocks(configuration.dataDefinition, states),
+            var locked = DataReviewForm.lockedElementIds(DataReviewForm.displayed(configuration.dataDefinition, states),
                     field -> DataReviewForm.rowContainer(field) != null
                             || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
             options.setLockedElementIds(locked.collect(Collectors.toSet()))
@@ -1763,7 +1763,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             putMissingInputs(definition, states, trusted, inputs);
             var fields = DataReviewForm.fields(definition, states);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-            options.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.withDisplayedLocks(definition, states),
+            options.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.displayed(definition, states),
                             field -> DataReviewForm.rowContainer(field) != null
                                     || isUnlocked(configuration, state, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
                     .collect(Collectors.toSet()))
@@ -1914,10 +1914,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         var configuration = context.getConfigurationOfExecutingNode();
-        if (!isSettled(configuration.dataDefinition, lockParticipantInputs(context, update.clone(), new ElementDerivationOptions()), derived.getElementStates())) {
+        var review = reviewByParticipant(context, derived);
+        if (!isSettled(configuration.dataDefinition, lockParticipantInputs(context, update.clone(), new ElementDerivationOptions()), review.derived().getElementStates())) {
             throw ResponseException.badRequest("Die Daten konnten nicht vollständig geladen werden. Damit keine Angaben verloren gehen, können Sie die Korrektur derzeit nicht übermitteln. Wenden Sie sich an die zuständige Stelle.");
         }
-        var review = reviewByParticipant(context, derived);
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
         var correctedByStaff = correctedByStaff(review.state());
@@ -1990,7 +1990,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 context.getConfigurationOfExecutingNode(),
                 state,
                 Objects.requireNonNullElse(state.values(), Map.of()),
-                new DerivedRuntimeElementData(DataReviewForm.withoutReviewElements(derived.getEffectiveValues()), derived.getElementStates()),
+                new DerivedRuntimeElementData(DataReviewForm.withoutReviewElements(derived.getEffectiveValues()),
+                        DataReviewForm.withoutFrames(derived.getElementStates())),
                 Action.answers(),
                 new EffectiveInputs(derived.getEffectiveValues())
         );
@@ -2107,7 +2108,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
     }
 
-    /** The frames of the fields that a dynamic structure disables or enables, because the layout only has frames for the definition. */
+    /** The frames of the fields that a dynamic structure changes, because the layout only has frames for the definition. */
     @Nonnull
     private static Map<String, BaseElement> replacedFrames(@Nonnull GroupLayoutElement definition,
                                                            @Nonnull ComputedElementStates states,
@@ -2327,7 +2328,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * Calls the action for every row of a list, with the fields, the key prefix and the values of the row, which it may
      * change. Other fields have no rows.
      *
-     * @param states decide per row which of its fields are disabled, see {@link DataReviewForm#withDisplayedLocks}
+     * @param states decide per row which fields it has and which of them are disabled, see {@link DataReviewForm#displayed}
      */
     private static void forEachRow(@Nonnull BaseFormElement field, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues data,
                                    @Nonnull ComputedElementStates states, @Nonnull RowAction action) {
@@ -2396,25 +2397,37 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .flatMap(child -> DataReviewForm.lockedElementIds(child, field -> DataReviewForm.rowContainer(field) != null
                             || isUnlocked.test(key + field.getId(), choices.getLiteral(DataReviewForm.choiceId(field)))))
                     .collect(Collectors.toSet());
-            // Fields that only the dynamic structure of the list adds have no choice, so nobody could trace their changes.
-            var definedIds = elements.stream().map(BaseElement::getId).collect(Collectors.toSet());
-            ElementStreamUtils.findRuntimeChildren((ReplicatingContainerLayoutElement) list, states).stream()
-                    .map(BaseElement::getId)
-                    .filter(id -> !definedIds.contains(id))
-                    .forEach(locked::add);
-            var replaced = new HashMap<String, BaseElement>();
-            elements.forEach(element -> DataReviewForm.mapFields(element, field -> {
-                DataReviewForm.frameRows(field, rowField -> frame.apply(rowField, null));
-                var framed = frame.apply(field, key + field.getId());
-                replaced.put(framed.getId(), framed);
-                return framed;
-            }));
             options.computeIfAbsent(list.getId(), id -> new HashMap<>())
-                    .put(rowId, new ElementDerivationOptions.RowOptions(locked, replaced,
+                    .put(rowId, new ElementDerivationOptions.RowOptions(locked, rowFrames(elements, key, frame),
                             fixedRowContainerIds(rowFields, key, choices, isUnlocked),
                             rowOptions(rowFields, key, values, choices, rowStates, isUnlocked, frame)));
         }));
+        // An added row is unlocked and has no ratings yet, but its lists can have a dynamic structure of their own.
+        fields.forEach(list -> forEachRow(list, keyPrefix, inputs, states, (rowFields, rowId, key, values, rowStates) -> {
+            var rows = options.computeIfAbsent(list.getId(), id -> new HashMap<>());
+            if (rowId != null && !rowStates.isEmpty() && !rows.containsKey(rowId)) {
+                rows.put(rowId, new ElementDerivationOptions.RowOptions(Set.of(),
+                        rowFrames(DataReviewForm.rowElements((ReplicatingContainerLayoutElement) list, rowStates), null, frame),
+                        Set.of(),
+                        rowOptions(rowFields, key, new AuthoredElementValues(), values, rowStates, isUnlocked, frame)));
+            }
+        }));
         return options;
+    }
+
+    /** @param key the key prefix of the row in the review, or {@code null} for a row that the review does not know yet */
+    @Nonnull
+    private static Map<String, BaseElement> rowFrames(@Nonnull List<BaseFormElement> elements,
+                                                      @Nullable String key,
+                                                      @Nonnull BiFunction<BaseFormElement, String, BaseFormElement> frame) {
+        var frames = new HashMap<String, BaseElement>();
+        elements.forEach(element -> DataReviewForm.mapFields(element, field -> {
+            DataReviewForm.frameRows(field, rowField -> frame.apply(rowField, null));
+            var framed = frame.apply(field, key == null ? null : key + field.getId());
+            frames.put(framed.getId(), framed);
+            return framed;
+        }));
+        return frames;
     }
 
     @Nonnull

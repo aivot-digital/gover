@@ -108,12 +108,23 @@ final class DataReviewForm {
 
     /**
      * The definition as a copy whose fields are disabled as displayed in these states, because the dynamic structure of
-     * a field can also disable or enable it. The states of a row apply to the fields in that row.
+     * a field can also disable or enable it. A list is the result of its dynamic structure, because the review rates the
+     * fields that it displays. The structure must not run again after these fields got frames, which it does not know.
+     * The states of a row apply to the fields in that row.
      */
     @Nonnull
     @SuppressWarnings("unchecked")
-    static <T extends BaseFormElement> T withDisplayedLocks(@Nonnull T definition, @Nonnull ComputedElementStates states) {
+    static <T extends BaseFormElement> T displayed(@Nonnull T definition, @Nonnull ComputedElementStates states) {
         return (T) mapFields(copy(definition), field -> {
+            var state = states.get(field.getId());
+            if (state == null || state.isDerivationFailed()) {
+                return field;
+            }
+            if (current(field, states) instanceof ReplicatingContainerLayoutElement list) {
+                var displayed = copy(list);
+                displayed.setOverride(null);
+                return displayed;
+            }
             if (field instanceof BaseInputElement<?> input && current(field, states) instanceof BaseInputElement<?> displayed) {
                 input.setDisabled(displayed.getDisabled());
             }
@@ -121,15 +132,47 @@ final class DataReviewForm {
         });
     }
 
+    /**
+     * The states of a task view as if its layout had no frames. The view shows a list as {@link #displayed}, so only the
+     * frame knows the result of its dynamic structure.
+     */
+    @Nonnull
+    static ComputedElementStates withoutFrames(@Nonnull ComputedElementStates states) {
+        var copy = JsonMapperFactory.getInstance().convertValue(states, ComputedElementStates.class);
+        removeFrames(copy);
+        return copy;
+    }
+
+    private static void removeFrames(@Nonnull ComputedElementStates states) {
+        for (var state : List.copyOf(states.values())) {
+            var override = state.getOverride() instanceof ReviewFrameLayoutElement frame ? frame.getChildren().getFirst() : state.getOverride();
+            if (override instanceof ReplicatingContainerLayoutElement list && states.get(list.getId()) instanceof ComputedElementState listState) {
+                listState.setOverride(withoutFrame(list));
+            }
+            if (state.getSubStates() != null) {
+                state.getSubStates().forEach(row -> removeFrames(row.getStates()));
+            }
+        }
+    }
+
+    @Nonnull
+    private static BaseFormElement withoutFrame(@Nonnull BaseFormElement field) {
+        var unframed = field instanceof ReviewFrameLayoutElement frame ? frame.getChildren().getFirst() : field;
+        if (rowContainer(unframed) instanceof ReplicatingContainerLayoutElement list) {
+            mapRowFields(list, DataReviewForm::withoutFrame);
+        }
+        return unframed;
+    }
+
     @Nonnull
     static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
         return fields(definition, new ComputedElementStates());
     }
 
-    /** @param states decide whether a field is disabled, see {@link #withDisplayedLocks} */
+    /** @param states see {@link #displayed} */
     @Nonnull
     static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
-        return listFields(List.of(withDisplayedLocks(definition, states)));
+        return listFields(List.of(displayed(definition, states)));
     }
 
     @Nonnull
@@ -146,7 +189,7 @@ final class DataReviewForm {
      * The field as a container whose rows are rated field by field, or {@code null}. A container inside a row is a field
      * of that row, and its own rows are rated the same way. A container that the UI definition disables stays a whole,
      * because the form disables everything inside it, including the choices. If the container has a dynamic structure,
-     * pass it with its {@link #withDisplayedLocks displayed locks}.
+     * pass it as {@link #displayed}.
      */
     @Nullable
     static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
@@ -164,7 +207,7 @@ final class DataReviewForm {
     /** The elements in a row of a container, as fresh copies. The dynamic structure of a field can differ from row to row. */
     @Nonnull
     static List<BaseFormElement> rowElements(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
-        return container.getChildren().stream().map(child -> withDisplayedLocks(child, rowStates)).toList();
+        return container.getChildren().stream().map(child -> displayed(child, rowStates)).toList();
     }
 
     /** The states of the elements in a row, which are empty for an unknown row. */
@@ -299,21 +342,13 @@ final class DataReviewForm {
         return state != null && state.getOverride() != null ? state.getOverride() : element;
     }
 
-    /** Like {@link #current}, but a field in a task view, where a frame takes its place, is the field in that frame. */
-    @Nonnull
-    private static BaseElement currentField(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
-        return current(element, states) instanceof ReviewFrameLayoutElement frame && !frame.getChildren().isEmpty()
-                ? currentField(frame.getChildren().getFirst(), states)
-                : current(element, states);
-    }
-
     /**
      * What decides which stored values the inputs take and whether they are locked, for comparing two derivations. Other
      * properties are left out, because a label with the current time, for example, differs each time.
      */
     @Nonnull
     static List<Object> structure(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
-        var current = currentField(element, states);
+        var current = current(element, states);
         var structure = new ArrayList<Object>(Arrays.asList(current.getId(), current.getType()));
         if (current instanceof BaseInputElement<?> input) {
             structure.addAll(Arrays.asList(input.getDestinationKey(), Boolean.TRUE.equals(input.getDisabled()), Boolean.TRUE.equals(input.getTechnical())));
@@ -377,7 +412,7 @@ final class DataReviewForm {
     /** All inputs outside rows, including lists, technical ones and those in groups with a dynamic structure. */
     @Nonnull
     private static Stream<BaseInputElement<?>> displayedInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
-        var current = currentField(element, states);
+        var current = current(element, states);
         if (current instanceof BaseInputElement<?> input) {
             return Stream.of(input);
         }

@@ -2510,8 +2510,7 @@ class DataReviewActionNodeV1Test {
         var frame = assertInstanceOf(ReviewFrameLayoutElement.class, displayed.getElementStates().get(choice("children")).getOverride());
         assertEquals(List.of("correct", "correction_needed"), frame.getOptions().stream().map(ReviewFrameStatus::value).toList());
         assertNull(frame.getInstruction());
-        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
-                displayed.getElementStates().get("children").getOverride()).getChildren().getFirst(), "The form would disable choices inside the list");
+        assertInstanceOf(TextInputElement.class, displayedList(displayed.getElementStates(), "children").getChildren().getFirst(), "The form would disable choices inside the list");
 
         staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("children"), "correct")
                 .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
@@ -2520,8 +2519,7 @@ class DataReviewActionNodeV1Test {
         var states = deriveLikeTheController(view, view.data()).getElementStates();
         assertEquals(List.of("kept"), assertInstanceOf(ReviewFrameLayoutElement.class, states.get(choice("children")).getOverride())
                 .getOptions().stream().map(ReviewFrameStatus::value).toList());
-        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
-                states.get("children").getOverride()).getChildren().getFirst());
+        assertInstanceOf(TextInputElement.class, displayedList(states, "children").getChildren().getFirst());
         participantEvent(view, view.data().putLiteral("name", "Ida Muster").putLiteral(choice("name"), "changed").putLiteral(choice("children"), "kept"));
 
         assertEquals(Set.of("name", "children"), DataReviewState.from(task.getNodeData()).fields().stream()
@@ -2563,10 +2561,8 @@ class DataReviewActionNodeV1Test {
         var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
         rateRows(update, "correct");
         var rows = deriveStaffInputs(staffView(), update.clone()).getElementStates().get("children").getSubStates();
-        assertInstanceOf(TextInputElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
-                rows.getFirst().getStates().get("pets").getOverride()).getChildren().getFirst());
-        assertInstanceOf(ReviewFrameLayoutElement.class, assertInstanceOf(ReplicatingContainerLayoutElement.class,
-                rows.getLast().getStates().get("pets").getOverride()).getChildren().getFirst());
+        assertInstanceOf(TextInputElement.class, displayedList(rows.getFirst().getStates(), "pets").getChildren().getFirst());
+        assertInstanceOf(ReviewFrameLayoutElement.class, displayedList(rows.getLast().getStates(), "pets").getChildren().getFirst());
 
         assertEquals(List.of(rows(update).get(1).getId()), unratedRows(update).stream().map(ComputedElementSubState::getId).toList());
         ratePets(update, 1, "correct");
@@ -2574,7 +2570,7 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
-    void fieldsThatAListOnlyAddsToItsRowsAtRuntimeCannotChangeWithoutARating() throws Exception {
+    void fieldsThatAListOnlyAddsToItsRowsAtRuntimeAreRatedLikeAllOthers() throws Exception {
         configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
         useChildren();
         element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setOverride(new ElementOverrideFunctions()
@@ -2587,17 +2583,62 @@ class DataReviewActionNodeV1Test {
         assertEquals("Musterschule", rows(update).getFirst().getValues().getLiteral("school"));
         putInRow(update, 0, choice("firstName"), "correct");
         putInRow(update, 0, "school", "Unbemerkt");
+        assertEquals(List.of("firstName", "school"), rowFieldIds(deriveStaffInputs(staffView(), update.clone())));
+        assertEquals(Set.of(choice("school")), assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_REQUEST_CORRECTION, update).getDetails())
+                .getElementStates().get("children").getSubStates().getFirst().getStates().keySet());
+        putInRow(update, 0, choice("school"), "correct");
         staffEvent(EVENT_REQUEST_CORRECTION, update);
+
         var view = participantView();
         var input = view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so").putLiteral(choice("children"), "kept");
         putInRow(input, 0, choice("firstName"), "kept");
-        putInRow(input, 0, "school", "Unbemerkt");
+        assertEquals(List.of("firstName", "school"), rowFieldIds(deriveLikeTheController(view, input)));
+        putInRow(input, 0, "school", "Neue Schule");
+        putInRow(input, 0, choice("school"), "changed");
         participantEvent(view, input);
+        assertEquals("Kinder › Datensatz 1 › Schule", DataReviewState.from(task.getNodeData()).history().getLast().label());
 
-        var accept = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct");
-        putInRow(accept, 0, choice("firstName"), "correct");
-        assertEquals(List.of(Map.of("firstName", "Kim", "school", "Musterschule")),
+        var accept = staffView().data().putLiteral(choice("name"), "correct");
+        putInRow(accept, 0, choice("school"), "correct");
+        assertEquals(List.of(Map.of("firstName", "Kim", "school", "Neue Schule")),
                 staffEvent(EVENT_ACCEPT, accept).getProcessData().get("children"));
+    }
+
+    @Test
+    void dynamicStructuresOfListsSeeTheirOwnElements() throws Exception {
+        useChildren();
+        var lastName = text("lastName", "Nachname").setRequired(true);
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class)
+                .setChildren(List.of(text("firstName", "Vorname"), (TextInputElement) lastName))
+                .setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of(
+                        "({...element, children: element.children.filter(child => child.id === 'firstName')})")));
+
+        assertEquals(List.of("firstName"), rowFieldIds(deriveStaffInputs(staffView(), staffView().data())));
+        // The last name is required but not displayed, so nobody has to rate or fill it.
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+        staffEvent(EVENT_REQUEST_CORRECTION, draft().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        var view = participantView();
+        assertEquals(List.of("firstName"), rowFieldIds(deriveLikeTheController(view, view.data())));
+        participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Stimmt so"));
+
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")),
+                staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("name"), "correct")).getProcessData().get("children"));
+    }
+
+    @Test
+    void dynamicStructuresOfListsInAddedRowsSeeTheirOwnElements() throws Exception {
+        usePets();
+        element(configuration.dataDefinition, "pets", ReplicatingContainerLayoutElement.class).setOverride(new ElementOverrideFunctions()
+                .setJavascriptCode(JavascriptCode.of("({...element, children: element.children.filter(child => child.id === 'petName')})")));
+        var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Ein Kind fehlt");
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
+                .setValues(new AuthoredElementValues().putLiteral("firstName", "Eve").putLiteral("pets", List.of(
+                        new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000002")
+                                .setValues(new AuthoredElementValues().putLiteral("petName", "Rex"))))));
+
+        var added = deriveStaffInputs(staffView(), update).getElementStates().get("children").getSubStates().getLast().getStates();
+        assertEquals(List.of(choice("petName")), displayedList(added, "pets").getChildren().stream().map(BaseElement::getId).toList());
+        assertTrue(added.get("pets").getSubStates().getFirst().getStates().containsKey("petName"));
     }
 
     @Test
@@ -3345,6 +3386,21 @@ class DataReviewActionNodeV1Test {
         var states = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates();
         assertEquals(Set.of(elementIds), states.keySet());
         states.values().forEach(state -> assertNotNull(state.getError()));
+    }
+
+    /** The fields that the first of the children displays, each in its frame. */
+    private static List<String> rowFieldIds(DerivedRuntimeElementData displayed) {
+        var row = displayed.getElementStates().get("children").getSubStates().getFirst().getStates();
+        return displayedList(displayed.getElementStates(), "children").getChildren().stream()
+                .map(frame -> assertInstanceOf(ReviewFrameLayoutElement.class, frame).getChildren().getFirst().getId())
+                .peek(id -> assertTrue(row.get(id).getVisible()))
+                .toList();
+    }
+
+    /** A list as the view displays it after its dynamic structure was applied. */
+    private static ReplicatingContainerLayoutElement displayedList(ComputedElementStates states, String listId) {
+        return assertInstanceOf(ReplicatingContainerLayoutElement.class,
+                assertInstanceOf(ReviewFrameLayoutElement.class, states.get(choice(listId)).getOverride()).getChildren().getFirst());
     }
 
     /** The rows of the list "children" with missing ratings, provided that nothing else is wrong. */
