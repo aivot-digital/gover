@@ -12,9 +12,11 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessModelSql;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
@@ -48,6 +50,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepositor
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceEventLogService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceLifecycleService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceRestartService;
@@ -149,6 +152,7 @@ class ProcessExecutionPostgresTest {
     @Autowired private ProcessInstanceTaskRepository tasks;
     @Autowired private ProcessWorkRequestRepository requests;
     @Autowired private ProcessInstanceHistoryEventRepository events;
+    @Autowired private ProcessInstanceAttachmentSetRepository attachmentSets;
     @Autowired private ProcessInstanceService instanceService;
     @MockitoBean private ProcessInstanceAttachmentService attachments;
     @MockitoBean private ProcessVersionRepository versions;
@@ -162,6 +166,7 @@ class ProcessExecutionPostgresTest {
     private final Node slow = new Node("slow", true);
     private final Node quick = new Node("quick", false);
     private final ProcessEdgeRepository edges = mock(ProcessEdgeRepository.class);
+    private final ProcessNodeService nodeService = mock(ProcessNodeService.class);
     private final String userId = UUID.randomUUID().toString();
     // Uses its own connections, so the assertions do not take part in the application's pool.
     private JdbcTemplate sql;
@@ -200,7 +205,6 @@ class ProcessExecutionPostgresTest {
         var definitions = mock(ProcessNodeDefinitionService.class);
         when(definitions.getProcessNodeDefinition(any(ProcessNodeEntity.class))).thenAnswer(call ->
                 Optional.of(call.<ProcessNodeEntity>getArgument(0).getId() == slowNodeId ? slow : quick));
-        var nodeService = mock(ProcessNodeService.class);
         when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenReturn(
                 new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), DerivedRuntimeElementData.empty()));
         when(nodeService.resolvePorts(any(), any(), any())).thenReturn(
@@ -522,6 +526,36 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of("Ergebnis unbekannt", "Erneute Ausführung der Aufgabe angefordert", "Ergebnis nicht übernommen"),
                 history.map(ProcessInstanceEventLogDTO.Entry::title).getContent());
         assertTrue(history.stream().allMatch(event -> interrupted.equals(event.processInstanceTaskId())));
+    }
+
+    /** A request reads every set with the selected key, so a script must not leave one behind for the next attempt. */
+    @Test
+    void onlyScriptsOfElementsWithinTheTransactionStoreAttachments() throws Exception {
+        var script = new ProcessAttachmentSetJavascriptV1(new ProcessInstanceAttachmentSetService(attachmentSets), attachments, instances, tasks);
+        var rejected = new AtomicInteger();
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            ProcessInstanceTaskEntity task = call.getArgument(5);
+            try {
+                script.create("belege", "Belege", task.getProcessInstanceId(), task.getId());
+            } catch (IllegalStateException exception) {
+                rejected.incrementAndGet();
+            }
+            return new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), DerivedRuntimeElementData.empty());
+        });
+        var id = startSlowCall();
+        sql.update("update process_instance_tasks set started = now() - interval '1 hour' where process_instance_id = ?", id);
+        otherBackend().checkExecutions();
+        restarts.restartFailedInstance(id, userId, () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        var other = instance(quickNodeId);
+        deliver(other);
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(2, rejected.get());
+        assertEquals(0, attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "belege").size());
+        assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(other, "belege").size());
     }
 
     /** There are three attempts, so after three lost acknowledgements only the fallback is left. */
