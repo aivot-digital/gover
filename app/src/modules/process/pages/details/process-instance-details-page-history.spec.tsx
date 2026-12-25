@@ -1103,6 +1103,22 @@ describe('Process instance history preview', () => {
         expect(details.getByRole('button', {name: 'Ereignisprotokoll öffnen'})).toBeVisible();
     });
 
+    it('restores the stored step of an executing element on opening and follows it on refresh', async () => {
+        const executing = task(1, 1, ProcessTaskStatus.Executing);
+        const waiting = {...executing, runtimeData: {executionStep: {step: 'WaitingForAiProvider', current: null, total: null}}};
+        const {eventChannel} = await renderHistory([node(1, 'Text mit KI erstellen')], [], [waiting]);
+        await userEvent.click(screen.getByRole('button', {name: /^1\. Text mit KI erstellen:/}));
+        const notice = () => within(screen.getByRole('region', {name: /^1\. Text mit KI erstellen:/})).getByRole('alert');
+        expect(notice()).toHaveTextContent('Dieses Prozesselement wird derzeit automatisch ausgeführt. Aktueller Schritt: Prosuna wartet auf die Antwort des KI-Dienstes.');
+        expect(screen.getByLabelText('Prosuna wartet auf die Antwort des KI-Dienstes (Systemstatus: Wird ausgeführt)')).toBeVisible();
+
+        // The last step stays stored with a failed attempt, but it is no longer current.
+        vi.mocked(ProcessInstanceTaskApiService.prototype.getHistory).mockResolvedValueOnce(history([{...waiting, status: ProcessTaskStatus.Failed}]));
+        await act(async () => eventChannel.emitEvent('refresh'));
+        expect(notice()).toHaveTextContent('Aufgabe fehlgeschlagen');
+        expect(document.body).not.toHaveTextContent('Aktueller Schritt');
+    });
+
     it('expands and collapses tasks together and individually while upcoming entries stay static', async () => {
         const user = userEvent.setup();
         const {eventChannel} = await renderHistory(

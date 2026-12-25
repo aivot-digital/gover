@@ -54,7 +54,7 @@ import {formatDateTimeWithRelative} from "../../components/process-detail-values
 import {humanizeMillisecondsDuration} from "../../../../utils/duration-utils";
 import {ProcessDefinitionEdgeApiService} from '../../services/process-definition-edge-api-service';
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
-import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
+import {getExecutionStepLabel, getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
 import {type IdentityDataMap} from '../../../identity/models/identity-data';
 import {isProcessInstanceFinished, isProcessInstanceBlocked, ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {
@@ -711,9 +711,10 @@ function TimelineItem({
     const deadlineChipProps = getTaskDeadlineChipProps(task, now);
     const hasSummary = Boolean(task.executionSummaryMarkdown?.trim());
     const status = getProcessTaskStatusDisplay(task, identities);
+    const executionStep = getExecutionStepLabel(task);
     const activeNotice = status.identityLabel
         ? `Dieses Prozesselement wartet auf eine Rückmeldung der Identität „${status.identityLabel}“.`
-        : activeTaskNotices[task.status];
+        : executionStep == null ? activeTaskNotices[task.status] : `${activeTaskNotices[task.status]} Aktueller Schritt: ${executionStep}.`;
     const emptyNotice = eventsComplete
         ? 'Für diese Aufgabe liegen keine Zusammenfassung und keine verlaufsrelevanten Ereignisse vor.'
         : 'Für diese Aufgabe ist keine Zusammenfassung verfügbar. Ihre Ereignisse sind möglicherweise nicht vollständig geladen.';
@@ -749,6 +750,7 @@ function TimelineItem({
                     status={task.status}
                     statusOverride={task.statusOverride}
                     assignedCustomerIdentityLabel={status.identityLabel}
+                    runtimeData={task.runtimeData}
                 />
                 <TimelineLabel index={index} node={node} nodeDefinition={nodeDefinition}/>
                 {deadlineChipProps != null && (

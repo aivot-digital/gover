@@ -24,6 +24,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -458,12 +459,51 @@ class ProcessExecutionPostgresTest {
     }
 
     @Test
+    void currentStepIsStoredWhileTheCallRunsAndEndsWithTheOutcome() throws Exception {
+        var step = """
+                select concat(data ->> 'step', ' ' || (data ->> 'current') || '/' || (data ->> 'total'))
+                from (select runtime_data -> 'executionStep' as data from process_instance_tasks where process_instance_id = ?) as progress
+                """;
+        var id = startSlowCall();
+        assertEquals(List.of(ProcessTaskStatus.Executing), taskStatuses(id));
+        assertEquals("WaitingForAiProvider", sql.queryForObject(step, String.class, id));
+        var reported = new AtomicInteger();
+        // The heartbeat does not depend on the step, and the report must not touch the recorded request.
+        sql.update("update process_instance_tasks set execution_heartbeat = '2026-01-01' where process_instance_id = ?", id);
+        when(edges.findByFromNodeIdAndViaPort(any(), any())).thenAnswer(call -> {
+            assertEquals("PreparingAttachments 3/7", sql.queryForObject(step, String.class, id));
+            assertEquals(1, sql.queryForObject("select count(*) from process_instance_tasks where process_instance_id = ? and execution_heartbeat = '2026-01-01' and node_data ->> 'request' = 'Anfrage'", Integer.class, id));
+            reported.incrementAndGet();
+            return Optional.of(new ProcessEdgeEntity().setToNodeId(quickNodeId).setViaPort("default"));
+        });
+
+        finishCalls();
+
+        assertEquals(1, reported.get());
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(List.of("{}"), runtimeData(id));
+    }
+
+    @Test
+    void failedStepReportDoesNotAffectTheOutcome() throws Exception {
+        slow.beforeProcessing = () -> commits.loseAcknowledgements(Thread.currentThread(), 1);
+        var id = startSlowCall();
+
+        finishCalls();
+
+        assertEquals(0, commits.remaining.get());
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(List.of(), historyTitles(id));
+    }
+
+    @Test
     void restartKeepsTheNoticesOfTheInterruptedAttemptApartFromTheNewOutcome() throws Exception {
         var id = startSlowCall();
         sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", id);
         otherBackend().checkExecutions();
         var interrupted = sql.queryForObject("select id from process_instance_tasks where process_instance_id = ?", Long.class, id);
 
+        var interruptedStep = runtimeData(id);
         restarts.rerunFailedTask(id, interrupted, new UserEntity().setId(userId), () -> {});
         consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
         assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
@@ -472,6 +512,8 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
         assertEquals(1, pendingTransitions(id));
         var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
+        // The late step report of the interrupted attempt changes neither attempt.
+        assertEquals(List.of(interruptedStep.getFirst(), "{}"), runtimeData(id));
         // The request stays with the interrupted attempt, the answer belongs to the new one.
         assertEquals("{\"request\": \"Anfrage\"}", sql.queryForObject("select node_data::text from process_instance_tasks where id = ?", String.class, interrupted));
         assertEquals("{\"answer\": 42}", sql.queryForObject("select node_data::text from process_instance_tasks where id = ?", String.class, completed));
@@ -619,6 +661,10 @@ class ProcessExecutionPostgresTest {
         return sql.queryForObject("select process_data::text from process_instance_tasks where process_instance_id = ?", String.class, instanceId);
     }
 
+    private List<String> runtimeData(long instanceId) {
+        return sql.queryForList("select runtime_data::text from process_instance_tasks where process_instance_id = ? order by id", String.class, instanceId);
+    }
+
     private int pendingTransitions(long instanceId) {
         return sql.queryForObject("select count(*) from process_work_requests where process_instance_id = ? and kind = 1", Integer.class, instanceId);
     }
@@ -671,6 +717,7 @@ class ProcessExecutionPostgresTest {
         private final Semaphore entered = new Semaphore(0);
         private final CountDownLatch answer = new CountDownLatch(1);
         private volatile Runnable beforeRecording = () -> {};
+        private volatile Runnable beforeProcessing = () -> {};
         private volatile long lastInstanceId;
         private volatile Thread lastThread;
         private volatile boolean returnCopyOfInput;
@@ -700,12 +747,15 @@ class ProcessExecutionPostgresTest {
                 lastThread = Thread.currentThread();
                 beforeRecording.run();
                 context.recordNodeData(Map.of("request", "Anfrage"));
+                context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
                 entered.release();
                 try {
                     answer.await();
                 } catch (InterruptedException exception) {
                     throw new IllegalStateException(exception);
                 }
+                beforeProcessing.run();
+                context.reportStep(ProcessTaskExecutionStep.PreparingAttachments, 3, 7);
             }
             if (failure != null) throw failure;
             if (result != null) return result;

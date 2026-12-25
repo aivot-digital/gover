@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {type IdentityData, type IdentityDataMap} from '../../identity/models/identity-data';
 import {ProcessTaskStatus, ProcessTaskStatusLabels} from '../enums/process-task-status';
+import {ProcessTaskExecutionStep} from '../enums/process-task-execution-step';
 import {getProcessTaskStatusDisplay} from './process-task-status-label';
 
 const applicant: IdentityData = {
@@ -62,6 +63,23 @@ describe('task status display', () => {
         const display = getProcessTaskStatusDisplay({...waiting, statusOverride}, identities);
         expect(display.label).toBe('Wartet auf Antragstellende');
         expect(display.tooltip).toBe('Wartet auf Antragstellende');
+    });
+
+    it.each([
+        [{step: ProcessTaskExecutionStep.PreparingAttachments, current: 3, total: 7}, 'Anlagen werden vorbereitet (Anlage 3 von 7)'],
+        [{step: ProcessTaskExecutionStep.WaitingForAiProvider, current: null, total: null}, 'Prosuna wartet auf die Antwort des KI-Dienstes'],
+        [{step: ProcessTaskExecutionStep.ProcessingResponse}, 'Antwort wird verarbeitet'],
+    ])('shows the reported step %j only while the element is executing', (executionStep, label) => {
+        const display = getProcessTaskStatusDisplay({status: ProcessTaskStatus.Executing, runtimeData: {executionStep}});
+        expect(display.label).toBe(label);
+        expect(display.systemLabel).toBe('Wird ausgeführt');
+        expect(display.tooltip).toBe(`${label} (Systemstatus: Wird ausgeführt)`);
+        expect(getProcessTaskStatusDisplay({status: ProcessTaskStatus.Failed, runtimeData: {executionStep}}).label)
+            .toBe(ProcessTaskStatusLabels[ProcessTaskStatus.Failed]);
+    });
+
+    it.each([undefined, {}, {executionStep: {step: 'StepOfANewerVersion'}}])('falls back to the generic status for %j', runtimeData => {
+        expect(getProcessTaskStatusDisplay({status: ProcessTaskStatus.Executing, runtimeData}).label).toBe('Wird ausgeführt');
     });
 
     it.each(Object.values(ProcessTaskStatus).filter(status => status !== ProcessTaskStatus.AwaitingCustomer))(

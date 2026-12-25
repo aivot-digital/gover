@@ -589,6 +589,7 @@ function ProcessFlowEditorNodeComponent(props: NodeProps<FlowNode>): ReactNode {
                                     status={associatedTask.status}
                                     statusOverride={associatedTask.statusOverride}
                                     assignedCustomerIdentityId={associatedTask.assignedCustomerIdentityId}
+                                    runtimeData={associatedTask.runtimeData}
                                     identities={runtimeData?.instance.identities}
                                 />
                             }

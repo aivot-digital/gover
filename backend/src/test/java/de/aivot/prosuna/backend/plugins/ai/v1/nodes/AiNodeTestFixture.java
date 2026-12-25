@@ -29,6 +29,7 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,7 @@ final class AiNodeTestFixture {
     final UUID secretId = UUID.randomUUID();
     final SecretEntity secret = new SecretEntity();
     final ArgumentCaptor<HttpRequest> outgoing = ArgumentCaptor.forClass(HttpRequest.class);
+    final List<String> steps = new ArrayList<>();
     private byte[] body;
 
     void configure(AiRequestConfig config) throws Exception {
@@ -82,7 +84,8 @@ final class AiNodeTestFixture {
 
     <T> ProcessNodeExecutionInitContext<T> context(T config, ProcessNodeExecutionInitContext.NodeDataRecorder recorder) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), node, instance, task, null,
-                data, config, new EffectiveElementValues(), recorder);
+                data, config, new EffectiveElementValues(), recorder,
+                (step, current, total) -> steps.add(current == null ? step.name() : step + " " + current + "/" + total));
     }
 
     <T> ProcessNodeConfigurationValidationContext<T> validation(T config, ProcessNodeConfigurationValidationPhase phase) {

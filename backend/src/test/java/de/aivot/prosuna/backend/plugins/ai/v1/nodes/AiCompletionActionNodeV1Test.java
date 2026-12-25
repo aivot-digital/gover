@@ -72,6 +72,7 @@ class AiCompletionActionNodeV1Test {
         assertEquals(Set.of("maxTokens"), snapshot.path("parameters").propertyNames());
         assertEquals(1337, snapshot.at("/parameters/maxTokens").asInt());
         assertNull(result.getRuntimeData());
+        assertEquals(List.of("WaitingForAiProvider", "ProcessingResponse"), f.steps);
         verifyNoInteractions(f.sets, f.files, f.storage);
     }
 

@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionBrokenImplementation;
@@ -677,6 +678,27 @@ public class ProcessWorker {
         }
     }
 
+    /** Stores the current step for the open history. Losing it must never affect the execution or its outcome. */
+    private void reportStep(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull ProcessTaskExecutionStep step,
+                            @Nullable Integer current, @Nullable Integer total) {
+        var progress = new HashMap<String, Object>();
+        progress.put("step", step.name());
+        progress.put("current", current);
+        progress.put("total", total);
+        try {
+            execution.inInstance(instanceId, () -> {
+                var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
+                if (task.getStatus() == ProcessTaskStatus.Executing) {
+                    // Elements have no other runtime data before their result, which replaces this entry.
+                    processInstanceTaskRepository.save(task.setRuntimeData(Map.of(ProcessTaskExecutionStep.RUNTIME_KEY, progress)));
+                }
+                return null;
+            });
+        } catch (ResponseException | RuntimeException exception) {
+            LOG.warn("Could not report the current step of task {}", taskId, exception);
+        }
+    }
+
     private <NodeConfig> void resumeWorkOnCurrentProcessTask(
             ProcessNodeExecutionLogger logger,
             ProcessInstanceEntity processInstance,
@@ -769,6 +791,7 @@ public class ProcessWorker {
             throw ex;
         }
 
+        var executing = taskEntity.getStatus() == ProcessTaskStatus.Executing;
         return new ProcessNodeExecutionInitContext<>(
                 logger,
                 currentNode,
@@ -778,9 +801,10 @@ public class ProcessWorker {
                 processData,
                 configuration.configuration(),
                 configuration.derivedRuntimeElementData().getEffectiveValues(),
-                taskEntity.getStatus() == ProcessTaskStatus.Executing
-                        ? nodeData -> recordNodeData(processInstance.getId(), taskEntity.getId(), nodeData)
-                        : nodeData -> {}
+                executing ? nodeData -> recordNodeData(processInstance.getId(), taskEntity.getId(), nodeData) : nodeData -> {},
+                executing
+                        ? (step, current, total) -> reportStep(processInstance.getId(), taskEntity.getId(), step, current, total)
+                        : (step, current, total) -> {}
         );
     }
 
