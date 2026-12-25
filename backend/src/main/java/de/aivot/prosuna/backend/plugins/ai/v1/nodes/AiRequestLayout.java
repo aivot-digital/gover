@@ -63,14 +63,16 @@ final class AiRequestLayout {
             """.stripTrailing();
 
     static final String REQUEST_DATA_HELP = """
-            Im Vorgangsverlauf finden Sie Links zu den verarbeiteten Anlagen sowie Angaben zu Modell und Token-Verbrauch, soweit der KI-Dienst diese meldet. Fehlt die Modellkennung in der Antwort, sehen Sie das angeforderte Modell. Unter **„Elementdaten“** können Sie nach erfolgreichem Abschluss die Anfrage nachvollziehen.
+            Im Vorgangsverlauf finden Sie Links zu den verarbeiteten Anlagen sowie Angaben zu Modell und Token-Verbrauch, soweit der KI-Dienst diese meldet. Fehlt die Modellkennung in der Antwort, sehen Sie das angeforderte Modell. Unter **„Elementdaten“** können Sie die vorbereitete Anfrage nachvollziehen.
 
             - `prompt` enthält die Aufgabe mit den eingesetzten Werten.
             - `request` enthält Zieladresse, angefordertes Modell, System-Prompt und Einstellungen. Hat Prosuna den Denkaufwand vorgegeben, steht die Stufe unter `request.parameters.reasoningEffort`.
             - Bei **„Ausgewählte Daten“** enthält `request.context` die Bezeichnungen und Werte. Bei **„Alle Vorgangsdaten“** enthält `request.contextKeys` nur die obersten Datenschlüssel.
-            - `request.attachments` nennt die Anlagen, ihre Verarbeitung und die Prüfsummen der Originaldateien. `request.sha256` bezieht sich auf die gesendete JSON-Anfrage.
+            - `request.attachments` nennt die Anlagen, ihre Verarbeitung und die Prüfsummen der Originaldateien. `request.sha256` ist die Prüfsumme der vorbereiteten JSON-Anfrage.
 
             Prosuna speichert in `request` weder den API-Schlüssel noch ausgelesene Anlagentexte oder Bilder. Die Anfrage lässt sich damit nur teilweise rekonstruieren.
+
+            Prosuna speichert die Anfrage unmittelbar vor dem Versand. Sie kann deshalb auch vorliegen, wenn die Aufgabe fehlgeschlagen ist. Die gespeicherte Anfrage allein belegt nicht, dass der KI-Dienst sie erhalten oder verarbeitet hat. Ist das Ergebnis unbekannt, kann eine erneute Ausführung zusätzliche Kosten verursachen.
             """.stripTrailing();
 
     static final String ATTACHMENT_HELP = """
