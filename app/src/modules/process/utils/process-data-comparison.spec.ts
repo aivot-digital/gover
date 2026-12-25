@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
-import {compareProcessData} from './process-data-comparison';
+import {ProcessTaskStatus} from '../enums/process-task-status';
+import {compareProcessData, getTaskProcessData} from './process-data-comparison';
 
 describe('process data comparisons', () => {
     it('ignores key order, including objects inside arrays', () => {
@@ -21,5 +22,12 @@ describe('process data comparisons', () => {
         const comparison = compareProcessData(null, {});
         expect(comparison.unchanged).toBe(false);
         expect(comparison.previousJson).toBeUndefined();
+    });
+
+    it('has no process data while an element is executing, but keeps a deliberately empty result', () => {
+        for (const mode of ['snapshot', 'result'] as const) {
+            expect(getTaskProcessData({status: ProcessTaskStatus.Executing, processData: {}}, mode)).toBeNull();
+            expect(getTaskProcessData({status: ProcessTaskStatus.Completed, processData: {}}, mode)).toEqual({});
+        }
     });
 });

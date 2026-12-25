@@ -526,6 +526,16 @@ class ProcessInstanceExportServiceTest {
         });
     }
 
+    @ParameterizedTest
+    @CsvSource({"Executing, false", "Failed, false", "Aborted, false", "Completed, true"})
+    void reportsRemovedDataOnlyForTasksWithAnOutcome(ProcessTaskStatus status, boolean available) throws Exception {
+        current.setPreviousProcessInstanceTaskId(3L).setStatus(status).setProcessData(Map.of());
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var changes = json.readTree(entries.get("tasks/003-4/changes.json"));
+        assertEquals(available, changes.get("available").asBoolean());
+        assertEquals(available ? 2 : 0, changes.get("changes").size());
+    }
+
     private void assertChange(JsonNode changes, List<String> path, String before, String after) {
         var expected = json.valueToTree(Map.of("path", path, "kind", "changed", "before", before, "after", after));
         assertTrue(changes.valueStream().anyMatch(expected::equals), () -> "Expected " + expected + " in " + changes);

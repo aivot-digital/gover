@@ -749,6 +749,24 @@ describe('Process instance history preview', () => {
             expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
         });
 
+        it('reports no changes while an element is executing, but shows its recorded request', async () => {
+            await renderHistory([node(1, 'Eingang'), node(2, 'Text mit KI erstellen')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {ort: 'Köln'}},
+                {...task(2, 2, ProcessTaskStatus.Executing), previousProcessInstanceTaskId: 1, nodeData: {request: 'Anfrage'}},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Text mit KI erstellen:/}));
+            await userEvent.click(within(screen.getByRole('region', {name: /^2\. Text mit KI erstellen:/})).getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Die Aufgabe wird noch ausgeführt. Änderungen an den Vorgangsdaten stehen erst nach ihrem Abschluss fest.');
+            expect(dialog).not.toHaveTextContent(/Entfernte Felder|Köln|Zwischenstand/);
+            expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
+            await userEvent.click(within(dialog).getAllByRole('button', {name: 'Schließen'})[1]);
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+            await userEvent.click(within(screen.getByRole('region', {name: /^2\. Text mit KI erstellen:/})).getByRole('button', {name: 'Elementdaten anzeigen'}));
+            expect(screen.getByRole('dialog', {name: 'Elementdaten'})).toHaveTextContent('Anfrage');
+        });
+
         it('still shows a real removal when a completed task returns an empty object', async () => {
             await renderHistory([node(1, 'Prüfung')], [], [
                 {...task(1, 1, ProcessTaskStatus.Completed), processData: {entwurf: 'Text'}},

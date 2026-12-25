@@ -136,8 +136,9 @@ You can skip this section if you only want to read the report.
 `changes.json` compares the case data with the data recorded for the task
 identified by `previousTaskId`. For the first task, the comparison starts
 with an empty data set. If `available: false`, the data needed for comparison
-is missing. If `available: true` and the `changes` list is empty, the data
-sets match.
+is missing, for example because the task is still running or ended without a
+result. If `available: true` and the `changes` list is empty, the data sets
+match.
 
 In the venue example, the `changes` list contains an entry for the `ort` field.
 

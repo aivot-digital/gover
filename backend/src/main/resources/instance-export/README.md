@@ -137,7 +137,8 @@ Wenn Sie nur das Protokoll lesen möchten, können Sie diesen Abschnitt überspr
 
 `changes.json` vergleicht die Vorgangsdaten mit denen der Aufgabe, die
 `previousTaskId` angibt. Für die erste Aufgabe beginnt der Vergleich mit einem
-leeren Datenbestand. Bei `available: false` fehlt die Vergleichsgrundlage.
+leeren Datenbestand. Bei `available: false` fehlt die Vergleichsgrundlage,
+zum Beispiel weil die Aufgabe noch ausgeführt wird oder ohne Ergebnis endete.
 Bei `available: true` und einer leeren Liste `changes` sind die verglichenen
 Daten gleich.
 
