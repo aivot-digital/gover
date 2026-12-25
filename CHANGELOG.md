@@ -35,6 +35,7 @@
 * **Payment:** Stop naming the payment service provider in the payment notes shown to participants, e.g. „ePayBL“, which payers do not know as the operator of the payment.
 * **App:** Let staff save the settings of payment, communication and storage providers and data objects when a required field keeps its preselected value.
 * **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
+* **Identity:** Update the attributes of the standard identity providers BundID, BayernID, Mein Unternehmenskonto and Servicekonto Schleswig-Holstein to their current specifications. Mein Unternehmenskonto now also offers the attributes of personal accounts. Only new installations list the new attributes; identity providers of existing installations stay unchanged. The Keycloak setup must provide the same attributes.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)
 
