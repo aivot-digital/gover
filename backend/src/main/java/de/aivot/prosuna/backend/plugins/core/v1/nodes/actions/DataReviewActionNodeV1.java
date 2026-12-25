@@ -553,7 +553,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     @Nonnull
-    private static String quoted(@Nonnull Set<String> labels) {
+    private static String quoted(@Nonnull Collection<String> labels) {
         return labels.stream().map(StringUtils::quote).collect(Collectors.joining(", "));
     }
 
@@ -779,24 +779,56 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * Fields with a correction by staff that still needs the participant's agreement. An objection leaves the corrected
-     * value in place, so the correction stays open through later ratings until the participant agrees or changes the value.
-     * A field that was hidden at the last hand-over has lost the corrected value.
+     * The corrections by staff that still need the participant's agreement, by the key of the field that decides about
+     * them. An objection leaves the corrected value in place, so the correction stays open through later ratings until
+     * the participant agrees or changes the value. A list that is locked by now decides about the corrections in its rows,
+     * because it is rated as a whole. A field that was hidden has lost the corrected value.
+     *
+     * @param fieldIds the keys of the rated fields
+     * @param values   the values of these fields
      */
     @Nonnull
-    private static Set<String> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state) {
-        var open = configuration.requiresAgreement() ? correctedByStaff(state) : new HashSet<String>();
-        open.removeIf(key -> state.rating(key) == null);
+    private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull List<Entry> history,
+                                                          @Nonnull Set<String> fieldIds, @Nonnull Map<String, Object> values) {
+        var open = new HashMap<String, List<Entry>>();
+        var corrected = configuration.requiresAgreement() ? correctedByStaff(history) : Map.<String, Entry>of();
+        var valueKeys = fieldIds.containsAll(corrected.keySet()) ? Set.<String>of() : DataReviewForm.valueKeys(values);
+        corrected.forEach((key, entry) -> {
+            if (fieldIds.contains(key) || entry.changes().stream().map(Change::elementId).anyMatch(valueKeys::contains)) {
+                var decidingKey = key;
+                while (!fieldIds.contains(decidingKey) && decidingKey.contains("/")) {
+                    decidingKey = decidingKey.substring(0, decidingKey.lastIndexOf('/'));
+                }
+                open.computeIfAbsent(decidingKey, id -> new ArrayList<>()).add(entry);
+            }
+        });
         return open;
+    }
+
+    /** The open corrections at the last hand-over. */
+    @Nonnull
+    private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state) {
+        return openProposals(configuration, state.history(),
+                state.fields().stream().map(DataReviewState.Field::elementId).collect(Collectors.toSet()),
+                Objects.requireNonNullElse(state.values(), Map.of()));
+    }
+
+    /** The open corrections in what someone entered since the last hand-over. */
+    @Nonnull
+    private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review,
+                                                          @Nonnull List<Entry> history) {
+        return openProposals(configuration, history,
+                review.fields().stream().map(ReviewedField::id).collect(Collectors.toSet()),
+                review.derived().getEffectiveValues());
     }
 
     /** Staff can only rate a field as correct without an open correction, so that rating settles it as well. */
     @Nonnull
-    private static Set<String> correctedByStaff(@Nonnull DataReviewState state) {
-        var corrected = new HashSet<String>();
-        for (var entry : state.history()) {
+    private static Map<String, Entry> correctedByStaff(@Nonnull List<Entry> history) {
+        var corrected = new LinkedHashMap<String, Entry>();
+        for (var entry : history) {
             switch (entry.action()) {
-                case Corrected -> corrected.add(entry.elementId());
+                case Corrected -> corrected.put(entry.elementId(), entry);
                 case Agreed, Changed, Correct -> corrected.remove(entry.elementId());
                 default -> {
                 }
@@ -1132,7 +1164,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var review = reviewByStaff(context, update);
-        var openProposals = openProposals(configuration, review.state());
+        var openProposals = openProposals(configuration, review, review.state().history());
         var options = new ElementDerivationOptions();
         var inputStates = lockStaffInputs(context, update, options);
         var internalInformation = configuration.internalInformation == null ? null : deriveInternalInformation(context, update);
@@ -1163,8 +1195,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, choiceId, "Ihre Korrektur braucht die Zustimmung der Beteiligten. Legen Sie sie mit „Korrektur anfordern“ vor oder ändern Sie die Bewertung.");
             }
             // Rating the value as correct must not settle a correction without the participant, not even in a later round.
-            if (field.choice() == Action.Correct && !EVENT_REJECT.equals(event) && openProposals.contains(field.id())) {
-                DataReviewForm.putError(states, choiceId, "Beteiligte haben dieser Korrektur nicht zugestimmt. Korrigieren Sie die Angabe erneut oder legen Sie sie mit "
+            if (field.choice() == Action.Correct && !EVENT_REJECT.equals(event) && openProposals.containsKey(field.id())) {
+                var rowProposals = openProposals.get(field.id()).stream().filter(entry -> !entry.elementId().equals(field.id())).map(Entry::label).toList();
+                DataReviewForm.putError(states, choiceId, (rowProposals.isEmpty()
+                        ? "Beteiligte haben dieser Korrektur nicht zugestimmt. Korrigieren Sie die Angabe erneut oder legen Sie sie mit "
+                        : "Beteiligte haben Korrekturen in dieser Feldgruppe nicht zugestimmt (" + quoted(rowProposals) + "). Legen Sie die Feldgruppe mit ")
                         + StringUtils.quote(participantChoiceLabel(context.getThisProcessInstance(), configuration)) + " noch einmal vor.");
             }
             if (field.choice() != Action.CorrectionNeeded) {
@@ -1192,7 +1227,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         // An open objection of the participant is a reason to reject, even if staff consider every value correct.
         if (EVENT_REJECT.equals(event) && !hasFailedGroup && review.fields().stream()
-                .allMatch(field -> field.choice() == Action.Correct && !openProposals.contains(field.id()))) {
+                .allMatch(field -> field.choice() == Action.Correct && !openProposals.containsKey(field.id()))) {
             throw ResponseException.badRequest("Sie haben alle Felder als korrekt bewertet. Ändern Sie mindestens eine Bewertung, bevor Sie die Daten endgültig ablehnen, oder akzeptieren Sie die Daten.");
         }
 
@@ -1313,9 +1348,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 var states = lockStaffInputs(context, update, options);
                 keepKnownRows(DataReviewForm.fields(context.getConfigurationOfExecutingNode().dataDefinition, states),
                         Objects.requireNonNull(options.getTrustedAuthoredValues()), draft, states);
-                var openProposals = openProposals(context.getConfigurationOfExecutingNode(), review.state());
+                var openProposals = openProposals(context.getConfigurationOfExecutingNode(), review, review.state().history());
                 review.fields().stream()
-                        .filter(field -> field.choice() == null && field.errors().isEmpty() && !openProposals.contains(field.id()))
+                        .filter(field -> field.choice() == null && field.errors().isEmpty() && !openProposals.containsKey(field.id()))
                         .forEach(field -> changeRow(draft, field.row(),
                                 values -> values.putLiteral(DataReviewForm.choiceId(field.element()), Action.Correct.key())));
                 yield onAutoSaveFromStaffTaskView(context, draft);
@@ -1564,7 +1599,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var requested = new ArrayList<String>();
         var proposed = new ArrayList<String>();
         for (var field : state.fields()) {
-            if (canRequireAgreement(field.rating()) && proposals.contains(field.elementId())) {
+            if (canRequireAgreement(field.rating()) && proposals.containsKey(field.elementId())) {
                 proposed.add(field.label());
             } else if (field.rating() == Action.CorrectionNeeded) {
                 requested.add(field.label());
@@ -1833,7 +1868,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static boolean needsAgreement(@Nonnull DataReviewActionNodeV1Config configuration,
                                           @Nonnull DataReviewState state,
                                           @Nonnull String key) {
-        return canRequireAgreement(state.rating(key)) && openProposals(configuration, state).contains(key);
+        return canRequireAgreement(state.rating(key)) && openProposals(configuration, state).containsKey(key);
     }
 
     private static boolean canRequireAgreement(@Nullable Action rating) {
@@ -1920,26 +1955,42 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
-        var correctedByStaff = correctedByStaff(review.state());
+        var correctedByStaff = correctedByStaff(review.state().history());
+        var presented = openProposals(configuration, review.state());
+        // Corrections that were presented with their list instead of on their own.
+        var presentedInRows = new LinkedHashMap<String, Entry>();
+        presented.forEach((key, proposals) -> proposals.stream()
+                .filter(proposal -> !proposal.elementId().equals(key))
+                .forEach(proposal -> presentedInRows.put(proposal.elementId(), proposal)));
         var entries = review.fields().stream()
                 // A field that was hidden has lost the correction by staff, so nobody can agree to it anymore.
                 .filter(field -> field.isAnswered() || field.choice() == Action.Agreed
-                        || field.previousRating() == null && correctedByStaff.contains(field.id()))
+                        || field.previousRating() == null && correctedByStaff.containsKey(field.id()) && !presentedInRows.containsKey(field.id()))
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
                         !field.changes().isEmpty() || field.previousRating() == null ? Action.Changed
                                 : field.choice() == Action.Agreed ? Action.Agreed
                                 : field.previousRating() == Action.CorrectionNeeded || needsAgreement(configuration, review.state(), field.id()) ? Action.Objected
                                 : Action.Commented))
                 .toList();
+        var history = new ArrayList<>(entries);
+        // Agreeing to a list settles the corrections in its rows, except for values that the participant changed in the same step.
+        review.fields().stream()
+                .filter(field -> field.choice() == Action.Agreed)
+                .flatMap(field -> presented.getOrDefault(field.id(), List.of()).stream())
+                .filter(proposal -> entries.stream().noneMatch(entry -> entry.elementId().equals(proposal.elementId())))
+                .map(proposal -> new Entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
+                        proposal.elementId(), proposal.label(), Action.Agreed, null, List.of(), false))
+                .forEach(history::add);
+        var stillOpen = openProposals(configuration, review, Stream.concat(review.state().history().stream(), history.stream()).toList());
         var fields = review.fields().stream()
                 .map(field -> new DataReviewState.Field(field.id(), field.label(),
-                        field.isAnswered() || field.previousRating() == null || field.previousRating() == Action.NotRated
+                        field.isAnswered() || field.previousRating() == null || field.previousRating() == Action.NotRated || stillOpen.containsKey(field.id())
                                 ? Action.NotRated
                                 : Action.Correct,
                         null))
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
-                review.derived().getEffectiveValues(), review.state().internalValues(), fields, entries);
+                review.derived().getEffectiveValues(), review.state().internalValues(), fields, history);
         handOverFiles(context, configuration, state, review.derived());
 
         // The request cleared the assignment, so staff chose an assigned person while the task was waiting.
@@ -2234,7 +2285,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 collectFields(
                         fields,
                         DataReviewForm.rowFields(container, subStates.get(index).getStates()),
-                        new Row(row, container.getId(), rowId, rowKey(reviewed.id(), rowId, index),
+                        new Row(row, container.getId(), rowId, DataReviewForm.rowKey(reviewed.id(), rowId, index),
                                 reviewed.label() + " › " + DataReviewForm.rowLabel(container, index) + " › "),
                         state,
                         DataReviewForm.rowValues(before.get(container.getId()), rowId),
@@ -2319,11 +2370,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
     }
 
-    @Nonnull
-    private static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {
-        return listKey + "/" + (rowId == null ? "#" + index : rowId) + "/";
-    }
-
     /**
      * Calls the action for every row of a list, with the fields, the key prefix and the values of the row, which it may
      * change. Other fields have no rows.
@@ -2347,7 +2393,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             var rowStates = DataReviewForm.rowStates(states, container.getId(), row.getId());
             action.accept(rowStates.isEmpty() ? definedFields : DataReviewForm.rowFields(container, rowStates),
-                    row.getId(), rowKey(keyPrefix + container.getId(), row.getId(), index), row.getValues(), rowStates);
+                    row.getId(), DataReviewForm.rowKey(keyPrefix + container.getId(), row.getId(), index), row.getValues(), rowStates);
         }
         data.putLiteral(container.getId(), rows);
     }

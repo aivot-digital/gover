@@ -43,6 +43,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHistoryEntry;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
@@ -2952,6 +2953,112 @@ class DataReviewActionNodeV1Test {
         staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
     }
 
+    @Test
+    void correctionsInAListStayOpenOnceTheListIsRatedAsAWhole() throws Exception {
+        for (var corrected : Arrays.asList("Kimi", null)) {
+            correctKimAndLockTheChildren(corrected);
+
+            var frame = displayedFrame(deriveStaffInputs(staffView(), staffView().data()).getElementStates(), "children");
+            assertEquals(List.of("Korrigiert: Kinder › Datensatz 1 › Vorname", "Korrekt"), frame.getHistory().stream().map(ReviewFrameHistoryEntry::action).toList());
+            staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+            assertNull(draft().getLiteral(choice("children")));
+            for (var event : List.of(EVENT_ACCEPT, EVENT_REQUEST_CORRECTION)) {
+                var error = staffErrors(event, staffView().data().putLiteral(choice("children"), "correct")
+                        .putLiteral(choice("name"), EVENT_ACCEPT.equals(event) ? "correct" : "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+                assertErrors(error, choice("children"));
+                assertTrue(assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().get(choice("children")).getError()
+                        .contains("„Kinder › Datensatz 1 › Vorname“"));
+            }
+            // The open correction is a reason to reject.
+            node.validateStaffTaskViewEvent(staffContext(), othersCorrect(staffView().data()), new DerivedRuntimeElementData(), EVENT_REJECT);
+
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                    .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Laut Ausweis")));
+            var view = participantView();
+            assertEquals(List.of("agreed", "kept"), displayedFrame(deriveLikeTheController(view, view.data()).getElementStates(), "children")
+                    .getOptions().stream().map(ReviewFrameStatus::value).toList());
+            assertErrors(participantErrors(view, view.data().putLiteral(choice("children"), "kept")), note("children"));
+            participantEvent(view, view.data().putLiteral(choice("children"), "agreed"));
+
+            assertEquals(List.of("corrected", "agreed"), firstNameActions());
+            var children = (List<?>) staffEvent(EVENT_ACCEPT, staffView().data()).getProcessData().get("children");
+            assertEquals(corrected, ((Map<?, ?>) children.getFirst()).get("firstName"));
+        }
+    }
+
+    @Test
+    void correctionsInAListStayOpenOnceItsRowsAreRatedAgain() throws Exception {
+        correctKimAndLockTheChildren("Kimi");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Laut Ausweis")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        var view = participantView();
+        // The participant objects and unlocks the list without changing the row.
+        participantEvent(view, view.data().putLiteral(choice("children"), "kept").putLiteral(note("children"), "Stimmt nicht")
+                .putLiteral(choice("name"), "changed").putLiteral("name", "Frei"));
+
+        var update = othersCorrect(staffView().data());
+        rateRows(update, "correct");
+        var rowError = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, update).getDetails()).getElementStates().get("children");
+        assertEquals(Set.of(choice("firstName")), rowError.getSubStates().getFirst().getStates().keySet());
+        assertTrue(rowError.getSubStates().getLast().getStates().isEmpty());
+
+        // Staff cannot settle it either by locking the list with a correction of their own.
+        assertErrors(staffErrors(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("children"), "correct")
+                .putLiteral("name", "Gesperrt").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Neu")), choice("children"));
+
+        putInRow(update, 0, choice("firstName"), "correction_needed");
+        putInRow(update, 0, note("firstName"), "Laut Ausweis");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var again = participantView();
+        var agreement = again.data();
+        putInRow(agreement, 0, choice("firstName"), "agreed");
+        participantEvent(again, agreement);
+        assertEquals(List.of(Map.of("firstName", "Kimi"), Map.of("firstName", "Robin")),
+                staffEvent(EVENT_ACCEPT, staffView().data()).getProcessData().get("children"));
+    }
+
+    @Test
+    void participantsCanChangeACorrectionThatWasPresentedWithItsList() throws Exception {
+        correctKimAndLockTheChildren("Kimi");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("children"), "correction_needed").putLiteral(note("children"), "Laut Ausweis")
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        var view = participantView();
+        var update = view.data().putLiteral(choice("children"), "agreed").putLiteral(choice("name"), "changed").putLiteral("name", "Frei");
+        putInRow(update, 0, "firstName", "Kim");
+        participantEvent(view, update);
+
+        assertEquals(List.of("corrected", "changed"), firstNameActions());
+        var accept = othersCorrect(staffView().data());
+        rateRows(accept, "correct");
+        assertEquals(List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")), staffEvent(EVENT_ACCEPT, accept).getProcessData().get("children"));
+    }
+
+    /** What the history contains for the first name of the first child. */
+    private List<String> firstNameActions() {
+        return DataReviewState.from(task.getNodeData()).history().stream()
+                .filter(entry -> entry.label().equals("Kinder › Datensatz 1 › Vorname")).map(entry -> entry.action().key()).toList();
+    }
+
+    /** Staff correct the first name of a child and the participant changes their own name, which locks the list. */
+    private void correctKimAndLockTheChildren(String corrected) throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                .setProcessData(new HashMap<>(Map.of("name", "Ida Mustr")));
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setOverride(new ElementOverrideFunctions()
+                .setJavascriptCode(JavascriptCode.of("({...element, disabled: ctx.effectiveValues.name === 'Gesperrt'})")));
+        var update = othersCorrect(staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen"));
+        rateRows(update, "correct");
+        putInRow(update, 0, "firstName", corrected);
+        putInRow(update, 0, choice("firstName"), "corrected");
+        putInRow(update, 0, note("firstName"), "Laut Ausweis");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "changed").putLiteral("name", "Gesperrt"));
+    }
+
     // region Helpers
 
     private DataReviewActionNodeV1 createNode(AssignmentContextAssigneeResolverService resolver) {
@@ -3399,8 +3506,11 @@ class DataReviewActionNodeV1Test {
 
     /** A list as the view displays it after its dynamic structure was applied. */
     private static ReplicatingContainerLayoutElement displayedList(ComputedElementStates states, String listId) {
-        return assertInstanceOf(ReplicatingContainerLayoutElement.class,
-                assertInstanceOf(ReviewFrameLayoutElement.class, states.get(choice(listId)).getOverride()).getChildren().getFirst());
+        return assertInstanceOf(ReplicatingContainerLayoutElement.class, displayedFrame(states, listId).getChildren().getFirst());
+    }
+
+    private static ReviewFrameLayoutElement displayedFrame(ComputedElementStates states, String fieldId) {
+        return assertInstanceOf(ReviewFrameLayoutElement.class, states.get(choice(fieldId)).getOverride());
     }
 
     /** The rows of the list "children" with missing ratings, provided that nothing else is wrong. */

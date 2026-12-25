@@ -42,6 +42,7 @@ import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -489,7 +490,11 @@ final class DataReviewForm {
     @Nullable
     private static List<ReviewFrameHistoryEntry> history(@Nonnull BaseFormElement field, @Nonnull String key,
                                                          @Nonnull DataReviewState state, boolean forStaff) {
-        var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
+        // A locked list is rated as a whole, so the corrections in its rows from before belong to its history.
+        var entries = state.history().stream()
+                .filter(entry -> entry.elementId().equals(key)
+                        || rowContainer(field) == null && entry.elementId().startsWith(key + "/") && entry.action() != Action.Correct)
+                .toList();
         if (entries.stream().allMatch(entry -> entry.action() == Action.Correct && entry.changes().isEmpty())) {
             return null;
         }
@@ -503,11 +508,12 @@ final class DataReviewForm {
                 if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list && change.elementId().equals(key)) {
                     describeRows(list, change, changes);
                 } else {
-                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(key) ? null : change.label(),
+                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(entry.elementId()) ? null : change.label(),
                             change.oldText(), change.newText()));
                 }
             }
-            var action = Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label();
+            var action = (Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label())
+                    + (entry.elementId().equals(key) ? "" : ": " + entry.label());
             return new ReviewFrameHistoryEntry(entry.round(), actor, timestamp(entry.at()), action, entry.note(), changes);
         }).toList();
     }
@@ -704,6 +710,35 @@ final class DataReviewForm {
             return list.stream().map(EffectiveReplicatingContainerLayoutElementValue.class::cast).toList();
         }
         return JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
+    }
+
+    /** The keys that the inputs with a value have in the review, also in rows. */
+    @Nonnull
+    static Set<String> valueKeys(@Nonnull Map<String, Object> values) {
+        var keys = new HashSet<String>();
+        collectValueKeys(values, "", keys);
+        return keys;
+    }
+
+    private static void collectValueKeys(@Nonnull Map<?, ?> values, @Nonnull String keyPrefix, @Nonnull Set<String> keys) {
+        values.forEach((id, value) -> {
+            keys.add(keyPrefix + id);
+            if (value instanceof List<?> rows) {
+                for (var index = 0; index < rows.size(); index++) {
+                    if (rows.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
+                        collectValueKeys(row.getValues(), rowKey(keyPrefix + id, row.getId(), index), keys);
+                    } else if (rows.get(index) instanceof Map<?, ?> row && row.get("values") instanceof Map<?, ?> rowValues) {
+                        collectValueKeys(rowValues, rowKey(keyPrefix + id, (String) row.get("id"), index), keys);
+                    }
+                }
+            }
+        });
+    }
+
+    /** Precedes the element IDs of the fields in a row to form their keys in the review. */
+    @Nonnull
+    static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {
+        return listKey + "/" + (rowId == null ? "#" + index : rowId) + "/";
     }
 
     /** The values without those of the review elements, also in rows. */
