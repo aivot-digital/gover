@@ -3,11 +3,14 @@ package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.process.exceptions.*;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -94,6 +97,21 @@ class AiCompletionActionNodeV1Test {
         assertEquals(result.getNodeData().get("prompt"), recorded.get("prompt"));
         assertEquals(result.getNodeData().get("request"), recorded.get("request"));
         assertTrue(node.runsOutsideTransaction());
+    }
+
+    /** Reporting a step waits for the instance lock, so staff may terminate the instance meanwhile. */
+    @Test
+    void sendsNothingIfTheTaskEndsWhileAStepIsReported() throws Exception {
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        var terminated = new boolean[1];
+        var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), f.node, f.instance, f.task, null,
+                f.data, config, new EffectiveElementValues(), nodeData -> {
+            if (terminated[0]) throw ended;
+        }, (step, current, total) -> terminated[0] = true);
+
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(context)));
+        verify(f.http, never()).sendAsync(any(), any());
     }
 
     @Test

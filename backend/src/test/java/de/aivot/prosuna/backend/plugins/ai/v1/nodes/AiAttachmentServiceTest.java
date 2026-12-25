@@ -165,7 +165,7 @@ class AiAttachmentServiceTest {
     void reportsEachAttachmentTheWaitingTimeAndTheProcessingOfTheAnswer() throws Exception {
         select(file("a.txt", "A".getBytes(UTF_8)), file("b.txt", "B".getBytes(UTF_8)));
         f.reply("OK");
-        node.init(f.context(config, nodeData -> assertEquals(List.of("PreparingAttachments 1/2", "PreparingAttachments 2/2"), f.steps)));
+        node.init(f.context(config));
         assertEquals(List.of("PreparingAttachments 1/2", "PreparingAttachments 2/2", "WaitingForAiProvider", "ProcessingResponse"), f.steps);
     }
 
