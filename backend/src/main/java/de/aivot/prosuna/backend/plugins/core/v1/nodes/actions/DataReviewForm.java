@@ -735,6 +735,39 @@ final class DataReviewForm {
         });
     }
 
+    /** The data keys of the inputs with a value by their key in the review. An input without a data key has an empty one. */
+    @Nonnull
+    static Map<String, String> dataKeys(@Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values) {
+        var dataKeys = new LinkedHashMap<String, String>();
+        collectDataKeys(inputs, values, "", dataKeys);
+        return dataKeys;
+    }
+
+    private static void collectDataKeys(@Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values,
+                                        @Nonnull String keyPrefix, @Nonnull Map<String, String> dataKeys) {
+        for (var input : inputs) {
+            if (!values.containsKey(input.getId())) {
+                continue;
+            }
+            dataKeys.put(keyPrefix + input.getId(), dataKey(input));
+            if (input instanceof ReplicatingContainerLayoutElement list) {
+                var rows = rows(values.get(list.getId()));
+                for (var index = 0; index < rows.size(); index++) {
+                    var row = rows.get(index);
+                    if (row.getValues() != null) {
+                        collectDataKeys(list.getRowChildren(row.getId()), row.getValues(),
+                                rowKey(keyPrefix + list.getId(), row.getId(), index), dataKeys);
+                    }
+                }
+            }
+        }
+    }
+
+    @Nonnull
+    static String dataKey(@Nonnull BaseElement input) {
+        return input instanceof BaseInputElement<?> bound ? Objects.requireNonNullElse(bound.getDestinationKey(), "") : "";
+    }
+
     /** Precedes the element IDs of the fields in a row to form their keys in the review. */
     @Nonnull
     static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {

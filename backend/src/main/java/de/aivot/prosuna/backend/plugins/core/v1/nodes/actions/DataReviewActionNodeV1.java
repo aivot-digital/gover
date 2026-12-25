@@ -849,9 +849,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var processData = context.getThisTask().getProcessData();
         var inputs = ElementStreamUtils.collectRuntimeInputs(configuration.dataDefinition, states);
-        var data = initialData(inputs, processData, state.values());
+        var data = initialData(inputs, processData, state, state.values());
         if (configuration.internalInformation != null) {
-            var internalData = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state.internalValues());
+            var internalData = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state, state.internalValues());
             // Dynamic structures can use an ID in both sections. Participants see the reviewed data, so they must not contain an internal value.
             inputs.getChildren().forEach(input -> internalData.remove(input.getId()));
             data.putAll(internalData);
@@ -1588,7 +1588,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Computed values are left out, so that they follow the corrections of the participant in the next round.
         var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
         var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
-        var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)));
+        var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)))
+                .withDataKeys(dataKeys(configuration.internalInformation, internalDerived))
+                .withDataKeys(dataKeys(configuration.dataDefinition, review.derived()));
         handOverFiles(context, configuration, state, review.derived());
 
         var markdown = content;
@@ -1823,7 +1825,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                   @Nonnull DataReviewState state,
                                                   @Nonnull ComputedElementStates states) {
         return initialData(ElementStreamUtils.collectRuntimeInputs(context.getConfigurationOfExecutingNode().dataDefinition, states),
-                context.getThisTask().getProcessData(), state.values());
+                context.getThisTask().getProcessData(), state, state.values());
     }
 
     private static boolean canAnswer(@Nonnull DataReviewActionNodeV1Config configuration,
@@ -1990,7 +1992,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         null))
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
-                review.derived().getEffectiveValues(), review.state().internalValues(), fields, history);
+                        review.derived().getEffectiveValues(), review.state().internalValues(), fields, history)
+                .withDataKeys(dataKeys(configuration.dataDefinition, review.derived()));
         handOverFiles(context, configuration, state, review.derived());
 
         // The request cleared the assignment, so staff chose an assigned person while the task was waiting.
@@ -2187,16 +2190,54 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nonnull
     private AuthoredElementValues initialData(@Nonnull GroupLayoutElement inputs,
                                               @Nonnull Map<String, Object> processData,
+                                              @Nonnull DataReviewState state,
                                               @Nullable Map<String, Object> lastValues) {
         var processValues = processValues(inputs, processData);
         if (lastValues == null) {
             return processValues;
         }
         var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, lastValues);
+        removeOtherData(inputs.getChildren(), state.dataKeys(), "", data);
         // Fields that were hidden at the last hand-over have no value there. They take the one from the process data,
         // which would otherwise be lost without a trace once they appear again.
         putMissingValues(inputs.getChildren(), processValues, data);
         return data;
+    }
+
+    /**
+     * Removes the values that belonged to another data key at the last hand-over. A dynamic structure can use an ID for
+     * other data once somebody corrects the field on which it depends, and the value would overwrite these data.
+     */
+    private static void removeOtherData(@Nonnull List<BaseFormElement> inputs,
+                                        @Nonnull Map<String, String> lastDataKeys,
+                                        @Nonnull String keyPrefix,
+                                        @Nonnull AuthoredElementValues data) {
+        if (lastDataKeys.isEmpty()) {
+            return;
+        }
+        for (var input : inputs) {
+            var id = input.getId();
+            var dataKey = DataReviewForm.dataKey(input);
+            if (!dataKey.equals(lastDataKeys.getOrDefault(keyPrefix + id, dataKey))) {
+                data.remove(id);
+            } else if (input instanceof ReplicatingContainerLayoutElement list
+                    && ReplicatingContainerLayoutElement._formatValue(data.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                for (var index = 0; index < rows.size(); index++) {
+                    var row = rows.get(index);
+                    if (row.getValues() != null) {
+                        removeOtherData(list.getRowChildren(row.getId()), lastDataKeys, DataReviewForm.rowKey(keyPrefix + id, row.getId(), index), row.getValues());
+                    }
+                }
+                data.putLiteral(id, rows);
+            }
+        }
+    }
+
+    /** The data keys to store with the values at a hand-over, see {@link DataReviewState}. */
+    @Nonnull
+    private static Map<String, String> dataKeys(@Nullable GroupLayoutElement definition, @Nullable DerivedRuntimeElementData derived) {
+        return definition == null || derived == null || !ElementStreamUtils.hasDynamicStructure(definition) ? Map.of()
+                : DataReviewForm.dataKeys(runtimeInputs(definition, derived).getChildren(), derived.getEffectiveValues());
     }
 
     /** Adds the known values of the inputs that the data do not contain, also in the rows of lists. */

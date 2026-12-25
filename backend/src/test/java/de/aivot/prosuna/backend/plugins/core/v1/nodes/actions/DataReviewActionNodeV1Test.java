@@ -2427,6 +2427,61 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void valuesDoNotMoveToAnotherDataKeyInLaterRounds() throws Exception {
+        configuration.dataDefinition = group("data", text("city", "Ort"), text("kind", "Art"), dynamic("person",
+                "[{...element.children[0], id: 'proof', label: 'Nachweis', destinationKey: ctx.effectiveValues.kind}]", text("placeholder", "Platzhalter", null)));
+        for (var isParticipant : List.of(false, true)) {
+            task.setNodeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                    .setProcessData(new HashMap<>(Map.of("city", "Musterstadt", "kind", "school", "school", "ABC", "employer", "DEF")));
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                    .putLiteral(choice("kind"), "correction_needed").putLiteral(note("kind"), "Bitte prüfen")));
+            var view = participantView();
+            var input = isParticipant ? view.data().putLiteral(choice("kind"), "changed").putLiteral("kind", "employer")
+                    : view.data().putLiteral(choice("kind"), "kept").putLiteral(note("kind"), "Stimmt so");
+            participantEvent(view, input);
+
+            var accept = staffView().data().putLiteral(choice("person"), "correct");
+            if (isParticipant) {
+                accept.putLiteral(choice("kind"), "correct");
+            } else {
+                accept.putLiteral(choice("kind"), "corrected").putLiteral(note("kind"), "Laut Akte").putLiteral("kind", "employer");
+            }
+            assertEquals(Map.of("city", "Musterstadt", "kind", "employer", "school", "ABC", "employer", "DEF"),
+                    staffEvent(EVENT_ACCEPT, accept).getProcessData());
+        }
+    }
+
+    @Test
+    void valuesInRowsDoNotMoveToAnotherDataKeyInLaterRounds() throws Exception {
+        useChildren();
+        var kind = text("kind", "Art", "kind");
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setChildren(List.of(kind, dynamic("person",
+                "[{...element.children[0], id: 'proof', label: 'Nachweis', destinationKey: ctx.effectiveValues.kind}]", text("placeholder", "Platzhalter", null))));
+        // The internal information uses other IDs, but the same rule applies.
+        configuration.internalInformation = group("internal", dynamic("internalPerson",
+                "[{...element.children[0], id: 'file', label: 'Akte', destinationKey: ctx.effectiveValues.name === 'Neu' ? 'newFile' : 'oldFile'}]", text("internalPlaceholder", "Platzhalter", null)));
+        task.setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "oldFile", "A-1", "newFile", "B-2", "children", List.of(
+                Map.of("kind", "school", "school", "ABC", "employer", "DEF"), Map.of("kind", "school", "school", "GHI", "employer", "JKL")))));
+        staffEvent(EVENT_REQUEST_CORRECTION, rateRow(1, rateRow(0, othersCorrect(staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")))));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral(choice("name"), "changed").putLiteral("name", "Neu"));
+
+        var accept = othersCorrect(staffView().data());
+        putInRow(accept, 1, "kind", "employer");
+        putInRow(accept, 1, choice("kind"), "corrected");
+        putInRow(accept, 1, note("kind"), "Laut Akte");
+        assertEquals(Map.of("name", "Neu", "oldFile", "A-1", "newFile", "B-2", "children", List.of(
+                        Map.of("kind", "school", "school", "ABC", "employer", "DEF"), Map.of("kind", "employer", "school", "GHI", "employer", "JKL"))),
+                staffEvent(EVENT_ACCEPT, accept).getProcessData());
+    }
+
+    private static AuthoredElementValues rateRow(int index, AuthoredElementValues data) {
+        List.of("kind", "person").forEach(id -> putInRow(data, index, choice(id), "correct"));
+        return data;
+    }
+
+    @Test
     void anUnchangedReviewKeepsTheValuesOfDynamicStructuresInRows() throws Exception {
         useChildren();
         var pets = """

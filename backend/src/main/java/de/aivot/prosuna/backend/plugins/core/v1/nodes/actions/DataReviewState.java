@@ -9,9 +9,11 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The progress of a data review. It is stored in the element data, which clients cannot write, so the history of a
@@ -22,6 +24,8 @@ import java.util.Map;
  * @param notice  the notice to participants that came with the open correction request, or {@code null}
  * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
  * @param internalValues the internal information by element ID, which participants never see, see {@code values}
+ * @param dataKeys the data keys that the inputs of both had at the last hand-over, by the key of the input in the review.
+ *                Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param fields  the visible fields at the last hand-over with their current rating
  * @param history all ratings, changes and comments in chronological order
  */
@@ -31,6 +35,7 @@ record DataReviewState(
         @Nullable String notice,
         @Nullable Map<String, Object> values,
         @Nullable Map<String, Object> internalValues,
+        @Nonnull Map<String, String> dataKeys,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
 ) {
@@ -42,6 +47,7 @@ record DataReviewState(
     static final String HISTORY = "history";
     static final String VALUES = "unmapped";
     static final String INTERNAL_VALUES = "internalValues";
+    static final String DATA_KEYS = "dataKeys";
 
     @Nonnull
     static DataReviewState from(@Nullable Map<String, Object> nodeData) {
@@ -52,6 +58,8 @@ record DataReviewState(
                 data.get(NOTICE) instanceof String notice ? notice : null,
                 data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
                 data.get(INTERNAL_VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(INTERNAL_VALUES)),
+                data.get(DATA_KEYS) instanceof Map<?, ?> dataKeys ? dataKeys.entrySet().stream()
+                        .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of(),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
         );
@@ -69,6 +77,9 @@ record DataReviewState(
         data.put(HISTORY, toJsonValue(history));
         data.put(VALUES, toJsonValue(values));
         data.put(INTERNAL_VALUES, toJsonValue(internalValues));
+        if (!dataKeys.isEmpty()) {
+            data.put(DATA_KEYS, dataKeys);
+        }
         return data;
     }
 
@@ -78,7 +89,15 @@ record DataReviewState(
                          @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, nextFields, nextHistory);
+    }
+
+    /** Adds the data keys of the values that are handed over. The others stay, because only staff hand over internal values. */
+    @Nonnull
+    DataReviewState withDataKeys(@Nonnull Map<String, String> handedOver) {
+        var nextDataKeys = new HashMap<>(dataKeys);
+        nextDataKeys.putAll(handedOver);
+        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, fields, history);
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */
