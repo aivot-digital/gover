@@ -15,6 +15,8 @@ import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessTestClaimRepository;
 import de.aivot.prosuna.backend.process.services.*;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.utils.specification.SpecificationBuilder;
 import jakarta.annotation.Nonnull;
@@ -72,6 +74,7 @@ public class WebhookTriggerControllerV1 {
     private final ProcessNodeDefinitionService processNodeDefinitionService;
     private final JavascriptEngineFactoryService javascriptEngineFactoryService;
     private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
+    private final SecretService secretService;
 
     @Autowired
     public WebhookTriggerControllerV1(ProcessInstanceService processInstanceService,
@@ -83,7 +86,8 @@ public class WebhookTriggerControllerV1 {
                                       ProcessNodeRepository processNodeRepository,
                                       ProcessNodeDefinitionService processNodeDefinitionService,
                                       JavascriptEngineFactoryService javascriptEngineFactoryService,
-                                      ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory) {
+                                      ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
+                                      SecretService secretService) {
         this.processInstanceService = processInstanceService;
         this.processTestClaimRepository = processTestClaimRepository;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
@@ -94,6 +98,7 @@ public class WebhookTriggerControllerV1 {
         this.processNodeDefinitionService = processNodeDefinitionService;
         this.javascriptEngineFactoryService = javascriptEngineFactoryService;
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
+        this.secretService = secretService;
     }
 
 
@@ -897,9 +902,9 @@ public class WebhookTriggerControllerV1 {
         return (WebhookTriggerConfigV1) derivedConfiguration.configuration();
     }
 
-    private static void checkAuthentication(@Nonnull WebhookTriggerConfigV1 config,
-                                            @Nullable String tokenQueryParam,
-                                            @Nullable String authHeader) throws ResponseException {
+    private void checkAuthentication(@Nonnull WebhookTriggerConfigV1 config,
+                                     @Nullable String tokenQueryParam,
+                                     @Nullable String authHeader) throws ResponseException {
         if (Boolean.FALSE.equals(config.authRequired)) {
             return;
         }
@@ -915,33 +920,30 @@ public class WebhookTriggerControllerV1 {
 
         switch (config.authConfig.authMethod) {
             case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BASIC:
-                if (StringUtils.isNullOrEmpty(config.authConfig.authUsername) || StringUtils.isNullOrEmpty(config.authConfig.authPassword)) {
+                if (StringUtils.isNullOrEmpty(config.authConfig.authUsername)) {
                     throw incompleteAuthenticationException();
                 }
+                var expectedPassword = resolveExpectedCredential(config.authConfig.authPasswordSecretKey, config.authPassword);
                 var credentials = decodeBasicCredentials(authHeader);
                 if (credentials == null) {
                     throw ResponseException.unauthorized("Die Authentifizierung für diesen Webhook fehlt oder ist ungültig.");
                 }
                 // Both parts are always compared, so the response time does not reveal which one was wrong.
                 var usernameMatches = secretEquals(credentials[0], config.authConfig.authUsername);
-                var passwordMatches = secretEquals(credentials[1], config.authConfig.authPassword);
+                var passwordMatches = secretEquals(credentials[1], expectedPassword);
                 if (!usernameMatches || !passwordMatches) {
                     throw ResponseException.unauthorized("Benutzername oder Passwort ist für diesen Webhook ungültig.");
                 }
                 break;
             case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_BEARER:
-                if (StringUtils.isNullOrEmpty(config.authConfig.authToken)) {
-                    throw incompleteAuthenticationException();
-                }
-                if (!secretEquals(resolveBearerToken(authHeader), config.authConfig.authToken)) {
+                var expectedBearerToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authToken);
+                if (!secretEquals(resolveBearerToken(authHeader), expectedBearerToken)) {
                     throw ResponseException.unauthorized("Das Token für diesen Webhook fehlt oder ist ungültig.");
                 }
                 break;
             case WebhookTriggerConfigV1.AUTH_METHOD_OPTION_QUERY_PARAM:
-                if (StringUtils.isNullOrEmpty(config.authConfig.authToken)) {
-                    throw incompleteAuthenticationException();
-                }
-                if (!secretEquals(tokenQueryParam, config.authConfig.authToken)) {
+                var expectedQueryToken = resolveExpectedCredential(config.authConfig.authTokenSecretKey, config.authToken);
+                if (!secretEquals(tokenQueryParam, expectedQueryToken)) {
                     throw ResponseException.unauthorized("Das Token für diesen Webhook fehlt oder ist ungültig.");
                 }
                 break;
@@ -988,6 +990,51 @@ public class WebhookTriggerControllerV1 {
                 provided.getBytes(StandardCharsets.UTF_8),
                 expected.getBytes(StandardCharsets.UTF_8)
         );
+    }
+
+    /**
+     * Resolves the password or token a call must present. A selected secret takes precedence; webhooks configured
+     * before stored secrets keep their plain-text value until a secret is selected.
+     *
+     * @throws ResponseException if neither is set or the selected secret cannot be read, so the call is rejected
+     *                           instead of being accepted unchecked
+     */
+    @Nonnull
+    private String resolveExpectedCredential(@Nullable String secretKey,
+                                             @Nullable String plainTextValue) throws ResponseException {
+        var normalizedKey = StringUtils.toNullableTrimmedString(secretKey);
+        if (normalizedKey == null) {
+            if (StringUtils.isNullOrEmpty(plainTextValue)) {
+                throw incompleteAuthenticationException();
+            }
+            return plainTextValue;
+        }
+
+        SecretEntity secret;
+        try {
+            secret = secretService.retrieve(UUID.fromString(normalizedKey)).orElse(null);
+        } catch (IllegalArgumentException e) {
+            secret = null;
+        }
+        if (secret == null) {
+            logger.warn("The secret {} selected for a webhook does not exist.", normalizedKey);
+            throw incompleteAuthenticationException();
+        }
+
+        String value;
+        try {
+            value = secretService.decrypt(secret);
+        } catch (Exception e) {
+            throw ResponseException.internalServerErrorWithDetails(
+                    e,
+                    "Die Authentifizierung für diesen Webhook ist nicht vollständig eingerichtet.",
+                    null
+            );
+        }
+        if (value.isEmpty()) {
+            throw incompleteAuthenticationException();
+        }
+        return value;
     }
 
     @Nonnull
