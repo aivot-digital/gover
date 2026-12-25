@@ -29,6 +29,7 @@ import {isReviewFrameLayout} from '../models/elements/form/layout/review-frame-l
 import {IdentityCustomerInputKey} from '../modules/identity/constants/identity-customer-input-key';
 import {ElementType} from '../data/element-type/element-type';
 import {deepEquals} from './equality-utils';
+import {flattenElements} from './flatten-elements';
 import {getLiteralAuthoredValue} from '../models/element-data';
 
 export function resolveElementState(element: AnyElement, derivedData: DerivedRuntimeElementData): ComputedElementState | undefined {
@@ -499,6 +500,11 @@ export function walkAuthoredElementValues(
     }
 }
 
+/** The rows of a table can have the same columns as a file item, so the URI must be one that upload fields store. */
+function isUploadedFileItem(item: unknown): boolean {
+    return isFileUploadElementItem(item) && /^(blob|process-instance-attachment):/.test(String(item.uri));
+}
+
 /**
  * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
  * the layout does not contain the upload fields that a dynamic structure adds.
@@ -518,7 +524,7 @@ export function mapFileUploadItems(
         }
 
         const path = parentPath + id;
-        const mappedValue = value.some(isFileUploadElementItem)
+        const mappedValue = value.some(isUploadedFileItem)
             ? callback(value, path)
             : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
                 ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
@@ -803,7 +809,11 @@ export function filterEffectiveElementValues(
 
 export function cleanAuthoredElementValues(rootElement: AnyElement, authoredElementValues: AuthoredElementValues): AuthoredElementValues {
     // The layout does not contain the upload fields that a dynamic structure adds, so the values show where files are.
-    const cleanedElementValues = mapFileUploadItems(authoredElementValues, () => undefined);
+    const elementTypes = new Map(flattenElements(rootElement).map((element) => [element.id, element.type]));
+    const cleanedElementValues = mapFileUploadItems(authoredElementValues, (items, path) => {
+        const type = elementTypes.get(path.slice(path.lastIndexOf('/') + 1));
+        return type == null || type === ElementType.FileUpload ? undefined : items;
+    });
 
     delete cleanedElementValues[IdentityCustomerInputKey];
 

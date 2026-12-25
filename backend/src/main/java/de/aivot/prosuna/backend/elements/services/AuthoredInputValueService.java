@@ -272,7 +272,7 @@ public class AuthoredInputValueService {
                     continue;
                 }
 
-                var rowPath = path + element.getId() + "/" + index + "/";
+                var rowPath = rowPath(path, element.getId(), index);
                 row.setSourceId(row.getId()).setId(rowId(rowPath));
                 if (row.getValues() != null) {
                     for (var child : replicatingContainer.getChildren()) {
@@ -339,8 +339,15 @@ public class AuthoredInputValueService {
         return id != null && id.length() == 36 && id.charAt(14) == version;
     }
 
+    /** The path of a row by its position, which starts with the path of the row around its container or is relative to an empty one. */
     @Nonnull
-    private static String rowId(@Nonnull String rowPath) {
+    public static String rowPath(@Nonnull String parentPath, @Nonnull String containerId, int index) {
+        return parentPath + containerId + "/" + index + "/";
+    }
+
+    /** The ID that {@link #assignPositionalRowIds} gives the row at this {@link #rowPath path}. */
+    @Nonnull
+    public static String rowId(@Nonnull String rowPath) {
         return UUID.nameUUIDFromBytes(rowPath.getBytes(StandardCharsets.UTF_8)).toString();
     }
 

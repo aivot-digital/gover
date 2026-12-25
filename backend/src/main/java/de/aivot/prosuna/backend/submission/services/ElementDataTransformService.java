@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
@@ -155,13 +156,28 @@ public class ElementDataTransformService {
                                                        @Nonnull DerivedRuntimeElementData derivedRuntimeData,
                                                        @Nonnull Map<String, Object> currentProcessData,
                                                        @Nonnull AuthoredElementValues currentValues) {
+        return buildUpdatedProcessData(rootElements, derivedRuntimeData, currentProcessData, currentValues, List.of());
+    }
+
+    /**
+     * Applies the values like the method above to forms whose rows have dynamic structures. The structure of a row that
+     * the form removed is unknown to the form, but its fields can address arrays that no other row does.
+     *
+     * @param currentInputs the inputs of the rows in the current values, see {@link ElementStreamUtils#collectRuntimeInputs}
+     */
+    @Nonnull
+    public Map<String, Object> buildUpdatedProcessData(@Nonnull List<? extends BaseElement> rootElements,
+                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+                                                       @Nonnull Map<String, Object> currentProcessData,
+                                                       @Nonnull AuthoredElementValues currentValues,
+                                                       @Nonnull List<BaseFormElement> currentInputs) {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         // A copy, because lists that share an array get the same rows.
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var elementStates = derivedRuntimeData.getElementStates();
         var alignment = new RowAlignment(rootElements, new HashMap<>(), null);
         for (var rootElement : rootElements) {
-            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues)), alignment);
+            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs)), alignment);
         }
         for (var rootElement : rootElements.reversed()) {
             processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
@@ -190,7 +206,7 @@ public class ElementDataTransformService {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var conflicts = new ArrayList<RowConflict>();
-        alignRows(List.of(RowScope.of(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, currentValues)),
+        alignRows(List.of(RowScope.of(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, currentValues, List.of())),
                 new RowAlignment(List.of(rootElement), new HashMap<>(), conflicts));
         return conflicts;
     }
@@ -219,6 +235,7 @@ public class ElementDataTransformService {
      * @param payload         the process data, or the item that belongs to the row
      * @param payloadPath     the path of the payload in the process data
      * @param currentValues   the values that the rows of the form are based on
+     * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
      * @param editable        whether people can edit lists in it
      * @param computedBy      the list whose function has computed the row, or {@code null}
      */
@@ -228,6 +245,7 @@ public class ElementDataTransformService {
                             @Nonnull Map<String, Object> payload,
                             @Nonnull List<String> payloadPath,
                             @Nonnull AuthoredElementValues currentValues,
+                            @Nonnull List<BaseFormElement> currentInputs,
                             @Nonnull List<Integer> replicationIndices,
                             boolean editable,
                             @Nullable ReplicatingContainerLayoutElement computedBy) {
@@ -236,8 +254,9 @@ public class ElementDataTransformService {
                                    @Nonnull Map<String, Object> effectiveValues,
                                    @Nonnull ComputedElementStates elementStates,
                                    @Nonnull Map<String, Object> processData,
-                                   @Nonnull AuthoredElementValues currentValues) {
-            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, List.of(), true, null);
+                                   @Nonnull AuthoredElementValues currentValues,
+                                   @Nonnull List<BaseFormElement> currentInputs) {
+            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, List.of(), true, null);
         }
     }
 
@@ -249,6 +268,17 @@ public class ElementDataTransformService {
         @Nullable
         private ReplicatingContainerLayoutElement computedBy() {
             return state != null && state.getValueSource() == EffectiveValueSource.Derived ? element : scope.computedBy();
+        }
+
+        /** The list with the inputs of its current rows, or {@code null} if they are the same. */
+        @Nullable
+        private ReplicatingContainerLayoutElement currentElement() {
+            return scope.currentInputs().stream()
+                    .filter(input -> element.getId().equals(input.getId()))
+                    .filter(ReplicatingContainerLayoutElement.class::isInstance)
+                    .map(ReplicatingContainerLayoutElement.class::cast)
+                    .findFirst()
+                    .orElse(null);
         }
     }
 
@@ -300,7 +330,8 @@ public class ElementDataTransformService {
                 ReplicatingContainerLayoutElement._formatValue(scope.currentValues().getLiteral(element.getId())),
                 List.<ReplicatingContainerLayoutElementValue>of()
         );
-        var rowListSegments = findRowListSegments(element, scope.replicationIndices());
+        var currentElement = list.currentElement();
+        var rowListSegments = findRowListSegments(list);
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
         var sharedOrder = rowListSegments.stream()
@@ -351,7 +382,9 @@ public class ElementDataTransformService {
             }
 
             var currentIndex = currentIndices.get(rowIndex);
-            var currentRowValues = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex).getValues() : null;
+            // A shared array can have more rows than the values of this container.
+            var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
+            var currentRowValues = currentRow == null ? null : currentRow.getValues();
             rowScopes.add(new RowScope(
                     element.getChildren(),
                     rowValues,
@@ -361,6 +394,7 @@ public class ElementDataTransformService {
                             ? append(append(scope.payloadPath(), rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
                             : scope.payloadPath(),
                     currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
+                    currentRow == null || currentElement == null ? List.of() : currentElement.getRowChildren(currentRow.getId()),
                     appendReplicationIndex(scope.replicationIndices(), rowIndex),
                     list.editable(),
                     list.computedBy()
@@ -421,7 +455,7 @@ public class ElementDataTransformService {
         var payload = JsonMapperFactory.Utils.convertToMapPreservingNulls(list.scope().payload());
         mergeReplicatingContainerPayload(other.element(), other.scope().effectiveValues(), payload, other.scope().replicationIndices(), other.state());
         var values = new EffectiveElementValues();
-        mergeReplicatingContainerEffectiveValues(list.element(), payload, values, list.scope().replicationIndices());
+        mergeReplicatingContainerEffectiveValues(list.element(), payload, values, list.scope().replicationIndices(), "");
         var rows = new ArrayList<Object>(values.get(list.element().getId()) instanceof List<?> changedRows ? changedRows : List.of());
         while (rows.size() < order.indices().size()) {
             rows.add(Map.of());
@@ -672,7 +706,7 @@ public class ElementDataTransformService {
     private boolean computationReadsRows(@Nonnull ScopedList list) {
         var code = computationCode(list.computedBy());
         // Code that passes on all process data, such as Object.values($), can read every array.
-        return READS_ALL_DATA.matcher(code).find() || findRowListSegments(list.element(), list.scope().replicationIndices()).stream().anyMatch(segments -> {
+        return READS_ALL_DATA.matcher(code).find() || findRowListSegments(list).stream().anyMatch(segments -> {
             var keys = segments.stream().filter(segment -> !isArraySegment(segment)).toList();
             // The rows of nested lists are read from the outer row, whose name the author chooses.
             var isRoot = list.scope().payloadPath().isEmpty();
@@ -742,7 +776,7 @@ public class ElementDataTransformService {
     /** Expressions that find the array of a list in the code of a function. */
     @Nonnull
     private Stream<String> findKeyPatterns(@Nonnull ScopedList list) {
-        return findRowListSegments(list.element(), list.scope().replicationIndices()).stream()
+        return findRowListSegments(list).stream()
                 .map(segments -> segments.stream().filter(segment -> !isArraySegment(segment)).map(Pattern::quote).collect(Collectors.joining("\\W{1,4}")));
     }
 
@@ -787,10 +821,14 @@ public class ElementDataTransformService {
 
     /**
      * Finds the arrays in the payload that hold the rows of a container: the one it addresses itself, or else those that
-     * the wildcard destination keys of its children address.
+     * the wildcard destination keys of its children address, including the dynamic structures of its rows.
+     *
+     * @param currentContainer the container with the inputs of its current rows, or {@code null} if they are the same
      */
     @Nonnull
     private Set<List<String>> findRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                                  @Nullable ComputedElementState containerState,
+                                                  @Nullable ReplicatingContainerLayoutElement currentContainer,
                                                   @Nonnull List<Integer> replicationIndices) {
         if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
             return Set.of(substituteWildcardSegments(
@@ -800,16 +838,47 @@ public class ElementDataTransformService {
         }
 
         var rowListSegments = new LinkedHashSet<List<String>>();
-        for (var child : replicatingContainer.getChildren()) {
-            collectWildcardListSegments(child, replicationIndices, rowListSegments);
+        collectRowListSegments(replicatingContainer, containerState, replicationIndices, rowListSegments);
+        if (currentContainer != null) {
+            collectRowListSegments(currentContainer, null, replicationIndices, rowListSegments);
         }
         return rowListSegments;
     }
 
+    /**
+     * Whether the data tell how many rows a container has, because the container or a field in its rows addresses an
+     * array. Fields that only a dynamic structure in the rows adds do not count, because they are unknown without a row.
+     *
+     * @param depth the number of containers around this one
+     */
+    public boolean addressesRows(@Nonnull ReplicatingContainerLayoutElement replicatingContainer, int depth) {
+        return !findRowListSegments(replicatingContainer, null, null, Collections.nCopies(depth, 0)).isEmpty();
+    }
+
+    private void collectRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                        @Nullable ComputedElementState containerState,
+                                        @Nonnull List<Integer> replicationIndices,
+                                        @Nonnull Set<List<String>> listSegments) {
+        var rowStates = new ArrayList<ComputedElementStates>();
+        // The container can have no rows left.
+        rowStates.add(new ComputedElementStates());
+        if (containerState != null && containerState.getSubStates() != null) {
+            containerState.getSubStates().forEach(row -> rowStates.add(row.getStates()));
+        }
+        for (var states : rowStates) {
+            for (var child : replicatingContainer.getChildren()) {
+                collectWildcardListSegments(child, states, replicationIndices, listSegments);
+            }
+        }
+    }
+
     private void collectWildcardListSegments(@Nonnull BaseElement element,
+                                             @Nonnull ComputedElementStates computedElementStates,
                                              @Nonnull List<Integer> replicationIndices,
                                              @Nonnull Set<List<String>> listSegments) {
-        if (element instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
+        var elementState = computedElementStates.get(element.getId());
+        var runtimeElement = resolveRuntimeElement(element, elementState);
+        if (runtimeElement instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
             var segments = substituteWildcardSegments(parseDestinationKeySegments(inputElement.getDestinationKey()), replicationIndices);
             var wildcardIndex = segments.indexOf("*");
             if (wildcardIndex > 0) {
@@ -819,11 +888,18 @@ public class ElementDataTransformService {
             return;
         }
 
-        if (element instanceof LayoutElement<?> layoutElement) {
+        if (runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
+            collectRowListSegments(replicatingContainer, elementState, replicationIndices, listSegments);
+        } else if (runtimeElement instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                collectWildcardListSegments(child, replicationIndices, listSegments);
+                collectWildcardListSegments(child, computedElementStates, replicationIndices, listSegments);
             }
         }
+    }
+
+    @Nonnull
+    private Set<List<String>> findRowListSegments(@Nonnull ScopedList list) {
+        return findRowListSegments(list.element(), list.state(), list.currentElement(), list.scope().replicationIndices());
     }
 
     @Nonnull
@@ -863,7 +939,7 @@ public class ElementDataTransformService {
     public EffectiveElementValues buildEffectiveValues(@Nullable BaseElement rootElement,
                                                        @Nonnull Map<String, Object> payload) {
         var effectiveValues = new EffectiveElementValues();
-        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of());
+        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of(), "");
         return effectiveValues;
     }
 
@@ -909,17 +985,21 @@ public class ElementDataTransformService {
      * The traversal mirrors the forward mapping so the same structural rules are used in both
      * directions. This keeps reverse mapping deterministic even when different elements point into
      * the same payload subtree.
+     *
+     * @param rowPath the {@link AuthoredInputValueService#rowPath path} of the row that contains the element, because
+     *                rows can have different elements
      */
     private void mergeEffectiveValues(@Nullable BaseElement element,
                                       @Nonnull Map<String, Object> payload,
                                       @Nonnull EffectiveElementValues effectiveValues,
-                                      @Nonnull List<Integer> replicationIndices) {
+                                      @Nonnull List<Integer> replicationIndices,
+                                      @Nonnull String rowPath) {
         if (element == null) {
             return;
         }
 
         if (element instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices);
+            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices, rowPath);
             return;
         }
 
@@ -929,7 +1009,7 @@ public class ElementDataTransformService {
 
         if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices);
+                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices, rowPath);
             }
         }
     }
@@ -1089,7 +1169,8 @@ public class ElementDataTransformService {
     private void mergeReplicatingContainerEffectiveValues(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                                           @Nonnull Map<String, Object> payload,
                                                           @Nonnull EffectiveElementValues effectiveValues,
-                                                          @Nonnull List<Integer> replicationIndices) {
+                                                          @Nonnull List<Integer> replicationIndices,
+                                                          @Nonnull String rowPath) {
         if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
             var rawValue = readPayloadValue(payload, replicatingContainer.getDestinationKey(), replicationIndices);
             if (rawValue == PAYLOAD_VALUE_NOT_FOUND) {
@@ -1114,8 +1195,9 @@ public class ElementDataTransformService {
                     var itemEffectiveValues = new EffectiveElementValues();
                     var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-                    for (var child : replicatingContainer.getChildren()) {
-                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices);
+                    var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+                    for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices, itemPath);
                     }
 
                     mappedItems.add(createReplicatingContainerItemValue(
@@ -1141,8 +1223,9 @@ public class ElementDataTransformService {
             var itemEffectiveValues = new EffectiveElementValues();
             var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-            for (var child : replicatingContainer.getChildren()) {
-                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices);
+            var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+            for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices, itemPath);
             }
 
             mappedItems.add(createReplicatingContainerItemValue(
@@ -1172,7 +1255,7 @@ public class ElementDataTransformService {
                               @Nonnull Map<String, Object> payload,
                               @Nonnull List<Integer> replicationIndices,
                               int itemIndex) {
-        return findRowListSegments(replicatingContainer, replicationIndices).stream()
+        return findRowListSegments(replicatingContainer, null, null, replicationIndices).stream()
                 .map(segments -> readPayloadValue(payload, append(segments, List.of(String.valueOf(itemIndex))), 0))
                 .map(item -> item instanceof Map<?, ?> itemMap ? resolveReplicatingContainerItemId(itemMap) : null)
                 .filter(Objects::nonNull)

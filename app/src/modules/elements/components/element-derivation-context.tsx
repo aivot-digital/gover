@@ -323,8 +323,9 @@ export const ElementDerivationContext = forwardRef<
         // Input-mode expressions have no referencedIds contract. Their own edits still require backend derivation,
         // which remains responsible for deciding whether to evaluate them or defer them in authoring contexts.
         const relevantIds: string[] = [...changedDynamicElementIds];
+        const knownElements = [...allElements, ...flattenDisplayedElements(element, patchedDerivedData.elementStates)];
         for (const id of triggeringElementIds) {
-            for (const element of allElements) {
+            for (const element of knownElements) {
                 if (checkElementReferencesId(element, id)) {
                     if (!relevantIds.includes(element.id)) {
                         relevantIds.push(element.id);
@@ -535,6 +536,17 @@ export const ElementDerivationContext = forwardRef<
     );
 });
 
+/** The elements as displayed, because a dynamic structure can contain other elements than the definition. */
+function flattenDisplayedElements(definedElement: AnyElement, elementStates: ComputedElementStates): AnyElement[] {
+    const element = elementStates[definedElement.id]?.override ?? definedElement;
+    const childStates = isReplicatingContainerLayout(element)
+        // The server does not know a new row yet, so its elements have no states.
+        ? [...(elementStates[element.id]?.subStates ?? []).map((row) => resolveComputedElementSubStateStates(row)), {}]
+        : [elementStates];
+    const children: AnyElement[] = isAnyElementWithChildren(element) ? element.children ?? [] : [];
+    return [element, ...childStates.flatMap((states) => children.flatMap((child) => flattenDisplayedElements(child, states)))];
+}
+
 function checkElementReferencesId(element: AnyElement, id: string): boolean {
     if (element.visibility?.referencedIds?.includes(id)) {
         return true;
@@ -578,13 +590,15 @@ function patchDerivedDataWithAuthoredValues(
 }
 
 function patchComputedElementStatesWithAuthoredValues(
-    currentElement: AnyElement,
+    definedElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
     previousAuthoredElementValues: AuthoredElementValues,
     currentElementStates: ComputedElementStates,
     effectiveValues: EffectiveElementValues,
     changedDynamicElementIds: Set<string>,
 ): ComputedElementStates {
+    // A dynamic structure can enable or lock an element and contain other children.
+    const currentElement = currentElementStates[definedElement.id]?.override ?? definedElement;
     const hasAuthoredValue = Object.prototype.hasOwnProperty.call(authoredElementValues, currentElement.id);
     const authoredValue = authoredElementValues[currentElement.id];
     const previousAuthoredValue = previousAuthoredElementValues[currentElement.id];

@@ -1,5 +1,5 @@
 import React from 'react';
-import {act, fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {createMemoryRouter, RouterProvider} from 'react-router-dom';
 import {afterEach, expect, it, vi} from 'vitest';
 import {ElementType} from '../../../../data/element-type/element-type';
@@ -55,6 +55,8 @@ it('lets staff replace the only file of a single-file field with a file of an ea
     const fileInput = () => container.querySelector('input[type="file"]');
 
     const remove = await screen.findByRole('button', {name: 'antrag.pdf entfernen'});
+    // The form is locked until its first derivation has finished.
+    await waitFor(() => expect(remove).toBeEnabled());
     expect(fileInput()).toBeNull();
     vi.useFakeTimers();
     fireEvent.click(remove);

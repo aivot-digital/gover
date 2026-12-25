@@ -418,6 +418,44 @@ describe('ElementDerivationContext', () => {
         expect(harness.latest().elementStates.rows?.rowsFixed).toBe(true);
     });
 
+    it('derives and projects edits in rows whose fields only the displayed structure contains', async () => {
+        const firstName = {id: 'firstName', type: ElementType.Text};
+        const list = {id: 'rows', type: ElementType.ReplicatingContainer, children: [firstName]};
+        const note = {
+            id: 'note-firstName', type: ElementType.Text,
+            visibility: {referencedIds: ['choice-firstName']},
+        };
+        const rowFrame = {id: 'choice-firstName', type: ElementType.ReviewFrame, children: [firstName, note]};
+        // The locked list has no frames in its rows until the server unlocks it.
+        const element = {id: 'root', type: ElementType.GroupLayout, children: [
+            {id: 'choice-rows', type: ElementType.ReviewFrame, children: [{...list, disabled: true}]},
+        ]} as AnyElement;
+        const previous = createDerivedRuntimeElementData({
+            effectiveValues: {rows: [{id: 'row-1', values: {firstName: 'Kim'}}]},
+            elementStates: {
+                'choice-rows': {override: {id: 'choice-rows', type: ElementType.ReviewFrame, children: [{...list, children: [rowFrame]}]} as AnyElement},
+                rows: {subStates: [{id: 'row-1', states: {'choice-firstName': {override: rowFrame as AnyElement}}}]},
+            },
+        });
+        const initial = {rows: literalAuthoredValue([{id: 'row-1', values: {firstName: literalAuthoredValue('Kim')}}])};
+        const editRow = (values: Record<string, string>, id = 'row-1') => ({rows: literalAuthoredValue([{id, values: Object.fromEntries(
+            Object.entries(values).map(([key, value]) => [key, literalAuthoredValue(value)]),
+        )}])});
+        const harness = await setupOptimisticEdit(initial, previous, element);
+
+        harness.edit(editRow({firstName: 'Kimberly'}), ['rows', 'firstName']);
+        expect(harness.latest().effectiveValues.rows).toEqual([{id: 'row-1', values: {firstName: 'Kimberly'}}]);
+        expect(harness.derive).toHaveBeenCalledTimes(1);
+
+        harness.edit(editRow({firstName: 'Kimberly', 'choice-firstName': 'corrected'}), ['rows', 'choice-firstName']);
+        expect(harness.derive).toHaveBeenCalledTimes(2);
+
+        // The server does not know a new row yet, so its fields come from the displayed list.
+        harness.edit(editRow({firstName: 'Eve', 'choice-firstName': 'corrected'}, 'row-2'), ['rows', 'choice-firstName']);
+        expect(harness.latest().effectiveValues.rows).toEqual([{id: 'row-2', values: {firstName: 'Eve', 'choice-firstName': 'corrected'}}]);
+        expect(harness.derive).toHaveBeenCalledTimes(3);
+    });
+
     it('derives a switch back to literal without clearing the new literal value', async () => {
         const harness = await setupOptimisticEdit(
             {field: {type: InputMode.LowCode, code: 'return 120;'}},
