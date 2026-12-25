@@ -5,7 +5,7 @@
 * Java JDK 25
 * Docker v27.3.1+ and Docker Compose v2.29.7+
 * Apache Maven v3.9.9+
-* Node.js v26.7.0+
+* Node.js v26.15.1+
 * Git v2.46.2+
 
 ## 2 Setting up a development environment

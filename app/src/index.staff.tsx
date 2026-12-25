@@ -1,6 +1,5 @@
 // Must stay the first import, see init-sentry.ts.
 import './init-sentry';
-import reportWebVitals from './reportWebVitals';
 import * as Sentry from '@sentry/react';
 
 import './index.scss';
@@ -19,8 +18,3 @@ const root = createRoot(rootElement, {
 root.render(
         <StaffShellRouter/>
 );
-
-// If you want to start measuring performance in your root, pass a function
-// to log results (for example: reportWebVitals(console.log))
-// or send to an analytics endpoint. Learn more: https://bit.ly/CRA-vitals
-reportWebVitals(/*console.log*/);
