@@ -82,6 +82,8 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
                 Ermöglicht das Erstellen von Anlagensätzen und das Hinzufügen neuer Dateien aus JavaScript-Ausdrücken.
 
                 Dateiinhalte können als Base64-Daten oder als Zeichenkette übergeben werden. Für jede Anlage wird ein Dateiname angegeben; die Funktion liefert anschließend Informationen zur gespeicherten Anlage zurück.
+
+                In der Konfiguration von KI-Elementen können Anlagensätze nicht geändert werden. Legen Sie die Dateien dafür in einem vorherigen Prozesselement an.
                 """;
     }
 
@@ -180,6 +182,11 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
             throw new IllegalStateException("Anlagensätze können nur in laufenden Vorgängen geändert werden. Vorgangs-ID: " + processInstanceId);
         }
 
+        // Without a transaction, files stay if the element fails, and the next attempt would pass them on again.
+        if (processInstanceRepository.hasExecutingTask(processInstanceId)) {
+            throw new IllegalStateException("Anlagensätze können in der Konfiguration dieses Prozesselements nicht geändert werden. Legen Sie die Dateien in einem vorherigen Prozesselement an.");
+        }
+
         if (processInstanceTaskId == null) {
             return;
         }
@@ -193,7 +200,7 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
         }
 
         if (task.getStatus() != ProcessTaskStatus.Running && task.getStatus() != ProcessTaskStatus.InProgress &&
-                task.getStatus() != ProcessTaskStatus.AwaitingStaff && task.getStatus() != ProcessTaskStatus.Executing) {
+                task.getStatus() != ProcessTaskStatus.AwaitingStaff) {
             throw new IllegalStateException("Anlagensätze können für diese Aufgabe derzeit nicht geändert werden. Aufgaben-ID: " + processInstanceTaskId);
         }
     }
