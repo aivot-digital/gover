@@ -77,6 +77,37 @@ describe('Process instance information', () => {
         vi.spyOn(ProcessInstanceEventApiService.prototype, 'list').mockResolvedValue({content: []} as never);
     });
 
+    it.each([
+        ['Vorgang sperren', ProcessInstanceStatus.Running],
+        ['Vorgang entsperren', ProcessInstanceStatus.Locked],
+        ['Vorgang beenden', ProcessInstanceStatus.Running],
+    ] as const)('requires a non-blank note of up to 4087 characters for "%s"', async (action, status) => {
+        access.canManage = true;
+        const item = createItem();
+        item.instance.status = status;
+        if (status === ProcessInstanceStatus.Locked) {
+            item.currentLock = {id: 42, timestamp: '2026-01-01T00:00:00Z', actor: null, message: 'Prüfung'};
+        }
+        renderItem(item);
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', {name: action}));
+        const dialog = within(screen.getByRole('dialog', {name: action}));
+        const note = dialog.getByRole('textbox', {name: /Vermerk/});
+        const submit = dialog.getByRole('button', {name: action});
+
+        expect(submit).toBeDisabled();
+        fireEvent.change(note, {target: {value: ' \n '}});
+        expect(submit).toBeDisabled();
+        const exact = 'Öffentliche Prüfung\n'.padEnd(4087, 'ä');
+        fireEvent.change(note, {target: {value: exact}});
+        expect(note).toHaveValue(exact);
+        expect(submit).toBeEnabled();
+        expect(note).toHaveAttribute('maxlength', '4087');
+        // The native limit normally prevents this input. Check the dialog guard independently.
+        fireEvent.change(note, {target: {value: exact + 'ß'}});
+        expect(submit).toBeDisabled();
+    });
+
     it('requires a note and submits all evidence in one lock action', async () => {
         access.canManage = true;
         const item = createItem();

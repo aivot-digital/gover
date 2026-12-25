@@ -8,8 +8,8 @@ on:
         type: string
 
 jobs:
-  testFrontend:
-    name: Run frontend checks
+  frontendChecks:
+    name: Typecheck, unit tests and assets
     runs-on: ubuntu-24.04
     env:
       BUILD_VERSION: ${{ inputs.build_version }}
@@ -17,14 +17,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up Node.js
+      - &setupNode
+        name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 26.7.0
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: Install dependencies
+      - &installDependencies
+        name: Install dependencies
         working-directory: app
         run: npm ci
 
@@ -47,3 +49,50 @@ jobs:
         run: |
           docker run --rm --network none prosuna-nginx-test
           docker run --rm --network none -e PROSUNA_CSP_REPORTING_ENABLED=true prosuna-nginx-test
+
+  browserIntegration:
+    name: Playwright browser integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - *setupNode
+      - *installDependencies
+
+      - name: Typecheck Playwright tests
+        working-directory: app
+        run: npm run test:playwright:typecheck
+
+      - name: Install Chromium
+        working-directory: app
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Run isolated desktop and mobile tests
+        id: integration
+        working-directory: app
+        run: npm run test:integration
+
+      - name: Upload Playwright report with failure traces and screenshots
+        if: ${{ !cancelled() && steps.integration.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-integration
+          path: app/playwright-report/integration/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Preserve the required check name and include failures from both parallel jobs.
+  testFrontend:
+    name: Run frontend checks
+    runs-on: ubuntu-24.04
+    needs: [frontendChecks, browserIntegration]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Require all frontend checks to pass
+        run: |
+          test "${{ needs.frontendChecks.result }}" = success
+          test "${{ needs.browserIntegration.result }}" = success

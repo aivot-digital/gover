@@ -23,6 +23,13 @@
 ### App ###
 /app/node_modules/
 /app/build/
+/app/.env.e2e*
+!/app/.env.e2e.example
+/app/playwright/e2e/.local/
+/app/playwright/.auth/
+/app/playwright-report/
+/app/test-results/
+/app/blob-report/
 
 ### Build artifacts ###
 /build/*

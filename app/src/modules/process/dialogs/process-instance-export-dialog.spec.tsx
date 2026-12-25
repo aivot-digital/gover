@@ -70,6 +70,25 @@ describe('ProcessInstanceExportDialog', () => {
         expect(downloadBlobFile).toHaveBeenCalledWith('Vorgangspaket-17.zip', expect.anything());
     });
 
+    it('starts just one download when the button is double-clicked', async () => {
+        const pending = Promise.withResolvers<Response>();
+        const send = vi.spyOn(ProcessInstanceExportApiService.prototype, 'fetch').mockReturnValue(pending.promise);
+        const {user, onClose, button} = setup();
+        await waitFor(() => expect(button).toBeEnabled());
+
+        await user.dblClick(button);
+        expect(button).toBeDisabled();
+        expect(send).toHaveBeenCalledOnce();
+        expect(downloadBlobFile).not.toHaveBeenCalled();
+
+        await act(async () => pending.resolve(new Response('pdf', {
+            headers: {'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="Vorgangsverlauf.pdf"'},
+        })));
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(downloadBlobFile).toHaveBeenCalledOnce();
+        expect(downloadBlobFile).toHaveBeenCalledWith('Vorgangsverlauf.pdf', expect.anything());
+    });
+
     it.each(['cancel', 'unmount'])('aborts the transfer on %s and ignores late responses', async (action) => {
         const pending = Promise.withResolvers<Response>();
         const send = vi.spyOn(ProcessInstanceExportApiService.prototype, 'fetch').mockReturnValue(pending.promise);
