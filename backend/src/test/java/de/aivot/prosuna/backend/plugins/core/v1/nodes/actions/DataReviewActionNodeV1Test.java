@@ -1853,6 +1853,31 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anUnchangedReviewKeepsAnArrayThatIsShorterThanTheListAroundIt() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("name", "Name", "people[*].name"), text("street", "Straße", "addresses[*].street")));
+        configuration.dataDefinition = group("data", rows);
+        var addresses = new ReplicatingContainerLayoutElement();
+        addresses.setId("addresses");
+        addresses.setLabel("Anschriften");
+        addresses.setDestinationKey("addresses");
+        addresses.setChildren(List.of(text("internalStreet", "Straße", "street")));
+        configuration.internalInformation = group("internal", addresses);
+        task.setProcessData(new HashMap<>(Map.of(
+                "people", List.of(Map.of("name", "Kim"), Map.of("name", "Robin")),
+                "addresses", List.of(Map.of("street", "Weg 1", "ref", 1)))));
+
+        var data = staffView().data().putLiteral(choice("children"), "correct");
+        rows(data).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+        staffEvent(EVENT_ACCEPT, data);
+
+        assertEquals(List.of(Map.of("name", "Kim"), Map.of("name", "Robin")), task.getProcessData().get("people"));
+        assertEquals(Map.of("street", "Weg 1", "ref", 1), ((List<?>) task.getProcessData().get("addresses")).getFirst());
+    }
+
+    @Test
     void ratingsAndHistoryStayWithTheirRow() throws Exception {
         useChildren();
         var update = staffView().data().putLiteral(choice("name"), "correct")

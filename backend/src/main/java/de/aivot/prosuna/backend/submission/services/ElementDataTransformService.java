@@ -258,7 +258,9 @@ public class ElementDataTransformService {
             }
 
             var currentIndex = currentIndices.get(rowIndex);
-            var currentRowValues = currentIndex >= 0 ? currentRows.get(currentIndex).getValues() : null;
+            // A shared array can have more rows than the values of this container.
+            var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
+            var currentRowValues = currentRow == null ? null : currentRow.getValues();
             for (var child : replicatingContainer.getChildren()) {
                 alignRows(
                         child,
