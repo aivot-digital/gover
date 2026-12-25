@@ -563,7 +563,7 @@ class ProcessExecutionPostgresTest {
     @ValueSource(ints = {1, 3})
     void storedResultSurvivesALostCommitAcknowledgement(int lostAcknowledgements) throws Exception {
         var id = startSlowCall();
-        commits.loseAcknowledgements(slow.lastThread, lostAcknowledgements);
+        slow.beforeOutcome = () -> commits.loseAcknowledgements(Thread.currentThread(), lostAcknowledgements);
 
         finishCalls();
 
@@ -580,7 +580,7 @@ class ProcessExecutionPostgresTest {
     void storedFailureIsReportedOnceAfterALostCommitAcknowledgement(int lostAcknowledgements) throws Exception {
         slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
         var id = startSlowCall();
-        commits.loseAcknowledgements(slow.lastThread, lostAcknowledgements);
+        slow.beforeOutcome = () -> commits.loseAcknowledgements(Thread.currentThread(), lostAcknowledgements);
 
         finishCalls();
 
@@ -752,8 +752,8 @@ class ProcessExecutionPostgresTest {
         private final CountDownLatch answer = new CountDownLatch(1);
         private volatile Runnable beforeRecording = () -> {};
         private volatile Runnable beforeProcessing = () -> {};
+        private volatile Runnable beforeOutcome = () -> {};
         private volatile long lastInstanceId;
-        private volatile Thread lastThread;
         private volatile boolean returnCopyOfInput;
         private volatile boolean sawTransaction;
         private volatile ProcessNodeExecutionException failure;
@@ -778,7 +778,6 @@ class ProcessExecutionPostgresTest {
             context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, true, false, "Anfrage", "Die Anfrage wird gesendet.");
             if (outside) {
                 lastInstanceId = context.getThisProcessInstance().getId();
-                lastThread = Thread.currentThread();
                 beforeRecording.run();
                 context.recordNodeData(Map.of("request", "Anfrage"));
                 context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
@@ -790,6 +789,7 @@ class ProcessExecutionPostgresTest {
                 }
                 beforeProcessing.run();
                 context.reportStep(ProcessTaskExecutionStep.PreparingAttachments, 3, 7);
+                beforeOutcome.run();
             }
             if (failure != null) throw failure;
             if (result != null) return result;
