@@ -1314,8 +1314,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         // The rows of the form are based on these values, so that rows keep the data that the form does not show.
         var earlierData = context.getThisTask().getProcessData();
+        var earlierInputs = processDataInputs(context, staffLayout(configuration.dataDefinition, configuration.internalInformation));
+        var earlierValues = processValues(earlierInputs, earlierData);
+        // A correction can add inputs that the process data did not lead to, for example another list.
         var inputs = runtimeInputs(definition, derived);
-        var earlierValues = literals(inputs, elementDataTransformService.buildEffectiveValues(inputs, earlierData));
+        putMissingValues(inputs.getChildren(), processValues(inputs, earlierData), earlierValues);
 
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
@@ -1336,12 +1339,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             definitions.add(internalDefinition);
             values.putAll(internalValues);
             states.putAll(internalDerived.getElementStates());
-            earlierValues.putAll(literals(internalInputs, elementDataTransformService.buildEffectiveValues(internalInputs, earlierData)));
+            putMissingValues(internalInputs.getChildren(), processValues(internalInputs, earlierData), earlierValues);
         }
         values.putAll(derived.getEffectiveValues());
         states.putAll(derived.getElementStates());
         var processData = elementDataTransformService.buildUpdatedProcessData(definitions,
-                new DerivedRuntimeElementData(values, states), earlierData, earlierValues);
+                new DerivedRuntimeElementData(values, states), earlierData, earlierValues, earlierInputs.getChildren());
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         var instanceId = context.getThisProcessInstance().getId();
         fileUploadMultipartInputService.replaceAttachments(instanceId, context.getThisTask().getId(),
@@ -2002,7 +2005,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private AuthoredElementValues initialData(@Nonnull GroupLayoutElement inputs,
                                               @Nonnull Map<String, Object> processData,
                                               @Nullable Map<String, Object> lastValues) {
-        var processValues = literals(inputs, elementDataTransformService.buildEffectiveValues(inputs, processData));
+        var processValues = processValues(inputs, processData);
         if (lastValues == null) {
             return processValues;
         }
@@ -2037,11 +2040,24 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     @Nonnull
-    private AuthoredElementValues literals(@Nonnull GroupLayoutElement definition, @Nonnull Map<String, Object> values) {
-        var data = authoredInputValueService.toLiteralAuthoredElementValues(definition, values);
+    private AuthoredElementValues processValues(@Nonnull GroupLayoutElement inputs, @Nonnull Map<String, Object> processData) {
+        var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, elementDataTransformService.buildEffectiveValues(inputs, processData));
         // The values of read-only inputs in rows are restored by row ID, so the IDs must be the same for every request.
-        authoredInputValueService.assignPositionalRowIds(definition, data);
+        authoredInputValueService.assignPositionalRowIds(inputs, data);
         return data;
+    }
+
+    /**
+     * The inputs that the layout has for the unchanged process data. After corrections, the review can contain other ones,
+     * and it knows nothing about the dynamic structures of rows that somebody removed.
+     */
+    @Nonnull
+    private GroupLayoutElement processDataInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                 @Nonnull GroupLayoutElement layout) {
+        var options = new ElementDerivationOptions().setLockedElementIds(Set.of(ElementDerivationOptions.ALL_ELEMENTS));
+        return ElementStreamUtils.collectRuntimeInputs(layout, resolveDynamicStructures(layout, new AuthoredElementValues(), options,
+                context.getCurrentProcessExecutionData(), states -> options.setTrustedAuthoredValues(
+                        processValues(ElementStreamUtils.collectRuntimeInputs(layout, states), context.getThisTask().getProcessData()))));
     }
 
     /** Collects the visible fields with what was chosen for them. The fields of each row of a list follow the list. */

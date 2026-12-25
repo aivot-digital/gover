@@ -1853,6 +1853,33 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void removedRowsLeaveListsThatOnlyDynamicFieldsAddress() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("name", "Name", "people[*].name"),
+                // Only adults have a job, so the structure of the remaining row can lack the data key.
+                dynamic("details", "ctx.effectiveValues.name === 'Robin' ? element.children : [...element.children, {...element.children[0], id: 'title', destinationKey: 'jobs[*].title'}]",
+                        text("hobby", "Hobby", "hobbies[*].name"))));
+        configuration.dataDefinition = group("data", rows);
+        var people = List.of(Map.of("name", "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2), Map.of("name", "Ada", "ref", 3));
+        var jobs = List.of(Map.of("title", "Bäckerei", "ref", 1), Map.of("title", "Schule", "ref", 2), Map.of("title", "Amt", "ref", 3));
+        var hobbies = List.of(Map.of("name", "Schach", "ref", 1), Map.of("name", "Tennis", "ref", 2), Map.of("name", "Chor", "ref", 3));
+
+        for (var kept : List.of(List.of(1, 2), List.of(1), List.of(2, 0), List.<Integer>of())) {
+            task.setProcessData(new HashMap<>(Map.of("people", people, "jobs", jobs, "hobbies", hobbies))).setNodeData(Map.of());
+            var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Nicht im Haushalt");
+            var keptRows = kept.stream().map(rows(update)::get).toList();
+            update.putLiteral("children", keptRows.isEmpty() ? null : keptRows);
+            keptRows.forEach(row -> List.of("name", "details").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+            staffEvent(EVENT_ACCEPT, update);
+
+            assertEquals(Map.of("people", kept.stream().map(people::get).toList(), "jobs", kept.stream().map(jobs::get).toList(),
+                    "hobbies", kept.stream().map(hobbies::get).toList()), task.getProcessData());
+        }
+    }
+
+    @Test
     void anUnchangedReviewKeepsAnArrayThatIsShorterThanTheListAroundIt() throws Exception {
         useChildren();
         var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
