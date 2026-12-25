@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import com.sun.net.httpserver.HttpServer;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.exceptions.HttpResponseTooLargeException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
@@ -86,6 +87,8 @@ import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -384,6 +387,28 @@ class HttpActionNodeV1Test {
 
         assertInstanceOf(ConnectException.class, exception.getCause().getCause());
         assertNoMessageContains("private", exception);
+    }
+
+    @Test
+    void init_ShouldReportAnInvalidRedirectTargetWithoutQuotingIt() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/private path");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var configuration = baseConfig("GET", "http://127.0.0.1:" + server.getAddress().getPort(), "text", "200");
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                    () -> nodeWithRealHttpService("127.0.0.1").init(context(configuration)));
+
+            assertEquals("Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten.", exception.getMessage());
+            assertNoMessageContains("private", exception);
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

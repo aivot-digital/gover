@@ -29,6 +29,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
@@ -466,7 +467,10 @@ public class HttpService {
             });
         } catch (ResourceAccessException e) {
             // Its message quotes the URL with user info and path, which can hold credentials; the cause names the failure.
-            throw new HttpConnectionException(e.getCause());
+            // An argument error among the causes means that the server redirected to an invalid URL, which it quotes.
+            throw new HttpConnectionException(e.contains(IllegalArgumentException.class)
+                    ? new ProtocolException("The server redirected to an invalid URL.")
+                    : e.getCause());
         } catch (RestClientException | FilteredHostException e) {
             throw new HttpConnectionException(e);
         }

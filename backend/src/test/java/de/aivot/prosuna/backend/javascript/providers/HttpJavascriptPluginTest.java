@@ -4,20 +4,27 @@ import de.aivot.prosuna.backend.plugins.core.v1.javascript.HttpJavascriptV1;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
+import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -56,21 +63,48 @@ class HttpJavascriptPluginTest {
     @ParameterizedTest
     @CsvSource({
             // Loopback is blocked by default; allowed, the connection fails because nothing listens on the port.
-            "''",
-            "127.0.0.1",
+            "'', Die Adresse „127.0.0.1“ ist für HTTP-Aufrufe aus Prozessen gesperrt.",
+            "127.0.0.1, Die HTTP-Schnittstelle konnte nicht erreicht werden.",
     })
-    void getAndPost_ShouldReturnAStatusForBlockedTargetsAndFailedConnections(String allowedAddress) throws Exception {
+    void getAndPost_ShouldReturnAStatusAndANeutralMessageForBlockedTargetsAndFailedConnections(String allowedAddress, String message) throws Exception {
+        try (var jsService = new JavascriptEngine(new HttpJavascriptV1(httpServiceAllowing(allowedAddress)))) {
+            var url = "http://user:private-password@127.0.0.1:%d/private-path?token=private-token".formatted(unusedPort());
+
+            assertEquals("500 " + message, evaluate(jsService, "(r => r.statusCode + ' ' + r.body)(_http_v1.get('%s', {}))".formatted(url)));
+            assertEquals("500 " + message, evaluate(jsService, "(r => r.statusCode + ' ' + r.body)(_http_v1.post('%s', '{}', {}))".formatted(url)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://user:private-password@prosuna.test/private path",
+            // The JDK client accepts no underscore in a host name.
+            "http://user:private-password@fach_system:9/private-path",
+    })
+    void getAndPost_ShouldNotQuoteAnInvalidUrl(String url) throws Exception {
+        try (var jsService = new JavascriptEngine(new HttpJavascriptV1(httpServiceAllowing("127.0.0.1")))) {
+            for (var call : List.of("get('%s', {})", "post('%s', '{}', {})")) {
+                var exception = assertThrows(JavascriptException.class, () -> evaluate(jsService, "_http_v1." + call.formatted(url)));
+
+                // The log also contains the messages of all causes.
+                var stackTrace = new StringWriter();
+                exception.printStackTrace(new PrintWriter(stackTrace));
+                assertTrue(stackTrace.toString().contains("Die Zieladresse (URL) oder ein Header für den HTTP-Aufruf ist ungültig."), stackTrace.toString());
+                assertFalse(stackTrace.toString().contains("private-"), stackTrace.toString());
+            }
+        }
+    }
+
+    private static String evaluate(JavascriptEngine jsService, String code) throws Exception {
+        return jsService.evaluateCode(new JavascriptCode().setCode(code)).asString();
+    }
+
+    private static AuthoredTargetHttpService httpServiceAllowing(String allowedAddress) {
         var properties = new HttpServiceProperties();
         properties.setConnectionTimeoutSeconds(2);
         properties.setReadTimeoutSeconds(2);
         properties.setAllowedAddresses(List.of(allowedAddress));
-
-        try (var jsService = new JavascriptEngine(new HttpJavascriptV1(new AuthoredTargetHttpService(properties)))) {
-            var url = "http://127.0.0.1:%d/intern".formatted(unusedPort());
-
-            assertEquals("500", jsService.evaluateCode(new JavascriptCode().setCode("String(_http_v1.get('%s', {}).statusCode)".formatted(url))).asString());
-            assertEquals("500", jsService.evaluateCode(new JavascriptCode().setCode("String(_http_v1.post('%s', '{}', {}).statusCode)".formatted(url))).asString());
-        }
+        return new AuthoredTargetHttpService(properties);
     }
 
     private static int unusedPort() throws IOException {

@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
@@ -87,17 +88,15 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
      */
     @HostAccess.Export
     public HttpResult get(String url, Value headerValue) throws IOException, InterruptedException {
-        var uri = URI.create(url);
-
         var headers = polyglotValueToMap(headerValue);
 
         HttpResponse<String> response;
         try {
             response = httpService
-                    .get(uri, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException | RestClientException | FilteredHostException e) {
+                    .get(URI.create(url), HttpServiceHeaders.of(headers));
+        } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
             // The client reports failed connections and blocked addresses unchecked.
-            return new HttpResult(500, e.getMessage());
+            return failure(e);
         }
 
         return new HttpResult(response.statusCode(), response.body());
@@ -115,20 +114,34 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
      */
     @HostAccess.Export
     public HttpResult post(String url, String body, Value headerValue) throws IOException, InterruptedException {
-        var uri = URI.create(url);
-
         var headers = polyglotValueToMap(headerValue);
 
         HttpResponse<String> response;
         try {
             response = httpService
-                    .post(uri, body, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException | RestClientException | FilteredHostException e) {
+                    .post(URI.create(url), body, HttpServiceHeaders.of(headers));
+        } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
             // The client reports failed connections and blocked addresses unchecked.
-            return new HttpResult(500, e.getMessage());
+            return failure(e);
         }
 
         return new HttpResult(response.statusCode(), response.body());
+    }
+
+    /**
+     * Neither returns nor throws the original message: it can quote the URL and header values, which can hold
+     * credentials, and scripts store the result in the process data.
+     *
+     * @throws IllegalArgumentException if the script passed an invalid URL or header
+     */
+    @Nonnull
+    private static HttpResult failure(@Nonnull Exception e) {
+        if (e instanceof IllegalArgumentException) {
+            throw new IllegalArgumentException("Die Zieladresse (URL) oder ein Header für den HTTP-Aufruf ist ungültig.");
+        }
+        return new HttpResult(500, e instanceof FilteredHostException filteredHost
+                ? "Die Adresse %s ist für HTTP-Aufrufe aus Prozessen gesperrt.".formatted(StringUtils.quote(filteredHost.getHost()))
+                : "Die HTTP-Schnittstelle konnte nicht erreicht werden.");
     }
 
     /**
