@@ -1589,6 +1589,28 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(Map.of("response", Map.of("value", "A"), "text", "raw"), task.getNodeData());
     }
 
+    @Test
+    void outputMappingsWithWildcardsWriteAnIndependentValueIntoEachRow() throws Exception {
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService());
+        var instance = processInstance();
+        instance.setInitialPayload(MapUtils.deepCopy(Map.of("rows", List.of(Map.of("result", "Start"), Map.of("result", "Start")))));
+        var task = processInstanceTask(null);
+
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Request", List.of(
+                        new ProcessNodeOutput("response", "Response", "Structured response", "unknown"),
+                        new ProcessNodeOutput("text", "Text", "Response text", "string"))),
+                new AuthoredElementValues(),
+                processNode("Request", Map.of("response", "rows[*].result", "text", "rows[0].result.text")),
+                instance, task, null,
+                new ProcessNodeExecutionResultTaskUpdated().setNodeData(
+                        Map.of("response", Map.of("value", "A"), "text", "raw")));
+
+        assertEquals(Map.of("rows", List.of(
+                Map.of("result", Map.of("value", "A", "text", "raw")),
+                Map.of("result", Map.of("value", "A")))), task.getProcessData());
+    }
+
     private static ProcessInstanceTaskEntity mapResult(ProcessNodeExecutionResultHandler handler,
                                                        ProcessInstanceEntity instance,
                                                        ProcessInstanceTaskEntity previousTask,

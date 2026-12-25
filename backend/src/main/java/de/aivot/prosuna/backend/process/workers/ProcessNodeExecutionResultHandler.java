@@ -1656,7 +1656,8 @@ public class ProcessNodeExecutionResultHandler {
                                                                         @Nonnull Map<String, String> outputMappings,
                                                                         @Nonnull Map<String, Object> nodeData,
                                                                         @Nonnull Map<String, Object> processData) {
-        // Nested writes would otherwise change the stored data of earlier tasks, the initial payload or the node data.
+        // Nested writes would otherwise change the stored data of earlier tasks, the initial payload, the node data or
+        // other wildcard matches. Every destination therefore gets its own copy.
         var executionData = new ProcessExecutionData()
                 .addProcessData(MapUtils.deepCopy(processData));
 
@@ -1666,7 +1667,7 @@ public class ProcessNodeExecutionResultHandler {
                 continue;
             }
 
-            var outputValue = MapUtils.deepCopyValue(nodeData.get(nodeProviderOutput.key()));
+            var outputValue = nodeData.get(nodeProviderOutput.key());
             try {
                 if (ProcessDataValueUtils.hasWildcardSegment(targetFieldPath)) {
                     var wildcardBindings = ProcessDataValueUtils
@@ -1679,7 +1680,7 @@ public class ProcessNodeExecutionResultHandler {
                         ProcessDataValueUtils.writeProcessDataValue(
                                 executionData,
                                 targetFieldPath,
-                                outputValue,
+                                MapUtils.deepCopyValue(outputValue),
                                 wildcardBinding
                         );
                     }
@@ -1687,7 +1688,7 @@ public class ProcessNodeExecutionResultHandler {
                     ProcessDataValueUtils.writeProcessDataValue(
                             executionData,
                             targetFieldPath,
-                            outputValue
+                            MapUtils.deepCopyValue(outputValue)
                     );
                 }
             } catch (IllegalArgumentException | IllegalStateException e) {
