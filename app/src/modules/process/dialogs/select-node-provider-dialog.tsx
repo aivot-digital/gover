@@ -26,6 +26,7 @@ import {
 } from '../components/process-node-provider-details';
 import {ProcessNodeProviderBadges} from '../components/process-node-provider-badges';
 import {useNormalizedReactId} from '../../../hooks/use-normalized-react-id';
+import {showExperimentalFeatures} from '../../../hooks/use-show-experimental-features';
 
 const PROCESS_NODE_TYPE_ORDER = [
     ProcessNodeType.Trigger,
@@ -53,6 +54,12 @@ export interface ProcessNodeTypeLimit {
     limit: number;
 }
 
+// Technical preview: only offered when experimental features are enabled. Processes that already contain them keep working.
+const EXPERIMENTAL_NODE_PROVIDER_KEYS = new Set([
+    'de.aivot.core.fit_connect_trigger',
+    'de.aivot.core.fit_connect_send_json',
+]);
+
 interface SelectNodeProviderDialogProps {
     open: boolean;
     nodeProviders: ProcessNodeProvider[];
@@ -73,9 +80,13 @@ function getProviderId(provider: ProcessNodeProvider): string {
 
 function getFilteredNodeProviders(
     nodeProviders: ProcessNodeProvider[],
+    includeExperimentalProviders: boolean,
     filter?: (provider: ProcessNodeProvider) => boolean,
 ): ProcessNodeProvider[] {
-    return filter == null ? nodeProviders : nodeProviders.filter(filter);
+    return nodeProviders.filter((provider) => (
+        (includeExperimentalProviders || !EXPERIMENTAL_NODE_PROVIDER_KEYS.has(provider.key)) &&
+        (filter == null || filter(provider))
+    ));
 }
 
 export function createNodeProviderSearch(
@@ -167,9 +178,10 @@ export function SelectNodeProviderDialog(props: SelectNodeProviderDialogProps): 
     const renderEmptyFilteredMessage = useRetainedDialogValue(open, emptyFilteredMessage);
     const renderNodeTypeLimits = useRetainedDialogValue(open, nodeTypeLimits);
 
+    const includeExperimentalProviders = showExperimentalFeatures();
     const filteredNodeProviders = useMemo(() => (
-        getFilteredNodeProviders(renderNodeProviders, renderFilter)
-    ), [renderFilter, renderNodeProviders]);
+        getFilteredNodeProviders(renderNodeProviders, includeExperimentalProviders, renderFilter)
+    ), [includeExperimentalProviders, renderFilter, renderNodeProviders]);
 
     // Search must not change whether an element needs a version label.
     const providerKeysWithMultipleVersions = useMemo(() => (
