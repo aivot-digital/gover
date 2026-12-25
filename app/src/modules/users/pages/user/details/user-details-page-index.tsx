@@ -11,7 +11,6 @@ import {
 } from '../../../../../components/generic-details-page/generic-details-page-context';
 import {type User} from '../../../../../models/entities/user';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../../../slices/snackbar-slice';
-import {isApiError} from '../../../../../models/api-error';
 import {GenericDetailsSkeleton} from '../../../../../components/generic-details-page/generic-details-skeleton';
 import {ConfirmDialog} from '../../../../../dialogs/confirm-dialog/confirm-dialog';
 import {ConstraintDialog} from '../../../../../dialogs/constraint-dialog/constraint-dialog';
@@ -27,7 +26,8 @@ import {useConfirm} from '../../../../../providers/confirm-provider';
 import {SystemRolesApiService} from '../../../../system/services/system-roles-api-service';
 import {useChangeBlocker} from '../../../../../hooks/use-change-blocker';
 import {ProcessInstanceTaskApiService} from '../../../../process/services/process-instance-task-api-service';
-import {ProcessTaskStatus, ProcessTaskStatusLabels} from '../../../../process/enums/process-task-status';
+import {ProcessTaskStatusLabels} from '../../../../process/enums/process-task-status';
+import {activeHistoryTaskStatuses} from '../../../../process/utils/process-history-navigation';
 import {ProcessInstanceApiService} from '../../../../process/services/process-instance-api-service';
 import {isProcessInstanceFinished, ProcessInstanceStatusLabels} from '../../../../process/enums/process-instance-status';
 import {InfoDialog} from '../../../../../dialogs/info-dialog/info-dialog';
@@ -74,14 +74,6 @@ const Schema = yup.object({
         .nullable()
         .required('Bitte eine Systemrolle auswählen.'),
 }).nonNullable('Die Angaben haben ein ungültiges Format.').typeError('Die Angaben haben ein ungültiges Format.');
-
-const DELETION_BLOCKING_TASK_STATUSES = new Set<ProcessTaskStatus>([
-    ProcessTaskStatus.Running,
-    ProcessTaskStatus.InProgress,
-    ProcessTaskStatus.AwaitingStaff,
-    ProcessTaskStatus.Paused,
-    ProcessTaskStatus.Restarted,
-]);
 
 type UserDetailsLocationState = {
     userProvisioningResult?: CreateUserResponseDTO;
@@ -386,7 +378,7 @@ export function UserDetailsPageIndex() {
 
             const blockingTasks = tasks.content.filter((task) =>
                 task.assignedUserId === user.id &&
-                DELETION_BLOCKING_TASK_STATUSES.has(task.status),
+                activeHistoryTaskStatuses.has(task.status),
             );
 
             const blockingInstances = instances.content.filter((instance) =>
@@ -455,11 +447,7 @@ export function UserDetailsPageIndex() {
                 dispatch(showSuccessSnackbar('Die Mitarbeiter:in wurde erfolgreich gelöscht.'));
             })
             .catch((err) => {
-                if (isApiError(err) && 'message' in err.details) {
-                    dispatch(showErrorSnackbar(err.details.message));
-                } else {
-                    dispatch(showErrorSnackbar('Beim Löschen der Mitarbeiter:in ist ein Fehler aufgetreten.'));
-                }
+                dispatch(showApiErrorSnackbar(err, 'Beim Löschen der Mitarbeiter:in ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
                 setIsBusy(false);

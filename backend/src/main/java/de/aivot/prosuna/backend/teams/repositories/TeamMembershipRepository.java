@@ -12,5 +12,5 @@ public interface TeamMembershipRepository extends JpaRepository<TeamMembershipEn
     @Query("SELECT m.id FROM TeamMembershipEntity m WHERE m.teamId IN :teamIds")
     List<Integer> findIdsByTeamIdIn(@Param("teamIds") List<Integer> teamIds);
 
-    void deleteAllByUserId(String userId);
+    int deleteAllByUserId(String userId);
 }

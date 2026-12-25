@@ -56,6 +56,7 @@ public class UserSyncService {
         var totalUsersFromIdp = 0;
         var importedOrUpdatedCount = 0;
         var deletedInIdpCount = 0;
+        var accessRevokedCount = 0;
         var promotedToMostPrivilegedRoleCount = 0;
 
         var success = true;
@@ -84,8 +85,12 @@ public class UserSyncService {
                         .findById(keycloakUser.getId())
                         .orElse(null);
 
-                // The list can predate a deletion that committed since, and restoring the account would undo its purge.
-                if (existingUser != null && Boolean.TRUE.equals(existingUser.getDeletedInIdp())
+                // The list can predate a deletion that committed since, and restoring the account would undo its purge or
+                // the revocation of its access. A revoked account that still has open work is not marked as deleted yet,
+                // but it is disabled and has no system role, unlike accounts that are only disabled in Keycloak.
+                if (existingUser != null
+                        && (Boolean.TRUE.equals(existingUser.getDeletedInIdp())
+                        || !Boolean.TRUE.equals(existingUser.getEnabled()) && existingUser.getSystemRoleId() == null)
                         && keycloakApiService.retrieveUser(existingUser.getId()).isEmpty()) {
                     seenUserIds.add(existingUser.getId());
                     continue;
@@ -169,6 +174,24 @@ public class UserSyncService {
                     continue;
                 }
 
+                // Open work needs an identifiable assignee until it is reassigned. The account is not marked as deleted
+                // yet, so later runs check it again and finish the deletion.
+                if (userPurgeService.hasOpenTasks(localUser.getId()) || userPurgeService.hasOpenInstances(localUser.getId())) {
+                    // Later runs usually find nothing left to revoke and must not log the revocation again.
+                    if (userPurgeService.revokeAccess(localUser)) {
+                        accessRevokedCount++;
+
+                        // Without the email address, which is still unmasked here.
+                        syncedUsers.add(Map.of(
+                                "userId", localUser.getId(),
+                                "enabled", false,
+                                "deletedInIdp", false,
+                                "action", "access_revoked"
+                        ));
+                    }
+                    continue;
+                }
+
                 userPurgeService
                         .purge(localUser);
 
@@ -199,6 +222,7 @@ public class UserSyncService {
                 metadata.put("totalUsersFromIdp", totalUsersFromIdp);
                 metadata.put("importedOrUpdatedCount", importedOrUpdatedCount);
                 metadata.put("deletedInIdpCount", deletedInIdpCount);
+                metadata.put("accessRevokedCount", accessRevokedCount);
                 metadata.put("promotedToMostPrivilegedRoleCount", promotedToMostPrivilegedRoleCount);
                 metadata.put("failureMessage", failureMessage != null ? failureMessage : "");
                 metadata.put("syncedUsers", syncedUsers);
@@ -208,10 +232,11 @@ public class UserSyncService {
                         .setTriggerType("UserSync")
                         .setMessage(success
                                 ? String.format(
-                                "Die Synchronisierung der Konten wurde abgeschlossen: %d von %d Konten importiert oder aktualisiert, %d im Identitätsanbieter gelöschte Konten markiert und %d Konten der Systemrolle mit der höchsten Berechtigungsstufe zugeordnet.",
+                                "Die Synchronisierung der Konten wurde abgeschlossen: %d von %d Konten importiert oder aktualisiert, %d im Identitätsanbieter gelöschte Konten markiert, %d weiteren gelöschten Konten wegen offener Aufgaben oder Vorgänge zunächst nur die Zugriffe entzogen und %d Konten der Systemrolle mit der höchsten Berechtigungsstufe zugeordnet.",
                                 importedOrUpdatedCount,
                                 totalUsersFromIdp,
                                 deletedInIdpCount,
+                                accessRevokedCount,
                                 promotedToMostPrivilegedRoleCount
                         )
                                 : String.format(
