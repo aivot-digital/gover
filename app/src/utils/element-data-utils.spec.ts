@@ -1146,4 +1146,25 @@ describe('cleanAuthoredElementValues', () => {
             rows: literalAuthoredValue([{id: 'row-1', values: {name: literalAuthoredValue('Kim')}}]),
         });
     });
+
+    it('should keep table rows that look like file items', () => {
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                {id: 'links', type: ElementType.Table},
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [{id: 'rowLinks', type: ElementType.Table}]},
+                {id: 'dynamic', type: ElementType.GroupLayout, children: []},
+            ],
+        } as AnyElement;
+        const links = literalAuthoredValue([{name: 'Muster', uri: 'https://example.org', size: 3}, {name: 'Lokal', uri: 'blob:muster', size: 1}]);
+        const values = {
+            links,
+            rows: literalAuthoredValue([{id: 'row-1', values: {rowLinks: links}}]),
+            // The layout does not contain this table, because only the dynamic structure adds it.
+            dynamicLinks: literalAuthoredValue([{name: 'Muster', uri: 'https://example.org', size: 3}, {name: 'Zahl', uri: 4, size: 3}]),
+        };
+
+        expect(cleanAuthoredElementValues(layout, values)).toEqual(values);
+    });
 });
