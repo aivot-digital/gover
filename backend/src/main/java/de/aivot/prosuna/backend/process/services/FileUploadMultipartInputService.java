@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
@@ -27,6 +28,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 @Service
 public class FileUploadMultipartInputService {
@@ -67,6 +69,8 @@ public class FileUploadMultipartInputService {
      * Hidden upload fields and upload fields whose value the derivation does not take, such as disabled or technical
      * fields in customer input, store nothing. Their transient items are removed and their files discarded, because
      * the frontend sends them with legitimate submissions as well.
+     * <p>
+     * The same applies to transient items of upload fields that a dynamic structure no longer contains.
      * <p>
      * For inputs of a task, the files of later updates join the attachment set that the task already has for the data
      * key, and attachments that the task uploaded but its upload fields no longer reference are flagged as removed.
@@ -154,6 +158,12 @@ public class FileUploadMultipartInputService {
                 false
         );
 
+        var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, elementStates);
+        var hasDynamicStructure = ElementStreamUtils.hasDynamicStructure(layout);
+        if (hasDynamicStructure) {
+            skipUnknownUploads(runtimeInputs.getChildren(), normalizedInputs, skippedFileItems, referencedAttachmentKeys);
+        }
+
         // Discard the files of skipped upload fields only after the stored fields took theirs, so a skipped field
         // cannot claim a file that a stored field matches by name and size.
         discardSkippedFiles(skippedFileItems, remainingFiles, filesByUri);
@@ -163,8 +173,13 @@ public class FileUploadMultipartInputService {
         }
 
         if (processInstanceTaskId != null) {
-            updateRemovedUploads(ElementStreamUtils.collectRuntimeInputs(layout, elementStates),
-                    processInstanceId, processInstanceTaskId, referencedAttachmentKeys, attachmentPositions);
+            var attachmentSetIds = findUploadAttachmentSetIds(runtimeInputs, processInstanceId, processInstanceTaskId);
+            if (hasDynamicStructure) {
+                attachmentSetIds.addAll(findUnknownUploadAttachmentSetIds(attachmentSetIds, processInstanceId, processInstanceTaskId, uploadedByUserId));
+            }
+            // Only the task's own uploads are flagged: documents of other tasks, e.g. submitted with a form, stay in
+            // the instance when an upload field of this task no longer references them.
+            processInstanceAttachmentService.updateRemovedUploadsOfTask(processInstanceTaskId, attachmentSetIds, referencedAttachmentKeys, attachmentPositions);
         }
 
         return new NormalizationResult(
@@ -471,6 +486,45 @@ public class FileUploadMultipartInputService {
         }
     }
 
+    /**
+     * Skips the upload fields that the dynamic structures of the layout no longer contain, although the inputs still have
+     * values for them. Nothing tells the type of these values, so only the URIs of the items identify files.
+     *
+     * @param inputs the inputs that the layout or the row contains
+     */
+    private void skipUnknownUploads(@Nonnull List<BaseFormElement> inputs,
+                                    @Nonnull AuthoredElementValues values,
+                                    @Nonnull List<FileUploadInputElementItem> skippedFileItems,
+                                    @Nonnull Set<UUID> referencedAttachmentKeys) {
+        for (var id : List.copyOf(values.keySet())) {
+            var input = inputs.stream().filter(candidate -> candidate.getId().equals(id)).findFirst().orElse(null);
+            if (!(values.getLiteral(id) instanceof List<?> items) || input != null && !(input instanceof ReplicatingContainerLayoutElement)) {
+                continue;
+            }
+            if (input == null && items.stream().anyMatch(item -> item instanceof Map<?, ?> file && file.get("uri") instanceof String uri
+                    && (uri.startsWith("blob:") || parseAttachmentKey(uri) != null))) {
+                var upload = new FileUploadInputElement();
+                upload.setId(id);
+                skipFileUploadValue(upload, values, items, skippedFileItems, referencedAttachmentKeys);
+                continue;
+            }
+
+            var rows = new ArrayList<Object>(items);
+            rows.replaceAll(item -> {
+                if (item instanceof ReplicatingContainerLayoutElementValue || item instanceof Map<?, ?> map && map.get("values") instanceof Map<?, ?>) {
+                    var row = resolveReplicatingContainerRowValue(item);
+                    if (row != null && row.getValues() != null) {
+                        skipUnknownUploads(input instanceof ReplicatingContainerLayoutElement list ? list.getRowChildren(row.getId()) : List.of(),
+                                row.getValues(), skippedFileItems, referencedAttachmentKeys);
+                        return row;
+                    }
+                }
+                return item;
+            });
+            values.putLiteral(id, rows);
+        }
+    }
+
     @Nullable
     private Object normalizeFileUploadValue(@Nonnull FileUploadInputElement element,
                                             @Nullable Object rawValue,
@@ -621,24 +675,6 @@ public class FileUploadMultipartInputService {
     }
 
     /**
-     * Flags the attachments that the task uploaded through the upload fields of the layout once the inputs no longer
-     * reference them. Only the task's own uploads are flagged: documents of other tasks, e.g. submitted with a form,
-     * stay in the instance when an upload field of this task no longer references them.
-     */
-    private void updateRemovedUploads(@Nonnull BaseElement layout,
-                                      @Nonnull Long processInstanceId,
-                                      @Nonnull Long processInstanceTaskId,
-                                      @Nonnull Set<UUID> referencedAttachmentKeys,
-                                      @Nonnull Map<UUID, Integer> attachmentPositions) throws ResponseException {
-        processInstanceAttachmentService.updateRemovedUploadsOfTask(
-                processInstanceTaskId,
-                findUploadAttachmentSetIds(layout, processInstanceId, processInstanceTaskId),
-                referencedAttachmentKeys,
-                attachmentPositions
-        );
-    }
-
-    /**
      * Settles the attachments when a task replaces values of its instance. Attachments that only the earlier values
      * reference are hidden from later steps but retained, also those of other tasks. The task's own uploads follow the
      * new values, even if the last inputs still contain files of fields that the task did not take. This covers all
@@ -779,7 +815,7 @@ public class FileUploadMultipartInputService {
         var dataKeys = new HashSet<String>();
         collectAttachmentSetDataKeys(layout, dataKeys);
         if (dataKeys.isEmpty()) {
-            return List.of();
+            return new ArrayList<>();
         }
 
         return processInstanceAttachmentSetService
@@ -787,7 +823,32 @@ public class FileUploadMultipartInputService {
                 .stream()
                 .filter(attachmentSet -> dataKeys.contains(attachmentSet.getDataKey()))
                 .map(ProcessInstanceAttachmentSetEntity::getId)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /**
+     * Finds the other attachment sets of the task, whose upload fields a dynamic structure no longer contains. Staff and
+     * customers can work on the same task, but the layout of one side does not have all fields of the other. So the sets
+     * with files of the other side are left out.
+     */
+    @Nonnull
+    private List<Integer> findUnknownUploadAttachmentSetIds(@Nonnull List<Integer> knownSetIds,
+                                                            @Nonnull Long processInstanceId,
+                                                            @Nonnull Long processInstanceTaskId,
+                                                            @Nullable String uploadedByUserId) {
+        var setIds = processInstanceAttachmentSetService
+                .findAllByProcessInstanceIdAndTaskId(processInstanceId, processInstanceTaskId)
+                .stream()
+                .map(ProcessInstanceAttachmentSetEntity::getId)
+                .filter(id -> !knownSetIds.contains(id))
                 .toList();
+        var setIdsOfOtherSide = processInstanceAttachmentService
+                .findAllUploadsOfTaskIncludingRemoved(processInstanceTaskId, setIds)
+                .stream()
+                .filter(attachment -> (attachment.getUploadedByUserId() == null) != (uploadedByUserId == null))
+                .map(ProcessInstanceAttachmentEntity::getAttachmentSetId)
+                .toList();
+        return setIds.stream().filter(id -> !setIdsOfOtherSide.contains(id)).toList();
     }
 
     private void collectAttachmentSetDataKeys(@Nonnull BaseElement element,
