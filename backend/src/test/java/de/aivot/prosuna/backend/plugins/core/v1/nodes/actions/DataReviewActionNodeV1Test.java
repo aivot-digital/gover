@@ -2404,6 +2404,31 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void loadsTheRowsOfAListWhoseFieldsGetTheirDataKeyOutsideOfTheRows() throws Exception {
+        useChildren();
+        var people = List.of(Map.of("name", "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2));
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setDestinationKey(null);
+        list.setChildren(List.of(text("firstName", "Vorname", null)));
+        var bindName = ".children.map(field => ({...field, destinationKey: 'people[*].name'}))";
+
+        for (var definition : List.<Runnable>of(
+                () -> configuration.dataDefinition = group("data", dynamic("details", "element.children.map(list => ({...list, children: list" + bindName + "}))", list)),
+                () -> {
+                    list.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, children: element" + bindName + "})")));
+                    configuration.dataDefinition = group("data", list);
+                })) {
+            definition.run();
+            task.setNodeData(new HashMap<>()).setProcessData(new HashMap<>(Map.of("people", people)));
+
+            assertEquals(List.of("Kim", "Robin"), firstNames(deriveStaffInputs(staffView(), staffView().data())));
+            var update = othersCorrect(staffView().data());
+            rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+            assertEquals(people, staffEvent(EVENT_ACCEPT, update).getProcessData().get("people"));
+        }
+    }
+
+    @Test
     void internalValuesNeverReplaceReviewedOnesWithTheSameId() throws Exception {
         configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("public",
                 "[{...element.children[0], id: 'note', label: 'Hinweis', destinationKey: 'publicNote'}]", text("publicPlaceholder", "Platzhalter", null)));

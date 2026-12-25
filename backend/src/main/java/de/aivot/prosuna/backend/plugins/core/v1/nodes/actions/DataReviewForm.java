@@ -355,6 +355,8 @@ final class DataReviewForm {
             structure.addAll(Arrays.asList(input.getDestinationKey(), Boolean.TRUE.equals(input.getDisabled()), Boolean.TRUE.equals(input.getTechnical())));
         }
         if (current instanceof ReplicatingContainerLayoutElement list) {
+            // As long as there are no rows, the data keys of the fields can be all that says which rows to load.
+            list.getChildren().forEach(child -> structure.add(structure(child, new ComputedElementStates())));
             subStates(list, states).forEach(row -> {
                 // Only the rows of other lists have to match, and computed rows can have other IDs in each derivation.
                 structure.add(rowContainer(list) == null ? null : row.getId());
