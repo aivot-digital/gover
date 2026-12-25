@@ -1960,7 +1960,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var review = reviewByParticipant(context, derived);
-        if (!isSettled(configuration.dataDefinition, lockParticipantInputs(context, update.clone(), new ElementDerivationOptions()), review.derived().getElementStates())) {
+        // The states of the task view miss what is inside of hidden frames, so derive the definition itself.
+        var inputs = update.clone();
+        var options = new ElementDerivationOptions();
+        var loaded = lockParticipantInputs(context, inputs, options);
+        var derivedDefinition = elementDerivationService.derive(new ElementDerivationRequest(
+                configuration.dataDefinition, inputs, options, context.getCurrentProcessExecutionData()));
+        if (!isSettled(configuration.dataDefinition, loaded, derivedDefinition.getElementStates())) {
             throw ResponseException.badRequest("Die Daten konnten nicht vollständig geladen werden. Damit keine Angaben verloren gehen, können Sie die Korrektur derzeit nicht übermitteln. Wenden Sie sich an die zuständige Stelle.");
         }
         var participant = participantName(context.getThisProcessInstance(), configuration);

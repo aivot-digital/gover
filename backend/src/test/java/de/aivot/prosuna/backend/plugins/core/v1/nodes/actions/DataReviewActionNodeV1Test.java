@@ -2397,6 +2397,20 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void participantsCanSubmitWhileADynamicStructureIsHidden() throws Exception {
+        for (var visibleCity : List.of("Musterstadt", "Altdorf")) {
+            configuration.dataDefinition = group("data", text("city", "Ort"), visibleFor(dynamic("details",
+                    "[{...element.children[0], id: 'name', destinationKey: 'name'}]", text("placeholder", "Platzhalter", null)), "city", visibleCity));
+            task.setNodeData(new HashMap<>()).setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt")));
+            requestCityCorrection();
+            var view = participantView();
+            participantEvent(view, changeCity(view));
+
+            assertEquals(Map.of("name", "Ida Mustr", "city", "Neustadt"), staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data())).getProcessData());
+        }
+    }
+
+    @Test
     void onlyTheInputsOfADynamicStructureHaveToSettle() throws Exception {
         configuration.dataDefinition = group("data", dynamic("person",
                 "[{...element.children[0], id: 'name', destinationKey: 'name', label: 'Name um ' + Math.random()}]", text("placeholder", "Platzhalter", null)));
