@@ -280,15 +280,28 @@ class ProcessExecutionPostgresTest {
     }
 
     @Test
-    void unchangedInputContinuesFromTheStoredProcessData() throws Exception {
-        slow.passInputThrough = true;
+    void resultContinuesFromProcessDataChangedDuringTheCall() throws Exception {
         var id = startSlowCall();
+        sql.update("update process_instances set initial_payload = '{\"changed\": true}' where id = ?", id);
 
         finishCalls();
 
-        // The copy that the element received may be outdated by the time its call returns.
-        assertEquals("{\"stored\": true}", sql.queryForObject(
-                "select process_data::text from process_instance_tasks where process_instance_id = ?", String.class, id));
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals("{\"changed\": true}", processData(id));
+    }
+
+    @Test
+    void rejectsACopyOfTheInputInsteadOfOverwritingNewerProcessData() throws Exception {
+        slow.returnCopyOfInput = true;
+        var id = startSlowCall();
+        sql.update("update process_instances set initial_payload = '{\"changed\": true}' where id = ?", id);
+
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        assertEquals("{}", processData(id));
+        assertEquals(0, pendingTransitions(id));
     }
 
     @Test
@@ -565,6 +578,10 @@ class ProcessExecutionPostgresTest {
         return instances.findById(instanceId).orElseThrow().getStatus();
     }
 
+    private String processData(long instanceId) {
+        return sql.queryForObject("select process_data::text from process_instance_tasks where process_instance_id = ?", String.class, instanceId);
+    }
+
     private int pendingTransitions(long instanceId) {
         return sql.queryForObject("select count(*) from process_work_requests where process_instance_id = ? and kind = 1", Integer.class, instanceId);
     }
@@ -619,7 +636,7 @@ class ProcessExecutionPostgresTest {
         private volatile Runnable beforeRecording = () -> {};
         private volatile long lastInstanceId;
         private volatile Thread lastThread;
-        private volatile boolean passInputThrough;
+        private volatile boolean returnCopyOfInput;
         private volatile boolean sawTransaction;
         private volatile ProcessNodeExecutionException failure;
         private volatile ProcessNodeExecutionResult result;
@@ -656,7 +673,7 @@ class ProcessExecutionPostgresTest {
             if (failure != null) throw failure;
             if (result != null) return result;
             return ProcessNodeExecutionResultTaskCompleted.of("default").setNodeData(new HashMap<>(Map.of("answer", 42)))
-                    .setProcessData(passInputThrough ? context.getCurrentProcessExecutionData().getProcessData() : Map.of("changed", true));
+                    .setProcessData(returnCopyOfInput ? new HashMap<>(context.getCurrentProcessExecutionData().getProcessData()) : null);
         }
 
         @Nonnull @Override public String getKey() { return key; }

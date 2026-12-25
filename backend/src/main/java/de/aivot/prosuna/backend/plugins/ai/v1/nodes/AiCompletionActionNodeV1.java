@@ -175,7 +175,6 @@ public class AiCompletionActionNodeV1 implements ProcessNodeDefinition<AiComplet
         var data = reply.nodeData();
         data.put(OUTPUT_COMPLETION, reply.response().content());
         return ProcessNodeExecutionResultTaskCompleted.of(SUCCESS_PORT)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData())
                 .setNodeData(data);
     }
 

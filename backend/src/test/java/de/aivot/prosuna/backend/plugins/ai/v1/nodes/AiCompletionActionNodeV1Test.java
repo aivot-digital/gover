@@ -41,7 +41,7 @@ class AiCompletionActionNodeV1Test {
         f.reply(answer);
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(f.context(config)));
         assertEquals("success", result.getViaPort());
-        assertEquals(f.data.getProcessData(), result.getProcessData());
+        assertNull(result.getProcessData());
         assertEquals(node.getOutputs().stream().map(ProcessNodeOutput::key).sorted().toList(),
                 result.getNodeData().keySet().stream().sorted().toList());
         assertEquals("Anfrage", result.getNodeData().get("prompt"));
@@ -71,7 +71,6 @@ class AiCompletionActionNodeV1Test {
         assertTrue(snapshot.path("attachments").isEmpty());
         assertEquals(Set.of("maxTokens"), snapshot.path("parameters").propertyNames());
         assertEquals(1337, snapshot.at("/parameters/maxTokens").asInt());
-        assertFalse(result.getProcessData().containsKey("request"));
         assertNull(result.getRuntimeData());
         verifyNoInteractions(f.sets, f.files, f.storage);
     }
@@ -153,7 +152,6 @@ class AiCompletionActionNodeV1Test {
         assertEquals(123, snapshot.at("/parameters/maxTokens").asInt());
         assertEquals(0.25, snapshot.at("/parameters/temperature").asDouble());
         assertNull(result.getRuntimeData());
-        assertFalse(result.getProcessData().toString().contains("Bonn"));
         assertEquals(123, body.path("max_tokens").asInt());
         assertEquals(0.25, body.path("temperature").asDouble());
         assertFalse(body.has("top_p"));
@@ -185,7 +183,6 @@ class AiCompletionActionNodeV1Test {
             assertFalse(f.bodyText().contains(marker));
             assertFalse(snapshot.toString().contains(marker));
         }
-        assertEquals(original.getProcessData(), result.getProcessData());
         assertEquals(original, f.data);
     }
 

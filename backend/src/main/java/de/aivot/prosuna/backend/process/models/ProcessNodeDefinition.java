@@ -64,6 +64,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * <ul>
      *     <li>be automatic and complete with a {@link ProcessNodeExecutionResultTaskCompleted},</li>
      *     <li>limit the duration of its external calls,</li>
+     *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
+     *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
      *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
      *     once and remains if the execution is interrupted,</li>
      *     <li>record what it is about to send with {@link ProcessNodeExecutionInitContext#recordNodeData}.</li>

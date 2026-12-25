@@ -548,16 +548,12 @@ public class ProcessWorker {
             if (outcome.failure() != null) throw outcome.failure();
             var context = Objects.requireNonNull(outcome.context());
             var result = outcome.result();
-            if (result != null && !(result instanceof ProcessNodeExecutionResultTaskCompleted)) {
+            // Process data read before the call may be outdated by now, so storing it could undo newer changes.
+            if (result != null && (!(result instanceof ProcessNodeExecutionResultTaskCompleted) || result.getProcessData() != null)) {
                 throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion und darf Aufgaben nur abschließen.",
+                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion. Er darf Aufgaben nur abschließen und keine Vorgangsdaten zurückgeben.",
                         StringUtils.quote(pending.definition().getKey())
                 ).setHistoryMessage(ProcessNodeExecutionResultHandler.unusableResultMessage(pending.node(), pending.definition()));
-            }
-            if (result != null && result.getProcessData() == context.getCurrentProcessExecutionData().getProcessData()) {
-                // The element passes its input on unchanged. Continue from the stored data instead of the copy that
-                // was read before the call, so changes made meanwhile are kept.
-                result.setProcessData(null);
             }
             handleResult(pending.node(), pending.definition(), context.getConfigurationOfExecutingNode(), logger, instance,
                     task.getPreviousProcessInstanceTaskId(), task.getPreviousProcessNodeId(), result, task);
