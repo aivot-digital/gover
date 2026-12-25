@@ -219,7 +219,7 @@ describe('Process instance history preview', () => {
                 : options.scope === ProcessHistoryEventScope.InstanceErrors
                     ? event.processInstanceTaskId == null && event.level === ProcessNodeExecutionLogLevel.Error && event.details.manualIntervention !== true
                     : event.processInstanceTaskId === options.taskId ||
-                      (ancestors.has(event.processInstanceTaskId!) && event.details.manualIntervention === true));
+                      (ancestors.has(event.processInstanceTaskId!) && (event.details.manualIntervention === true || event.details.executionNotice === true)));
             return page(content);
         });
         vi.spyOn(ProcessInstanceEventApiService.prototype, 'list').mockResolvedValue(page([]));
@@ -964,6 +964,36 @@ describe('Process instance history preview', () => {
                 expect(screen.getByRole('region', {name: 'Manuelle Eingriffe'})).toHaveTextContent(title);
             },
         );
+
+        it('links an uncertain outcome of a replaced attempt to its recorded request', async () => {
+            const replaced = {...task(42, 1, ProcessTaskStatus.Restarted), nodeData: {request: 'Erste Anfrage'}};
+            vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(replaced);
+            historyEvents.mockResolvedValue(page([
+                {...historyEvent(), id: 7, processInstanceTaskId: 42, title: 'Ergebnis unbekannt', details: {executionNotice: true}},
+                {...historyEvent(), id: 9, processInstanceTaskId: 43, title: 'Ergebnis nicht übernommen', details: {executionNotice: true}},
+            ]));
+            await renderHistory([node(1, 'Text mit KI erstellen')], [], [
+                replaced,
+                {...task(43, 1), restartForTaskId: 42, nodeData: {request: 'Zweite Anfrage'}},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^1\. Text mit KI erstellen:/}));
+            const entries = within(screen.getByRole('list', {name: 'Ereignisse und Zwischenergebnisse'})).getAllByRole('listitem');
+            expect(entries[0]).toHaveTextContent('Vorheriger Ausführungsversuch · Aufgabe #42');
+            // The own notices of the displayed task need no reference, its element data has a button already.
+            expect(entries[1]).not.toHaveTextContent('Ausführungsversuch');
+            expect(within(entries[1]).queryByRole('button')).not.toBeInTheDocument();
+
+            const open = within(entries[0]).getByRole('button', {name: 'Elementdaten dieses Versuchs anzeigen'});
+            await userEvent.click(open);
+            await waitFor(() => expect(mocks.dispatch).toHaveBeenCalled());
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            await userEvent.click(open);
+            const dialog = await screen.findByRole('dialog', {name: 'Elementdaten'});
+            expect(ProcessInstanceTaskApiService.prototype.retrieve).toHaveBeenLastCalledWith(42);
+            expect(dialog).toHaveTextContent('1. Text mit KI erstellen · Aufgabe #42');
+            expect(dialog).toHaveTextContent('Erste Anfrage');
+            expect(dialog).not.toHaveTextContent('Zweite Anfrage');
+        });
 
         it('omits restarted attempts and their details while keeping other tasks in consecutive order', async () => {
             const user = userEvent.setup();

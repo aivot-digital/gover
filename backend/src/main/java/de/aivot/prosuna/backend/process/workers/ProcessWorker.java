@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFacto
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.utils.Tuple3;
@@ -618,7 +619,7 @@ public class ProcessWorker {
                 null,
                 null,
                 failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet",
-                Map.of("taskStatus", task.getStatus().name()),
+                Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true, "taskStatus", task.getStatus().name()),
                 "%s",
                 message
         );
@@ -645,7 +646,7 @@ public class ProcessWorker {
                         null,
                         null,
                         "Ergebnis unbekannt",
-                        Map.of(),
+                        Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true),
                         "Die Ausführung wurde unterbrochen. Es ist nicht bekannt, ob eine externe Aktion, etwa eine Anfrage oder ein Versand, "
                                 + "bereits stattgefunden hat. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
                 );

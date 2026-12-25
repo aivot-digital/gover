@@ -5,12 +5,15 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.staffEvents.models.StaffEvent;
 import de.aivot.prosuna.backend.staffEvents.services.StaffEventService;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -90,9 +94,13 @@ class ProcessInstanceStaffEventListenerTest {
         verify(rabbitTemplate, times(2)).convertAndSend(eq("prosuna.staff-events"), eq(""), eq(INSTANCE_7_CHANGED));
     }
 
-    @Test
-    void refreshesTheTerminatedInstanceOnlyAfterThePaymentWarningCommits() {
+    /** Neither notice changes the terminated instance or its task, so only the event itself can refresh the history. */
+    @ParameterizedTest
+    @ValueSource(strings = {"payment", "execution"})
+    void refreshesTheTerminatedInstanceOnlyAfterALateNoticeCommits(String kind) {
         transaction.executeWithoutResult(status -> {
+            sql("drop table if exists process_instance_events");
+            sql("drop sequence if exists process_instance_events_id_seq");
             sql("create sequence process_instance_events_id_seq");
             sql("""
                     create table process_instance_events (
@@ -107,19 +115,22 @@ class ProcessInstanceStaffEventListenerTest {
         var events = new JpaRepositoryFactory(em).getRepository(ProcessInstanceHistoryEventRepository.class);
         var logger = new ProcessNodeExecutionLogger(7L, 42L, null, null, events);
         var task = new ProcessInstanceTaskEntity().setProcessInstanceId(7L).setId(42L).setStatus(ProcessTaskStatus.Aborted);
+        Runnable notice = kind.equals("payment") ? () -> logger.recordPaymentAfterTermination(task, "tx")
+                : () -> logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, null, null, null,
+                        "Ergebnis nicht übernommen", Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true), "Zu spät");
         transaction.executeWithoutResult(status -> logger.logf(ProcessNodeExecutionLogLevel.Info, false, false,
                 "Verarbeitung", "Verarbeitung abgeschlossen"));
         verifyNoInteractions(rabbitTemplate);
 
         transaction.executeWithoutResult(status -> {
-            logger.recordPaymentAfterTermination(task, "tx");
+            notice.run();
             em.flush();
             status.setRollbackOnly();
         });
         verifyNoInteractions(rabbitTemplate);
 
         transaction.executeWithoutResult(status -> {
-            logger.recordPaymentAfterTermination(task, "tx");
+            notice.run();
             em.flush();
             verifyNoInteractions(rabbitTemplate);
         });

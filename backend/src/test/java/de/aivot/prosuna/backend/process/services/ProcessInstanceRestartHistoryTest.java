@@ -229,6 +229,18 @@ public class ProcessInstanceRestartHistoryTest {
         assertThrows(ResponseException.class, () -> service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, null, page));
     }
 
+    /** Staff must still see that an earlier request may have been processed, although its attempt is hidden. */
+    @Test
+    void taskHistoryKeepsExecutionNoticesOfReplacedAttemptsWithTheirTask() throws Exception {
+        sql("update process_instance_tasks set status = 5 where id in (1,2)");
+        sql("update process_instance_events set details = '{\"executionNotice\":true}' where id in (11,14,16,17)");
+        var page = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "timestamp"));
+        var events = service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, 3L, page);
+        assertEquals(List.of(13L, 11L), events.map(ProcessInstanceEventLogDTO.Entry::id).getContent());
+        assertEquals(1L, events.getContent().getLast().processInstanceTaskId());
+        assertTrue(service.getHistoryEvents(12L, ProcessHistoryEventScope.ManualInterventions, null, page).isEmpty());
+    }
+
     @Test
     void keepsRecentEventsAccessibleBeyondTheFormer999Limit() throws Exception {
         sql("delete from process_instance_events");

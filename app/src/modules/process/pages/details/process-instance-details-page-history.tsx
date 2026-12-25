@@ -4,7 +4,7 @@ import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import OpenInNew from '@aivot/mui-material-symbols-400-n25-outlined/OpenInNew';
 import {activeHistoryTaskStatuses, resolveHistoryTaskTarget} from '../../utils/process-history-navigation';
 import {getTaskProcessData} from '../../utils/process-data-comparison';
-import {isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
+import {isExecutionNotice, isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
 import {ProcessHistoryEventSection} from '../../components/process-history-event-section';
 import {ProcessHistoryPagination} from '../../components/process-history-pagination';
 import {ProcessHistoryEventScope} from '../../enums/process-history-event-scope';
@@ -189,7 +189,19 @@ function InstanceHistory(props: InstanceHistoryProps) {
     const [expandedTaskIds, setExpandedTaskIds] = useState<Set<number>>(() => new Set());
 
     const [eventTarget, setEventTarget] = useState<{taskId: number | null} | null>(null);
-    const [dataTarget, setDataTarget] = useState<{taskId: number; kind: ProcessInstanceTaskDataKind} | null>(null);
+    const [dataTarget, setDataTarget] = useState<{
+        taskId: number;
+        kind: ProcessInstanceTaskDataKind;
+        replacedAttempt?: ProcessInstanceTaskEntity;
+    } | null>(null);
+    const showReplacedAttempt = async (taskId: number, attemptId: number) => {
+        try {
+            const replacedAttempt = await new ProcessInstanceTaskApiService().retrieve(attemptId);
+            setDataTarget({taskId, kind: 'element-data', replacedAttempt});
+        } catch (error) {
+            dispatch(showApiErrorSnackbar(error, 'Die Elementdaten des vorherigen Ausführungsversuchs konnten nicht geladen werden.'));
+        }
+    };
 
     useGenericDetailsPageEvent('refresh', () => {
         setRefreshCounter(counter => counter + 1);
@@ -369,6 +381,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             onRestarted={() => setRefreshCounter(counter => counter + 1)}
                             onShowEvents={() => setEventTarget({taskId: task.id})}
                             onShowData={(kind) => setDataTarget({taskId: task.id, kind})}
+                            onShowReplacedAttempt={(attemptId) => showReplacedAttempt(task.id, attemptId)}
                             expanded={expandedTaskIds.has(task.id)}
                             onExpandedChange={(expanded) => setExpandedTaskIds(previous => {
                                 const next = new Set(previous);
@@ -448,8 +461,8 @@ function InstanceHistory(props: InstanceHistoryProps) {
             )}
             {dataTarget != null && dataTask != null && (
                 <ProcessInstanceTaskDataDialog
-                    task={dataTask}
-                    taskLabel={`${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}`}
+                    task={dataTarget.replacedAttempt ?? dataTask}
+                    taskLabel={`${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}${dataTarget.replacedAttempt == null ? '' : ` · Aufgabe #${dataTarget.replacedAttempt.id}`}`}
                     previousProcessData={dataTask.previousProcessData}
                     kind={dataTarget.kind}
                     onClose={() => setDataTarget(null)}
@@ -656,6 +669,7 @@ interface TimelineItemProps extends TimelineLabelProps {
     onRestarted: () => void;
     onShowEvents: () => void;
     onShowData: (kind: ProcessInstanceTaskDataKind) => void;
+    onShowReplacedAttempt: (attemptId: number) => void;
 }
 
 function TimelineItem({
@@ -672,6 +686,7 @@ function TimelineItem({
                           onRestarted,
                           onShowEvents,
                           onShowData,
+                          onShowReplacedAttempt,
                       }: TimelineItemProps) {
     const id = useId();
     const dispatch = useAppDispatch();
@@ -784,6 +799,7 @@ function TimelineItem({
                                     {task.taskEvents.map(event => (
                                         <Box key={event.id} component="li" sx={{p: 1.5, '& + li': {borderTop: '1px solid', borderColor: 'divider'}}}>
                                             {isManualHistoryIntervention(event) && <Typography variant="caption" sx={{color: 'text.secondary'}}>{event.fromPreviousAttempt ? 'Manueller Eingriff · vorheriger Ausführungsversuch' : 'Manueller Eingriff'}</Typography>}
+                                            {isExecutionNotice(event) && event.fromPreviousAttempt && <Typography variant="caption" sx={{color: 'text.secondary'}}>Vorheriger Ausführungsversuch · Aufgabe #{event.processInstanceTaskId}</Typography>}
                                             <Stack direction="row" spacing={2} sx={{alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap'}}>
                                                 <Typography variant="body2" sx={{fontWeight: 600, minWidth: 0, overflowWrap: 'anywhere'}}>{event.title}</Typography>
                                                 <Typography component="time" dateTime={event.timestamp} variant="caption" color="text.secondary" sx={{flexShrink: 0}}>
@@ -791,6 +807,11 @@ function TimelineItem({
                                                 </Typography>
                                             </Stack>
                                             <Typography variant="body2" sx={{mt: 0.5, overflowWrap: 'anywhere'}}>{event.message}</Typography>
+                                            {isExecutionNotice(event) && event.fromPreviousAttempt && event.processInstanceTaskId != null && (
+                                                <Button size="small" startIcon={<DataObject/>} sx={{mt: 0.5}} onClick={() => onShowReplacedAttempt(event.processInstanceTaskId!)}>
+                                                    Elementdaten dieses Versuchs anzeigen
+                                                </Button>
+                                            )}
                                         </Box>
                                     ))}
                                 </Paper>

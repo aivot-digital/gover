@@ -526,6 +526,23 @@ class ProcessInstanceExportServiceTest {
         });
     }
 
+    @Test
+    void keepsExecutionNoticesOfReplacedAttemptsInTheHistory() throws Exception {
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(1, 2L, "Früherer Fehler"),
+                event(2, 2L, "Ergebnis unbekannt").setDetails(Map.of("executionNotice", true)))));
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var step = json.readTree(entries.get("tasks/002-3/task.json"));
+        assertEquals(2, step.get("restartForTaskId").asInt());
+        assertEquals(1, step.get("events").size());
+        assertEquals("Ergebnis unbekannt", step.at("/events/0/title").asString());
+        assertEquals(2, step.at("/events/0/taskId").asInt());
+        assertFalse(step.at("/events/0").has("executionNotice"));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        assertTrue(body.getValue().contains("Ergebnis unbekannt") && body.getValue().contains("Vorheriger Ausführungsversuch"));
+    }
+
     @ParameterizedTest
     @CsvSource({"Executing, false", "Failed, false", "Aborted, false", "Completed, true"})
     void reportsRemovedDataOnlyForTasksWithAnOutcome(ProcessTaskStatus status, boolean available) throws Exception {

@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceEventLogService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryInterventions;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -116,11 +117,11 @@ class ExportSource {
             var node = source.nodes().get(task.getProcessNodeId());
             var relevant = new ArrayList<Event>();
             var seen = new HashSet<Long>();
-            // As in the history view only manual interventions survive a replaced attempt.
+            // As in the history view, only manual interventions and execution notices survive a replaced attempt.
             for (var attempt = task; attempt != null && attempt.getProcessNodeId().equals(task.getProcessNodeId())
                     && seen.add(attempt.getId()); attempt = all.get(attempt.getRestartForTaskId())) {
                 for (var event : taskEvents.getOrDefault(attempt.getId(), List.of())) {
-                    if (event.manual() || attempt == task && event.historyRelevant()) relevant.add(event);
+                    if (event.manual() || event.executionNotice() || attempt == task && event.historyRelevant()) relevant.add(event);
                 }
             }
             if (task.getStatus() == ProcessTaskStatus.Failed) {
@@ -167,7 +168,8 @@ class ExportSource {
                 var manual = e.triggeringUserId() != null && e.audit() && Boolean.TRUE.equals(e.details().get(ProcessHistoryInterventions.DETAILS_KEY));
                 if (pdfOnly && !manual && !e.historyRelevant() && e.level() != ProcessNodeExecutionLogLevel.Error) continue;
                 result.add(new Event(e.id(), e.processInstanceTaskId(), e.restartForTaskId(), e.timestamp(), e.level(),
-                        e.technical(), e.audit(), e.historyRelevant(), manual, filter.text(e.title()),
+                        e.technical(), e.audit(), e.historyRelevant(), manual,
+                        ProcessHistoryExecutionNotices.isNotice(e.details()), filter.text(e.title()),
                         !e.technical() || manual || e.historyRelevant() ? filter.text(e.message()) : null,
                         e.triggeringUserId(), e.triggeringUserName(), e.representedUserId(), e.representedUserName(),
                         e.concernedUserId(), e.concernedIdentityId()));

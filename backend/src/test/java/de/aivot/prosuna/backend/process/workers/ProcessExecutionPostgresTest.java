@@ -12,11 +12,13 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessModelSql;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessHistoryEventScope;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceIntervention;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -45,7 +47,9 @@ import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepositor
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceEventLogService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceLifecycleService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceRestartService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import de.aivot.prosuna.backend.process.services.ProcessInterventionAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
@@ -56,6 +60,7 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
@@ -77,6 +82,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -166,6 +173,8 @@ class ProcessExecutionPostgresTest {
     private ProcessWorker worker;
     private ProcessWorkRequestWorker consumer;
     private ProcessInstanceLifecycleService lifecycle;
+    private ProcessInstanceRestartService restarts;
+    private ProcessInstanceEventLogService eventLog;
 
     @BeforeEach
     void setup() throws Exception {
@@ -233,6 +242,9 @@ class ProcessExecutionPostgresTest {
         lifecycle = new ProcessInstanceLifecycleService(execution, mock(PermissionService.class), instances, tasks, versions,
                 nodes, events, requests, requestService, attachments, mock(ProcessInterventionAttachmentService.class), time,
                 audits, deadlines, payments);
+        restarts = new ProcessInstanceRestartService(instances, tasks, requests, requestService, execution,
+                new ProcessNodeExecutionLoggerFactory(events, null), audits, attachments);
+        eventLog = new ProcessInstanceEventLogService(events, instances, tasks, nodes, definitions, mock(UserRepository.class));
     }
 
     @AfterEach
@@ -443,6 +455,31 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, slow.runs.get());
         assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
         assertEquals(1, pendingTransitions(id));
+    }
+
+    @Test
+    void restartKeepsTheNoticesOfTheInterruptedAttemptApartFromTheNewOutcome() throws Exception {
+        var id = startSlowCall();
+        sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", id);
+        otherBackend().checkExecutions();
+        var interrupted = sql.queryForObject("select id from process_instance_tasks where process_instance_id = ?", Long.class, id);
+
+        restarts.rerunFailedTask(id, interrupted, new UserEntity().setId(userId), () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(1, pendingTransitions(id));
+        var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
+        // The request stays with the interrupted attempt, the answer belongs to the new one.
+        assertEquals("{\"request\": \"Anfrage\"}", sql.queryForObject("select node_data::text from process_instance_tasks where id = ?", String.class, interrupted));
+        assertEquals("{\"answer\": 42}", sql.queryForObject("select node_data::text from process_instance_tasks where id = ?", String.class, completed));
+
+        var history = eventLog.getHistoryEvents(id, ProcessHistoryEventScope.Task, completed, PageRequest.of(0, 20, Sort.by("timestamp")));
+        assertEquals(List.of("Ergebnis unbekannt", "Erneute Ausführung der Aufgabe angefordert", "Ergebnis nicht übernommen"),
+                history.map(ProcessInstanceEventLogDTO.Entry::title).getContent());
+        assertTrue(history.stream().allMatch(event -> interrupted.equals(event.processInstanceTaskId())));
     }
 
     /** There are three attempts, so after three lost acknowledgements only the fallback is left. */
