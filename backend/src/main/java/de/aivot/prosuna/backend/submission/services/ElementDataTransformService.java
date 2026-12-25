@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import jakarta.annotation.Nonnull;
@@ -370,7 +371,7 @@ public class ElementDataTransformService {
     public EffectiveElementValues buildEffectiveValues(@Nullable BaseElement rootElement,
                                                        @Nonnull Map<String, Object> payload) {
         var effectiveValues = new EffectiveElementValues();
-        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of());
+        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of(), "");
         return effectiveValues;
     }
 
@@ -416,17 +417,21 @@ public class ElementDataTransformService {
      * The traversal mirrors the forward mapping so the same structural rules are used in both
      * directions. This keeps reverse mapping deterministic even when different elements point into
      * the same payload subtree.
+     *
+     * @param rowPath the {@link AuthoredInputValueService#rowPath path} of the row that contains the element, because
+     *                rows can have different elements
      */
     private void mergeEffectiveValues(@Nullable BaseElement element,
                                       @Nonnull Map<String, Object> payload,
                                       @Nonnull EffectiveElementValues effectiveValues,
-                                      @Nonnull List<Integer> replicationIndices) {
+                                      @Nonnull List<Integer> replicationIndices,
+                                      @Nonnull String rowPath) {
         if (element == null) {
             return;
         }
 
         if (element instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices);
+            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices, rowPath);
             return;
         }
 
@@ -436,7 +441,7 @@ public class ElementDataTransformService {
 
         if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices);
+                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices, rowPath);
             }
         }
     }
@@ -596,7 +601,8 @@ public class ElementDataTransformService {
     private void mergeReplicatingContainerEffectiveValues(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                                           @Nonnull Map<String, Object> payload,
                                                           @Nonnull EffectiveElementValues effectiveValues,
-                                                          @Nonnull List<Integer> replicationIndices) {
+                                                          @Nonnull List<Integer> replicationIndices,
+                                                          @Nonnull String rowPath) {
         if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
             var rawValue = readPayloadValue(payload, replicatingContainer.getDestinationKey(), replicationIndices);
             if (rawValue == PAYLOAD_VALUE_NOT_FOUND) {
@@ -621,8 +627,9 @@ public class ElementDataTransformService {
                     var itemEffectiveValues = new EffectiveElementValues();
                     var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-                    for (var child : replicatingContainer.getChildren()) {
-                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices);
+                    var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+                    for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices, itemPath);
                     }
 
                     mappedItems.add(createReplicatingContainerItemValue(
@@ -648,8 +655,9 @@ public class ElementDataTransformService {
             var itemEffectiveValues = new EffectiveElementValues();
             var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-            for (var child : replicatingContainer.getChildren()) {
-                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices);
+            var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+            for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices, itemPath);
             }
 
             mappedItems.add(createReplicatingContainerItemValue(itemEffectiveValues));

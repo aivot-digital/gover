@@ -2285,6 +2285,25 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void eachRowUsesTheDataKeysOfItsOwnDynamicStructure() throws Exception {
+        useChildren();
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setChildren(List.of(
+                text("firstName", "Vorname"),
+                dynamic("details", "[{...element.children[0], id: 'detail', destinationKey: ctx.effectiveValues.firstName === 'Kim' ? 'school' : 'employer'}]",
+                        text("placeholder", "Platzhalter", null))));
+        var children = List.of(Map.of("firstName", "Kim", "school", "ABC"), Map.of("firstName", "Robin", "employer", "DEF"));
+        task.getProcessData().put("children", children);
+
+        var data = staffView().data();
+        assertEquals("ABC", rows(data).get(0).getValues().getLiteral("detail"));
+        assertEquals("DEF", rows(data).get(1).getValues().getLiteral("detail"));
+        rows(data).forEach(row -> List.of("firstName", "details").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+
+        assertEquals(children, staffEvent(EVENT_ACCEPT, data.putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct"))
+                .getProcessData().get("children"));
+    }
+
+    @Test
     void fieldsThatAppearInADynamicStructureThroughACorrectionKeepTheirProcessData() throws Exception {
         configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
         configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("address",

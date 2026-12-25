@@ -2029,7 +2029,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     if (row.getValues() == null) {
                         row.setValues(new AuthoredElementValues());
                     }
-                    putMissingValues(list.getChildren(), rowInputs(known, id, row.getId()), row.getValues());
+                    putMissingValues(list.getRowChildren(row.getId()), rowInputs(known, id, row.getId()), row.getValues());
                 }
                 data.putLiteral(id, rows);
             }

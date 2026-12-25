@@ -360,7 +360,7 @@ public class FileUploadMultipartInputService {
                     continue;
                 }
                 var childRowGroup = appendAttachmentGroup(rowGroup, rowId);
-                for (var child : replicatingContainer.getChildren()) {
+                for (var child : replicatingContainer.getRowChildren(rowId)) {
                     collectStoredGroups(child, row.getValues(), childRowGroup, groupsByKey, storedGroups);
                 }
                 // The group of a nested row starts with the group of the row around it, which may have no own files.
@@ -757,7 +757,7 @@ public class FileUploadMultipartInputService {
                     if (rowValue == null || rowValue.getValues() == null) {
                         continue;
                     }
-                    for (var child : replicatingContainer.getChildren()) {
+                    for (var child : replicatingContainer.getRowChildren(rowValue.getId())) {
                         collectReferencedAttachmentKeys(child, rowValue.getValues(), filter, attachmentKeys);
                     }
                 }

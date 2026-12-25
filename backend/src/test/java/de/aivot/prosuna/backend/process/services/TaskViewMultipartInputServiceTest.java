@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -330,6 +331,35 @@ class FileUploadMultipartInputServiceTest {
         // Removing the file later flags it, so the sets of the dynamic upload fields must be known.
         assertEquals(attachmentSetService.createdSets().stream().map(ProcessInstanceAttachmentSetEntity::getId).toList(),
                 attachmentService.removedUploadUpdates().getLast().attachmentSetIds());
+    }
+
+    @Test
+    void findAuthorizedAttachmentKeys_GrantsTheUploadsOfRowsWithDifferentDataKeys() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var kind = new TextInputElement();
+        kind.setId("kind");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(kind, dynamicGroup("rowGroup",
+                "[{...element.children[0], id: 'proof', destinationKey: ctx.effectiveValues.kind}]", createUpload("placeholder", "Nachweis"))));
+        var layout = createLayout(rows);
+        var inputs = new AuthoredElementValues().putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of("kind", "school", "proof", List.of(createFileItem("a.pdf", "blob:a", 1)))),
+                createReplicatingRow("row-2", Map.of("kind", "employer", "proof", List.of(createFileItem("b.pdf", "blob:b", 1))))));
+
+        var normalized = service.normalizeInputs(layout, inputs, deriveStates(layout, inputs),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "a.pdf", "application/pdf", new byte[]{1}),
+                        new MockMultipartFile("files", "b.pdf", "application/pdf", new byte[]{1})
+                },
+                List.of("blob:a", "blob:b"), 42L, 9L, null).inputs();
+
+        var stored = attachmentService.createdAttachments().stream().map(ProcessInstanceAttachmentEntity::getKey).collect(Collectors.toSet());
+        var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, deriveStates(layout, normalized));
+        assertEquals(2, stored.size());
+        assertEquals(stored, service.findReferencedAttachmentKeys(runtimeInputs, normalized));
+        assertEquals(stored, service.findAuthorizedAttachmentKeys(runtimeInputs, new AuthoredElementValues(), 42L, 9L));
     }
 
     @Test
