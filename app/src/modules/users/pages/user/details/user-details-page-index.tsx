@@ -11,7 +11,6 @@ import {
 } from '../../../../../components/generic-details-page/generic-details-page-context';
 import {type User} from '../../../../../models/entities/user';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../../../slices/snackbar-slice';
-import {isApiError} from '../../../../../models/api-error';
 import {GenericDetailsSkeleton} from '../../../../../components/generic-details-page/generic-details-skeleton';
 import {ConfirmDialog} from '../../../../../dialogs/confirm-dialog/confirm-dialog';
 import {ConstraintDialog} from '../../../../../dialogs/constraint-dialog/constraint-dialog';
@@ -448,11 +447,7 @@ export function UserDetailsPageIndex() {
                 dispatch(showSuccessSnackbar('Die Mitarbeiter:in wurde erfolgreich gelöscht.'));
             })
             .catch((err) => {
-                if (isApiError(err) && 'message' in err.details) {
-                    dispatch(showErrorSnackbar(err.details.message));
-                } else {
-                    dispatch(showErrorSnackbar('Beim Löschen der Mitarbeiter:in ist ein Fehler aufgetreten.'));
-                }
+                dispatch(showApiErrorSnackbar(err, 'Beim Löschen der Mitarbeiter:in ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
                 setIsBusy(false);

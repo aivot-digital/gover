@@ -1,10 +1,12 @@
 import {configureStore} from '@reduxjs/toolkit';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {Provider} from 'react-redux';
 import {createMemoryRouter, RouterProvider} from 'react-router-dom';
 import {expect, it, vi} from 'vitest';
 import {GenericDetailsPageContext} from '../../../../../components/generic-details-page/generic-details-page-context';
 import {ConfirmProvider} from '../../../../../providers/confirm-provider';
+import {SnackbarProvider} from '../../../../../providers/snackbar-provider';
+import {shellReducer} from '../../../../../slices/shell-slice';
 import {ProcessTaskStatus} from '../../../../process/enums/process-task-status';
 import {ProcessInstanceApiService} from '../../../../process/services/process-instance-api-service';
 import {ProcessInstanceTaskApiService} from '../../../../process/services/process-instance-task-api-service';
@@ -54,9 +56,11 @@ function deleteWithAssignedTask(status: ProcessTaskStatus) {
         ),
     }]);
     render(
-        <Provider store={configureStore({reducer: {}})}>
+        <Provider store={configureStore({reducer: {shell: shellReducer}})}>
             <ConfirmProvider>
-                <RouterProvider router={router} />
+                <SnackbarProvider>
+                    <RouterProvider router={router} />
+                </SnackbarProvider>
             </ConfirmProvider>
         </Provider>,
     );
@@ -83,4 +87,22 @@ it.each([
 
     expect(await screen.findByRole('dialog', {name: 'Mitarbeiter:in löschen'})).toBeVisible();
     expect(screen.queryByText('Löschen nicht möglich')).not.toBeInTheDocument();
+});
+
+it.each([
+    'Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Aufgaben zugewiesen sind.',
+    'Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Vorgänge zugewiesen sind.',
+])('shows why the backend rejected the deletion: %s', async (message) => {
+    const destroy = vi.spyOn(UsersApiService.prototype, 'destroy')
+        .mockRejectedValue({status: 409, message, details: null, displayableToUser: true});
+    deleteWithAssignedTask(ProcessTaskStatus.Completed);
+
+    const dialog = await screen.findByRole('dialog', {name: 'Mitarbeiter:in löschen'});
+    fireEvent.change(within(dialog).getByRole('textbox'), {target: {value: user.email}});
+    const confirmButton = within(dialog).getByRole('button', {name: 'Ja, endgültig löschen'});
+    await waitFor(() => expect(confirmButton).toBeEnabled());
+    fireEvent.click(confirmButton);
+
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(destroy).toHaveBeenCalledWith(user.id);
 });
