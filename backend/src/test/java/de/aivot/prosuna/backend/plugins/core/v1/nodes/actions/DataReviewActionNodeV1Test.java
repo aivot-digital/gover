@@ -307,6 +307,36 @@ class DataReviewActionNodeV1Test {
         assertTrue(validateConfiguration().containsKey("dataDefinition"));
     }
 
+    @Test
+    void rejectsListsWhoseRowsOnlyADynamicStructureInsideTheRowsCouldFind() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(dynamic("person", "[{...element.children[0], id: 'name', destinationKey: 'people[*].name'}]", text("placeholder", "Platzhalter", null))));
+        task.setProcessData(new HashMap<>(Map.of("people", List.of(Map.of("name", "Kim"), Map.of("name", "Robin")))));
+
+        assertTrue(validateConfiguration().get("dataDefinition").getFirst().contains("„Kinder“"));
+        // The same structure can also come from an included definition or from the dynamic structure of the list.
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REJECT)) {
+            var error = staffErrors(event, othersCorrect(staffView().data()));
+            assertTrue(error.getMessage().contains("„Kinder“"), error.getMessage());
+        }
+        var dataDefinition = configuration.dataDefinition;
+        configuration.dataDefinition = group("data", text("city", "Ort"));
+        configuration.internalInformation = dataDefinition;
+        assertTrue(validateConfiguration().containsKey("internalInformation"));
+
+        // Any of these tells how many rows there are.
+        configuration.internalInformation = null;
+        configuration.dataDefinition = dataDefinition;
+        rows.setDestinationKey("people");
+        assertNull(validateConfiguration());
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("ref", "Kennung", "people[*].ref"), rows.getChildren().getFirst()));
+        assertNull(validateConfiguration());
+        assertEquals(2, rows(staffView().data()).size());
+    }
+
     // endregion
 
     // region Rounds
@@ -2306,6 +2336,70 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void longChainsOfDynamicStructuresKeepTheirValues() throws Exception {
+        useChain(11);
+        var processData = Map.copyOf(task.getProcessData());
+
+        assertEquals("Stufe 11", staffView().data().getLiteral("field11"));
+        assertEquals(processData, staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data())).getProcessData());
+    }
+
+    @Test
+    void structuresThatDoNotSettleAllowNoDecision() throws Exception {
+        for (var definition : List.<Runnable>of(
+                () -> useChain(30),
+                () -> configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("details",
+                        "[{...element.children[0], id: 'name', destinationKey: 'name' + Math.floor(Math.random() * 1e9)}]", text("placeholder", "Platzhalter", null))))) {
+            definition.run();
+            for (var event : List.of(EVENT_ACCEPT, EVENT_REJECT, EVENT_REQUEST_CORRECTION)) {
+                var error = staffErrors(event, othersCorrect(staffView().data()));
+                assertTrue(error.getMessage().contains("nicht vollständig geladen"), error.getMessage());
+            }
+        }
+
+        // The participant's changes can also lead to such a structure.
+        task.setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt")));
+        configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("details",
+                "ctx.effectiveValues.city === 'Neustadt' ? [{...element.children[0], id: 'name', destinationKey: 'name' + Math.floor(Math.random() * 1e9)}] : element.children",
+                text("placeholder", "Platzhalter", null)));
+        requestCityCorrection();
+        var view = participantView();
+        var error = assertThrows(ResponseException.class, () -> participantEvent(view, changeCity(view)));
+        assertTrue(error.getMessage().contains("nicht vollständig geladen"), error.getMessage());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+    }
+
+    @Test
+    void onlyTheInputsOfADynamicStructureHaveToSettle() throws Exception {
+        configuration.dataDefinition = group("data", dynamic("person",
+                "[{...element.children[0], id: 'name', destinationKey: 'name', label: 'Name um ' + Math.random()}]", text("placeholder", "Platzhalter", null)));
+        assertEquals("Ida Mustr", staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data())).getProcessData().get("name"));
+    }
+
+    @Test
+    void internalValuesNeverReplaceReviewedOnesWithTheSameId() throws Exception {
+        configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("public",
+                "[{...element.children[0], id: 'note', label: 'Hinweis', destinationKey: 'publicNote'}]", text("publicPlaceholder", "Platzhalter", null)));
+        configuration.internalInformation = group("internal", dynamic("private",
+                "[{...element.children[0], id: 'note', label: 'Vermerk', destinationKey: 'privateNote'}]", text("privatePlaceholder", "Platzhalter", null)));
+        task.getProcessData().putAll(Map.of("publicNote", "Allgemein", "privateNote", "Vertraulich"));
+        assertNull(validateConfiguration(), "The IDs are only known at runtime");
+
+        assertEquals("Allgemein", staffView().data().getLiteral("note"));
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REJECT, EVENT_REQUEST_CORRECTION)) {
+            var error = staffErrors(event, othersCorrect(staffView().data()
+                    .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+            assertTrue(error.getMessage().contains("„Hinweis“, „Vermerk“"), error.getMessage());
+        }
+
+        // The same applies inside one section, where the second field would get the value of the first one.
+        configuration.dataDefinition = group("data", ((GroupLayoutElement) configuration.dataDefinition).getChildren().getLast(),
+                configuration.internalInformation.getChildren().getFirst());
+        configuration.internalInformation = null;
+        assertTrue(staffErrors(EVENT_ACCEPT, othersCorrect(staffView().data())).getMessage().contains("„Hinweis“, „Vermerk“"));
+    }
+
+    @Test
     void anUnchangedReviewKeepsTheValuesOfDynamicStructuresInRows() throws Exception {
         useChildren();
         var pets = """
@@ -2848,6 +2942,19 @@ class DataReviewActionNodeV1Test {
         handle(result);
         assertEquals("pending", task.getProcessData().get("status"), result.getClass().getSimpleName());
         assertEquals(0, task.getProcessData().get("reviewRounds"), result.getClass().getSimpleName());
+    }
+
+    /** Each field after the first one only appears once the field before it has a value. */
+    private void useChain(int length) {
+        configuration.dataDefinition = group("data");
+        task.setProcessData(new HashMap<>());
+        for (var index = 1; index <= length; index++) {
+            configuration.dataDefinition.addChild(dynamic("group" + index,
+                    (index == 1 ? "" : "ctx.effectiveValues.field%d == null ? [] : ".formatted(index - 1))
+                            + "[{...element.children[0], id: 'field%1$d', destinationKey: 'field%1$d'}]".formatted(index),
+                    text("placeholder" + index, "Platzhalter", null)));
+            task.getProcessData().put("field" + index, "Stufe " + index);
+        }
     }
 
     /** An upload field outside and inside the rows of the children. */

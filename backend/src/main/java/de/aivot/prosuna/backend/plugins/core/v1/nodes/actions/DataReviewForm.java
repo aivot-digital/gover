@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
@@ -40,11 +41,14 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -244,6 +248,14 @@ final class DataReviewForm {
         return element.getOverride() != null && element.getOverride().getType() != null;
     }
 
+    /** Whether a dynamic structure inside the rows can give them other fields than the definition. */
+    static boolean hasDynamicRows(@Nonnull ReplicatingContainerLayoutElement container) {
+        var found = new AtomicBoolean();
+        container.getChildren().forEach(child -> ElementStreamUtils.applyAction(child, element ->
+                found.compareAndSet(false, element instanceof LayoutElement<?> && hasDynamicStructure(element))));
+        return found.get();
+    }
+
     @Nonnull
     static String label(@Nonnull BaseElement field) {
         return ElementConfigurationErrors.describeElement(field);
@@ -282,9 +294,96 @@ final class DataReviewForm {
 
     /** The element as it is displayed, including changes by a dynamic structure. */
     @Nonnull
-    private static BaseElement current(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+    static BaseElement current(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
         var state = states.get(element.getId());
         return state != null && state.getOverride() != null ? state.getOverride() : element;
+    }
+
+    /** Like {@link #current}, but a field in a task view, where a frame takes its place, is the field in that frame. */
+    @Nonnull
+    private static BaseElement currentField(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        return current(element, states) instanceof ReviewFrameLayoutElement frame && !frame.getChildren().isEmpty()
+                ? currentField(frame.getChildren().getFirst(), states)
+                : current(element, states);
+    }
+
+    /**
+     * What decides which stored values the inputs take and whether they are locked, for comparing two derivations. Other
+     * properties are left out, because a label with the current time, for example, differs each time.
+     */
+    @Nonnull
+    static List<Object> structure(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var current = currentField(element, states);
+        var structure = new ArrayList<Object>(Arrays.asList(current.getId(), current.getType()));
+        if (current instanceof BaseInputElement<?> input) {
+            structure.addAll(Arrays.asList(input.getDestinationKey(), Boolean.TRUE.equals(input.getDisabled()), Boolean.TRUE.equals(input.getTechnical())));
+        }
+        if (current instanceof ReplicatingContainerLayoutElement list) {
+            subStates(list, states).forEach(row -> {
+                // Only the rows of other lists have to match, and computed rows can have other IDs in each derivation.
+                structure.add(rowContainer(list) == null ? null : row.getId());
+                list.getChildren().forEach(child -> structure.add(structure(child, row.getStates())));
+            });
+        } else if (current instanceof LayoutElement<?> layout && !(current instanceof SummaryLayoutElement)) {
+            layout.getChildren().forEach(child -> structure.add(structure(child, states)));
+        }
+        return structure;
+    }
+
+    @Nonnull
+    private static List<ComputedElementSubState> subStates(@Nonnull BaseElement list, @Nonnull ComputedElementStates states) {
+        var state = states.get(list.getId());
+        return state == null || state.getSubStates() == null ? List.of() : state.getSubStates();
+    }
+
+    /**
+     * Finds inputs that share their ID in the definition or in a row although they stand for different values. Dynamic
+     * structures can create them, and all of them would show and save the value of one.
+     *
+     * @return the labels of these inputs
+     */
+    @Nonnull
+    static Set<String> inputsWithSameId(@Nonnull BaseElement definition, @Nonnull ComputedElementStates states) {
+        var labels = new LinkedHashSet<String>();
+        collectInputsWithSameId(displayedInputs(definition, states), states, labels);
+        return labels;
+    }
+
+    private static void collectInputsWithSameId(@Nonnull Stream<BaseInputElement<?>> inputs, @Nonnull ComputedElementStates states,
+                                                @Nonnull Set<String> labels) {
+        var known = new HashMap<String, BaseInputElement<?>>();
+        inputs.forEach(input -> {
+            var other = known.putIfAbsent(input.getId(), input);
+            if (other != null && (other.getType() != input.getType() || !Objects.equals(other.getDestinationKey(), input.getDestinationKey()))) {
+                labels.addAll(List.of(label(other), label(input)));
+            }
+            if (input instanceof ReplicatingContainerLayoutElement list) {
+                var knownInRows = new HashMap<String, BaseInputElement<?>>();
+                for (var row : subStates(list, states)) {
+                    var rowInputs = list.getChildren().stream().flatMap(child -> displayedInputs(child, row.getStates())).toList();
+                    collectInputsWithSameId(rowInputs.stream(), row.getStates(), labels);
+                    // Rows can bind an ID to different data, but the values of a list and of another input have no common format.
+                    rowInputs.forEach(rowInput -> {
+                        var otherInRow = knownInRows.putIfAbsent(rowInput.getId(), rowInput);
+                        if (otherInRow != null && otherInRow instanceof ReplicatingContainerLayoutElement != rowInput instanceof ReplicatingContainerLayoutElement) {
+                            labels.addAll(List.of(label(otherInRow), label(rowInput)));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** All inputs outside rows, including lists, technical ones and those in groups with a dynamic structure. */
+    @Nonnull
+    private static Stream<BaseInputElement<?>> displayedInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var current = currentField(element, states);
+        if (current instanceof BaseInputElement<?> input) {
+            return Stream.of(input);
+        }
+        return current instanceof LayoutElement<?> layout && !(current instanceof SummaryLayoutElement)
+                ? layout.getChildren().stream().flatMap(child -> displayedInputs(child, states))
+                : Stream.empty();
     }
 
     // endregion

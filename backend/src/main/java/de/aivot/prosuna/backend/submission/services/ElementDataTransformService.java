@@ -349,6 +349,16 @@ public class ElementDataTransformService {
         return rowListSegments;
     }
 
+    /**
+     * Whether the data tell how many rows a container has, because the container or a field in its rows addresses an
+     * array. Fields that only a dynamic structure in the rows adds do not count, because they are unknown without a row.
+     *
+     * @param depth the number of containers around this one
+     */
+    public boolean addressesRows(@Nonnull ReplicatingContainerLayoutElement replicatingContainer, int depth) {
+        return !findRowListSegments(replicatingContainer, null, null, Collections.nCopies(depth, 0)).isEmpty();
+    }
+
     private void collectRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                         @Nullable ComputedElementState containerState,
                                         @Nonnull List<Integer> replicationIndices,

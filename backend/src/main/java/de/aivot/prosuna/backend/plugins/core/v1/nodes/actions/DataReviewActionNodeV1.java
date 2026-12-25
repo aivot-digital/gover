@@ -9,12 +9,14 @@ import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
@@ -30,6 +32,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
@@ -504,7 +507,54 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return Map.of(DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID,
                     List.of("Die internen Zusatzinformationen enthalten Elemente, die bereits unter „Zu prüfende Daten“ verwendet werden. Entfernen Sie die doppelten Elemente."));
         }
-        return null;
+
+        var errors = new HashMap<String, List<String>>();
+        putListsWithUnknownRows(errors, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID, configuration.dataDefinition);
+        putListsWithUnknownRows(errors, DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID, configuration.internalInformation);
+        return errors.isEmpty() ? null : errors;
+    }
+
+    private void putListsWithUnknownRows(@Nonnull Map<String, List<String>> errors, @Nonnull String fieldId, @Nullable GroupLayoutElement definition) {
+        var lists = definition == null ? Set.<String>of() : listsWithUnknownRows(definition, new ComputedElementStates());
+        if (!lists.isEmpty()) {
+            errors.put(fieldId, List.of("Prosuna kann die Datensätze für %s nicht laden, weil nur dynamische Strukturen innerhalb der Datensätze Datenschlüssel enthalten. Geben Sie in der Feldgruppe selbst einen Datenschlüssel an."
+                    .formatted(quoted(lists))));
+        }
+    }
+
+    /**
+     * Finds the lists whose rows are unknown, because only a dynamic structure inside the rows could name the array with
+     * the rows. The review would show such a list without its rows.
+     */
+    @Nonnull
+    private Set<String> listsWithUnknownRows(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var labels = new LinkedHashSet<String>();
+        collectListsWithUnknownRows(labels, definition, states, 0);
+        return labels;
+    }
+
+    private void collectListsWithUnknownRows(@Nonnull Set<String> labels, @Nonnull BaseElement element, @Nonnull ComputedElementStates states, int depth) {
+        var state = states.get(element.getId());
+        if (element instanceof SummaryLayoutElement || state != null && !Boolean.TRUE.equals(state.getVisible())
+                || !(DataReviewForm.current(element, states) instanceof LayoutElement<?> layout)) {
+            return;
+        }
+        if (!(layout instanceof ReplicatingContainerLayoutElement list)) {
+            layout.getChildren().forEach(child -> collectListsWithUnknownRows(labels, child, states, depth));
+            return;
+        }
+        // Rows from a default do not need any data.
+        if (list.getValue() == null && DataReviewForm.hasDynamicRows(list) && !elementDataTransformService.addressesRows(list, depth)) {
+            labels.add(DataReviewForm.label(list));
+        }
+        var rows = state == null || state.getSubStates() == null ? List.<ComputedElementSubState>of() : state.getSubStates();
+        var rowStates = rows.isEmpty() ? List.of(new ComputedElementStates()) : rows.stream().map(ComputedElementSubState::getStates).toList();
+        rowStates.forEach(row -> list.getChildren().forEach(child -> collectListsWithUnknownRows(labels, child, row, depth + 1)));
+    }
+
+    @Nonnull
+    private static String quoted(@Nonnull Set<String> labels) {
+        return labels.stream().map(StringUtils::quote).collect(Collectors.joining(", "));
     }
 
     @Nonnull
@@ -766,9 +816,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                             @Nonnull ComputedElementStates states) {
         var configuration = context.getConfigurationOfExecutingNode();
         var processData = context.getThisTask().getProcessData();
-        var data = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.dataDefinition, states), processData, state.values());
+        var inputs = ElementStreamUtils.collectRuntimeInputs(configuration.dataDefinition, states);
+        var data = initialData(inputs, processData, state.values());
         if (configuration.internalInformation != null) {
-            data.putAll(initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state.internalValues()));
+            var internalData = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state.internalValues());
+            // Dynamic structures can use an ID in both sections. Participants see the reviewed data, so they must not contain an internal value.
+            inputs.getChildren().forEach(input -> internalData.remove(input.getId()));
+            data.putAll(internalData);
         }
         return data;
     }
@@ -1059,6 +1113,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var openProposals = openProposals(configuration, review.state());
         var options = new ElementDerivationOptions();
         var inputStates = lockStaffInputs(context, update, options);
+        var internalInformation = configuration.internalInformation == null ? null : deriveInternalInformation(context, update);
+        requireKnownInputs(configuration, inputStates, review.derived(), internalInformation);
         var changedRows = changedRows(context, review.state(), update, Objects.requireNonNull(options.getTrustedAuthoredValues()), inputStates);
         var errors = new DerivedRuntimeElementData();
         for (var field : review.fields()) {
@@ -1104,8 +1160,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             throw ResponseException.badRequest("Ein Abschnitt der Daten enthält einen technischen Fehler und kann deshalb nicht bewertet werden. Sie können die Daten so nicht akzeptieren.", errors);
         }
         // The internal information is only written with the decision, so it may stay incomplete until then.
-        if (configuration.internalInformation != null && !EVENT_REQUEST_CORRECTION.equals(event)) {
-            var internalInformation = deriveInternalInformation(context, update);
+        if (internalInformation != null && !EVENT_REQUEST_CORRECTION.equals(event)) {
             DataReviewForm.fields(configuration.internalInformation)
                     .forEach(field -> errors.getElementStates().putAll(DataReviewForm.errors(field, internalInformation)));
         }
@@ -1131,6 +1186,52 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
             }
         }
+    }
+
+    /**
+     * Stops before the inputs of dynamic structures are written or handed over with the value of another input or without
+     * their own one. Nobody would notice that in the form.
+     *
+     * @param loaded the states for which the stored values were loaded
+     */
+    private void requireKnownInputs(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull ComputedElementStates loaded,
+                                    @Nonnull DerivedRuntimeElementData reviewed, @Nullable DerivedRuntimeElementData internal) throws ResponseException {
+        var advice = " Damit keine Angaben verloren gehen, ist derzeit keine Entscheidung möglich. Wenden Sie sich an die Person, die den Prozess modelliert hat.";
+        var definition = configuration.dataDefinition;
+        var internalDefinition = configuration.internalInformation;
+        var states = reviewed.getElementStates();
+        var isSettled = isSettled(definition, loaded, states);
+        var unknown = listsWithUnknownRows(definition, states);
+        var repeated = DataReviewForm.inputsWithSameId(definition, states);
+        if (internalDefinition != null && internal != null) {
+            var internalStates = internal.getElementStates();
+            isSettled &= isSettled(internalDefinition, loaded, internalStates);
+            unknown.addAll(listsWithUnknownRows(internalDefinition, internalStates));
+            repeated.addAll(DataReviewForm.inputsWithSameId(internalDefinition, internalStates));
+            // Like in the configuration, no ID may occur in both sections, because participants must not see the internal values.
+            var reviewedInputs = new HashMap<String, BaseElement>();
+            ElementStreamUtils.applyAction(runtimeInputs(definition, reviewed), input -> reviewedInputs.put(input.getId(), input));
+            ElementStreamUtils.applyAction(runtimeInputs(internalDefinition, internal), input -> {
+                if (reviewedInputs.get(input.getId()) instanceof BaseElement other) {
+                    repeated.addAll(List.of(DataReviewForm.label(other), DataReviewForm.label(input)));
+                }
+            });
+        }
+        if (!isSettled) {
+            throw ResponseException.badRequest("Die Daten konnten nicht vollständig geladen werden, weil zu viele dynamische Strukturen voneinander abhängen oder eine von ihnen sich ständig ändert." + advice);
+        }
+        if (!unknown.isEmpty()) {
+            throw ResponseException.badRequest("Die Datensätze für " + quoted(unknown) + " konnten nicht geladen werden, weil die Feldgruppe keinen Datenschlüssel hat." + advice);
+        }
+        if (!repeated.isEmpty()) {
+            throw ResponseException.badRequest("Durch dynamische Strukturen haben mehrere Felder dieselbe Element-ID (" + quoted(repeated) + "), sodass ihre Werte nicht unterschieden werden können." + advice);
+        }
+    }
+
+    /** @param loaded the states for which the stored values were loaded, see {@link #resolveDynamicStructures} */
+    private static boolean isSettled(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates loaded, @Nonnull ComputedElementStates derived) {
+        return !ElementStreamUtils.hasDynamicStructure(definition)
+                || DataReviewForm.structure(definition, loaded).equals(DataReviewForm.structure(definition, derived));
     }
 
     @Nonnull
@@ -1274,7 +1375,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             return null;
         }
         var values = new LinkedHashMap<>(derived.getEffectiveValues());
-        values.keySet().retainAll(elementIds(runtimeInputs(configuration.internalInformation, derived)).keySet());
+        values.keySet().retainAll(runtimeInputs(configuration.internalInformation, derived).getChildren().stream().map(BaseElement::getId).toList());
         values.keySet().removeIf(filter.negate());
         return values;
     }
@@ -1791,6 +1892,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         var configuration = context.getConfigurationOfExecutingNode();
+        if (!isSettled(configuration.dataDefinition, lockParticipantInputs(context, update.clone(), new ElementDerivationOptions()), derived.getElementStates())) {
+            throw ResponseException.badRequest("Die Daten konnten nicht vollständig geladen werden. Damit keine Angaben verloren gehen, können Sie die Korrektur derzeit nicht übermitteln. Wenden Sie sich an die zuständige Stelle.");
+        }
         var review = reviewByParticipant(context, derived);
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
@@ -1938,7 +2042,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * decides which stored values they take and what is locked, and a structure can depend on both.
      *
      * @param lock changes the options and the inputs for the states of the structures that are known so far
-     * @return the last of these states, which are empty without a dynamic structure
+     * @return the last of these states, which are empty without a dynamic structure. If the structures do not settle, the
+     * values of some inputs are missing, so check them with {@link #isSettled} before using the result of a derivation.
      */
     @Nonnull
     private ComputedElementStates resolveDynamicStructures(@Nonnull GroupLayoutElement layout,
@@ -1951,14 +2056,18 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (!ElementStreamUtils.hasDynamicStructure(layout)) {
             return states;
         }
-        // shortcut: ten steps, so structures that depend on each other in a longer chain or a circle can miss stored values; raise it if a process needs more.
-        for (var step = 0; step < 10; step++) {
+        // shortcut: 25 steps, so structures that depend on each other in a longer chain do not settle and block the decision; raise it if a process needs more.
+        for (var step = 0; step < 25; step++) {
             var next = elementDerivationService.derive(new ElementDerivationRequest(layout, inputs, options, processExecutionData)).getElementStates();
             if (next.equals(states)) {
                 break;
             }
+            var isSettled = isSettled(layout, states, next);
             states = next;
             lock.accept(states);
+            if (isSettled) {
+                break;
+            }
         }
         return states;
     }
