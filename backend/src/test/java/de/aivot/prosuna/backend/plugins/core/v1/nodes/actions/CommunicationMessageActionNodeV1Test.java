@@ -289,7 +289,7 @@ class CommunicationMessageActionNodeV1Test {
         assertTrue(event.getAudit());
         assertFalse(event.getTechnical());
         assertEquals("applicant", event.getConcernedIdentityId());
-        assertEquals(title, event.getConcernedIdentityTitle());
+        assertEquals(expected, event.getConcernedIdentityTitle());
     }
 
     @Test

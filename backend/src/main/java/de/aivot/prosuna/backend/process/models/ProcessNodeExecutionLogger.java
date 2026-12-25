@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
@@ -251,7 +252,8 @@ public class ProcessNodeExecutionLogger {
                     userId,
                     concernedUserId,
                     concernedIdentityId,
-                    concernedIdentityTitle
+                    // The database only accepts the ID and the title together, but not every identity has a title.
+                    concernedIdentityId == null ? null : ProcessHistoryLabels.nameOrId(concernedIdentityId, concernedIdentityTitle)
             ));
         } catch (Exception e) {
             logger
