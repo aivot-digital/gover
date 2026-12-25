@@ -813,11 +813,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 Objects.requireNonNullElse(state.values(), Map.of()));
     }
 
-    /** The open corrections in what someone entered since the last hand-over. */
+    /**
+     * The open corrections in what someone entered since the last hand-over. A field that was hidden at that time comes back
+     * without the corrected value.
+     */
     @Nonnull
     private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review,
                                                           @Nonnull List<Entry> history) {
-        return openProposals(configuration, history,
+        var handedOver = openProposals(configuration, review.state()).values().stream()
+                .flatMap(List::stream)
+                .map(Entry::elementId)
+                .collect(Collectors.toSet());
+        return openProposals(configuration, history.stream()
+                        .filter(entry -> entry.action() != Action.Corrected || handedOver.contains(entry.elementId())).toList(),
                 review.fields().stream().map(ReviewedField::id).collect(Collectors.toSet()),
                 review.derived().getEffectiveValues());
     }

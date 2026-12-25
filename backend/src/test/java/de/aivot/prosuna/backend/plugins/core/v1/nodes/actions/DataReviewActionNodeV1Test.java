@@ -3034,6 +3034,25 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aCorrectionOfAFieldThatStaffShowAgainNeedsNoAgreement() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.dataDefinition = group("data", text("city", "Ort"), visibleFor(text("name", "Name"), "city", "Musterstadt"));
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral("name", "Ida Muster").putLiteral(choice("name"), "corrected").putLiteral(note("name"), "Tippfehler")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"));
+        var view = participantView();
+        participantEvent(view, changeCity(view));
+
+        // The name comes back with its value from the process data, so there is no correction left to agree to.
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral("city", "Musterstadt").putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Ausweis")));
+        participantEvent(participantView(), participantView().data().putLiteral(choice("city"), "agreed"));
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals("Ida Mustr", task.getProcessData().get("name"));
+    }
+
+    @Test
     void correctionsInAListStayOpenOnceTheListIsRatedAsAWhole() throws Exception {
         for (var corrected : Arrays.asList("Kimi", null)) {
             correctKimAndLockTheChildren(corrected);
