@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.repositories;
 
+import de.aivot.prosuna.backend.PostgresTestDatabase;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import jakarta.persistence.EntityManager;
@@ -13,10 +14,13 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.jdbc.Sql;
 import tools.jackson.databind.json.JsonMapper;
 
+import javax.sql.DataSource;
+import java.sql.SQLException;
 import java.util.List;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_READ;
@@ -25,12 +29,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // Uses a migrated PostgreSQL database so that deputy and membership grants come from the production views.
 // All fixtures, including changes to live access controls, are rolled back by @DataJpaTest.
-@EnabledIfEnvironmentVariable(named = "PROSUNA_TEST_POSTGRES_URL", matches = "jdbc:postgresql:.*")
+@EnabledIfEnvironmentVariable(named = "PROSUNA_TEST_DB_URL", matches = ".+")
 @DataJpaTest(showSql = false, properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none",
-        "spring.data.jpa.repositories.enabled=false", "spring.test.database.replace=none",
-        "spring.datasource.url=${PROSUNA_TEST_POSTGRES_URL}", "spring.datasource.username=${PROSUNA_TEST_POSTGRES_USER:}",
-        "spring.datasource.password=${PROSUNA_TEST_POSTGRES_PASSWORD:}"})
+        "spring.data.jpa.repositories.enabled=false", "spring.test.database.replace=none"})
 @ContextConfiguration(classes = ManualInstanceAssignmentOptionsPostgresTest.Config.class)
+@DirtiesContext
 @Sql("/process/manual-instance-assignment-options.sql")
 class ManualInstanceAssignmentOptionsPostgresTest {
     private static final long INSTANCE_ID = -1L;
@@ -88,6 +91,17 @@ class ManualInstanceAssignmentOptionsPostgresTest {
     @Configuration(proxyBeanMethods = false)
     @EntityScan("de.aivot.prosuna.backend")
     static class Config {
+        @Bean
+        PostgresTestDatabase database() throws SQLException {
+            return PostgresTestDatabase.create();
+        }
+
+        @Bean
+        DataSource dataSource(PostgresTestDatabase database) {
+            database.migrate(null);
+            return database.dataSource();
+        }
+
         @Bean
         JsonMapper jsonMapper() {
             return JsonMapperTestUtils.createMapper();
