@@ -64,6 +64,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,6 +84,9 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -155,6 +160,7 @@ class ProcessExecutionPostgresTest {
     private int processId;
     private int slowNodeId;
     private int quickNodeId;
+    private UnacknowledgedCommits commits;
     private ProcessTaskExecutionService execution;
     private ProcessWorkRequestService requestService;
     private ProcessWorker worker;
@@ -207,7 +213,8 @@ class ProcessExecutionPostgresTest {
         var time = new BusinessTime(ZoneOffset.UTC, Clock.systemUTC());
         var deadlines = mock(ProcessTaskDeadlineService.class);
         requestService = new ProcessWorkRequestService(requests, new StoredWorkSignals(rabbit), time);
-        execution = new ProcessTaskExecutionService(instances, tasks, deadlines, transactions);
+        commits = new UnacknowledgedCommits(transactions);
+        execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
         var handler = new ProcessNodeExecutionResultHandler(null, requestService, null, instances, null, tasks, edges, null, null,
                 nodes, definitions, null, null, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null);
         worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, data,
@@ -425,6 +432,40 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, pendingTransitions(id));
     }
 
+    /** There are three attempts, so after three lost acknowledgements only the fallback is left. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3})
+    void storedResultSurvivesALostCommitAcknowledgement(int lostAcknowledgements) throws Exception {
+        var id = startSlowCall();
+        commits.loseAcknowledgements(slow.lastThread, lostAcknowledgements);
+
+        finishCalls();
+
+        assertEquals(0, commits.remaining.get());
+        assertEquals(1, slow.runs.get());
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
+        assertEquals(1, pendingTransitions(id));
+        assertEquals(List.of(), historyTitles(id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3})
+    void storedFailureIsReportedOnceAfterALostCommitAcknowledgement(int lostAcknowledgements) throws Exception {
+        slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
+        var id = startSlowCall();
+        commits.loseAcknowledgements(slow.lastThread, lostAcknowledgements);
+
+        finishCalls();
+
+        assertEquals(0, commits.remaining.get());
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        assertFalse(historyTitles(id).contains("Ausführung ohne Ergebnis beendet"));
+        assertEquals(1, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'",
+                Integer.class, id));
+    }
+
     @Test
     void resultThatCannotBeStoredFailsTheTaskWithoutAnotherCall() throws Exception {
         var id = startSlowCall();
@@ -532,6 +573,42 @@ class ProcessExecutionPostgresTest {
         return sql.queryForList("select title from process_instance_events where process_instance_id = ? and is_history_relevant", String.class, instanceId);
     }
 
+    /** Commits, but reports a failure afterwards, as a connection does that breaks before the acknowledgement. */
+    private static final class UnacknowledgedCommits implements PlatformTransactionManager {
+        private final PlatformTransactionManager delegate;
+        private final AtomicInteger remaining = new AtomicInteger();
+        private volatile Thread thread;
+
+        private UnacknowledgedCommits(PlatformTransactionManager delegate) {
+            this.delegate = delegate;
+        }
+
+        private void loseAcknowledgements(Thread thread, int count) {
+            this.thread = thread;
+            remaining.set(count);
+        }
+
+        @Nonnull
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            return delegate.getTransaction(definition);
+        }
+
+        @Override
+        public void commit(@Nonnull TransactionStatus status) {
+            delegate.commit(status);
+            if (Thread.currentThread() == thread && remaining.get() > 0) {
+                remaining.decrementAndGet();
+                throw new TransactionSystemException("Acknowledgement lost");
+            }
+        }
+
+        @Override
+        public void rollback(@Nonnull TransactionStatus status) {
+            delegate.rollback(status);
+        }
+    }
+
     /** An automatic element. The slow variant waits for an external answer. */
     private static final class Node implements ProcessNodeDefinition<Object> {
         private final String key;
@@ -541,6 +618,7 @@ class ProcessExecutionPostgresTest {
         private final CountDownLatch answer = new CountDownLatch(1);
         private volatile Runnable beforeRecording = () -> {};
         private volatile long lastInstanceId;
+        private volatile Thread lastThread;
         private volatile boolean passInputThrough;
         private volatile boolean sawTransaction;
         private volatile ProcessNodeExecutionException failure;
@@ -565,6 +643,7 @@ class ProcessExecutionPostgresTest {
             context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, true, false, "Anfrage", "Die Anfrage wird gesendet.");
             if (outside) {
                 lastInstanceId = context.getThisProcessInstance().getId();
+                lastThread = Thread.currentThread();
                 beforeRecording.run();
                 context.recordNodeData(Map.of("request", "Anfrage"));
                 entered.release();

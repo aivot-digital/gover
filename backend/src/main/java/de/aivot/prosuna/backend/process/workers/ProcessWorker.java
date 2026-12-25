@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 @Service
@@ -487,7 +488,8 @@ public class ProcessWorker {
         // database connection is handed out to an interrupted thread.
         Thread.interrupted();
 
-        var outcome = new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged());
+        var outcome = new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged(),
+                new AtomicReference<>());
         for (int attempt = 0; ; attempt++) {
             try {
                 execution.inInstance(instanceId, () -> {
@@ -502,7 +504,7 @@ public class ProcessWorker {
                 // Not only failures known as temporary are repeated: a lost result can mean paying for the call again.
                 if (attempt < storeRetryDelays.size() && pause(storeRetryDelays.get(attempt))) continue;
                 try {
-                    recordFailedExecution(instanceId, taskId, exception);
+                    recordUnstoredOutcome(instanceId, taskId, outcome, logger, exception);
                 } catch (RuntimeException recordingException) {
                     // The task no longer reports its execution, so it ends as interrupted once the database is back.
                     exception.addSuppressed(recordingException);
@@ -527,6 +529,7 @@ public class ProcessWorker {
                                                  @Nonnull ProcessNodeExecutionLogger logger) throws ResponseException {
         var instance = processInstanceRepository.findById(pending.instance().getId()).orElseThrow(ResponseException::notFound);
         var task = processInstanceTaskRepository.findById(pending.task().getId()).orElseThrow(ResponseException::notFound);
+        if (outcome.isStored(task)) return;
         if (outcome.failure() != null) {
             // An earlier attempt to store this failure rolled back together with its log entry.
             outcome.failure().setAlreadyLogged(outcome.failureLogged());
@@ -562,6 +565,26 @@ public class ProcessWorker {
         } catch (ProcessNodeExecutionException exception) {
             logger.logException(exception);
             failExecutionLocked(instance.setStatus(instanceStatus), task, logger);
+        }
+        outcome.appliedStatus().set(task.getStatus());
+    }
+
+    /** Fails the task after every attempt to store its outcome, unless one of them was committed after all. */
+    private void recordUnstoredOutcome(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull ExecutionOutcome<?> outcome,
+                                       @Nonnull ProcessNodeExecutionLogger logger, @Nonnull RuntimeException exception) {
+        try {
+            execution.inInstance(instanceId, () -> {
+                var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
+                var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
+                if (outcome.isStored(task)) return null;
+                if (task.getStatus() == ProcessTaskStatus.Executing) {
+                    failExecutionLocked(instance, task, logger);
+                }
+                logger.logException(exception);
+                return null;
+            });
+        } catch (ResponseException ignored) {
+            // The instance no longer exists.
         }
     }
 
@@ -838,9 +861,18 @@ public class ProcessWorker {
             @Nullable ProcessNodeExecutionInitContext<NodeConfig> context,
             @Nullable ProcessNodeExecutionResult result,
             @Nullable ProcessNodeExecutionException failure,
-            boolean failureLogged
+            boolean failureLogged,
+            @Nonnull AtomicReference<ProcessTaskStatus> appliedStatus
     ) {
-
+        /**
+         * Whether an earlier attempt was committed although it reported an error, because its connection broke before
+         * the acknowledgement. Staff may already have restarted a task that failed this way.
+         */
+        private boolean isStored(@Nonnull ProcessInstanceTaskEntity task) {
+            var applied = appliedStatus.get();
+            return applied != null && (task.getStatus() == applied
+                    || applied == ProcessTaskStatus.Failed && task.getStatus() == ProcessTaskStatus.Restarted);
+        }
     }
 
     public record DoWorkWorkerPayload(
