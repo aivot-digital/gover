@@ -1,50 +1,92 @@
 package de.aivot.prosuna.backend.core.services;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.exceptions.HttpResponseTooLargeException;
 import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.boot.http.client.HttpClientSettings;
+import org.springframework.boot.http.client.HttpRedirects;
+import org.springframework.boot.http.client.InetAddressFilter;
+import org.springframework.boot.http.client.JdkHttpClientBuilder;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+/**
+ * HTTP client for targets that Prosuna itself or administrators configure. Targets that process authors choose go
+ * through {@link AuthoredTargetHttpService}, which blocks internal addresses.
+ */
+@Primary
 @Service
 public class HttpService {
-    private final RestClient httpClient;
+    private static final Consumer<HttpClient.Builder> HTTP_1_1 = builder -> builder.version(HttpClient.Version.HTTP_1_1);
+    // The largest array the JVM reliably allocates.
+    private static final int MAX_RESPONSE_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
 
+    private final HttpClientSettings settings;
+    private final RestClient httpClient;
+    private final RestClient httpClientWithoutRedirects;
+
+    @Autowired
     public HttpService(HttpServiceProperties httpConfig) {
+        this(settings(httpConfig, null));
+    }
+
+    protected HttpService(@Nonnull HttpClientSettings settings) {
+        this.settings = settings;
         this.httpClient = RestClient
                 .builder()
-                .requestFactory(clientHttpRequestFactory(httpConfig))
+                .requestFactory(clientHttpRequestFactory(settings))
+                .build();
+        this.httpClientWithoutRedirects = RestClient
+                .builder()
+                .requestFactory(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)))
                 .build();
     }
 
-    static ClientHttpRequestFactory clientHttpRequestFactory(HttpServiceProperties httpConfig) {
-        HttpClientSettings settings = HttpClientSettings
+    /**
+     * @param addressFilter the addresses the client may connect to, also after a redirect; {@code null} allows all
+     */
+    @Nonnull
+    protected static HttpClientSettings settings(@Nonnull HttpServiceProperties httpConfig,
+                                                 @Nullable InetAddressFilter addressFilter) {
+        var settings = HttpClientSettings
                 .defaults()
                 .withConnectTimeout(Duration.ofSeconds(httpConfig.getConnectionTimeoutSeconds()))
                 .withReadTimeout(Duration.ofSeconds(httpConfig.getReadTimeoutSeconds()));
+        return addressFilter == null ? settings : settings.withInetAddressFilter(addressFilter);
+    }
 
+    static ClientHttpRequestFactory clientHttpRequestFactory(HttpClientSettings settings) {
         return ClientHttpRequestFactoryBuilder
                 .jdk()
-                .withHttpClientCustomizer(builder -> builder.version(HttpClient.Version.HTTP_1_1))
+                .withHttpClientCustomizer(HTTP_1_1)
                 .build(settings);
     }
 
@@ -246,7 +288,7 @@ public class HttpService {
                     e.getStatusCode().value(),
                     e.getResponseBodyAsByteArray()
             );
-        } catch (RestClientException e) {
+        } catch (RestClientException | FilteredHostException e) {
             throw new HttpConnectionException(e);
         }
 
@@ -333,7 +375,103 @@ public class HttpService {
                     .status(e.getStatusCode())
                     .headers(e.getResponseHeaders() != null ? e.getResponseHeaders() : HttpHeaders.EMPTY)
                     .body(e.getResponseBodyAsByteArray());
-        } catch (RestClientException e) {
+        } catch (RestClientException | FilteredHostException e) {
+            throw new HttpConnectionException(e);
+        }
+    }
+
+    /**
+     * Sends a request and reads at most {@code maxResponseBytes} of the response, whatever its status code, so a large
+     * response cannot exhaust the memory.
+     *
+     * @param clientCertificate the key material for servers that require a client certificate (mutual TLS), or
+     *                          {@code null}
+     * @param followRedirects   {@code false} for requests with a client certificate or secrets in headers. When a
+     *                          redirect leads to another origin, the JDK client drops only Authorization and Cookie
+     *                          and would send everything else there. Without following, the redirect is the response.
+     * @throws HttpResponseTooLargeException if the response is larger than {@code maxResponseBytes}
+     */
+    @Nonnull
+    public ResponseEntity<byte[]> request(@Nonnull HttpMethod method,
+                                          @Nonnull URI uri,
+                                          @Nullable Object body,
+                                          @Nullable HttpServiceHeaders headers,
+                                          long maxResponseBytes,
+                                          @Nullable SslBundle clientCertificate,
+                                          boolean followRedirects) throws HttpConnectionException {
+        if (clientCertificate == null) {
+            var client = followRedirects ? httpClient : httpClientWithoutRedirects;
+            return exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
+        }
+
+        // The JDK client takes its key material when it is built, so a client certificate needs a client of its own.
+        // shortcut: one client per call; cache clients per certificate if calls with certificates become frequent.
+        var certificateSettings = (followRedirects ? settings : settings.withRedirects(HttpRedirects.DONT_FOLLOW))
+                .withSslBundle(clientCertificate);
+        try (var jdkClient = new JdkHttpClientBuilder()
+                .withCustomizer(HTTP_1_1)
+                .build(certificateSettings.withReadTimeout(null))) {
+            var requestFactory = new JdkClientHttpRequestFactory(jdkClient);
+            if (certificateSettings.readTimeout() != null) {
+                requestFactory.setReadTimeout(certificateSettings.readTimeout());
+            }
+            var client = RestClient
+                    .builder()
+                    .requestFactory(requestFactory)
+                    .build();
+            return exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
+        }
+    }
+
+    @Nonnull
+    private static ResponseEntity<byte[]> exchangeWithinLimit(@Nonnull RestClient client,
+                                                              @Nonnull HttpMethod method,
+                                                              @Nonnull URI uri,
+                                                              @Nullable Object body,
+                                                              @Nullable HttpServiceHeaders headers,
+                                                              long maxResponseBytes) throws HttpConnectionException {
+        if (maxResponseBytes <= 0) {
+            throw new IllegalArgumentException("The response limit must be positive.");
+        }
+
+        try {
+            var request = client
+                    .method(method)
+                    .uri(uri)
+                    .headers(_headers -> {
+                        if (headers != null) {
+                            headers.forEach(_headers::add);
+                        }
+                    });
+            if (body != null) {
+                request.body(body);
+            }
+
+            return request.exchange((clientRequest, response) -> {
+                // A 304 response has no body; its Content-Length describes the unchanged resource (RFC 9110, 8.6).
+                if (response.getStatusCode().value() != HttpStatus.NOT_MODIFIED.value()
+                        && response.getHeaders().getContentLength() > maxResponseBytes) {
+                    throw new HttpResponseTooLargeException(maxResponseBytes);
+                }
+                // One byte more than allowed tells a response at the limit from a larger one without a Content-Length.
+                var content = response
+                        .getBody()
+                        .readNBytes((int) Math.min(maxResponseBytes + 1, MAX_RESPONSE_ARRAY_LENGTH));
+                if (content.length > maxResponseBytes) {
+                    throw new HttpResponseTooLargeException(maxResponseBytes);
+                }
+                return ResponseEntity
+                        .status(response.getStatusCode())
+                        .headers(response.getHeaders())
+                        .body(content);
+            });
+        } catch (ResourceAccessException e) {
+            // Its message quotes the URL with user info and path, which can hold credentials; the cause names the failure.
+            // An argument error among the causes means that the server redirected to an invalid URL, which it quotes.
+            throw new HttpConnectionException(e.contains(IllegalArgumentException.class)
+                    ? new ProtocolException("The server redirected to an invalid URL.")
+                    : e.getCause());
+        } catch (RestClientException | FilteredHostException e) {
             throw new HttpConnectionException(e);
         }
     }
