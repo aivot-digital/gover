@@ -16,6 +16,7 @@ import Schema from '@aivot/mui-material-symbols-400-n25-outlined/Schema';
 import ApprovalDelegation from '@aivot/mui-material-symbols-400-n25-outlined/ApprovalDelegation';
 import Counter1 from '@aivot/mui-material-symbols-400-n25-outlined/Counter1';
 import EditNote from '@aivot/mui-material-symbols-400-n25-outlined/EditNote';
+import RateReview from '@aivot/mui-material-symbols-400-n25-outlined/RateReview';
 import AdsClick from '@aivot/mui-material-symbols-400-n25-outlined/AdsClick';
 import SmartToy from '@aivot/mui-material-symbols-400-n25-outlined/SmartToy';
 import Neurology from '@aivot/mui-material-symbols-400-n25-outlined/Neurology';
@@ -52,6 +53,7 @@ export const KnownProviderIcons: Record<string, SvgIconComponent> = {
     'approval': ApprovalDelegation,
     'counter': Counter1,
     'data_change': EditNote,
+    'data_review': RateReview,
     'manual_action': AdsClick,
     'manual_trigger': AdsClick,
     'communication_message': Chat,

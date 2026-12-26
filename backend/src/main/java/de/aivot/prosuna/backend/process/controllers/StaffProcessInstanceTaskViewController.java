@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ManualAssignmentRecipientUnavailableException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeStaffView;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
@@ -144,7 +145,7 @@ public class StaffProcessInstanceTaskViewController {
                 layout,
                 staffView.data(),
                 staffView.events(),
-                findRemovableAttachmentKeys(layout, taskViewData)
+                findRemovableAttachmentKeys(staffView, taskViewData, context)
         );
     }
 
@@ -243,17 +244,11 @@ public class StaffProcessInstanceTaskViewController {
         }
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
-        var derivedElementData = elementDerivationService.derive(
-                new ElementDerivationRequest(
-                        rootLayout,
-                        inputs,
-                        new ElementDerivationOptions(),
-                        taskViewData.processExecutionData()
-                )
-        );
+        var derivationOptions = new ElementDerivationOptions();
+        var derivedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, derivationOptions);
 
-        if (cleanEvent != null && derivedElementData.hasAnyError()) {
-            throw ResponseException.badRequest(derivedElementData);
+        if (cleanEvent != null) {
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
         fileUploadMultipartInputService.validateFiles(files);
@@ -265,8 +260,16 @@ public class StaffProcessInstanceTaskViewController {
                 fileUris,
                 taskViewData.instance().getId(),
                 taskViewData.task().getId(),
-                user.getId()
+                user.getId(),
+                taskViewData.provider.retiresReplacedFiles() ? derivationOptions.getTrustedAuthoredValues() : null
         ).inputs();
+
+        if (cleanEvent != null) {
+            // The stored files can have other names, and other fields can depend on them.
+            var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
+            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
+        }
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -325,21 +328,41 @@ public class StaffProcessInstanceTaskViewController {
                 updatedView.layout(),
                 updatedView.data(),
                 updatedView.events(),
-                findRemovableAttachmentKeys(updatedView.layout(), taskViewData)
+                findRemovableAttachmentKeys(updatedView, taskViewData, context)
         );
     }
 
     @Nonnull
-    private List<UUID> findRemovableAttachmentKeys(@Nonnull LayoutElement<?> layout,
-                                                   @Nonnull TaskViewData<?> taskViewData) throws ResponseException {
-        if (!(layout instanceof BaseElement rootLayout)) {
+    private <NodeConfig> List<UUID> findRemovableAttachmentKeys(@Nonnull ProcessNodeStaffView view,
+                                                                @Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context) throws ResponseException {
+        if (!(view.layout() instanceof BaseElement rootLayout)) {
             return List.of();
         }
 
-        return fileUploadMultipartInputService.findRemovableAttachmentKeys(
-                rootLayout,
-                taskViewData.instance().getId(),
-                taskViewData.task().getId()
+        var layout = ElementStreamUtils.hasDynamicStructure(rootLayout)
+                ? ElementStreamUtils.collectRuntimeInputs(rootLayout, deriveStaffInputs(
+                        taskViewData, context, rootLayout, view.data(), new ElementDerivationOptions()).getElementStates())
+                : rootLayout;
+        var attachmentKeys = new LinkedHashSet<>(fileUploadMultipartInputService.findRemovableAttachmentKeys(
+                layout, taskViewData.instance().getId(), taskViewData.task().getId()));
+        if (taskViewData.provider().retiresReplacedFiles()) {
+            // The task keeps the files that its fields replace, so these may also remove files of earlier tasks.
+            attachmentKeys.addAll(fileUploadMultipartInputService.findReferencedAttachmentKeys(
+                    layout, view.data(), upload -> !Boolean.TRUE.equals(upload.getDisabled())));
+        }
+        return List.copyOf(attachmentKeys);
+    }
+
+    @Nonnull
+    private <NodeConfig> DerivedRuntimeElementData deriveStaffInputs(@Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                     @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                                                     @Nonnull BaseElement layout,
+                                                                     @Nonnull AuthoredElementValues inputs,
+                                                                     @Nonnull ElementDerivationOptions options) throws ResponseException {
+        taskViewData.provider().prepareStaffTaskViewDerivation(context, inputs, options);
+        return elementDerivationService.derive(
+                new ElementDerivationRequest(layout, inputs, options, taskViewData.processExecutionData())
         );
     }
 
@@ -414,16 +437,9 @@ public class StaffProcessInstanceTaskViewController {
                 .provider
                 .getStaffTaskView(context);
 
-        var elementDerivationRequest = new ElementDerivationRequest(
-                (BaseElement) staffTaskView.layout(),
-                authoredElementValues,
-                new ElementDerivationOptions()
-                        .setSkipErrorsForElementIds(skipErrorsFor),
-                taskViewData.processExecutionData()
-        );
-
-        return elementDerivationService
-                .derive(elementDerivationRequest);
+        var derivationOptions = new ElementDerivationOptions()
+                .setSkipErrorsForElementIds(skipErrorsFor);
+        return deriveStaffInputs(taskViewData, context, (BaseElement) staffTaskView.layout(), authoredElementValues, derivationOptions);
     }
 
     private <NodeConfig> TaskViewData<NodeConfig> fetchTaskViewData(

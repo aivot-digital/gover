@@ -53,6 +53,15 @@ describe('ProcessExecutionSummary', () => {
         expect(screen.getByText('Die Aufgabe wurde abgeschlossen.').closest('dl')).toBeNull();
     });
 
+    it('keeps the previous and current files accessible in a collapsed section', () => {
+        render(<ProcessExecutionSummary markdown={attachmentMarkdown.replace('Dokument', 'Geänderte Anlagen')}/>);
+        const link = screen.getByText('Bescheid.pdf');
+        expect(link).not.toBeVisible();
+        fireEvent.click(screen.getByText('Frühere und neue Dateien'));
+        expect(link).toBeVisible();
+        expect(link).toHaveAttribute('href', '/api/process-instance-attachments/original-attachment/file/?download=false');
+    });
+
     it('renders the No-Code calculations and their storage paths in the same detail list', () => {
         const {container} = render(<ProcessExecutionSummary markdown={
             'Die No-Code-Verarbeitung wurde abgeschlossen.\n\nGespeicherte Ergebnisse\n:   1'

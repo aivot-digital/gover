@@ -10,9 +10,11 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessExecutionSummaryContentElement;
@@ -21,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.MultiCheckbo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
@@ -503,6 +506,66 @@ class ApprovalActionNodeV1Test {
     }
 
     @Test
+    void uiStructureReferencesOnlyUseTheDataViewWhileItIsShown() throws Exception {
+        var sourceConfiguration = dataModeConfiguration();
+        sourceConfiguration.remove(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID);
+        var source = processNode(sourceConfiguration).setId(NODE_ID + 1).setDataKey("source");
+        var target = processNode(dataModeConfiguration("target_root", reference("reference", "source")));
+
+        var derived = deriveReferencingNode(source, target);
+        assertNull(derived.getElementStates().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID).getError());
+        assertTrue(((GroupLayoutElement) derived.getEffectiveValues().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID))
+                .findChild("approvalValue").isPresent());
+
+        // The stored data view stays in the configuration when another mode is selected.
+        sourceConfiguration.putLiteral(ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID, "previousNodes");
+
+        derived = deriveReferencingNode(source, target);
+        assertEquals("Element „reference“: Unter dem Datenschlüssel „source“ wurde keine UI-Definition gefunden. Wählen Sie die Quelle neu aus.",
+                derived.getElementStates().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID).getError());
+        assertTrue(((GroupLayoutElement) derived.getEffectiveValues().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID))
+                .findChild("approvalValue").isEmpty());
+    }
+
+    @Test
+    void uiStructureReferencesOfNodesInALoopAreReportedAsCycle() throws Exception {
+        var source = processNode(dataModeConfiguration("source_root", reference("to_target", "approvalNode")))
+                .setId(NODE_ID + 1).setDataKey("source");
+        var target = processNode(dataModeConfiguration("target_root", reference("to_source", "source")));
+
+        var error = deriveReferencingNode(source, target)
+                .getElementStates().get(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID).getError();
+
+        assertTrue(error.contains("Die UI-Definition verweist auf sich selbst."), error);
+    }
+
+    private DerivedRuntimeElementData deriveReferencingNode(ProcessNodeEntity source, ProcessNodeEntity target) throws Exception {
+        when(nodes.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(source, target));
+        when(edges.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION)).thenReturn(List.of(
+                edge(source.getId(), target.getId()).setId(1), edge(target.getId(), source.getId()).setId(2)));
+        var processes = mock(ProcessRepository.class);
+        when(processes.findById(PROCESS_ID)).thenReturn(Optional.of(new ProcessEntity().setId(PROCESS_ID)));
+        var versions = mock(ProcessVersionRepository.class);
+        when(versions.findById(ProcessVersionEntityId.of(PROCESS_ID, PROCESS_VERSION)))
+                .thenReturn(Optional.of(new ProcessVersionEntity().setProcessVersion(PROCESS_VERSION)));
+
+        return new ProcessNodeService(
+                nodes, new ProcessNodeDefinitionService(List.of(node)), derivationService(), mock(UserService.class),
+                processes, versions, edges, new ProsunaConfig(), mock(IdentityCommunicationAvailabilityService.class),
+                permissions, mock(ProcessNodePortResolver.class),
+                new ProcessNodePortResolutionCache(JsonMapperTestUtils.createMapper()), mock(ProcessVersionDraftGuard.class)
+        ).deriveConfiguration(target, node, null, false).derivedRuntimeElementData();
+    }
+
+    private static UiStructureReferenceElement reference(String id, String sourceDataKey) {
+        var reference = new UiStructureReferenceElement()
+                .setSourceNodeDataKey(sourceDataKey)
+                .setSourceFieldId(ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID);
+        reference.setId(id);
+        return reference;
+    }
+
+    @Test
     void importPrefillsTheModeWithoutOverwritingAnExplicitSelection() {
         var contentModeId = ApprovalActionNodeV1Config.CONTENT_MODE_FIELD_ID;
         var legacyDataView = dataModeConfiguration();
@@ -696,14 +759,17 @@ class ApprovalActionNodeV1Test {
     }
 
     private static AuthoredElementValues dataModeConfiguration() {
-        var contentRoot = new GroupLayoutElement();
-        contentRoot.setId("approval-data-root");
-
         var valueField = new TextInputElement();
         valueField.setId("approvalValue");
         valueField.setLabel("Wert");
         valueField.setDestinationKey("approvalValue");
-        contentRoot.setChildren(List.of(valueField));
+        return dataModeConfiguration("approval-data-root", valueField);
+    }
+
+    private static AuthoredElementValues dataModeConfiguration(String rootId, BaseFormElement content) {
+        var contentRoot = new GroupLayoutElement();
+        contentRoot.setId(rootId);
+        contentRoot.setChildren(List.of(content));
 
         return authored(
                 "criteria", "<p>Bitte fachlich prüfen.</p>",

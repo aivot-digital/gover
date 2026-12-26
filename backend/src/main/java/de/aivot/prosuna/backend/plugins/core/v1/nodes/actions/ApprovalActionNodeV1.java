@@ -363,7 +363,7 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
         if (MODE_DATA.equals(configuration.contentMode)) {
             return ProcessNodeDefinitionMetadata
                     .reuse(previousMetadata)
-                    .withLayout(configuration.dataContent, processNodeEntity);
+                    .withLayout(configuration.dataContent, processNodeEntity, ApprovalActionNodeV1Config.DATA_CONTENT_FIELD_ID);
         }
         return previousMetadata;
     }

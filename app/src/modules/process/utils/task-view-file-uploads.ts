@@ -1,8 +1,7 @@
 import type {AuthoredElementValues, DerivedRuntimeElementData} from '../../../models/element-data';
 import type {AnyElement} from '../../../models/elements/any-element';
 import {type FileUploadElementItem, isFileUploadElementItem} from '../../../models/elements/form/input/file-upload-element';
-import {ElementType} from '../../../data/element-type/element-type';
-import {collectTransientFileUploadItems, mapAuthoredElementValues} from '../../../utils/element-data-utils';
+import {collectTransientFileUploadItems, isTransientFileUploadItem, mapFileUploadItems} from '../../../utils/element-data-utils';
 
 /**
  * Collects the files that a task view update sends for the authored values.
@@ -40,14 +39,13 @@ export async function collectTaskViewFileUploads(
  * @returns the stored items by the `blob:` URI of their transient items
  */
 export function collectStoredTaskViewFileUploadItems(
-    layout: AnyElement,
     sentValues: AuthoredElementValues,
     storedValues: AuthoredElementValues,
 ): Map<string, FileUploadElementItem> {
-    const storedItemsByPath = collectFileUploadItemsByPath(layout, storedValues);
+    const storedItemsByPath = collectFileUploadItemsByPath(storedValues);
     const storedItemsByUri = new Map<string, FileUploadElementItem>();
 
-    for (const [path, sentItems] of collectFileUploadItemsByPath(layout, sentValues)) {
+    for (const [path, sentItems] of collectFileUploadItemsByPath(sentValues)) {
         const storedItems = storedItemsByPath.get(path);
         if (storedItems == null || storedItems.length !== sentItems.length) {
             continue;
@@ -69,7 +67,6 @@ export function collectStoredTaskViewFileUploadItems(
  * uploading the files again.
  */
 export function replaceStoredTaskViewFileUploadItems(
-    layout: AnyElement,
     values: AuthoredElementValues,
     storedItemsByUri: Map<string, FileUploadElementItem>,
 ): AuthoredElementValues {
@@ -77,10 +74,8 @@ export function replaceStoredTaskViewFileUploadItems(
         return values;
     }
 
-    return mapAuthoredElementValues(layout, values, (element, value) => (
-        element.type === ElementType.FileUpload && Array.isArray(value)
-            ? value.map((item) => (isFileUploadElementItem(item) ? storedItemsByUri.get(item.uri) ?? item : item))
-            : value
+    return mapFileUploadItems(values, (items) => (
+        items.map((item) => (isFileUploadElementItem(item) ? storedItemsByUri.get(item.uri) ?? item : item))
     ));
 }
 
@@ -88,11 +83,10 @@ export function replaceStoredTaskViewFileUploadItems(
  * Whether the file items of the upload fields differ, e.g. because an update stored files or removed stored ones.
  */
 export function haveTaskViewFileUploadItemsChanged(
-    layout: AnyElement,
     previousValues: AuthoredElementValues,
     values: AuthoredElementValues,
 ): boolean {
-    const collectUris = (fileValues: AuthoredElementValues) => [...collectFileUploadItemsByPath(layout, fileValues).values()]
+    const collectUris = (fileValues: AuthoredElementValues) => [...collectFileUploadItemsByPath(fileValues).values()]
         .flat()
         .map((item) => (isFileUploadElementItem(item) ? item.uri : null));
     const previousUris = collectUris(previousValues);
@@ -101,21 +95,14 @@ export function haveTaskViewFileUploadItemsChanged(
     return previousUris.length !== uris.length || previousUris.some((uri, index) => uri !== uris[index]);
 }
 
-function collectFileUploadItemsByPath(layout: AnyElement, values: AuthoredElementValues): Map<string, unknown[]> {
+function collectFileUploadItemsByPath(values: AuthoredElementValues): Map<string, unknown[]> {
     const itemsByPath = new Map<string, unknown[]>();
 
     // Used as a walk only, because it passes the path with the row indices.
-    mapAuthoredElementValues(layout, values, (element, value, path) => {
-        if (element.type === ElementType.FileUpload && Array.isArray(value)) {
-            const pathKey = [...path.map((part) => (typeof part === 'number' ? part : part.id)), element.id].join('/');
-            itemsByPath.set(pathKey, value);
-        }
-        return value;
+    mapFileUploadItems(values, (items, path) => {
+        itemsByPath.set(path, items);
+        return items;
     });
 
     return itemsByPath;
-}
-
-function isTransientFileUploadItem(item: unknown): item is FileUploadElementItem {
-    return isFileUploadElementItem(item) && item.uri.startsWith('blob:');
 }

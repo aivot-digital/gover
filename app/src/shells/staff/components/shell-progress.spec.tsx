@@ -24,23 +24,26 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-it('clears the progress interval and pending buffer reset on unmount', () => {
+it('stops progress updates as soon as the loading message disappears', () => {
     const {store, unmount} = renderShellProgress();
 
     act(() => {
         store.dispatch(clearLoadingMessage());
     });
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
 
     unmount();
 
     expect(vi.getTimerCount()).toBe(0);
 });
 
-it('keeps updating progress when a new load begins before the buffer resets', () => {
+it('starts a new action at zero even if the previous one just reached indeterminate progress', () => {
     const {store} = renderShellProgress();
 
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+    expect(vi.getTimerCount()).toBe(0);
     act(() => {
         store.dispatch(clearLoadingMessage());
     });
@@ -48,6 +51,7 @@ it('keeps updating progress when a new load begins before the buffer resets', ()
         vi.advanceTimersByTime(200);
         store.dispatch(setLoadingMessage(loadingMessage));
     });
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
     act(() => {
         vi.advanceTimersByTime(400);
     });

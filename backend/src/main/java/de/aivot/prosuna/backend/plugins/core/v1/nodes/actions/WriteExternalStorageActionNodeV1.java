@@ -68,7 +68,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -239,7 +238,9 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
 
                 Dieses Element verarbeitet vollständige Anlagensätze. Eine einzelne Datei aus einem Dateiverweis können Sie hier derzeit nicht auswählen.
 
-                Eine Datei, die am Zielpfad bereits vorhanden ist, wird überschrieben. Prüfen Sie deshalb Zielordner und Dateinamen vor der Verwendung in einem Testvorgang.
+                Eine Datei, die bereits vor der Ausführung am Zielpfad vorhanden ist, wird überschrieben. Prüfen Sie deshalb Zielordner und Dateinamen vor der Verwendung in einem Testvorgang.
+
+                Hätten mehrere Dateien derselben Aufgabe denselben Zielpfad, ergänzt Prosuna ab der zweiten Datei eine Nummer im Dateinamen, zum Beispiel „Nachweis-2.pdf“.
 
                 Bei angepassten Dateinamen wird immer eine laufende Nummer ergänzt, auch wenn Sie selbst „#“ verwenden. Aus dem Basisnamen „Nachweis-#“ kann deshalb „Nachweis-1-1.pdf“ entstehen. Die ursprüngliche Dateiendung bleibt erhalten.
 
@@ -480,6 +481,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
         var fileNames = new ArrayList<String>();
         var results = new ArrayList<Map<String, Object>>();
         var createdFolders = new HashSet<String>();
+        // Files of different tasks or entries can have the same name and folder, and the storage overwrites existing files.
+        var usedFileNamesByFolder = new HashMap<String, Set<String>>();
         var summaryDocuments = new ArrayList<Map<String, Object>>();
 
         for (var rowIndex = 0; rowIndex < attachmentSetConfigs.size(); rowIndex++) {
@@ -510,7 +513,6 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
             var storageItemMetadata = resolveStorageItemMetadata(context, storageProvider, rowIndex);
             var setStoragePaths = new ArrayList<String>();
             var setFileNames = new ArrayList<String>();
-            var usedCustomFileNames = new LinkedHashSet<String>();
 
             for (var i = 0; i < attachments.size(); i++) {
                 var attachment = attachments.get(i);
@@ -519,7 +521,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 for (var attachmentGroupSegment : resolveGroupPathSegments(attachment.getGroup(), rowIndex + 1)) {
                     targetFolderPath = appendPathSegment(targetFolderPath, attachmentGroupSegment);
                 }
-                var storedFileName = resolveStoredFileName(attachmentSetConfig, attachment.getFileName(), attachmentIndex, usedCustomFileNames, rowIndex + 1);
+                var usedFileNames = usedFileNamesByFolder.computeIfAbsent(storageProviderId + appendPathSegment(targetFolderPath, ""), folder -> new HashSet<>());
+                var storedFileName = resolveStoredFileName(attachmentSetConfig, attachment.getFileName(), attachmentIndex, usedFileNames, rowIndex + 1);
                 var targetPath = appendPathSegment(targetFolderPath, storedFileName);
                 ensureParentFolders(storageProviderId, targetPath, createdFolders);
 
@@ -724,10 +727,10 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
     private String resolveStoredFileName(@Nonnull WriteExternalStorageConfig attachmentSetConfig,
                                          @Nonnull String originalFileName,
                                          int attachmentIndex,
-                                         @Nonnull Set<String> usedCustomFileNames,
+                                         @Nonnull Set<String> usedFileNames,
                                          int rowIndex) throws ProcessNodeExecutionException {
         if (!Boolean.TRUE.equals(attachmentSetConfig.customizeFileName)) {
-            return originalFileName;
+            return usedFileNames.add(originalFileName) ? originalFileName : resolveUniqueFileName(originalFileName, usedFileNames, rowIndex);
         }
 
         var fileName = StringUtils.toNullableTrimmedString(attachmentSetConfig.fileName);
@@ -744,11 +747,17 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 .map(extension -> configuredBaseFileName + "." + extension)
                 .orElse(configuredBaseFileName);
 
-        resolvedFileName = appendNumericSuffix(resolvedFileName, attachmentIndex);
-        resolvedFileName = ensureUniqueFileName(resolvedFileName, usedCustomFileNames);
-        validateResolvedFileName(resolvedFileName, rowIndex);
-        usedCustomFileNames.add(resolvedFileName);
-        return resolvedFileName;
+        return resolveUniqueFileName(appendNumericSuffix(resolvedFileName, attachmentIndex), usedFileNames, rowIndex);
+    }
+
+    @Nonnull
+    private static String resolveUniqueFileName(@Nonnull String requestedFileName,
+                                                @Nonnull Set<String> usedFileNames,
+                                                int rowIndex) throws ProcessNodeExecutionException {
+        var uniqueFileName = ensureUniqueFileName(requestedFileName, usedFileNames);
+        validateResolvedFileName(uniqueFileName, rowIndex);
+        usedFileNames.add(uniqueFileName);
+        return uniqueFileName;
     }
 
     @Nonnull

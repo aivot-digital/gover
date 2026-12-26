@@ -397,6 +397,65 @@ describe('ElementDerivationContext', () => {
         expect(harness.latest().effectiveValues.rows[1].values.field).toBe(3);
     });
 
+    it('keeps fixed rows when another field changes after rows were added and removed', async () => {
+        const rows = {id: 'rows', type: ElementType.ReplicatingContainer,
+            children: [{id: 'field', type: ElementType.Text}]} as AnyElement;
+        const comment = {id: 'comment', type: ElementType.Text} as AnyElement;
+        const element = {id: 'root', type: ElementType.GroupLayout, children: [rows, comment]} as AnyElement;
+        const previous = createDerivedRuntimeElementData({
+            effectiveValues: {rows: [{id: 'row-1', values: {field: 'Rex'}}, {id: 'row-2', values: {field: 'Bello'}}]},
+            elementStates: {rows: {rowsFixed: true, subStates: [{id: 'row-1', states: {}}, {id: 'row-2', states: {}}]}},
+        });
+        const initial = {rows: literalAuthoredValue([
+            {id: 'row-new', values: {field: literalAuthoredValue('Struppi')}},
+            {id: 'row-2', values: {field: literalAuthoredValue('Bello')}},
+        ])};
+        const harness = await setupOptimisticEdit(initial, previous, element);
+
+        harness.edit({...initial, comment: literalAuthoredValue('Neu')}, ['comment']);
+
+        expect(harness.latest().effectiveValues.rows).toEqual(previous.effectiveValues.rows);
+        expect(harness.latest().elementStates.rows?.rowsFixed).toBe(true);
+    });
+
+    it('derives and projects edits in rows whose fields only the displayed structure contains', async () => {
+        const firstName = {id: 'firstName', type: ElementType.Text};
+        const list = {id: 'rows', type: ElementType.ReplicatingContainer, children: [firstName]};
+        const note = {
+            id: 'note-firstName', type: ElementType.Text,
+            visibility: {referencedIds: ['choice-firstName']},
+        };
+        const rowFrame = {id: 'choice-firstName', type: ElementType.ReviewFrame, children: [firstName, note]};
+        // The locked list has no frames in its rows until the server unlocks it.
+        const element = {id: 'root', type: ElementType.GroupLayout, children: [
+            {id: 'choice-rows', type: ElementType.ReviewFrame, children: [{...list, disabled: true}]},
+        ]} as AnyElement;
+        const previous = createDerivedRuntimeElementData({
+            effectiveValues: {rows: [{id: 'row-1', values: {firstName: 'Kim'}}]},
+            elementStates: {
+                'choice-rows': {override: {id: 'choice-rows', type: ElementType.ReviewFrame, children: [{...list, children: [rowFrame]}]} as AnyElement},
+                rows: {subStates: [{id: 'row-1', states: {'choice-firstName': {override: rowFrame as AnyElement}}}]},
+            },
+        });
+        const initial = {rows: literalAuthoredValue([{id: 'row-1', values: {firstName: literalAuthoredValue('Kim')}}])};
+        const editRow = (values: Record<string, string>, id = 'row-1') => ({rows: literalAuthoredValue([{id, values: Object.fromEntries(
+            Object.entries(values).map(([key, value]) => [key, literalAuthoredValue(value)]),
+        )}])});
+        const harness = await setupOptimisticEdit(initial, previous, element);
+
+        harness.edit(editRow({firstName: 'Kimberly'}), ['rows', 'firstName']);
+        expect(harness.latest().effectiveValues.rows).toEqual([{id: 'row-1', values: {firstName: 'Kimberly'}}]);
+        expect(harness.derive).toHaveBeenCalledTimes(1);
+
+        harness.edit(editRow({firstName: 'Kimberly', 'choice-firstName': 'corrected'}), ['rows', 'choice-firstName']);
+        expect(harness.derive).toHaveBeenCalledTimes(2);
+
+        // The server does not know a new row yet, so its fields come from the displayed list.
+        harness.edit(editRow({firstName: 'Eve', 'choice-firstName': 'corrected'}, 'row-2'), ['rows', 'choice-firstName']);
+        expect(harness.latest().effectiveValues.rows).toEqual([{id: 'row-2', values: {firstName: 'Eve', 'choice-firstName': 'corrected'}}]);
+        expect(harness.derive).toHaveBeenCalledTimes(3);
+    });
+
     it('derives a switch back to literal without clearing the new literal value', async () => {
         const harness = await setupOptimisticEdit(
             {field: {type: InputMode.LowCode, code: 'return 120;'}},
@@ -623,6 +682,31 @@ describe('ElementDerivationContext', () => {
         );
     });
 
+    it.each(['invalid', 'unavailable'])('locks the form before inline validation and stops if it is %s', async (failure) => {
+        const onDerive = failure === 'invalid'
+            ? vi.fn().mockResolvedValue(createDerivedRuntimeElementData({elementStates: {field: {error: 'Ungültige Eingabe'}}}))
+            : vi.fn().mockRejectedValue({status: 503, displayableToUser: true, message: 'Nicht erreichbar', details: null});
+        const onTaskEvent = vi.fn(async (_values, _event, validate: () => Promise<boolean>) => {
+            expect(onDerive).not.toHaveBeenCalled();
+            expect(await validate()).toBe(false);
+        });
+        const values = {field: literalAuthoredValue('submitted')};
+        render(
+            <ElementDerivationContext
+                element={createRootElement()}
+                authoredElementValues={values}
+                onAuthoredElementValuesChange={vi.fn()}
+                onDerive={onDerive}
+                onTaskEvent={onTaskEvent}
+                deriveOnMount={false}
+            />,
+        );
+        await act(async () => {
+            await observeViewProps.mock.lastCall?.[0].onEvent(values, 'submit');
+        });
+        expect(onTaskEvent).toHaveBeenCalledWith(values, 'submit', expect.any(Function));
+    });
+
     it('passes the derivation of the submitted values to the event handler', async () => {
         const derivedData = createDerivedRuntimeElementData({
             elementStates: {
@@ -667,6 +751,28 @@ describe('ElementDerivationContext', () => {
         );
 
         await waitFor(() => expect(onDerive).not.toHaveBeenCalled());
+    });
+
+    it('keeps values without an element when an element changes', async () => {
+        const onAuthoredElementValuesChange = vi.fn();
+
+        render(
+            <ElementDerivationContext
+                element={createRootElement()}
+                authoredElementValues={{field: literalAuthoredValue(null), revision: literalAuthoredValue('2')}}
+                onAuthoredElementValuesChange={onAuthoredElementValuesChange}
+                onDerive={() => Promise.resolve(createDerivedRuntimeElementData())}
+                deriveOnMount={false}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
+
+        // Task views use such values to recognize inputs from an outdated view.
+        expect(onAuthoredElementValuesChange).toHaveBeenCalledWith({
+            field: literalAuthoredValue('valid'),
+            revision: literalAuthoredValue('2'),
+        });
     });
 
     it('should not persist external computed errors when authored values change', async () => {

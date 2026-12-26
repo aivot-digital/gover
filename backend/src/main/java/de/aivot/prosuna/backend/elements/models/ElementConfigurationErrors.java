@@ -83,7 +83,7 @@ public record ElementConfigurationErrors(
     }
 
     @Nonnull
-    private static String describeElement(@Nonnull BaseElement element) {
+    public static String describeElement(@Nonnull BaseElement element) {
         var label = element instanceof BaseInputElement<?> input
                 ? StringUtils.toNullableTrimmedString(input.getLabel())
                 : null;

@@ -17,8 +17,10 @@ vi.mock('../../hooks/use-app-dispatch', () => ({
     useAppDispatch: () => vi.fn(),
 }));
 
+const processNodeEditor = vi.hoisted(() => ({available: true}));
+
 vi.mock('../../modules/process/pages/details/components/process-node-editor/process-node-editor-context', () => ({
-    useOptionalProcessNodeEditorContext: () => ({
+    useOptionalProcessNodeEditorContext: () => !processNodeEditor.available ? null : ({
         incomingMetadata: {
             reusableUiDefinitions: [{
                 label: 'Kontaktdaten',
@@ -80,6 +82,43 @@ describe('AddElementDialog', () => {
 
             await user.click(screen.getByRole('button', {name: 'Kartenpunkt (Experimentelle Funktion): Hinzufügen'}));
             expect(onAddElements).toHaveBeenCalledWith([expect.objectContaining({type: ElementType.MapPoint})]);
+        },
+    );
+
+    it.each([
+        {title: 'offers UI structure references in groups of process nodes', available: true, parents: [ElementType.GroupLayout], offered: true},
+        {title: 'does not offer UI structure references outside of process nodes', available: false, parents: [ElementType.GroupLayout], offered: false},
+        {title: 'does not offer UI structure references in rows', available: true, parents: [ElementType.GroupLayout, ElementType.ReplicatingContainer, ElementType.GroupLayout], offered: false},
+        {title: 'does not offer UI structure references in forms', available: true, parents: [ElementType.FormLayout, ElementType.Step, ElementType.GroupLayout], offered: false},
+    ])('$title', ({available, parents, offered}) => {
+        processNodeEditor.available = available;
+        try {
+            render(<AddElementDialog show parentType={ElementType.GroupLayout}
+                allParents={parents.map((type) => generateElementWithDefaultValues(type))}
+                displayContext={ElementDisplayContext.CustomerFacing}
+                onClose={vi.fn()} onAddElements={vi.fn()}/>);
+
+            expect(screen.queryAllByRole('button', {name: 'UI-Definition einbinden: Hinzufügen'})).toHaveLength(offered ? 1 : 0);
+        } finally {
+            processNodeEditor.available = true;
+        }
+    });
+
+    it.each([ElementDisplayContext.CustomerFacing, ElementDisplayContext.StaffFacing])(
+        'offers UI structure references in summaries and their groups in %s',
+        (displayContext) => {
+            for (const parents of [
+                [ElementType.GroupLayout, ElementType.SummaryLayout],
+                [ElementType.GroupLayout, ElementType.SummaryLayout, ElementType.GroupLayout],
+            ]) {
+                const {unmount} = render(<AddElementDialog show parentType={parents.at(-1)!}
+                    allParents={parents.map((type) => generateElementWithDefaultValues(type))}
+                    displayContext={displayContext}
+                    onClose={vi.fn()} onAddElements={vi.fn()}/>);
+
+                expect(screen.getByRole('button', {name: 'UI-Definition einbinden: Hinzufügen'})).toBeEnabled();
+                unmount();
+            }
         },
     );
 

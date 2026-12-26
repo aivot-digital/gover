@@ -1,11 +1,13 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
@@ -13,6 +15,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -20,6 +23,7 @@ import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -42,6 +46,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -286,6 +291,167 @@ class FileUploadMultipartInputServiceTest {
         var documents = (List<Map<String, Object>>) normalized.getLiteral("documents");
         assertEquals("Dynamische Anlage.pdf", documents.getFirst().get("name"));
         assertEquals("Dynamische Anlage.pdf", attachmentService.createdAttachments().getFirst().getFileName());
+    }
+
+    @Test
+    void normalizeInputs_StoresUploadsThatOnlyADynamicStructureContains() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(dynamicGroup("rowGroup",
+                "ctx.effectiveValues.rowProof === undefined ? element.children : [{...element.children[0], id: 'rowProof'}]", createUpload("rowPlaceholder", "Nachweis"))));
+        var layout = createLayout(
+                dynamicGroup("group", "[{...element.children[0], id: 'proof'}]", createUpload("placeholder", "Nachweis")), rows);
+        // The structure left out the placeholder after someone chose a file for it.
+        var inputs = new AuthoredElementValues()
+                .putLiteral("placeholder", List.of(createFileItem("vorher.pdf", "blob:before", 1)))
+                .putLiteral("proof", List.of(createFileItem("a.pdf", "blob:a", 1)))
+                .putLiteral("rows", List.of(createReplicatingRow("row-1", Map.of("rowPlaceholder", List.of(createFileItem("b.pdf", "blob:b", 1))))));
+        var names = List.of("before", "a", "b");
+
+        var normalized = service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user"
+        ).inputs();
+
+        var stored = attachmentService.createdAttachments();
+        assertEquals(List.of("a.pdf", "b.pdf"), stored.stream().map(ProcessInstanceAttachmentEntity::getOriginalFileName).toList());
+        assertEquals(stored, attachmentService.rollbackCleanups, "The files must not outlive a request that is rejected later");
+        assertNull(normalized.getLiteral("placeholder"));
+        var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, deriveStates(layout, normalized));
+        assertEquals(stored.stream().map(ProcessInstanceAttachmentEntity::getKey).collect(Collectors.toSet()),
+                service.findReferencedAttachmentKeys(runtimeInputs, normalized));
+        // Removing the file later flags it, so the sets of the dynamic upload fields must be known.
+        assertEquals(attachmentSetService.createdSets().stream().map(ProcessInstanceAttachmentSetEntity::getId).toList(),
+                attachmentService.removedUploadUpdates().getLast().attachmentSetIds());
+    }
+
+    @Test
+    void normalizeInputs_RetiresUploadsOnceTheLastRowWithADynamicUploadFieldIsRemoved() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(dynamicGroup("rowGroup", "[{...element.children[0], id: 'rowProof'}]", createUpload("placeholder", "Nachweis"))));
+        var layout = createLayout(rows);
+        var inputs = new AuthoredElementValues().putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of("rowProof", List.of(createFileItem("a.pdf", "blob:a", 1))))));
+        service.normalizeInputs(layout, inputs, deriveStates(layout, inputs),
+                new MultipartFile[]{new MockMultipartFile("files", "a.pdf", "application/pdf", new byte[]{1})}, List.of("blob:a"), 42L, 9L, "staff-user");
+        var ownSetId = attachmentSetService.createdSets().getFirst().getId();
+        // Customers can work on the same task, but the layout for staff does not contain all their fields.
+        var customerSet = attachmentSetService.create(new ProcessInstanceAttachmentSetEntity()
+                .setName("Nachweis").setDataKey("customerProof").setProcessInstanceId(42L).setProcessInstanceTaskId(9L));
+        attachmentService.create(ProcessInstanceAttachmentEntity.of("b.pdf", 1, 42L, 9L, new byte[]{1}).setAttachmentSetId(customerSet.getId()));
+
+        var withoutRows = new AuthoredElementValues().putLiteral("rows", List.of());
+        service.normalizeInputs(layout, withoutRows, deriveStates(layout, withoutRows), null, null, 42L, 9L, "staff-user");
+
+        assertEquals(new RemovedUploadUpdate(9L, List.of(ownSetId), Set.of(), Map.of()), attachmentService.removedUploadUpdates().getLast());
+
+        // Customers do not retire the files of staff either.
+        service.normalizeInputs(layout, withoutRows, deriveStates(layout, withoutRows), null, null, 42L, 9L, null);
+        assertEquals(List.of(customerSet.getId()), attachmentService.removedUploadUpdates().getLast().attachmentSetIds());
+    }
+
+    @Test
+    void normalizeInputs_RemovesUnsavedFilesOfFieldsThatADynamicStructureNoLongerContains() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(dynamicGroup("rowGroup", "[]")));
+        var layout = createLayout(dynamicGroup("group", "[]"), rows);
+        var stored = createFileItem("stored.pdf", FileUploadMultipartInputService.buildAttachmentUri(UUID.fromString("00000000-0000-0000-0000-00000000000a")), 7);
+        var unsaved = createFileItem("a.pdf", "blob:a", 1);
+        var inputs = new AuthoredElementValues()
+                .putLiteral("proof", List.of(unsaved, stored))
+                .putLiteral("onlyUnsaved", List.of(unsaved))
+                .putLiteral("table", List.of(Map.of("name", "Muster", "uri", "https://example.org", "size", 3)))
+                .putLiteral("text", "blob:a")
+                .putLiteral("rows", List.of(createReplicatingRow("row-1", Map.of("rowProof", List.of(unsaved), "kind", "school"))))
+                // This list has left the structure as well.
+                .putLiteral("oldRows", List.of(JsonMapperFactory.getInstance().convertValue(
+                        createReplicatingRow("row-2", Map.of("oldProof", List.of(unsaved, stored))), Map.class)));
+
+        var result = service.normalizeInputs(layout, inputs, deriveStates(layout, inputs),
+                new MultipartFile[]{new MockMultipartFile("files", "a.pdf", "application/pdf", new byte[]{1})}, List.of("blob:a"), 42L, 9L, "staff-user");
+
+        var normalized = result.inputs();
+        assertEquals(List.of(), result.createdAttachments());
+        assertEquals(List.of(stored.get("uri")), uris(normalized, "proof"));
+        assertFalse(normalized.containsKey("onlyUnsaved"));
+        assertEquals(inputs.getLiteral("table"), normalized.getLiteral("table"));
+        assertEquals("blob:a", normalized.getLiteral("text"));
+        var row = getReplicatingRowValues(((List<?>) normalized.getLiteral("rows")).getFirst());
+        assertEquals(Set.of("kind"), row.keySet());
+        assertEquals(List.of(stored.get("uri")), uris(getReplicatingRowValues(((List<?>) normalized.getLiteral("oldRows")).getFirst()), "oldProof"));
+        // The field can come back with its stored file.
+        assertEquals(Set.of(UUID.fromString("00000000-0000-0000-0000-00000000000a")),
+                attachmentService.removedUploadUpdates().getLast().referencedAttachmentKeys());
+    }
+
+    private static List<Object> uris(AuthoredElementValues values, String elementId) {
+        return ((List<?>) values.getLiteral(elementId)).stream().<Object>map(item -> ((Map<?, ?>) item).get("uri")).toList();
+    }
+
+    @Test
+    void findAuthorizedAttachmentKeys_GrantsTheUploadsOfRowsWithDifferentDataKeys() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var kind = new TextInputElement();
+        kind.setId("kind");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(kind, dynamicGroup("rowGroup",
+                "[{...element.children[0], id: 'proof', destinationKey: ctx.effectiveValues.kind}]", createUpload("placeholder", "Nachweis"))));
+        var layout = createLayout(rows);
+        var inputs = new AuthoredElementValues().putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of("kind", "school", "proof", List.of(createFileItem("a.pdf", "blob:a", 1)))),
+                createReplicatingRow("row-2", Map.of("kind", "employer", "proof", List.of(createFileItem("b.pdf", "blob:b", 1))))));
+
+        var normalized = service.normalizeInputs(layout, inputs, deriveStates(layout, inputs),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "a.pdf", "application/pdf", new byte[]{1}),
+                        new MockMultipartFile("files", "b.pdf", "application/pdf", new byte[]{1})
+                },
+                List.of("blob:a", "blob:b"), 42L, 9L, null).inputs();
+
+        var stored = attachmentService.createdAttachments().stream().map(ProcessInstanceAttachmentEntity::getKey).collect(Collectors.toSet());
+        var runtimeInputs = ElementStreamUtils.collectRuntimeInputs(layout, deriveStates(layout, normalized));
+        assertEquals(2, stored.size());
+        assertEquals(stored, service.findReferencedAttachmentKeys(runtimeInputs, normalized));
+        assertEquals(stored, service.findAuthorizedAttachmentKeys(runtimeInputs, new AuthoredElementValues(), 42L, 9L));
+    }
+
+    @Test
+    void requireStoredFiles_RejectsFilesThatWereNotStored() throws Exception {
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(createUpload("rowProof", "Nachweis")));
+        var layout = createLayout(createUpload("proof", "Nachweis"), rows);
+        var inputs = new AuthoredElementValues()
+                .putLiteral("proof", List.of(createFileItem("a.pdf", "process-instance-attachment:1", 1)))
+                .putLiteral("rows", List.of(createReplicatingRow("row-1", Map.of("rowProof", List.of(createFileItem("b.pdf", "blob:b", 1))))));
+
+        var error = assertThrows(ResponseException.class,
+                () -> FileUploadMultipartInputService.requireStoredFiles(derive(layout, inputs, new ElementDerivationOptions())));
+        assertTrue(error.getMessage().contains("„b.pdf“"), error.getMessage());
+
+        // Older process data can contain such a file. Nobody could replace it in a locked field.
+        FileUploadMultipartInputService.requireStoredFiles(derive(layout, inputs, new ElementDerivationOptions()
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setLockedElementIds(Set.of("rowProof"))
+                .setTrustedAuthoredValues(inputs)));
     }
 
     @Test
@@ -664,6 +830,62 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void normalizeInputs_AddsUploadsInTrustedRowsToTheGroupOfTheirStoredFiles() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var documents = createUpload("documents", "document");
+        documents.setIsMultifile(true);
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setChildren(List.of(createUpload("passport", "passport")));
+        var persons = new ReplicatingContainerLayoutElement();
+        persons.setId("persons");
+        persons.setChildren(List.of(documents, pets));
+        var layout = createLayout(persons);
+
+        var firstDocument = storedItemOf(attachmentService.create(storedAttachment("document-1.pdf", "form-1")));
+        var secondDocument = storedItemOf(attachmentService.create(storedAttachment("document-2.pdf", "form-1")));
+        var firstPassport = storedItemOf(attachmentService.create(storedAttachment("passport.pdf", "form-1/form-pet-1")));
+        var secondPassport = storedItemOf(attachmentService.create(storedAttachment("passport.pdf", "form-2/form-pet-2")));
+        var ungrouped = storedItemOf(attachmentService.create(storedAttachment("document-1.pdf", null)));
+        var trusted = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("view-1", Map.of("documents", List.of(firstDocument, secondDocument),
+                        "pets", List.of(createReplicatingRow("view-pet-1", Map.of("passport", List.of(firstPassport)))))),
+                createReplicatingRow("view-2", Map.of(
+                        "pets", List.of(createReplicatingRow("view-pet-2", Map.of("passport", List.of(secondPassport)))))),
+                createReplicatingRow("view-3", Map.of("documents", List.of(ungrouped)))
+        ));
+        var inputs = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("new", Map.of("documents", List.of(createFileItem("a.pdf", "blob:a", 1)),
+                        "pets", List.of(createReplicatingRow("new-pet", Map.of("passport", List.of(createFileItem("b.pdf", "blob:b", 1))))))),
+                createReplicatingRow("view-3", Map.of("documents", List.of(createFileItem("c.pdf", "blob:c", 1)))),
+                createReplicatingRow("view-2", Map.of("documents", List.of(createFileItem("d.pdf", "blob:d", 1)))),
+                createReplicatingRow("view-1", Map.of("documents", List.of(secondDocument, createFileItem("e.pdf", "blob:e", 1)),
+                        "pets", List.of(
+                                createReplicatingRow("new-pet", Map.of("passport", List.of(createFileItem("f.pdf", "blob:f", 1)))),
+                                createReplicatingRow("view-pet-1", Map.of("passport", List.of(createFileItem("g.pdf", "blob:g", 1)))))))
+        ));
+        var names = List.of("a", "b", "c", "d", "e", "f", "g");
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user",
+                trusted
+        );
+
+        assertEquals(
+                List.of("new", "new/new-pet", "view-3", "form-2", "form-1", "form-1/new-pet", "form-1/form-pet-1"),
+                attachmentService.createdAttachments().stream().skip(5).map(ProcessInstanceAttachmentEntity::getGroup).toList()
+        );
+    }
+
+    @Test
     void normalizeInputs_SkipsHiddenUploadFieldAndDiscardsItsFile() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var attachmentSetService = new TestProcessInstanceAttachmentSetService();
@@ -932,6 +1154,52 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void normalizeInputs_StoresUploadsOfKnownRowsWhenTheDerivationKeepsTheRowsFixed() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(
+                attachmentService,
+                new TestProcessInstanceAttachmentSetService(),
+                new TestAVService()
+        );
+        var repeating = new ReplicatingContainerLayoutElement();
+        repeating.setId("rows");
+        repeating.setChildren(List.of(createUpload("documents", "document")));
+        var layout = createLayout(repeating);
+
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(
+                createReplicatingRow("row-1", Map.of()), createReplicatingRow("row-2", Map.of()), createReplicatingRow("row-3", Map.of())));
+
+        // The first row was removed and another one added, so no known row is at its position in the derived rows.
+        var inputs = new AuthoredElementValues();
+        inputs.putLiteral("rows", List.of(
+                createReplicatingRow("row-3", Map.of("documents", List.of(createFileItem("third.pdf", "blob:third", 1)))),
+                createReplicatingRow("row-new", Map.of("documents", List.of(createFileItem("new.pdf", "blob:new", 1)))),
+                createReplicatingRow("row-2", Map.of())
+        ));
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs, new ElementDerivationOptions()
+                        .setFixedRowContainerIds(Set.of("rows"))
+                        .setTrustedAuthoredValues(trustedValues)),
+                new MultipartFile[]{
+                        new MockMultipartFile("files", "third.pdf", "application/pdf", "3".getBytes(StandardCharsets.UTF_8)),
+                        new MockMultipartFile("files", "new.pdf", "application/pdf", "4".getBytes(StandardCharsets.UTF_8))
+                },
+                List.of("blob:third", "blob:new"),
+                42L,
+                9L,
+                null
+        );
+
+        assertEquals(List.of("row-3"), attachmentService.createdAttachments().stream()
+                .map(ProcessInstanceAttachmentEntity::getGroup)
+                .toList());
+    }
+
+    @Test
     void normalizeInputs_StoresFileOfVisibleFieldWhenSkippedFieldPrecedesWithSameFile() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var service = new FileUploadMultipartInputService(
@@ -1111,6 +1379,26 @@ class FileUploadMultipartInputServiceTest {
     }
 
     @Test
+    void replaceAttachments_RetainsEarlierFilesAndLetsOwnUploadsFollowTheNewValues() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var attachmentSetService = new TestProcessInstanceAttachmentSetService();
+        var service = new FileUploadMultipartInputService(attachmentService, attachmentSetService, new TestAVService());
+        var layout = createLayout(createUpload("documents", "document"));
+        normalizeSingleUpload(service, layout, List.of(), "own.pdf", 9L);
+        var ownKey = attachmentService.createdAttachments().getFirst().getKey();
+        var replacedKey = UUID.fromString("00000000-0000-0000-0000-00000000000a");
+        var keptKey = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+
+        service.replaceAttachments(42L, 9L, Set.of(replacedKey, keptKey), Set.of(keptKey, ownKey));
+
+        assertEquals(List.of(replacedKey), attachmentService.replacedKeys);
+        assertEquals(
+                new RemovedUploadUpdate(9L, List.of(attachmentSetService.createdSets().getFirst().getId()), Set.of(keptKey, ownKey), Map.of()),
+                attachmentService.removedUploadUpdates().getLast()
+        );
+    }
+
+    @Test
     void findRemovableAttachmentKeys_NamesTheUploadsOfTheTaskInTheSetsOfItsUploadFields() throws Exception {
         var attachmentService = new TestProcessInstanceAttachmentService();
         var attachmentSetService = new TestProcessInstanceAttachmentSetService();
@@ -1140,7 +1428,9 @@ class FileUploadMultipartInputServiceTest {
         var ownUpload = attachmentService.createdAttachments().get(0);
         var otherTaskUpload = attachmentService.createdAttachments().get(1);
         // The upload fields may reference a removed upload again.
-        ownUpload.setRemovedAt(Instant.now());
+        ownUpload.setRemovedAt(Instant.now()).setUploadedByUserId(null);
+        // Staff worked on the same task before, for example on internal information with the same data key.
+        normalizeSingleUpload(service, layout, List.of(), "internal.pdf", 9L);
         var prefilled = UUID.fromString("00000000-0000-0000-0000-000000000001");
         var trustedData = new AuthoredElementValues();
         trustedData.putLiteral("documents", List.of(createFileItem("vorher.pdf", "process-instance-attachment:" + prefilled, 1)));
@@ -1208,6 +1498,10 @@ class FileUploadMultipartInputServiceTest {
     private static ComputedElementStates deriveStates(BaseElement layout,
                                                       AuthoredElementValues inputs,
                                                       ElementDerivationOptions options) {
+        return derive(layout, inputs, options).getElementStates();
+    }
+
+    private static DerivedRuntimeElementData derive(BaseElement layout, AuthoredElementValues inputs, ElementDerivationOptions options) {
         return new ElementDerivationService(
                 new JavascriptEngineFactoryService(List.of()),
                 new NoCodeEvaluationService(List.of()),
@@ -1217,12 +1511,65 @@ class FileUploadMultipartInputServiceTest {
                 new InputVariableResolver(),
                 new AssetSelectionValidationService(Mockito.mock(AssetRepository.class))
         )
-                .derive(new ElementDerivationRequest(layout, inputs, options))
-                .getElementStates();
+                .derive(new ElementDerivationRequest(layout, inputs, options));
     }
 
     private static void hideElement(BaseElement element) {
         element.setVisibility(new ElementVisibilityFunctions().setNoCode(NoCodeStaticValue.of(false)));
+    }
+
+    @Test
+    void normalizeInputs_KeepsTheGroupsOfFieldsAndRowsApart() throws Exception {
+        var attachmentService = new TestProcessInstanceAttachmentService();
+        var service = new FileUploadMultipartInputService(attachmentService, new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        var proofs = createUpload("proofs", "proof");
+        proofs.setIsMultifile(true);
+        var persons = new ReplicatingContainerLayoutElement();
+        persons.setId("persons");
+        persons.setChildren(List.of(createUpload("idCard", "id-card"), proofs));
+        var layout = createLayout(persons);
+
+        // Another task collected the proofs, so the files of the first row have two groups. One of them is the ID that
+        // the second row has in this view, because both tasks number their rows.
+        var idCard = storedItemOf(attachmentService.create(storedAttachment("id-card.pdf", "form-1")));
+        var proof = storedItemOf(attachmentService.create(storedAttachment("proof-1.pdf", "row-2")));
+        var inputs = new AuthoredElementValues().putLiteral("persons", List.of(
+                createReplicatingRow("row-1", Map.of("idCard", List.of(createFileItem("a.pdf", "blob:a", 1)),
+                        "proofs", List.of(proof, createFileItem("b.pdf", "blob:b", 1)))),
+                createReplicatingRow("row-2", Map.of("proofs", List.of(createFileItem("c.pdf", "blob:c", 1))))
+        ));
+        var names = List.of("a", "b", "c");
+
+        service.normalizeInputs(
+                layout,
+                inputs,
+                deriveStates(layout, inputs),
+                names.stream().map(name -> new MockMultipartFile("files", name + ".pdf", "application/pdf", new byte[]{1})).toArray(MultipartFile[]::new),
+                names.stream().map("blob:"::concat).toList(),
+                42L,
+                9L,
+                "staff-user",
+                new AuthoredElementValues().putLiteral("persons", List.of(
+                        createReplicatingRow("row-1", Map.of("idCard", List.of(idCard), "proofs", List.of(proof))),
+                        createReplicatingRow("row-2", Map.of())))
+        );
+
+        assertEquals(
+                List.of("form-1", "row-2", "row-2-9"),
+                attachmentService.createdAttachments().stream().skip(2).map(ProcessInstanceAttachmentEntity::getGroup).toList()
+        );
+    }
+
+    private static ProcessInstanceAttachmentEntity storedAttachment(String fileName, String group) {
+        return ProcessInstanceAttachmentEntity.of(fileName, fileName, group, 1, 42L, null, new byte[]{1});
+    }
+
+    /** @param children the JavaScript expression for the children that the structure has at runtime */
+    private static GroupLayoutElement dynamicGroup(String id, String children, BaseFormElement... placeholders) {
+        var group = createLayout(placeholders);
+        group.setId(id);
+        group.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("({...element, children: " + children + "})")));
+        return group;
     }
 
     private static GroupLayoutElement createLayout(BaseFormElement... children) {
@@ -1280,6 +1627,8 @@ class FileUploadMultipartInputServiceTest {
     private static final class TestProcessInstanceAttachmentService extends ProcessInstanceAttachmentService {
         private final List<ProcessInstanceAttachmentEntity> createdAttachments = new ArrayList<>();
         private final List<RemovedUploadUpdate> removedUploadUpdates = new ArrayList<>();
+        private final List<UUID> replacedKeys = new ArrayList<>();
+        private final List<ProcessInstanceAttachmentEntity> rollbackCleanups = new ArrayList<>();
 
         private TestProcessInstanceAttachmentService() {
             super(null, null, null, null);
@@ -1293,6 +1642,11 @@ class FileUploadMultipartInputServiceTest {
                     .setStoragePathFromRoot("/attachments/" + entity.getFileName());
             createdAttachments.add(createdAttachment);
             return createdAttachment;
+        }
+
+        @Override
+        public void deleteFileAfterRollback(ProcessInstanceAttachmentEntity attachment) {
+            rollbackCleanups.add(attachment);
         }
 
         private List<ProcessInstanceAttachmentEntity> createdAttachments() {
@@ -1310,6 +1664,21 @@ class FileUploadMultipartInputServiceTest {
                     Set.copyOf(referencedAttachmentKeys),
                     Map.copyOf(attachmentPositions)
             ));
+        }
+
+        @Override
+        public void replace(Long processInstanceId, Collection<UUID> attachmentKeys) {
+            assertEquals(42L, processInstanceId);
+            replacedKeys.addAll(attachmentKeys);
+        }
+
+        @Override
+        public Map<UUID, String> findGroups(Long processInstanceId, Collection<UUID> attachmentKeys) {
+            assertEquals(42L, processInstanceId);
+            return createdAttachments
+                    .stream()
+                    .filter(attachment -> attachmentKeys.contains(attachment.getKey()) && attachment.getGroup() != null)
+                    .collect(Collectors.toMap(ProcessInstanceAttachmentEntity::getKey, ProcessInstanceAttachmentEntity::getGroup));
         }
 
         private List<RemovedUploadUpdate> removedUploadUpdates() {

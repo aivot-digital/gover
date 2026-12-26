@@ -1,3 +1,4 @@
+import RuleOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Rule';
 import Category from '@aivot/mui-material-symbols-400-n25-outlined/Category';
 import PhoneOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Call';
 import EmailOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Mail';
@@ -44,6 +45,7 @@ import KeyOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Key';
 import {type AnyElement} from '../../models/elements/any-element';
 import {type SvgIconComponent} from '../../types/svg-icon-component';
 import Dashboard2 from '@aivot/mui-material-symbols-400-n25-outlined/Dashboard2';
+import DatasetLinked from '@aivot/mui-material-symbols-400-n25-outlined/DatasetLinked';
 import Segment from '@aivot/mui-material-symbols-400-n25-outlined/Segment';
 import {getStepIcon} from '../step-icons';
 
@@ -107,6 +109,8 @@ const ElementIcons: Record<ElementType, SvgIconComponent> = {
     [ElementType.PaymentConfigElement]: PaymentsOutlinedIcon,
     [ElementType.LinkButton]: TouchAppOutlinedIcon,
     [ElementType.ProcessExecutionSummary]: DescriptionOutlinedIcon,
+    [ElementType.UiStructureReference]: DatasetLinked,
+    [ElementType.ReviewFrame]: RuleOutlinedIcon,
 };
 
 export function getElementIcon(element: AnyElement): SvgIconComponent {

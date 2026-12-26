@@ -5,12 +5,14 @@ import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -244,6 +247,70 @@ class ElementStreamUtilsTest {
         assertEquals(List.of("replacementGroup"), ids(step.getChildren()));
         assertEquals(List.of("replacementChild"), ids(replacementGroup.getChildren()));
         assertFalse(visitedIds.contains("nested"));
+    }
+
+    @Test
+    void collectRuntimeInputsNamesTheInputsOfDynamicStructuresAndTheOnesTheyLeaveOut() {
+        var definition = group("root",
+                text("first"),
+                group("dynamic", text("placeholder")),
+                replicating("rows", group("rowGroup", text("rowPlaceholder"))));
+        var states = new ComputedElementStates();
+        states.put("dynamic", new ComputedElementState().setOverride(group("dynamic", group("nested", text("added")))));
+        states.put("rows", new ComputedElementState().setSubStates(new LinkedList<>(List.of(
+                rowState("row-1", group("rowGroup", text("onlyInFirstRow"))),
+                rowState("row-2", group("rowGroup", replicating("inner", text("onlyInSecondRow"))))
+        ))));
+
+        var inputs = ElementStreamUtils.collectRuntimeInputs(definition, states);
+
+        assertEquals(List.of("first", "added", "rows", "placeholder"), ids(inputs.getChildren()));
+        var rows = inputs.findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow();
+        assertEquals(List.of("onlyInFirstRow", "rowPlaceholder", "inner"), ids(rows.getChildren()));
+        assertEquals(List.of("onlyInSecondRow"), ids(rows.findChild("inner", ReplicatingContainerLayoutElement.class).orElseThrow().getChildren()));
+        assertEquals(List.of("rowGroup"), ids(definition.findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow().getChildren()));
+    }
+
+    @Test
+    void collectRuntimeInputsKnowsTheInputsOfEachRow() {
+        var definition = group("root", replicating("rows", group("rowGroup", text("placeholder"))));
+        var states = new ComputedElementStates();
+        states.put("rows", new ComputedElementState().setSubStates(new LinkedList<>(List.of(
+                rowState("row-1", group("rowGroup", (BaseFormElement) text("detail").setDestinationKey("school"))),
+                rowState("row-2", group("rowGroup", (BaseFormElement) text("detail").setDestinationKey("employer")))
+        ))));
+
+        var rows = ElementStreamUtils.collectRuntimeInputs(definition, states).findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow();
+
+        assertEquals(List.of("school"), destinationKeys(rows.getRowChildren("row-1")));
+        assertEquals(List.of("employer"), destinationKeys(rows.getRowChildren("row-2")));
+        assertEquals(List.of("school", "employer"), destinationKeys(rows.getRowChildren("unknown")));
+    }
+
+    @Test
+    void collectRuntimeInputsPrefersDisplayedInputsOverSummariesAndLeftOutOnes() {
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(replicating("rows", text("first"))));
+        var definition = group("root", summary, group("dynamic", text("detail")), text("last"), replicating("rows", text("first"), text("second")));
+        var states = new ComputedElementStates();
+        states.put("dynamic", new ComputedElementState().setOverride(group("dynamic")));
+        states.put("last", new ComputedElementState());
+
+        var inputs = ElementStreamUtils.collectRuntimeInputs(definition, states);
+
+        assertEquals(List.of("last", "rows", "detail"), ids(inputs.getChildren()));
+        assertEquals(List.of("first", "second"), ids(inputs.findChild("rows", ReplicatingContainerLayoutElement.class).orElseThrow().getChildren()));
+    }
+
+    private static List<String> destinationKeys(List<BaseFormElement> inputs) {
+        return inputs.stream().map(input -> ((BaseInputElement<?>) input).getDestinationKey()).filter(Objects::nonNull).toList();
+    }
+
+    private static ComputedElementSubState rowState(String rowId, GroupLayoutElement structure) {
+        var states = new ComputedElementStates();
+        states.put(structure.getId(), new ComputedElementState().setOverride(structure));
+        return ComputedElementSubState.of(rowId, states);
     }
 
     private static ComputedElementState state(String error) {

@@ -45,7 +45,7 @@ describe('NoCodeInputFieldView', () => {
             allElements: [element],
             rootAuthoredElementValues: {variables: literalAuthoredValue(rows)},
             rootDerivedData: derivedData,
-            rowScopes: [{containerId: 'variables', rowIndex, authoredElementValues: rows[rowIndex].values, derivedData}],
+            rowScopes: [{containerId: 'variables', rowKey: rows[rowIndex].id, rowIndex, authoredElementValues: rows[rowIndex].values, derivedData}],
         }}>
             <NoCodeInputFieldView
                 element={element}

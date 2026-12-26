@@ -9,13 +9,15 @@ import EditOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Edit'
 import {
     AuthoredElementValues,
     DerivedRuntimeElementData,
-    getLiteralElementValue,
+    isReplicatingContainerElementValue,
     resolveReplicatingContainerElementValues,
 } from '../../models/element-data';
 import {isAnyElementWithChildren} from '../../models/elements/any-element-with-children';
+import {elementAnchorId, followElementAnchor} from '../../utils/element-anchor';
+import {stringOrDefault} from '../../utils/string-utils';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {IdentityCustomerInputKey} from '../../modules/identity/constants/identity-customer-input-key';
-import {resolveElementState, resolveReplicatingContainerItemDerivedData} from '../../utils/element-data-utils';
+import {resolveElementState, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
 
 const noLinkKeys = [SummaryAttachmentsTooLargeKey];
 
@@ -33,6 +35,7 @@ interface ErrorAlertProps {
 
 interface CollectedError {
     id: string;
+    rowKeys?: (string | number)[];
     label: string;
     error: string;
 }
@@ -72,6 +75,7 @@ export function _collectErrors(
     element: AnyElement,
     authoredElementValues: AuthoredElementValues,
     derivedData: DerivedRuntimeElementData,
+    rowKeys?: (string | number)[],
 ): CollectedError[] {
     const elementState = resolveElementState(element, derivedData);
 
@@ -85,6 +89,7 @@ export function _collectErrors(
         for (const error of getConfigurationErrorMessages(element.type, [elementState.error], elementState.errorDetails)) {
             col.push({
                 id: element.id,
+                rowKeys,
                 label: resolveCollectedErrorLabel(element, elementState.errorDetails),
                 error,
             });
@@ -93,27 +98,31 @@ export function _collectErrors(
 
     if (isAnyElementWithChildren(element) && element.children != null) {
         if (element.type === ElementType.ReplicatingContainer) {
-            const childElementValues = getLiteralElementValue<unknown[]>(authoredElementValues, element.id);
+            // The form shows these rows, which differ from the authored ones while the server keeps the rows fixed.
+            const childElementValues = resolveValue(element, authoredElementValues, derivedData);
 
             if (Array.isArray(childElementValues)) {
                 for (let index = 0; index < childElementValues.length; index++) {
-                    const currentChildElementValues = resolveReplicatingContainerElementValues(childElementValues[index]);
+                    const row = childElementValues[index];
+                    const currentChildElementValues = resolveReplicatingContainerElementValues(row);
                     if (currentChildElementValues == null) {
                         continue;
                     }
 
                     const childDerivedData = resolveReplicatingContainerItemDerivedData(element, derivedData, index);
+                    const rowKey = isReplicatingContainerElementValue(row) ? row.id ?? index : index;
+                    const keys = [...(rowKeys ?? []), rowKey];
+                    const rowLabel = stringOrDefault(element.headlineTemplate, 'Datensatz #').replace('#', String(index + 1));
                     for (const child of element.children) {
-                        const childErrors = _collectErrors(child, currentChildElementValues, childDerivedData);
-                        if (childErrors.length > 0) {
-                            col.push(...childErrors);
+                        for (const error of _collectErrors(child, currentChildElementValues, childDerivedData, keys)) {
+                            col.push({...error, label: `${rowLabel} › ${error.label}`});
                         }
                     }
                 }
             }
         } else if (isAnyElementWithChildren(element)) {
             for (const child of element.children) {
-                const childErrors = _collectErrors(child, authoredElementValues, derivedData);
+                const childErrors = _collectErrors(child, authoredElementValues, derivedData, rowKeys);
                 if (childErrors.length > 0) {
                     col.push(...childErrors);
                 }
@@ -158,7 +167,7 @@ export function ErrorAlert(props: ErrorAlertProps) {
             >
                 {
                     errors
-                        .map(({id, label, error}, index) => {
+                        .map(({id, rowKeys, label, error}, index) => {
                             const isLinked = !noLinkKeys.includes(id);
 
                             return (
@@ -166,16 +175,13 @@ export function ErrorAlert(props: ErrorAlertProps) {
                                     {
                                         isLinked ? (
                                             <Link
+                                                component="button"
+                                                type="button"
+                                                variant="inherit"
                                                 color="inherit"
-                                                onClick={() => {
-                                                    const target = document.getElementById(id);
-                                                    if (target) {
-                                                        target.scrollIntoView({behavior: 'smooth', block: 'start'});
-                                                        target.focus?.();
-                                                    }
-                                                }}
+                                                onClick={() => followElementAnchor(elementAnchorId(id, rowKeys))}
                                                 title="Klicken Sie hier, um zu dieser Angabe zu springen"
-                                                sx={{cursor: 'pointer', fontWeight: '600'}}
+                                                sx={{cursor: 'pointer', fontWeight: '600', textAlign: 'left'}}
                                             >
                                                 {label}
                                                 <EditOutlinedIcon

@@ -14,6 +14,13 @@ export interface GroupLayout extends BaseFormElement<ElementType.GroupLayout> {
     text?: string;
     children: AnyFormElement[];
     marketplaceLink: GroupLayoutMarketplaceLink | null;
+    reviewInstructions?: ReviewInstructions | null;
+}
+
+export interface ReviewInstructions {
+    round: number;
+    text: string;
+    notice?: string | null;
 }
 
 export interface GroupLayoutMarketplaceLink {

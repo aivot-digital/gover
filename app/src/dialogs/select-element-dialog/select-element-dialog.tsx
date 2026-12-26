@@ -4,7 +4,7 @@ import {generateComponentPath, generateComponentTitle} from '../../utils/generat
 import {AnyElement} from '../../models/elements/any-element';
 import {isAnyInputElement} from '../../models/elements/form/input/any-input-element';
 import {SearchSelectionDialog} from '../../components/selection-dialog/search-selection-dialog';
-import {Box, Typography} from '@mui/material';
+import {Box, Chip, Typography} from '@mui/material';
 import Check from '@aivot/mui-material-symbols-400-n25-outlined/Check';
 import {getElementIcon} from '../../data/element-type/element-icons';
 import {NoCodeDataType, NoCodeDataTypeLabels} from '../../data/no-code-data-type';
@@ -16,8 +16,9 @@ import {
 } from '../../components/view-dispatcher/view-dispatcher.context';
 
 interface SelectElementDialogProps {
-    allElements: ElementWithParents[];
+    allElements: (ElementWithParents & {typeLabel?: string})[];
     desiredType?: NoCodeDataType;
+    includeNonInputElements?: boolean;
     open: boolean;
     onSelect: (element: AnyElement) => void;
     onClose: () => void;
@@ -29,6 +30,7 @@ export function SelectElementDialog(props: SelectElementDialogProps) {
     const {
         allElements,
         desiredType,
+        includeNonInputElements = false,
         open,
         onSelect,
         onClose,
@@ -38,33 +40,37 @@ export function SelectElementDialog(props: SelectElementDialogProps) {
         $: AnyElement;
         title: string;
         id: string;
+        typeLabel?: string;
         pathTitles: string;
         pathIds: string[];
     }[] = useMemo(() => {
         return allElements
-            .filter(({element}) => (
+            .filter(({element}) => includeNonInputElements || (
                 isAnyInputElement(element) &&
                 elementMatchesDesiredNoCodeDataType(element.type, desiredType)
             ))
             .map(({
                       element,
                       parents,
+                      typeLabel,
                   }) => ({
                 $: element,
+                typeLabel,
                 title: generateComponentTitle(element),
                 id: element.id,
                 pathTitles: generateComponentPath(parents),
                 pathIds: parents.map(e => e.id),
             }));
-    }, [allElements, desiredType]);
+    }, [allElements, desiredType, includeNonInputElements]);
 
     const options = useMemo(() => allElementsWithParent.map(option => {
         const Icon = getElementIcon(option.$);
         return {
             id: JSON.stringify([...option.pathIds, option.id]),
             title: option.title,
-            searchTerms: [option.id, option.pathTitles, ...option.pathIds],
+            searchTerms: [option.id, option.pathTitles, ...option.pathIds, option.typeLabel ?? ''],
             description: <>
+                {option.typeLabel && <Chip component="span" size="small" label={option.typeLabel} sx={{my: 0.5}}/>}
                 {option.pathTitles && <Box component="span"
                                            sx={{display: 'block'}}>{option.pathTitles}</Box>}
                 <Box component="span"

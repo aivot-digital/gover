@@ -24,7 +24,7 @@ export function LoadingOverlay(props: LoadingOverlayProps) {
             <Container
                 maxWidth="sm"
             >
-                <Paper sx={{p: 4}}>
+                <Paper role="status" sx={{p: {xs: 2, sm: 4}}}>
                     <Loader
                         message={message}
                         progresValue={progresValue}

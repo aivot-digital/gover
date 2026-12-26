@@ -321,6 +321,11 @@ public class ProcessAssignmentService {
     public void saveRuntimeAssignment(@Nonnull ProcessInstanceTaskEntity task, @Nonnull String assignedUserId) throws ResponseException {
         instances.lockAccessById(task.getProcessInstanceId()).orElseThrow(ResponseException::notFound);
         validateAssignee(assignedUserId, task.getProcessInstanceId(), true);
+        if (task.getStatus() == ProcessTaskStatus.AwaitingCustomer) {
+            // The participant has answered and the node hands the task back to staff.
+            task.setStatus(ProcessTaskStatus.AwaitingStaff);
+            task.setAssignedCustomerIdentityId(null);
+        }
         applyTaskAssignment(task, assignedUserId);
         tasks.saveAndFlush(task);
     }

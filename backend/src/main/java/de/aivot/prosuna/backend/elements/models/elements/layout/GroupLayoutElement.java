@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.layout;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.enums.ElementType;
@@ -18,6 +19,11 @@ public class GroupLayoutElement extends BaseFormElement implements LayoutElement
     @Nullable
     private GroupLayoutMarketplaceLink marketplaceLink;
 
+    /** Present only on the group that contains the fields of a data review task. */
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ReviewInstructions reviewInstructions;
+
     public GroupLayoutElement() {
         super(ElementType.GroupLayout);
     }
@@ -29,12 +35,14 @@ public class GroupLayoutElement extends BaseFormElement implements LayoutElement
         if (o == null || getClass() != o.getClass()) return false;
         if (!super.equals(o)) return false;
         GroupLayoutElement that = (GroupLayoutElement) o;
-        return Objects.equals(children, that.children) && Objects.equals(marketplaceLink, that.marketplaceLink);
+        return Objects.equals(children, that.children)
+                && Objects.equals(marketplaceLink, that.marketplaceLink)
+                && Objects.equals(reviewInstructions, that.reviewInstructions);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), children, marketplaceLink);
+        return Objects.hash(super.hashCode(), children, marketplaceLink, reviewInstructions);
     }
 
     // endregion
@@ -61,6 +69,17 @@ public class GroupLayoutElement extends BaseFormElement implements LayoutElement
     }
 
     @Nullable
+    public ReviewInstructions getReviewInstructions() {
+        return reviewInstructions;
+    }
+
+    @Nonnull
+    public GroupLayoutElement setReviewInstructions(@Nullable ReviewInstructions reviewInstructions) {
+        this.reviewInstructions = reviewInstructions;
+        return this;
+    }
+
+    @Nullable
     public GroupLayoutMarketplaceLink getMarketplaceLink() {
         return marketplaceLink;
     }
@@ -73,6 +92,9 @@ public class GroupLayoutElement extends BaseFormElement implements LayoutElement
     // endregion
 
     // region Subclasses
+
+    public record ReviewInstructions(int round, @Nonnull String text, @Nullable String notice) implements Serializable {
+    }
 
     public static class GroupLayoutMarketplaceLink implements Serializable {
         @Nullable

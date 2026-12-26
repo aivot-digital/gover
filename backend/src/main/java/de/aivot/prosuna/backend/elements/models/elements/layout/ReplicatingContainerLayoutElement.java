@@ -78,6 +78,22 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
         return res.isEmpty() ? null : res;
     }
 
+    /**
+     * The known rows with the contents that the input has for them. Rows that only the input has are left out, and rows
+     * that it lacks keep their known contents.
+     */
+    @Nonnull
+    public static List<ReplicatingContainerLayoutElementValue> keepKnownRows(@Nullable Object knownRows, @Nullable Object inputRows) {
+        var known = _formatValue(knownRows);
+        var input = Objects.requireNonNullElse(_formatValue(inputRows), List.<ReplicatingContainerLayoutElementValue>of());
+        return known == null ? List.of() : known.stream()
+                .map(row -> input.stream()
+                        .filter(candidate -> row.getId() != null && row.getId().equals(candidate.getId()))
+                        .findFirst()
+                        .orElse(row))
+                .toList();
+    }
+
     private static ReplicatingContainerLayoutElementValue formatItemValue(@Nonnull JsonMapper om, @Nullable Object itemObj) {
         if (itemObj == null) {
             return new ReplicatingContainerLayoutElementValue();
@@ -272,6 +288,16 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
             children = new LinkedList<>();
         }
         return children;
+    }
+
+    /**
+     * The elements in the row with this ID. All rows of a definition have the same ones, but the runtime inputs of a list
+     * can differ from row to row, see {@code ElementStreamUtils#collectRuntimeInputs}. For an unknown row, these are the
+     * elements of all rows.
+     */
+    @Nonnull
+    public List<BaseFormElement> getRowChildren(@Nullable String rowId) {
+        return getChildren();
     }
 
     @Nonnull

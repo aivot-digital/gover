@@ -21,6 +21,7 @@ import {ProcessInstanceTaskApiService, type TaskView} from '../../services/proce
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 import {ProcessTaskViewPageEdit} from './process-task-view-page-edit';
 import {ProcessTaskViewPageIndex} from './process-task-view-page-index';
+import {type RemovableFileUploadAttachments} from '../../../../components/file-upload-field/removable-file-upload-attachments-context';
 
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
@@ -35,7 +36,7 @@ vi.mock('../../../../utils/with-delay', () => ({
     withDelay: <T,>(promise: Promise<T>) => promise,
 }));
 const mocks = vi.hoisted(() => ({
-    removableAttachmentKeys: undefined as ReadonlySet<string> | undefined,
+    removableAttachmentKeys: undefined as RemovableFileUploadAttachments | undefined,
     staffEvent: () => {},
 }));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({

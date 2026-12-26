@@ -81,6 +81,7 @@ class ManualTriggerNodeV1Test {
         assertEquals("person.name", restored.uiDefinition.findChild("name", TextInputElement.class).orElseThrow().getDestinationKey());
         assertEquals(ports, definition.getPorts(config));
         assertEquals("person.name", definition.getMetadata(node, config, metadata).forwardedProcessDataKeys().getFirst().processDataKey());
+        assertEquals(ManualTriggerConfigV1.UI_DEFINITION_FIELD_ID, definition.getMetadata(node, config, metadata).reusableUiDefinitions().getFirst().fieldId());
         for (var phase : ProcessNodeConfigurationValidationPhase.values()) {
             assertNull(definition.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(node, config,
                     DerivedRuntimeElementData.empty(), phase)));

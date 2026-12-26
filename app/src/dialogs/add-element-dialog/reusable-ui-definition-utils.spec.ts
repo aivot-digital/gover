@@ -94,6 +94,25 @@ describe('reusable UI definition utilities', () => {
         })).toEqual([]);
     });
 
+    it('does not offer definitions with unresolved UI structure references in rows', () => {
+        const reference = generateElementWithDefaultValues(ElementType.UiStructureReference);
+        const nestedReference = createGroup('gp_nested', [reference]);
+        const complete = createDefinition(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.UiDefinition, nestedReference);
+        const section = createDefinition(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.FormSection, createGroup('gp_section', [nestedReference]));
+        const root = createGroup('gp_root', []);
+        const rows = generateElementWithDefaultValues(ElementType.ReplicatingContainer);
+        const createOptions = (allParents: AnyElement[]) => createReusableUiDefinitionOptions([complete, section], {
+            parentType: allParents.at(-1)!.type,
+            parentElement: allParents.at(-1),
+            allParents,
+            displayContext: ElementDisplayContext.CustomerFacing,
+        });
+
+        expect(createOptions([root, createGroup('gp_target', [])])).toHaveLength(2);
+        expect(createOptions([root, rows])).toEqual([]);
+        expect(createOptions([root, rows, createGroup('gp_target', [])])).toEqual([]);
+    });
+
     it('allows a complete stepper definition at a staff-facing configuration root', () => {
         const configLayout = {
             ...generateElementWithDefaultValues(ElementType.ConfigLayout),
@@ -169,6 +188,29 @@ describe('reusable UI definition utilities', () => {
         expect(clonedChildren.map((element) => element.id)).not.toContain(referencingField.id);
         expect(clonedChildren[2].visibility?.conditionSet?.conditions?.[0].reference)
             .toBe(clonedChildren[1].id);
+    });
+
+    it('copies a complete form without the visibility rules of its sections', () => {
+        const visibility = {
+            type: 'Javascript',
+            referencedIds: ['tx_source'],
+        } as unknown as GroupLayout['visibility'];
+        const option: ReusableUiDefinitionOption = {
+            definition: createDefinition(
+                ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm,
+                createGroup('gp_form', [{
+                    ...createGroup('gp_section', [{...createTextField('tx_source'), visibility}]),
+                    visibility,
+                }]),
+            ),
+            partial: false,
+        };
+
+        const [form] = cloneReusableUiDefinitionForImport(option, 'complete') as GroupLayout[];
+        const section = form.children[0] as GroupLayout;
+
+        expect(section.visibility).toBeUndefined();
+        expect(section.children[0].visibility).toBeDefined();
     });
 
     it('preserves the root container when cloning a complete stepper definition', () => {

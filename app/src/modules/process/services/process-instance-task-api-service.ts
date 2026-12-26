@@ -24,7 +24,8 @@ export interface TaskView {
     layout: GroupLayout;
     data: AuthoredElementValues;
     events: TaskViewEvent[];
-    // The stored uploads of the task, which its upload fields may remove.
+    // The stored files that the upload fields may remove: the task's own uploads, and also files of earlier tasks if the
+    // task keeps the files that it replaces.
     removableAttachmentKeys: string[];
 }
 

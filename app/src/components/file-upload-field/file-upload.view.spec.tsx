@@ -7,7 +7,7 @@ import type {FileUploadElement, FileUploadElementItem} from '../../models/elemen
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {FileUploadAttachmentDownloadProvider} from './file-upload-attachment-download-context';
 import {FileUploadView} from './file-upload.view';
-import {RemovableFileUploadAttachmentsProvider} from './removable-file-upload-attachments-context';
+import {type RemovableFileUploadAttachments, RemovableFileUploadAttachmentsProvider} from './removable-file-upload-attachments-context';
 
 const dispatch = vi.hoisted(() => vi.fn());
 
@@ -89,6 +89,43 @@ describe('FileUploadView', () => {
         expect(setValue).toHaveBeenCalledWith([earlierDocument, newUpload]);
     });
 
+    it('lets unlocked fields remove every stored upload if the surrounding view keeps earlier versions', () => {
+        const setValue = vi.fn();
+        const {unmount} = renderView([earlierDocument], setValue, 'all');
+
+        fireEvent.click(screen.getByRole('button', {name: 'antrag.pdf entfernen'}));
+        expect(setValue).toHaveBeenCalledWith(null);
+        unmount();
+
+        renderView([earlierDocument], setValue, 'all', undefined, {disabled: true});
+        expect(screen.getByRole('button', {name: 'antrag.pdf herunterladen'})).toBeEnabled();
+        expect(screen.queryByRole('button', {name: 'antrag.pdf entfernen'})).not.toBeInTheDocument();
+    });
+
+    it('associates each repeated file input with its own label and hint', () => {
+        const first = renderView([], vi.fn(), undefined, undefined, {id: 'proof', hint: 'Erster Nachweis'});
+        const second = renderView([], vi.fn(), undefined, undefined, {id: 'proof', hint: 'Zweiter Nachweis'});
+        const input = second.container.querySelector('input[type="file"]')!;
+        expect(input.id).not.toBe(first.container.querySelector('input[type="file"]')!.id);
+        expect(second.container.querySelector('label')!.control).toBe(input);
+        expect(input).toHaveAccessibleName(/Nachweise/);
+        expect(input).toHaveAccessibleDescription(/Zweiter Nachweis/);
+    });
+
+    it.each([false, true])('keeps downloads accessible at the file limit (multiple: %s)', async (isMultifile) => {
+        const download = vi.fn().mockResolvedValue(new Blob(['content']));
+        const files = isMultifile ? [earlierDocument, ownUpload] : [earlierDocument];
+        renderView(files, vi.fn(), 'all', download, {disabled: true, isMultifile, maxFiles: files.length});
+
+        const button = screen.getByRole('button', {name: 'antrag.pdf herunterladen'});
+        expect(button).toBeEnabled();
+        expect(button.closest('[aria-disabled="true"]')).toBeNull();
+        expect(screen.getByRole('group', {name: /Nachweise/})).toContainElement(button);
+        expect(screen.queryByRole('button', {name: /entfernen/})).not.toBeInTheDocument();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledWith('earlier'));
+    });
+
     it('protects stored uploads outside of task views', () => {
         renderView([ownUpload], vi.fn());
 
@@ -109,13 +146,15 @@ describe('FileUploadView', () => {
 function renderView(
     value: FileUploadElementItem[],
     setValue: (value: FileUploadElementItem[] | null) => void,
-    removableAttachmentKeys?: ReadonlySet<string>,
+    removableAttachmentKeys?: RemovableFileUploadAttachments,
     downloadAttachment?: (attachmentKey: string) => Promise<Blob>,
+    elementProps: Partial<FileUploadElement> = {},
 ) {
     const element: FileUploadElement = {
         ...generateElementWithDefaultValues(ElementType.FileUpload) as FileUploadElement,
         label: 'Nachweise',
         isMultifile: true,
+        ...elementProps,
     };
     const uploadView = (
         <FileUploadView

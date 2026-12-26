@@ -155,6 +155,7 @@ public class ManualTriggerServiceV1 {
                 if (!inputs.equals(normalized.inputs())) {
                     values = validate(layout, normalized.inputs());
                 }
+                FileUploadMultipartInputService.requireStoredFiles(values);
             }
 
             var payload = new LinkedHashMap<String, Object>();

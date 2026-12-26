@@ -103,6 +103,7 @@ describe('ProcessIdentityIdInputFieldView', () => {
                 rootDerivedData: createDerivedRuntimeElementData(),
                 rowScopes: [{
                     containerId: container.id,
+                    rowKey: 'current',
                     authoredElementValues: currentRow,
                     derivedData: createDerivedRuntimeElementData(),
                 }],

@@ -100,6 +100,8 @@ export const ElementAutofillMapping: Record<ElementType, string[]> = {
     [ElementType.ProcessAttachmentDisplay]: [],
     [ElementType.LinkButton]: [],
     [ElementType.ProcessExecutionSummary]: [],
+    [ElementType.UiStructureReference]: [],
+    [ElementType.ReviewFrame]: [],
 };
 
 export const getAutofillOptionsForElementType = (elementType: ElementType) => {
