@@ -19,6 +19,7 @@ import io.minio.Http;
 import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
 import io.minio.RemoveObjectsArgs;
 import io.minio.Result;
 import io.minio.StatObjectArgs;
@@ -47,12 +48,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -366,6 +369,29 @@ class S3StorageProviderDefinitionV1Test {
 
         assertEquals(lastModified.toInstant(), document.getCreated());
         assertEquals(lastModified.toInstant(), document.getUpdated());
+    }
+
+    @Test
+    void writableCheckUsesAUniqueObjectAndRemovesIt() throws Exception {
+        var client = mock(MinioClient.class);
+        when(client.bucketExists(any(BucketExistsArgs.class))).thenReturn(true);
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
+
+        provider.testConnection(createConfig(), true);
+        provider.testConnection(createConfig(), true);
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removeArguments = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(client, times(2)).putObject(putArguments.capture());
+        verify(client, times(2)).removeObject(removeArguments.capture());
+
+        var firstName = putArguments.getAllValues().get(0).object();
+        var secondName = putArguments.getAllValues().get(1).object();
+        // A fixed name would overwrite and remove an object of that name that already exists in the bucket.
+        assertTrue(firstName.startsWith("permissions-check-temp-"));
+        assertNotEquals(firstName, secondName);
+        assertEquals(firstName, removeArguments.getAllValues().get(0).object());
+        assertEquals(secondName, removeArguments.getAllValues().get(1).object());
     }
 
     @Test

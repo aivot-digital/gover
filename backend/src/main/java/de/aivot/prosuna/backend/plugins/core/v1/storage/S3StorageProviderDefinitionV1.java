@@ -226,7 +226,8 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         }
 
         if (mustCheckWritable) {
-            String testObjectName = "permissions-check-temp";
+            // A unique name keeps the check from overwriting and then removing an object that already exists.
+            String testObjectName = "permissions-check-temp-" + UUID.randomUUID();
 
             try {
                 // 1. Attempt a 0-byte upload
