@@ -4,17 +4,22 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -45,20 +50,29 @@ class ProcessAssignmentServiceTest {
     private final PermissionService permissions = new PermissionService(null, null, systemPermissions, null, null, null, instances);
     private final AuditService auditService = mock(AuditService.class);
     private final ScopedAuditService audit = mock(ScopedAuditService.class);
+    private final ProcessNodeRepository nodes = mock(ProcessNodeRepository.class);
+    private final ProcessNodeDefinitionService nodeDefinitions = mock(ProcessNodeDefinitionService.class);
+    private final ProcessTaskMailService taskMails = mock(ProcessTaskMailService.class);
+    private final ProcessInstanceMailService instanceMails = mock(ProcessInstanceMailService.class);
+    private final ProcessNodeEntity node = new ProcessNodeEntity();
+    private final ProcessNodeDefinition<?> nodeDefinition = mock(ProcessNodeDefinition.class);
     private ProcessAssignmentService service;
     private final UserEntity actor = user("actor");
     private final UserEntity recipient = user("recipient");
     private final ProcessInstanceEntity instance = new ProcessInstanceEntity().setId(17L).setProcessId(2)
             .setStatus(ProcessInstanceStatus.Running).setAssignedUserId("previous");
     private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L).setProcessInstanceId(17L)
-            .setStatus(ProcessTaskStatus.Running).setAssignedUserId("previous");
+            .setProcessNodeId(9).setStatus(ProcessTaskStatus.Running).setAssignedUserId("previous");
 
     @BeforeEach
     void setup() throws ResponseException {
         when(auditService.createScopedAuditService(any(), anyString())).thenReturn(audit);
         when(audit.create()).thenAnswer(invocation -> AuditLogPayload.create(audit));
         service = new ProcessAssignmentService(permissions, users, instances, tasks, auditService,
-                new ProcessNodeExecutionLoggerFactory(events, null), userService, mock(AbstractConfigurableTemplateResolver.class));
+                new ProcessNodeExecutionLoggerFactory(events, null), userService, mock(AbstractConfigurableTemplateResolver.class),
+                nodes, nodeDefinitions, taskMails, instanceMails);
+        when(nodes.findById(9)).thenReturn(Optional.of(node));
+        doReturn(Optional.of(nodeDefinition)).when(nodeDefinitions).getProcessNodeDefinition(node);
         when(userService.retrieve("previous")).thenReturn(Optional.of(user("previous")));
         when(userService.retrieve("recipient")).thenReturn(Optional.of(recipient));
         when(instances.lockAccessById(17L)).thenReturn(Optional.of(17L));
@@ -126,6 +140,71 @@ class ProcessAssignmentServiceTest {
     }
 
     @Test
+    void manualTaskReassignmentNotifiesTheNewAndThePreviousAssignee() throws Exception {
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+
+        service.reassignTask(actor, 5L, "recipient");
+
+        // The mail services leave out the person who made the change, so the actor is passed on as its trigger.
+        verify(taskMails).sendAssigned(same(actor), same(recipient), same(instance), same(task), same(node), same(nodeDefinition), eq(true));
+        verify(taskMails).sendUnassigned(same(actor), argThat(user -> "previous".equals(user.getId())), same(instance), same(task), same(node), same(nodeDefinition));
+        verifyNoInteractions(instanceMails);
+    }
+
+    @Test
+    void assigningATaskThatHadNoAssigneeNotifiesOnlyTheNewAssignee() throws Exception {
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        task.setAssignedUserId(null);
+
+        service.reassignTask(actor, 5L, "recipient");
+
+        verify(taskMails).sendAssigned(same(actor), same(recipient), same(instance), same(task), same(node), same(nodeDefinition), eq(false));
+        verify(taskMails, never()).sendUnassigned(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aFailedMailKeepsTheManualTaskReassignmentAndIsRecordedInTheHistory() throws Exception {
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        doThrow(new IllegalStateException("SMTP unavailable")).when(taskMails)
+                .sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+
+        var result = service.reassignTask(actor, 5L, "recipient");
+
+        assertEquals("recipient", result.getAssignedUserId());
+        // The previous assignee is still informed, and the failed mail adds an entry next to the reassignment itself.
+        verify(taskMails).sendUnassigned(any(), any(), any(), any(), any(), any());
+        verify(events, times(2)).save(any(ProcessInstanceEventEntity.class));
+    }
+
+    @Test
+    void manualInstanceReassignmentNotifiesTheNewAndThePreviousAssignee() throws Exception {
+        grant("actor", PROCESS_INSTANCE_REASSIGN);
+        grant("recipient", PROCESS_INSTANCE_READ);
+
+        service.reassignInstance(actor, 17L, "recipient");
+
+        verify(instanceMails).sendAssigned(same(actor), same(recipient), same(instance), eq(true));
+        verify(instanceMails).sendUnassigned(same(actor), argThat(user -> "previous".equals(user.getId())), same(instance), eq(true));
+        verifyNoInteractions(taskMails);
+    }
+
+    @Test
+    void manualInstanceUnassignmentNotifiesOnlyThePreviousAssignee() throws Exception {
+        grant("actor", PROCESS_INSTANCE_REASSIGN);
+
+        service.reassignInstance(actor, 17L, null);
+
+        verify(instanceMails).sendUnassigned(same(actor), argThat(user -> "previous".equals(user.getId())), same(instance), eq(false));
+        verify(instanceMails, never()).sendAssigned(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
     void reassigningStartedTaskWaitsForNewAssigneeAndAuditsStatus() throws Exception {
         grant("actor", PROCESS_INSTANCE_EDIT_TASK);
         grant("recipient", PROCESS_INSTANCE_READ);
@@ -148,6 +227,7 @@ class ProcessAssignmentServiceTest {
         task.setStatus(ProcessTaskStatus.InProgress).setAssignedUserId("recipient");
 
         assertEquals(ProcessTaskStatus.InProgress, service.reassignTask(actor, 5L, "recipient").getStatus());
+        verifyNoInteractions(taskMails);
     }
 
     @ParameterizedTest

@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
+import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
@@ -18,6 +21,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskReposito
 import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -53,7 +57,11 @@ class InstanceAssignmentActionNodeV1EligibilityTest {
         var tasks = mock(ProcessInstanceTaskRepository.class);
         var assignments = new ProcessAssignmentService(permissions, users, instances, tasks, mock(AuditService.class),
                 mock(ProcessNodeExecutionLoggerFactory.class), mock(UserService.class),
-                mock(AbstractConfigurableTemplateResolver.class));
+                mock(AbstractConfigurableTemplateResolver.class),
+                mock(ProcessNodeRepository.class),
+                mock(ProcessNodeDefinitionService.class),
+                mock(ProcessTaskMailService.class),
+                mock(ProcessInstanceMailService.class));
         var resolver = new AssignmentContextAssigneeResolverService(
                 mock(VPotentialProcessInstanceAccessRepository.class), tasks, assignments);
         node = new InstanceAssignmentActionNodeV1(resolver, assignments, mock(UserDeputyService.class));
