@@ -1051,6 +1051,30 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void computedRowsCanReturnANumericIdOfTheProcessData() throws Exception {
+        var ada = Map.<String, Object>of("id", 1, "name", "Ada", "age", 33);
+        var bob = Map.<String, Object>of("id", 2, "name", "Bob", "age", 41);
+        var cem = Map.<String, Object>of("id", 3, "name", "Cem", "age", 52);
+        var renamed = ".map(member => ({id: member.id, values: {memberName: member.name + ' L.'}}))";
+        var renamedAda = Map.of("id", 1, "name", "Ada L.", "age", 33);
+        var renamedBob = Map.of("id", 2, "name", "Bob L.", "age", 41);
+
+        assertEquals(List.of(renamedAda), completeMembers("$.members.filter(member => member.age < 40)" + renamed, List.of(ada, bob)));
+        assertEquals(List.of(renamedAda), completeMembers("$.members.filter(member => member.age < 40)" + renamed, List.of(bob, ada)));
+        assertEquals(List.of(renamedAda, renamedBob), completeMembers("$.members.filter(member => member.age < 50)" + renamed, List.of(cem, bob, ada).reversed()));
+        assertEquals(List.of(renamedAda, renamedBob), completeMembers("[...$.members].sort((a, b) => a.id - b.id)" + renamed, List.of(bob, ada)));
+        // An ID that several rows have shows nothing.
+        assertAmbiguousRows("$.members.filter(member => member.age < 40)" + renamed, List.of(ada, Map.of("id", 1, "name", "Bob", "age", 41)));
+        // The name does not have to resemble the former one.
+        assertEquals(List.of(Map.of("id", 1, "name", "Grace", "age", 33)),
+                completeMembers("$.members.filter(member => member.id === 1).map(member => ({id: member.id, values: {memberName: 'Grace'}}))", List.of(ada, bob)));
+    }
+
+    private Object completeMembers(String code, List<?> members) throws Exception {
+        return complete(ListRowTestSupport.computedMembersList(code), Map.of("members", members)).getProcessData().get("members");
+    }
+
+    @Test
     void computedRowsFromOtherDataKeepTheirPlaceIfTheyShowNothingElse() throws Exception {
         var processData = Map.<String, Object>of("levels", List.of("Kasse", "Vorstand"), "members", ListRowTestSupport.PROCESS_DATA.get("members"),
                 "application", Map.of("members", List.of(Map.of("role", "Kasse"), Map.of("role", "Vorstand"))));
@@ -1144,6 +1168,7 @@ class DataChangeActionNodeV1Test {
                 "$.members.filter(member => member.age > 40).map((member, index) => ({id: index + 1, values: {memberName: member.name}}))"),
                 Map.of("members", members)).getProcessData().get("members"));
         assertAmbiguousRows("$.members.filter(member => member.age > 40).map((member, index) => ({id: index + 1, values: {memberName: member.name + '!'}}))", members);
+        assertAmbiguousRows("[$.members[0].name, 'Dana'].map((name, index) => ({id: index + 1, values: {memberName: name}}))", members);
 
         // Dana shares the type with Ada. The name is hidden for the company, which must not hide the difference.
         var type = new TextInputElement();
