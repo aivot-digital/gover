@@ -7,6 +7,14 @@ import {useAppSelector} from '../../../../hooks/use-app-selector';
 import {UserConfigDefinition, UserConfigsApiService} from '../../../../services/user-configs-api-service';
 import {showErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 
+/**
+ * Reads the channels of a stored setting. An empty selection is stored as null, which must not become a channel itself.
+ */
+function toChannels(value: unknown): string[] {
+    const values = Array.isArray(value) ? value : [value];
+    return values.filter((channel): channel is string => typeof channel === 'string' && channel.length > 0);
+}
+
 export function AccountDetailsPageNotifications() {
     const dispatch = useAppDispatch();
     const user = useAppSelector(selectUser);
@@ -29,7 +37,7 @@ export function AccountDetailsPageNotifications() {
 
                 const configMap: Record<string, string[]> = {};
                 userConfigsRes.content.forEach(cfg => {
-                    configMap[cfg.key] = Array.isArray(cfg.value) ? cfg.value : [cfg.value];
+                    configMap[cfg.key] = toChannels(cfg.value);
                 });
                 setUserConfigs(configMap);
             })
@@ -42,9 +50,14 @@ export function AccountDetailsPageNotifications() {
 
     const handleChange = (key: string, channel: string, label: string, channelLabel: string) => {
         const currentValues = userConfigs[key] || [];
-        const newValues = currentValues.includes(channel)
+        const offeredChannels = definitions
+            .find(def => def.key === key)
+            ?.options
+            .map(option => option.value) ?? [];
+        // Only offered channels are saved, so values that are no channels, such as a stored "null", are dropped.
+        const newValues = (currentValues.includes(channel)
             ? currentValues.filter(v => v !== channel)
-            : [...currentValues, channel];
+            : [...currentValues, channel]).filter(v => offeredChannels.includes(v));
 
         setUserConfigs(prev => ({ ...prev, [key]: newValues }));
 
@@ -55,6 +68,8 @@ export function AccountDetailsPageNotifications() {
                 dispatch(showSuccessSnackbar(`Benachrichtigung "${label}" (${channelLabel}) ${action}.`));
             })
             .catch(() => {
+                // The switch shows the stored state again, because the change was not saved.
+                setUserConfigs(prev => ({ ...prev, [key]: currentValues }));
                 dispatch(showErrorSnackbar(`Fehler beim Speichern der Benachrichtigungseinstellung: "${label}".`));
             });
     };
