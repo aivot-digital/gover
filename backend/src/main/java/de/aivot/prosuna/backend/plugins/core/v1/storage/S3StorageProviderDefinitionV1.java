@@ -471,14 +471,36 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             objectsToDelete.add(new DeleteRequest.Object(item.objectName()));
         }
 
+        if (objectsToDelete.isEmpty()) {
+            return;
+        }
+
         var removeArgs = RemoveObjectsArgs
                 .builder()
                 .bucket(config.bucket)
                 .objects(objectsToDelete)
                 .build();
 
-        client
-                .removeObjects(removeArgs);
+        // The client removes the objects lazily: the requests are only sent while the result is iterated. The result
+        // contains an entry for every object that could not be removed.
+        String firstFailedObjectName = null;
+        for (var result : client.removeObjects(removeArgs)) {
+            try {
+                var failedObjectName = result.get().objectName();
+                if (firstFailedObjectName == null) {
+                    firstFailedObjectName = failedObjectName;
+                }
+            } catch (MinioException e) {
+                throw new StorageException(e, "Der Ordner konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.");
+            }
+        }
+
+        if (firstFailedObjectName != null) {
+            throw new StorageException(
+                    "Das Objekt %s konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.",
+                    StringUtils.quote(firstFailedObjectName)
+            );
+        }
     }
 
     @Nonnull

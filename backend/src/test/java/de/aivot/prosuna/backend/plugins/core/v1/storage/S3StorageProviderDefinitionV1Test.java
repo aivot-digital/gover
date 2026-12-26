@@ -19,9 +19,11 @@ import io.minio.Http;
 import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectsArgs;
 import io.minio.Result;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
+import io.minio.messages.DeleteResult;
 import io.minio.messages.Item;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,11 +37,13 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.ZonedDateTime;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -362,6 +366,59 @@ class S3StorageProviderDefinitionV1Test {
 
         assertEquals(lastModified.toInstant(), document.getCreated());
         assertEquals(lastModified.toInstant(), document.getUpdated());
+    }
+
+    @Test
+    void deleteFolderRunsTheLazyRemovalOfTheListedObjects() throws Exception {
+        var client = mock(MinioClient.class);
+        var item = mock(Item.class);
+        when(item.objectName()).thenReturn("folder/file.txt");
+        Iterable<Result<Item>> listedObjects = List.of(new Result<>(item));
+        when(client.listObjects(any(ListObjectsArgs.class))).thenReturn(listedObjects);
+
+        // The MinIO client only sends the removal while the returned result is iterated.
+        var removalRequested = new AtomicBoolean();
+        Iterable<Result<DeleteResult.Error>> removal = () -> {
+            removalRequested.set(true);
+            return Collections.emptyIterator();
+        };
+        when(client.removeObjects(any(RemoveObjectsArgs.class))).thenReturn(removal);
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).deleteFolder(createConfig(), "/folder/");
+
+        assertTrue(removalRequested.get());
+    }
+
+    @Test
+    void deleteFolderReportsObjectsThatCouldNotBeRemoved() throws Exception {
+        var client = mock(MinioClient.class);
+        var item = mock(Item.class);
+        when(item.objectName()).thenReturn("folder/file.txt");
+        Iterable<Result<Item>> listedObjects = List.of(new Result<>(item));
+        when(client.listObjects(any(ListObjectsArgs.class))).thenReturn(listedObjects);
+
+        var error = mock(DeleteResult.Error.class);
+        when(error.objectName()).thenReturn("folder/file.txt");
+        Iterable<Result<DeleteResult.Error>> removal = List.of(new Result<>(error));
+        when(client.removeObjects(any(RemoveObjectsArgs.class))).thenReturn(removal);
+
+        var exception = assertThrows(
+                StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).deleteFolder(createConfig(), "/folder/")
+        );
+
+        assertTrue(exception.getMessage().contains("folder/file.txt"));
+    }
+
+    @Test
+    void deleteFolderSkipsTheRemovalForAnEmptyFolder() throws Exception {
+        var client = mock(MinioClient.class);
+        Iterable<Result<Item>> listedObjects = List.of();
+        when(client.listObjects(any(ListObjectsArgs.class))).thenReturn(listedObjects);
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).deleteFolder(createConfig(), "/folder/");
+
+        verify(client, never()).removeObjects(any());
     }
 
     private static S3StorageProviderDefinitionV1.Config createConfig() {
