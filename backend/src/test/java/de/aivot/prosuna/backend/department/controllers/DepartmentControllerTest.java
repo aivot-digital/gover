@@ -107,6 +107,40 @@ class DepartmentControllerTest {
         verify(scopedAuditService, never()).addAuditEntry(any());
     }
 
+    @Test
+    void deletionCheckReturnsTheNumberOfAllManagedProcesses() throws ResponseException {
+        when(departmentRepository.existsById(DEPARTMENT_ID)).thenReturn(true);
+        when(departmentService.countManagedProcesses(DEPARTMENT_ID)).thenReturn(3L);
+
+        var response = controller.checkDeletion(null, DEPARTMENT_ID);
+
+        assertEquals(3L, response.managedProcessCount());
+        verify(permissionService)
+                .requireDepartmentPermission("staff", DEPARTMENT_ID, DepartmentPermissionProvider.DEPARTMENT_DELETE);
+    }
+
+    @Test
+    void deletionCheckIsLimitedToAccountsThatMayDeleteTheDepartment() throws ResponseException {
+        // A grant for another department or a system permission is resolved by the permission service; a missing
+        // grant for this department must keep the count private.
+        doThrow(ResponseException.forbidden()).when(permissionService)
+                .requireDepartmentPermission("staff", DEPARTMENT_ID, DepartmentPermissionProvider.DEPARTMENT_DELETE);
+
+        var exception = assertThrows(ResponseException.class, () -> controller.checkDeletion(null, DEPARTMENT_ID));
+
+        assertEquals(HttpStatus.FORBIDDEN, exception.getStatus());
+        verify(departmentService, never()).countManagedProcesses(any());
+    }
+
+    @Test
+    void deletionCheckReportsAMissingDepartment() {
+        when(departmentRepository.existsById(DEPARTMENT_ID)).thenReturn(false);
+
+        var exception = assertThrows(ResponseException.class, () -> controller.checkDeletion(null, DEPARTMENT_ID));
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+    }
+
     private static DepartmentEntity department() {
         return new DepartmentEntity()
                 .setId(DEPARTMENT_ID)

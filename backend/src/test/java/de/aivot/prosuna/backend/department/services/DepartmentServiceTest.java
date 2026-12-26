@@ -211,6 +211,16 @@ class DepartmentServiceTest {
     }
 
     @Test
+    void countManagedProcessesShouldCountEveryProcessOfTheDepartment() {
+        var processRepository = mock(ProcessRepository.class);
+        when(processRepository.countByDepartmentId(42)).thenReturn(3L);
+
+        var count = createService(mock(DepartmentRepository.class), processRepository).countManagedProcesses(42);
+
+        assertEquals(3L, count);
+    }
+
+    @Test
     void deleteShouldStoreInheritedSettingsOnSubDepartmentsBeforeTheyMoveToTheTopLevel() throws ResponseException {
         var departmentRepository = mock(DepartmentRepository.class);
         var shadowedDepartmentRepository = mock(VDepartmentShadowedRepository.class);

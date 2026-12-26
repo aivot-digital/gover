@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.audit.enums.AuditAction;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
+import de.aivot.prosuna.backend.department.dtos.DepartmentDeletionCheckResponseDTO;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.filters.DepartmentFilter;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
@@ -227,6 +228,37 @@ public class DepartmentController {
                 .log();
 
         return savedDepartment;
+    }
+
+    @GetMapping("{id}/deletion-check/")
+    @Operation(
+            summary = "Check whether a department can be deleted",
+            description = "Returns what currently keeps a department from being deleted. The number of managed " +
+                    "processes includes processes the requesting account may not read. Requires the permission `" +
+                    DepartmentPermissionProvider.DEPARTMENT_DELETE +
+                    "` for the affected organisation unit or at system level."
+    )
+    public DepartmentDeletionCheckResponseDTO checkDeletion(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @PathVariable Integer id
+    ) throws ResponseException {
+        var user = userService
+                .fromJWT(jwt)
+                .orElseThrow(ResponseException::unauthorized);
+
+        // The count reveals that processes exist which the account may not read. Only accounts that may delete the
+        // department need to know that, so the check requires the same permission as the deletion.
+        permissionService.requireDepartmentPermission(
+                user.getId(),
+                id,
+                DepartmentPermissionProvider.DEPARTMENT_DELETE
+        );
+
+        if (!departmentRepository.existsById(id)) {
+            throw ResponseException.notFound();
+        }
+
+        return new DepartmentDeletionCheckResponseDTO(departmentService.countManagedProcesses(id));
     }
 
     @DeleteMapping("{id}/")

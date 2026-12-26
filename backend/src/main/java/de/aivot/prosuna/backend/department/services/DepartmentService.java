@@ -257,6 +257,14 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
         }
     }
 
+    /**
+     * Counts every process the department manages. The count is not limited to the processes an account may read,
+     * because each of them keeps the department from being deleted.
+     */
+    public long countManagedProcesses(@Nonnull Integer departmentId) {
+        return processRepository.countByDepartmentId(departmentId);
+    }
+
     // The sub-departments change together with the deletion; neither may take effect without the other.
     @Nonnull
     @Override

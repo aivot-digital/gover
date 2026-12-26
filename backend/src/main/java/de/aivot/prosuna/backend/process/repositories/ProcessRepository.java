@@ -73,4 +73,6 @@ public interface ProcessRepository extends JpaRepository<ProcessEntity, Integer>
     long countByPublishedVersionIsNotNull();
 
     boolean existsByDepartmentId(@Nonnull Integer departmentId);
+
+    long countByDepartmentId(@Nonnull Integer departmentId);
 }
