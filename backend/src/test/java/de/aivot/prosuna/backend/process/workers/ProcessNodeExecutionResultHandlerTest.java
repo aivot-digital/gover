@@ -2177,7 +2177,7 @@ class ProcessNodeExecutionResultHandlerTest {
         private final Map<Integer, DepartmentEntity> departments = new HashMap<>();
 
         private TestDepartmentService(DepartmentEntity... departments) {
-            super(null, null, null);
+            super(null, null, null, null);
             for (var department : departments) {
                 this.departments.put(department.getId(), department);
             }

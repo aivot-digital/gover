@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.department.services;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.repositories.DepartmentRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.repositories.ThemeRepository;
 import org.junit.jupiter.api.Test;
@@ -171,11 +172,50 @@ class DepartmentServiceTest {
         verify(departmentRepository, never()).save(any(DepartmentEntity.class));
     }
 
+    @Test
+    void deleteShouldRejectDepartmentsThatStillManageProcesses() {
+        var departmentRepository = mock(DepartmentRepository.class);
+        var processRepository = mock(ProcessRepository.class);
+        var department = childDepartment();
+        when(departmentRepository.findById(department.getId())).thenReturn(Optional.of(department));
+        when(processRepository.existsByDepartmentId(department.getId())).thenReturn(true);
+
+        var service = createService(departmentRepository, processRepository);
+
+        var exception = assertThrows(ResponseException.class, () -> service.delete(department.getId()));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals(
+                "Die Organisationseinheit verwaltet noch einen oder mehrere Prozesse und kann deshalb nicht gelöscht werden.",
+                exception.getTitle()
+        );
+        verify(departmentRepository, never()).delete(any(DepartmentEntity.class));
+    }
+
+    @Test
+    void deleteShouldRemoveDepartmentsWithoutProcesses() throws ResponseException {
+        var departmentRepository = mock(DepartmentRepository.class);
+        var processRepository = mock(ProcessRepository.class);
+        var department = childDepartment();
+        when(departmentRepository.findById(department.getId())).thenReturn(Optional.of(department));
+        when(processRepository.existsByDepartmentId(department.getId())).thenReturn(false);
+
+        createService(departmentRepository, processRepository).delete(department.getId());
+
+        verify(departmentRepository).delete(department);
+    }
+
     private static DepartmentService createService(DepartmentRepository departmentRepository) {
+        return createService(departmentRepository, mock(ProcessRepository.class));
+    }
+
+    private static DepartmentService createService(DepartmentRepository departmentRepository,
+                                                   ProcessRepository processRepository) {
         return new DepartmentService(
                 departmentRepository,
                 mock(ThemeRepository.class),
-                mock(SystemService.class)
+                mock(SystemService.class),
+                processRepository
         );
     }
 

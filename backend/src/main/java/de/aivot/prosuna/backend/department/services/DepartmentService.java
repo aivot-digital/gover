@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.department.repositories.DepartmentRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.repositories.ThemeRepository;
@@ -29,13 +30,17 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
     private final DepartmentRepository departmentRepository;
     private final ThemeRepository themeRepository;
     private final SystemService systemService;
+    private final ProcessRepository processRepository;
 
     @Autowired
     public DepartmentService(DepartmentRepository departmentRepository,
-                             ThemeRepository themeRepository, SystemService systemService) {
+                             ThemeRepository themeRepository,
+                             SystemService systemService,
+                             ProcessRepository processRepository) {
         this.departmentRepository = departmentRepository;
         this.themeRepository = themeRepository;
         this.systemService = systemService;
+        this.processRepository = processRepository;
     }
 
     @Nonnull
@@ -248,7 +253,11 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
 
     @Override
     public void performDelete(@Nonnull DepartmentEntity department) throws ResponseException {
-        // TODO: Check if this department still has processes and prevent the deletion if so.
+        // The database deletes the processes a department manages together with it, including their instances.
+        // The department must therefore hand over or remove its processes first.
+        if (processRepository.existsByDepartmentId(department.getId())) {
+            throw ResponseException.conflict("Die Organisationseinheit verwaltet noch einen oder mehrere Prozesse und kann deshalb nicht gelöscht werden.");
+        }
 
         departmentRepository
                 .delete(department);
