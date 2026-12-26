@@ -213,7 +213,9 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
             return null;
         }
 
-        if (item == null) {
+        // Deleted items stay in the database to keep their ID reserved. Like the list and the API, scripts no longer
+        // receive them.
+        if (item == null || item.getDeleted() != null) {
             return null;
         }
 

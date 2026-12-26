@@ -148,6 +148,20 @@ class DataObjectJavascriptPluginTest {
     }
 
     @Test
+    void retrieveDoesNotReturnDeletedItems() {
+        try (var jsService = new JavascriptEngine(new DataObjectJavascriptV1(dataObjectSchemaService, dataObjectItemService))) {
+            when(dataObjectItemService.retrieve(new DataObjectItemEntityId("contacts", "item-1")))
+                    .thenReturn(Optional.of(item("contacts", "item-1", mapOf("name", "Ada")).setDeleted(UPDATED)));
+
+            var result = jsService.evaluateCode(new JavascriptCode().setCode("_data_objects_v1.retrieve('contacts', 'item-1');"));
+
+            assertTrue(result.isNull());
+        } catch (Exception e) {
+            fail(e);
+        }
+    }
+
+    @Test
     void update() {
         try (var jsService = new JavascriptEngine(new DataObjectJavascriptV1(dataObjectSchemaService, dataObjectItemService))) {
             var id = new DataObjectItemEntityId("contacts", "item-1");
