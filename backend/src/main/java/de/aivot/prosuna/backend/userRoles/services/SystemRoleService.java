@@ -68,6 +68,11 @@ public class SystemRoleService implements EntityService<SystemRoleEntity, Intege
     public SystemRoleEntity create(@Nonnull SystemRoleEntity entity) throws ResponseException {
         validateSystemRolePermissionsForCreate(entity.getPermissions());
 
+        // The name is unique in the database. Checking it here gives a clear message instead of a constraint failure.
+        if (repository.existsByName(entity.getName())) {
+            throw duplicateNameException();
+        }
+
         // Force the generation of a new id
         entity.setId(null);
         // Directly save the entity
@@ -192,6 +197,10 @@ public class SystemRoleService implements EntityService<SystemRoleEntity, Intege
     public SystemRoleEntity performUpdate(@Nonnull Integer id, @Nonnull SystemRoleEntity entity, @Nonnull SystemRoleEntity existingEntity) throws ResponseException {
         validateSystemRolePermissionsForUpdate(entity.getPermissions(), existingEntity.getPermissions());
 
+        if (repository.existsByNameAndIdNot(entity.getName(), id)) {
+            throw duplicateNameException();
+        }
+
         // Update fields
         existingEntity.setName(entity.getName());
         existingEntity.setDescription(entity.getDescription());
@@ -201,6 +210,11 @@ public class SystemRoleService implements EntityService<SystemRoleEntity, Intege
 
         // Save updated entity
         return repository.save(existingEntity);
+    }
+
+    @Nonnull
+    private static ResponseException duplicateNameException() {
+        return ResponseException.conflict("Es gibt bereits eine Systemrolle mit diesem Namen. Bitte wählen Sie einen anderen Namen.");
     }
 
     @Nonnull

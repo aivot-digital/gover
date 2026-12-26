@@ -15,8 +15,43 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class UserRoleServiceTest {
+    @Test
+    void createShouldRejectANameThatIsAlreadyUsed() {
+        var repository = mock(UserRoleRepository.class);
+        when(repository.existsByName("Sachbearbeitung")).thenReturn(true);
+        var service = new UserRoleService(repository, List.of(new DepartmentPermissionProvider()));
+        var entity = new UserRoleEntity()
+                .setName("Sachbearbeitung")
+                .setPermissions(List.of());
+
+        var exception = assertThrows(ResponseException.class, () -> service.create(entity));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals("Es gibt bereits eine Domänenrolle mit diesem Namen. Bitte wählen Sie einen anderen Namen.", exception.getTitle());
+        verify(repository, never()).save(entity);
+    }
+
+    @Test
+    void updateShouldRejectTheNameOfAnotherRole() {
+        var repository = mock(UserRoleRepository.class);
+        when(repository.existsByNameAndIdNot("Betrachtung", 4)).thenReturn(true);
+        var service = new UserRoleService(repository, List.of(new DepartmentPermissionProvider()));
+        var existingEntity = new UserRoleEntity()
+                .setId(4)
+                .setName("Sachbearbeitung")
+                .setPermissions(List.of());
+
+        var exception = assertThrows(ResponseException.class, () -> service.performUpdate(
+                4, new UserRoleEntity().setName("Betrachtung").setPermissions(List.of()), existingEntity));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals("Sachbearbeitung", existingEntity.getName());
+        verify(repository, never()).save(existingEntity);
+    }
+
     @Test
     void createShouldRejectPermissionsThatAreNotDomainAssignable() {
         var repository = mock(UserRoleRepository.class);
