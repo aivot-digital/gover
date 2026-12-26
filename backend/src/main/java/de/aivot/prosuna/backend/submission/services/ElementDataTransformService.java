@@ -240,6 +240,7 @@ public class ElementDataTransformService {
      * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
      * @param editable        whether people can edit lists in it
      * @param computedBy      the list whose function has computed the row, or {@code null}
+     * @param readsRows       whether that function can read the array of the row, and not only rows from elsewhere
      */
     private record RowScope(@Nonnull List<? extends BaseElement> elements,
                             @Nonnull Map<String, Object> effectiveValues,
@@ -250,7 +251,8 @@ public class ElementDataTransformService {
                             @Nonnull List<BaseFormElement> currentInputs,
                             @Nonnull List<Integer> replicationIndices,
                             boolean editable,
-                            @Nullable ReplicatingContainerLayoutElement computedBy) {
+                            @Nullable ReplicatingContainerLayoutElement computedBy,
+                            boolean readsRows) {
         @Nonnull
         private static RowScope of(@Nonnull BaseElement rootElement,
                                    @Nonnull Map<String, Object> effectiveValues,
@@ -258,7 +260,7 @@ public class ElementDataTransformService {
                                    @Nonnull Map<String, Object> processData,
                                    @Nonnull AuthoredElementValues currentValues,
                                    @Nonnull List<BaseFormElement> currentInputs) {
-            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, List.of(), true, null);
+            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, List.of(), true, null, false);
         }
     }
 
@@ -341,6 +343,7 @@ public class ElementDataTransformService {
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
+        var readsRows = list.computedBy() != null && computationReadsRows(list);
         List<Integer> currentIndices;
         if (sharedOrder != null) {
             rows = list.computedBy() == null
@@ -351,7 +354,6 @@ public class ElementDataTransformService {
         } else if (list.computedBy() == null) {
             currentIndices = findRowIndices(rows, currentRows);
         } else {
-            var readsRows = computationReadsRows(list);
             // A computation that does not read the rows cannot move them either, but it can return the IDs of other rows.
             var usePosition = rows.size() == currentRows.size()
                     && !(readsRows ? rearrangesRows(list) : haveOtherIds(list, rows, currentRows));
@@ -403,7 +405,8 @@ public class ElementDataTransformService {
                     currentRow == null || currentElement == null ? List.of() : currentElement.getRowChildren(currentRow.getId()),
                     appendReplicationIndex(scope.replicationIndices(), rowIndex),
                     list.editable(),
-                    list.computedBy()
+                    list.computedBy(),
+                    readsRows
             ));
         }
         return rowScopes;
@@ -534,7 +537,7 @@ public class ElementDataTransformService {
         var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
         var positions = IntStream.range(0, rows.size()).boxed().toList();
         // The shown values must not decide here: a new value can be the one that another row had before.
-        if (usePosition && mapsRows(scopedList)) {
+        if (usePosition && computationReadsRows(scopedList) && mapsRows(scopedList)) {
             return new ArrayList<>(positions.stream().map(index -> hasOtherId(rowIds.get(index), sourceIds.get(index)) ? -1 : index).toList());
         }
 
@@ -766,6 +769,9 @@ public class ElementDataTransformService {
      * array with the same key elsewhere, such as {@code $.application.members}.
      */
     private boolean computationReadsRows(@Nonnull ScopedList list) {
+        if (list.computedBy() == list.scope().computedBy() && !list.scope().readsRows()) {
+            return false;
+        }
         var code = computationCode(list.computedBy());
         // Code that passes on all process data, such as Object.values($), can read every array.
         return READS_ALL_DATA.matcher(code).find() || findRowListSegments(list).stream().anyMatch(segments -> {

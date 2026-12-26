@@ -824,6 +824,22 @@ class DataChangeActionNodeV1Test {
         assertThrows(ResponseException.class, () -> completePets("member.order.map(chip => member.pets.find(pet => pet.chip === chip))"));
     }
 
+    @Test
+    void nestedRowsFromOtherDataWithTheSameKeyFollowTheirValuesInsteadOfTheirPosition() throws Exception {
+        var members = ListRowTestSupport.membersListWithPets();
+        members.setDisabled(true);
+        members.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "$.application.persons.map(person => ({memberName: person.name, petsList: person.pets.map(pet => ({petName: pet.name}))}))")));
+        var mia = Map.of("name", "Mia", "chip", 1);
+        var rex = Map.of("name", "Rex", "chip", 2);
+
+        var completed = complete(members, Map.of(
+                "application", Map.of("persons", List.of(Map.of("name", "Ada", "pets", List.of(Map.of("name", "Rex"), Map.of("name", "Mia"))))),
+                "members", List.of(Map.of("name", "Ada", "age", 33, "pets", List.of(mia, rex)))));
+
+        assertEquals(List.of(Map.of("name", "Ada", "age", 33, "pets", List.of(rex, mia))), completed.getProcessData().get("members"));
+    }
+
     private Object completePets(String pets) throws Exception {
         var members = ListRowTestSupport.membersListWithPets();
         members.setDisabled(true);
