@@ -72,6 +72,7 @@ import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
+import de.aivot.prosuna.backend.utils.MapUtils;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1547,6 +1548,97 @@ class ProcessNodeExecutionResultHandlerTest {
                 ),
                 task.getProcessData()
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"result", "integration.result", "rows[0].result", "rows[*].result"})
+    void outputMappingsKeepTheProcessDataOfEarlierTasksAndTheInitialPayload(String target) throws Exception {
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService());
+        var instance = processInstance();
+        // The copy uses the mutable containers that persisted JSON is read into.
+        instance.setInitialPayload(MapUtils.deepCopy(processDataWithResult("Start")));
+
+        var first = mapResult(handler, instance, null, target, "A");
+        var second = mapResult(handler, instance, first, target, "B");
+        assertMappedResult("Start", instance.getInitialPayload(), target);
+        assertMappedResult("A", first.getProcessData(), target);
+        assertMappedResult("B", second.getProcessData(), target);
+
+        var repeated = mapResult(handler, instance, first, target, "C");
+        assertMappedResult("A", first.getProcessData(), target);
+        assertMappedResult("B", second.getProcessData(), target);
+        assertMappedResult("C", repeated.getProcessData(), target);
+    }
+
+    @Test
+    void outputMappingsIntoAnotherMappedOutputKeepTheNodeData() throws Exception {
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService());
+        var task = processInstanceTask(null);
+
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Request", List.of(
+                        new ProcessNodeOutput("response", "Response", "Structured response", "unknown"),
+                        new ProcessNodeOutput("text", "Text", "Response text", "string"))),
+                new AuthoredElementValues(),
+                processNode("Request", Map.of("response", "integration", "text", "integration.text")),
+                processInstance(), task, null,
+                new ProcessNodeExecutionResultTaskUpdated().setNodeData(
+                        MapUtils.deepCopy(Map.of("response", Map.of("value", "A"), "text", "raw"))));
+
+        assertEquals(Map.of("integration", Map.of("value", "A", "text", "raw")), task.getProcessData());
+        assertEquals(Map.of("response", Map.of("value", "A"), "text", "raw"), task.getNodeData());
+    }
+
+    @Test
+    void outputMappingsWithWildcardsWriteAnIndependentValueIntoEachRow() throws Exception {
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService());
+        var instance = processInstance();
+        instance.setInitialPayload(MapUtils.deepCopy(Map.of("rows", List.of(Map.of("result", "Start"), Map.of("result", "Start")))));
+        var task = processInstanceTask(null);
+
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Request", List.of(
+                        new ProcessNodeOutput("response", "Response", "Structured response", "unknown"),
+                        new ProcessNodeOutput("text", "Text", "Response text", "string"))),
+                new AuthoredElementValues(),
+                processNode("Request", Map.of("response", "rows[*].result", "text", "rows[0].result.text")),
+                instance, task, null,
+                new ProcessNodeExecutionResultTaskUpdated().setNodeData(
+                        Map.of("response", Map.of("value", "A"), "text", "raw")));
+
+        assertEquals(Map.of("rows", List.of(
+                Map.of("result", Map.of("value", "A", "text", "raw")),
+                Map.of("result", Map.of("value", "A")))), task.getProcessData());
+    }
+
+    private static ProcessInstanceTaskEntity mapResult(ProcessNodeExecutionResultHandler handler,
+                                                       ProcessInstanceEntity instance,
+                                                       ProcessInstanceTaskEntity previousTask,
+                                                       String target,
+                                                       String value) throws Exception {
+        var task = processInstanceTask(null);
+        handler.handleResult(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Request", List.of(
+                        new ProcessNodeOutput("result", "Result", "Mapped result", "string"))),
+                new AuthoredElementValues(), processNode("Request", Map.of("result", target)),
+                instance, task, previousTask,
+                new ProcessNodeExecutionResultTaskUpdated().setNodeData(Map.of("result", value)));
+        return task;
+    }
+
+    private static void assertMappedResult(String expected, Map<String, Object> processData, String target) {
+        var start = processDataWithResult("Start");
+        var changed = processDataWithResult(expected);
+        var root = target.split("[.\\[]")[0];
+        for (var key : start.keySet()) {
+            assertEquals((key.equals(root) ? changed : start).get(key), processData.get(key), key);
+        }
+    }
+
+    private static Map<String, Object> processDataWithResult(String value) {
+        return Map.of("result", value,
+                "integration", Map.of("result", value, "kept", true),
+                "rows", List.of(Map.of("result", value, "kept", true)));
     }
 
     @Test
