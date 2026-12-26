@@ -22,7 +22,12 @@ export const systemConfigSlice = createSlice({
             }
 
             for (const [key, value] of Object.entries(action.payload)) {
-                state[key] = String(value);
+                if (value == null) {
+                    // An unset value must not turn into the text "null", which readers would take for a set value.
+                    delete state[key];
+                } else {
+                    state[key] = String(value);
+                }
             }
         },
         setSystemConfig: (state, action: PayloadAction<SystemConfig>) => {
