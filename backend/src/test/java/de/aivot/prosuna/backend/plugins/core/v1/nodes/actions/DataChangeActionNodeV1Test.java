@@ -703,9 +703,7 @@ class DataChangeActionNodeV1Test {
                 "$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))", List.of(bob),
                 "[{memberName: 'Dana'}, ...$.members.map(member => ({memberName: member.name}))]", List.of(dana, ada, bob),
                 // The IDs of the computation name no row of the process data.
-                "$.members.map(member => ({id: member.name, values: {memberName: member.name}}))", List.of(ada, bob),
-                // All rows are different ones, and none of them can be a changed member.
-                "[{memberName: 'Dana'}]", List.of(dana)
+                "$.members.map(member => ({id: member.name, values: {memberName: member.name}}))", List.of(ada, bob)
         );
 
         for (var entry : expectedMembers.entrySet()) {
@@ -801,6 +799,8 @@ class DataChangeActionNodeV1Test {
 
         assertAmbiguousRows(code.replace("$.members", "[...$.members].reverse()"), members);
         assertAmbiguousRows(code.replace("$.members", "$.members.filter(member => member.age > 40)"), members);
+        // Nothing shows whether Dana is a changed member.
+        assertAmbiguousRows("[{memberName: 'Dana'}]", members);
         // Someone else takes the place of Bob.
         assertAmbiguousRows("[...$.members.filter(member => member.age < 40).map(member => ({memberName: member.name})), {memberName: 'Dana'}]", members);
 
@@ -1020,15 +1020,34 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
-    void computedRowsFromOtherDataCanDiffer() throws Exception {
+    void computedRowsFromOtherDataKeepTheirOtherDataOrAreRejected() throws Exception {
+        var ada = Map.<String, Object>of("name", "Ada", "age", 33);
+        var bob = Map.<String, Object>of("name", "Bob", "age", 41);
+        var renamedAda = Map.of("name", "Ada L.", "age", 33);
+
+        assertEquals(List.of(renamedAda), completeFromApplication(List.of("Ada L."), List.of(ada)));
+        assertEquals(List.of(renamedAda, bob), completeFromApplication(List.of("Ada L.", "Bob"), List.of(ada, bob)));
+        assertEquals(List.of(bob, ada, Map.of("name", "Dana")), completeFromApplication(List.of("Bob", "Ada", "Dana"), List.of(ada, bob)));
+        assertEquals(List.of(bob), completeFromApplication(List.of("Bob"), List.of(ada, bob)));
+        // Nothing else than the names is stored, so nothing can be lost.
+        assertEquals(List.of(Map.of("name", "Ada L.")), completeFromApplication(List.of("Ada L."), List.of(Map.of("name", "Ada"), Map.of("name", "Bob"))));
+
+        // More rows than before with the values that a row had only leave that row in its place.
+        assertEquals(List.of(Map.of("name", "Bob", "age", 33), bob), completeFromApplication(List.of("Bob", "Bob"), List.of(ada, bob)));
+
+        // Nothing shows whether the renamed row is Ada, Bob or someone else.
+        for (var names : List.of(List.of("Ada L."), List.of("Bob", "Ada L."), List.of("Dana", "Ada L.", "Bob"))) {
+            assertThrows(ResponseException.class, () -> completeFromApplication(names, List.of(ada, bob)), names.toString());
+        }
+    }
+
+    private Object completeFromApplication(List<String> names, List<?> persons) throws Exception {
         var members = ListRowTestSupport.computedMembersList("$.application.persons.filter(person => person.name).map(person => ({memberName: person.name}))");
         members.setDestinationKey("file.persons");
-
         var completed = complete(members, Map.of(
-                "application", Map.of("persons", List.of(Map.of("name", "Ada L."))),
-                "file", Map.of("persons", List.of(Map.of("name", "Ada", "age", 33)))));
-
-        assertEquals(Map.of("persons", List.of(Map.of("name", "Ada L."))), completed.getProcessData().get("file"));
+                "application", Map.of("persons", names.stream().map(name -> Map.of("name", name)).toList()),
+                "file", Map.of("persons", persons)));
+        return ((Map<?, ?>) completed.getProcessData().get("file")).get("persons");
     }
 
     @Test
@@ -1126,7 +1145,7 @@ class DataChangeActionNodeV1Test {
                 Map.of("members", members)).getProcessData().get("members"));
         assertAmbiguousRows("$.members.filter(member => member.age > 40).map((member, index) => ({id: index + 1, values: {memberName: member.name + '!'}}))", members);
 
-        // Dana shares the type and the city with Ada. The name is hidden for the company, which must not hide the difference.
+        // Dana shares the type with Ada. The name is hidden for the company, which must not hide the difference.
         var type = new TextInputElement();
         type.setId("memberType");
         type.setDestinationKey("type");
@@ -1136,10 +1155,9 @@ class DataChangeActionNodeV1Test {
         name.setVisibility(new ElementVisibilityFunctions().setJavascriptCode(JavascriptCode.of("ctx.effectiveValues.memberType === 'Person'")));
         var list = ListRowTestSupport.computedMembersList("$.application.persons.map(person => ({memberType: person.type, memberName: person.name}))");
         list.setChildren(List.of(type, name));
-        var completed = complete(list, Map.of(
-                "application", Map.of("persons", List.of(Map.of("type", "Person", "name", "Dana"), Map.of("type", "Firma"))),
-                "members", List.of(Map.of("type", "Person", "name", "Ada", "age", 33), Map.of("type", "Firma", "age", 41))));
-        assertEquals(List.of(Map.of("type", "Person", "name", "Dana"), Map.of("type", "Firma", "age", 41)), completed.getProcessData().get("members"));
+        assertThrows(ResponseException.class, () -> complete(list, Map.of(
+                "application", Map.of("persons", List.of(Map.of("type", "Firma"), Map.of("type", "Person", "name", "Dana"))),
+                "members", List.of(Map.of("type", "Person", "name", "Ada", "age", 33), Map.of("type", "Firma", "age", 41)))));
     }
 
     @Test
@@ -1161,7 +1179,8 @@ class DataChangeActionNodeV1Test {
     void computedRowsFromElsewhereOnlyFollowTheirPositionUntilSomeoneMovesTheRows() throws Exception {
         var roles = ListRowTestSupport.rolesList();
         roles.setDisabled(true);
-        roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("[{memberRole: 'Kasse'}, {memberRole: 'Vorstand'}]")));
+        // Sorting other data moves no rows of the array.
+        roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("['Vorstand', 'Kasse'].sort().map(role => ({memberRole: role}))")));
         var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), roles), null), ListRowTestSupport.PROCESS_DATA);
         var inputs = node.getStaffTaskView(context).data();
 

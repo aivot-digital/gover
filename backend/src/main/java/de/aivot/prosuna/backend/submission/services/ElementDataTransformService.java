@@ -350,10 +350,12 @@ public class ElementDataTransformService {
             currentIndices = findRowIndices(rows, currentRows);
         } else {
             var readsRows = computationReadsRows(list);
-            currentIndices = !readsRows && canKeepPositions(list, rows, currentRows)
+            // A computation that does not read the rows cannot move them either.
+            var usePosition = rows.size() == currentRows.size() && !(readsRows && rearrangesRows(list));
+            currentIndices = !readsRows && usePosition && canKeepPositions(list, rows, currentRows)
                     ? IntStream.range(0, rows.size()).boxed().toList()
-                    : findComputedRowIndices(list, rows, currentRows, readsRows && rows.size() == currentRows.size());
-            if (alignment.conflicts() != null && readsRows && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments)) {
+                    : findComputedRowIndices(list, rows, currentRows, usePosition);
+            if (alignment.conflicts() != null && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments)) {
                 alignment.conflicts().add(new RowConflict(element, list.state(), null));
             }
         }
@@ -436,8 +438,9 @@ public class ElementDataTransformService {
         // Nothing but the position connects rows from elsewhere with the array, until someone removes or moves its rows.
         var hasOriginalPositions = order.indices().size() >= currentRows.size() && IntStream.range(0, order.indices().size())
                 .allMatch(index -> order.indices().get(index) == (index < currentRows.size() ? index : -1));
-        var positions = findComputedRowIndices(list, rows, originalRows,
-                readsRows ? rows.size() == originalRows.size() : hasOriginalPositions && rows.size() <= originalRows.size());
+        var positions = findComputedRowIndices(list, rows, originalRows, readsRows
+                ? rows.size() == originalRows.size() && !rearrangesRows(list)
+                : hasOriginalPositions && rows.size() <= originalRows.size());
         if (alignment.conflicts() != null && list.state() != null && positions.contains(-1)) {
             var canBeResolved = list.editable() && list.scope().computedBy() == null;
             alignment.conflicts().add(new RowConflict(list.element(), list.state(), canBeResolved ? order.list().element() : null));
@@ -513,7 +516,7 @@ public class ElementDataTransformService {
      * have for it, or else if it still shows the same values. The position decides about the remaining rows, unless
      * something shows that the computation moves or replaces rows.
      *
-     * @param originalRows the rows that the computation has read
+     * @param originalRows the rows that the computation can have read
      * @param usePosition  whether the remaining rows can belong to the original ones at the same position
      * @return a changeable list, with -1 for rows that belong to no original row or could belong to several ones
      */
@@ -526,9 +529,8 @@ public class ElementDataTransformService {
         var rowIds = findSourceIds(rows, originalRows);
         var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
         var positions = IntStream.range(0, rows.size()).boxed().toList();
-        var keepsPositions = usePosition && !rearrangesRows(scopedList);
         // The shown values must not decide here: a new value can be the one that another row had before.
-        if (keepsPositions && mapsRows(scopedList)) {
+        if (usePosition && mapsRows(scopedList)) {
             return new ArrayList<>(positions.stream().map(index -> hasOtherId(rowIds.get(index), sourceIds.get(index)) ? -1 : index).toList());
         }
 
@@ -563,25 +565,28 @@ public class ElementDataTransformService {
                         && !contradicts(contents.get(candidates.getFirst()), originalContents.get(originals.getFirst()))
                         && candidates.stream().map(contents::get).distinct().count() == 1
                         && originals.stream().map(originalContents::get).distinct().count() == 1) {
-                    for (var index = 0; index < originals.size(); index++) {
-                        if (!hasOtherId(rowIds.get(candidates.get(index)), sourceIds.get(originals.get(index)))) {
-                            indices.set(candidates.get(index), originals.get(index));
+                    // With more rows than before, those at the original positions are not the new ones.
+                    var hasNewRows = candidates.size() > originals.size();
+                    var otherCandidates = candidates.stream().filter(index -> !hasNewRows || !originals.contains(index)).iterator();
+                    for (var original : originals) {
+                        var candidate = hasNewRows && candidates.contains(original) ? original : otherCandidates.next();
+                        if (!hasOtherId(rowIds.get(candidate), sourceIds.get(original))) {
+                            indices.set(candidate, original);
                         }
                     }
                 }
             });
         }
 
-        if (keepsPositions && positions.stream().allMatch(index -> indices.get(index) < 0 || indices.get(index).equals(index))) {
+        if (usePosition && positions.stream().allMatch(index -> indices.get(index) < 0 || indices.get(index).equals(index))) {
             positions.stream().filter(index -> !hasOtherId(rowIds.get(index), sourceIds.get(index))).forEach(index -> indices.set(index, index));
         }
         return indices;
     }
 
-    /** Whether rows from elsewhere can belong to the original ones, because they have no IDs of these and none shows another value. */
+    /** Whether as many rows from elsewhere belong to the original ones, because they have no IDs of these and none shows another value. */
     private boolean canKeepPositions(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
-        return rows.size() == originalRows.size()
-                && findSourceIds(rows, originalRows).stream().allMatch(Objects::isNull)
+        return findSourceIds(rows, originalRows).stream().allMatch(Objects::isNull)
                 && IntStream.range(0, rows.size()).noneMatch(index ->
                         contradicts(visibleContents(list.element(), rows.get(index)), visibleContents(list.element(), originalRows.get(index))));
     }
