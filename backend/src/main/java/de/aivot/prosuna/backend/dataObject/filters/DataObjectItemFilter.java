@@ -1,7 +1,9 @@
 package de.aivot.prosuna.backend.dataObject.filters;
 
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntity;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.utils.specification.SpecificationBuilder;
 import jakarta.annotation.Nonnull;
 import org.springframework.data.jpa.domain.Specification;
@@ -10,6 +12,9 @@ import java.io.Serializable;
 import java.util.List;
 
 public class DataObjectItemFilter implements Filter<DataObjectItemEntity>, Serializable {
+    private static final String OPERATOR_EQUALS = "eq";
+    private static final String OPERATOR_NOT_EQUALS = "ne";
+
     private String schemaKey;
     private String id;
     private List<DataObjectFilterField> dataFields;
@@ -29,14 +34,55 @@ public class DataObjectItemFilter implements Filter<DataObjectItemEntity>, Seria
 
         if (dataFields != null) {
             for (var field : dataFields) {
+                // Incomplete field filters add no condition here. They are rejected by validate() before the list
+                // is read, because a skipped condition would return more items than the caller asked for.
+                if (field == null || field.operator == null || field.path == null) {
+                    continue;
+                }
+
                 switch (field.operator) {
-                    case "eq" -> filter.withJsonEquals("data", List.of(field.path), field.value);
-                    case "ne" -> filter.withJsonNotEquals("data", List.of(field.path), field.value);
+                    case OPERATOR_EQUALS -> filter.withJsonEquals("data", List.of(field.path), field.value);
+                    case OPERATOR_NOT_EQUALS -> filter.withJsonNotEquals("data", List.of(field.path), field.value);
+                    default -> {
+                    }
                 }
             }
         }
 
         return filter.build();
+    }
+
+    /**
+     * Rejects field filters that would not restrict the list: a filter without a path, without a comparison value or
+     * with an unknown operator adds no condition, so the list would silently contain all items of the schema.
+     */
+    public void validate() throws ResponseException {
+        if (dataFields == null) {
+            return;
+        }
+
+        for (var field : dataFields) {
+            if (field == null || field.path == null || field.path.isBlank()) {
+                throw ResponseException.badRequest("Ein Feldfilter für Datenobjekte enthält keinen Feldpfad.");
+            }
+
+            if (!OPERATOR_EQUALS.equals(field.operator) && !OPERATOR_NOT_EQUALS.equals(field.operator)) {
+                throw ResponseException.badRequest(
+                        "Der Feldfilter für %s verwendet den unbekannten Vergleich %s. Unterstützt werden %s und %s.",
+                        StringUtils.quote(field.path),
+                        StringUtils.quote(String.valueOf(field.operator)),
+                        StringUtils.quote(OPERATOR_EQUALS),
+                        StringUtils.quote(OPERATOR_NOT_EQUALS)
+                );
+            }
+
+            if (field.value == null) {
+                throw ResponseException.badRequest(
+                        "Der Feldfilter für %s enthält keinen Vergleichswert.",
+                        StringUtils.quote(field.path)
+                );
+            }
+        }
     }
 
     public String getSchemaKey() {
