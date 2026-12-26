@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineCo
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -622,6 +623,48 @@ class ManualActionNodeV1Test {
         assertEquals(Map.of(), completed.getNodeData().get("data"));
         assertFalse(completed.getNodeData().containsKey("diff"));
         assertEquals("<p>Telefonisch bestätigt.</p>", completed.getNodeData().get("remark"));
+    }
+
+    @Test
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved() throws Exception {
+        var context = staffContextWithList(ListRowTestSupport.membersList());
+
+        var result = node.onEventFromStaffTaskView(context,
+                ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), "complete").orElseThrow();
+
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
+    @Test
+    void computedListRowsKeepTheirOtherDataOrAreRejected() throws Exception {
+        var filtered = staffContextWithList(ListRowTestSupport.computedMembersList(
+                "$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))"));
+        var result = node.onEventFromStaffTaskView(filtered, node.getStaffTaskView(filtered).data(), "complete").orElseThrow();
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+
+        var changed = staffContextWithList(ListRowTestSupport.computedMembersList(
+                "[...$.members].reverse().map(member => ({memberName: member.name + '!'}))"));
+        var inputs = node.getStaffTaskView(changed).data();
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(changed, inputs, "complete"));
+    }
+
+    @Test
+    void conflictingRowsOfTwoListsForTheSameDataAreRejected() throws Exception {
+        var context = staffContextWithList(ListRowTestSupport.membersList(), ListRowTestSupport.rolesList());
+        var inputs = ListRowTestSupport.withAnotherRole(node.getStaffTaskView(context).data());
+
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, inputs, "complete"));
+    }
+
+    private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithList(ReplicatingContainerLayoutElement... lists) throws Exception {
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("list-root");
+        uiDefinition.setChildren(List.of(lists));
+        var configuration = configuration();
+        configuration.putLiteral(ManualActionNodeV1Config.UI_DEFINITION_FIELD_ID, uiDefinition);
+        var processData = ListRowTestSupport.PROCESS_DATA;
+        return new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(), Map.of(), processData), null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));
     }
 
     private static ProcessNodeExecutionContextUIStaff<ManualActionNodeV1Config> staffContextWithConditionalRequiredField()

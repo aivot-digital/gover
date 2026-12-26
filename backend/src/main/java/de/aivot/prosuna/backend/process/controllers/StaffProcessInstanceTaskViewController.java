@@ -3,17 +3,21 @@ package de.aivot.prosuna.backend.process.controllers;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementReferenceUtils;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.openApi.OpenApiConfiguration;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -229,23 +233,31 @@ public class StaffProcessInstanceTaskViewController {
             throw ResponseException.internalServerError("Die Aufgabenansicht muss ein Basis-Element sein.");
         }
 
-        AuthoredElementValues inputs;
-        try {
-            inputs = JsonMapperFactory
-                    .getInstance()
-                    .readValue(rawInputs, AuthoredElementValues.class);
-        } catch (JacksonException e) {
-            throw ResponseException.badRequest("Ungültige Eingabedaten.", e);
-        }
-
+        var inputs = parseInputs(rawInputs);
         var cleanEvent = resolveValidStaffEvent(rootLayout, staffView.events(), rawEvent);
         if (rawEvent != null && cleanEvent == null) {
             throw taskViewData.provider.unavailableStaffTaskEvent(rawEvent, inputs);
         }
+        // A page that was opened before an update still sends the random row IDs of the earlier version.
+        var unmatchedLists = staffView.prefilledValues() == null ? List.<AuthoredInputValueService.UnmatchedList>of()
+                : AuthoredInputValueService.adoptPrefilledRowIds(rootLayout, inputs, staffView.prefilledValues());
+        if (!unmatchedLists.isEmpty()) {
+            if (cleanEvent == null) {
+                // The draft would lose the changes to these lists while the page still shows them as saved.
+                throw ResponseException.conflictWithDetails(
+                        "Die Datensätze einer Liste konnten nicht zugeordnet werden. Ihre letzten Eingaben wurden deshalb nicht zwischengespeichert. "
+                                + "Laden Sie die Seite neu und nehmen Sie die Änderungen erneut vor.",
+                        LockVersioned.CONFLICT_DETAILS);
+            }
+            // The page finds the errors in rows by the IDs that it sent.
+            var submittedElementData = deriveStaffInputs(taskViewData, context, staffView, parseInputs(rawInputs), new ElementDerivationOptions());
+            unmatchedLists.forEach(list -> putUnmatchedListError(submittedElementData.getElementStates(), list));
+            throw ResponseException.badRequest(submittedElementData);
+        }
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         // Auto-saves keep incomplete drafts, so only events are validated.
         var derivationOptions = new ElementDerivationOptions();
-        var derivedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, derivationOptions);
+        var derivedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, derivationOptions);
 
         if (cleanEvent != null) {
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
@@ -266,7 +278,7 @@ public class StaffProcessInstanceTaskViewController {
 
         if (cleanEvent != null) {
             // The stored files can have other names, and other fields can depend on them.
-            var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
+            var normalizedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, new ElementDerivationOptions());
             FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
             taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
         }
@@ -342,7 +354,7 @@ public class StaffProcessInstanceTaskViewController {
 
         var layout = ElementStreamUtils.hasDynamicStructure(rootLayout)
                 ? ElementStreamUtils.collectRuntimeInputs(rootLayout, deriveStaffInputs(
-                        taskViewData, context, rootLayout, view.data(), new ElementDerivationOptions()).getElementStates())
+                        taskViewData, context, view, view.data(), new ElementDerivationOptions()).getElementStates())
                 : rootLayout;
         var attachmentKeys = new LinkedHashSet<>(fileUploadMultipartInputService.findRemovableAttachmentKeys(
                 layout, taskViewData.instance().getId(), taskViewData.task().getId()));
@@ -357,13 +369,42 @@ public class StaffProcessInstanceTaskViewController {
     @Nonnull
     private <NodeConfig> DerivedRuntimeElementData deriveStaffInputs(@Nonnull TaskViewData<NodeConfig> taskViewData,
                                                                      @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
-                                                                     @Nonnull BaseElement layout,
+                                                                     @Nonnull ProcessNodeStaffView view,
                                                                      @Nonnull AuthoredElementValues inputs,
                                                                      @Nonnull ElementDerivationOptions options) throws ResponseException {
+        options.setPrefilledValues(view.prefilledValues());
         taskViewData.provider().prepareStaffTaskViewDerivation(context, inputs, options);
         return elementDerivationService.derive(
-                new ElementDerivationRequest(layout, inputs, options, taskViewData.processExecutionData())
+                new ElementDerivationRequest((BaseElement) view.layout(), inputs, options, taskViewData.processExecutionData())
         );
+    }
+
+    @Nonnull
+    private static AuthoredElementValues parseInputs(@Nonnull String rawInputs) throws ResponseException {
+        try {
+            return JsonMapperFactory
+                    .getInstance()
+                    .readValue(rawInputs, AuthoredElementValues.class);
+        } catch (JacksonException e) {
+            throw ResponseException.badRequest("Ungültige Eingabedaten.", e);
+        }
+    }
+
+    private static void putUnmatchedListError(@Nonnull ComputedElementStates rootStates,
+                                              @Nonnull AuthoredInputValueService.UnmatchedList list) {
+        var states = rootStates;
+        var listId = list.listId();
+        for (var row : list.surroundingRows()) {
+            var surroundingList = states.get(row.listId());
+            // A list that is not visible has no rows, so its page shows no errors in them.
+            if (surroundingList == null || surroundingList.getSubStates() == null || surroundingList.getSubStates().size() <= row.index()) {
+                listId = row.listId();
+                break;
+            }
+            states = surroundingList.getSubStates().get(row.index()).getStates();
+        }
+        states.computeIfAbsent(listId, ignored -> new ComputedElementState())
+                .setError("Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und nehmen Sie Ihre Änderungen an dieser Liste erneut vor.");
     }
 
     @Nullable
@@ -439,7 +480,7 @@ public class StaffProcessInstanceTaskViewController {
 
         var derivationOptions = new ElementDerivationOptions()
                 .setSkipErrorsForElementIds(skipErrorsFor);
-        return deriveStaffInputs(taskViewData, context, (BaseElement) staffTaskView.layout(), authoredElementValues, derivationOptions);
+        return deriveStaffInputs(taskViewData, context, staffTaskView, authoredElementValues, derivationOptions);
     }
 
     private <NodeConfig> TaskViewData<NodeConfig> fetchTaskViewData(

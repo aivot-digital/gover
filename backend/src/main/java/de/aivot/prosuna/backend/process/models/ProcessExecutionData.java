@@ -1,13 +1,17 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.MapUtils;
+import jakarta.annotation.Nullable;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -82,14 +86,20 @@ public class ProcessExecutionData extends HashMap<String, Object> implements Clo
                 elementDataTransformService,
                 baseElement,
                 effectiveElementValues,
-                new ComputedElementStates()
+                new ComputedElementStates(),
+                null
         );
     }
 
+    /**
+     * @param prefilledValues the values that the form was prefilled with from this process data, to keep the data of list
+     *                        rows with their row, or {@code null} to write rows by position
+     */
     public ProcessExecutionData patchWithElementData(ElementDataTransformService elementDataTransformService,
                                                      BaseElement baseElement,
                                                      EffectiveElementValues effectiveElementValues,
-                                                     ComputedElementStates computedElementStates) {
+                                                     ComputedElementStates computedElementStates,
+                                                     @Nullable AuthoredElementValues prefilledValues) {
         var clone = new ProcessExecutionData();
         clone.putAll(MapUtils.deepCopy(this));
 
@@ -99,12 +109,18 @@ public class ProcessExecutionData extends HashMap<String, Object> implements Clo
             processData = new HashMap<>();
         }
 
-        var patchedProcessData = elementDataTransformService
-                .buildPayload(
+        var patchedProcessData = prefilledValues == null
+                ? elementDataTransformService.buildPayload(
                         baseElement,
                         effectiveElementValues,
                         computedElementStates,
                         processData
+                )
+                : elementDataTransformService.buildUpdatedProcessData(
+                        List.of(baseElement),
+                        new DerivedRuntimeElementData(effectiveElementValues, computedElementStates),
+                        processData,
+                        prefilledValues
                 );
         clone.put(PROCESS_DATA_KEY, patchedProcessData);
 

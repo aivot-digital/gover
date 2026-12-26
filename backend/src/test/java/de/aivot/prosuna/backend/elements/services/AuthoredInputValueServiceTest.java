@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.services;
 
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -11,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -190,5 +192,76 @@ class AuthoredInputValueServiceTest {
     @Test
     void shouldRejectAnUnwrappedNullEntryDuringDeserialization() {
         assertThrows(JacksonException.class, () -> jsonMapper.readValue("{\"field\":null}", AuthoredElementValues.class));
+    }
+
+    @Test
+    void shouldMatchRowsWithRandomIdsByPositionOnlyIfTheirOrderIsCertain() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId("list");
+        list.setChildren(List.of(name));
+        var prefilled = service.toPrefilledValues(list, Map.of("list", List.of(Map.of("name", "Ada"), Map.of("name", "Bob"))));
+        var prefilledIds = rowIds(prefilled);
+        var ada = "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01";
+        var bob = "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02";
+        var added = "019b0000-0000-7000-8000-000000000001";
+
+        assertEquals(prefilledIds, rowIds(service.toPrefilledValues(list, Map.of("list", List.of(Map.of("name", "Ada"), Map.of("name", "Bob"))))));
+
+        var unchanged = inputs(ada, added, bob);
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, unchanged, prefilled));
+        assertEquals(List.of(prefilledIds.getFirst(), added, prefilledIds.getLast()), rowIds(unchanged));
+
+        // Rows with the IDs of this version can be removed, moved and added.
+        var current = inputs(prefilledIds.getLast(), added);
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, current, prefilled));
+        assertEquals(List.of(prefilledIds.getLast(), added), rowIds(current));
+
+        var unmatched = List.of(new AuthoredInputValueService.UnmatchedList(List.of(), "list"));
+        var ambiguous = inputs(bob);
+        assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, ambiguous, prefilled));
+        assertEquals(prefilledIds, rowIds(ambiguous));
+        list.setSortable(true);
+        assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, bob), prefilled));
+
+        // Only one row of the process data is left for the row, wherever it is now.
+        var onlyOneLeft = inputs(added, bob, prefilledIds.getFirst());
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, onlyOneLeft, prefilled));
+        assertEquals(List.of(added, prefilledIds.getLast(), prefilledIds.getFirst()), rowIds(onlyOneLeft));
+    }
+
+    @Test
+    void shouldMatchRowsByTheIdsOfTheProcessDataBeforeTheirPosition() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId("list");
+        list.setSortable(true);
+        list.setChildren(List.of(name));
+        // An ID of the process data can look like that of a row that someone added.
+        var ada = "019b0000-0000-7000-8000-0000000000a1";
+        var added = "019b0000-0000-7000-8000-000000000001";
+        var prefilled = service.toPrefilledValues(list, Map.of("list", List.of(
+                Map.of("id", ada, "values", Map.of("name", "Ada")), Map.of("id", "b-2", "values", Map.of("name", "Bob")))));
+        var prefilledIds = rowIds(prefilled);
+
+        var moved = inputs("b-2", added, ada);
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, moved, prefilled.clone()));
+
+        assertEquals(List.of(prefilledIds.getLast(), added, prefilledIds.getFirst()), rowIds(moved));
+        assertFalse(JsonMapperFactory.getInstance().writeValueAsString(prefilled).contains("b-2"), "The browser does not get the IDs of the process data");
+    }
+
+    private static AuthoredElementValues inputs(String... rowIds) {
+        return new AuthoredElementValues().putLiteral("list", Arrays.stream(rowIds)
+                .map(id -> Map.of("id", id, "values", Map.of()))
+                .toList());
+    }
+
+    private static List<String> rowIds(AuthoredElementValues values) {
+        return ReplicatingContainerLayoutElement._formatValue(values.getLiteral("list")).stream()
+                .map(ReplicatingContainerLayoutElementValue::getId)
+                .toList();
     }
 }

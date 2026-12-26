@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -407,11 +408,14 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
                 new TaskViewEvent("Freigabe erteilen", EVENT_APPROVE),
                 new TaskViewEvent("Freigabe ablehnen", EVENT_REJECT)
         );
-        var effectiveValues = elementDataTransformService.buildEffectiveValues(
-                layout, context.getThisTask().getProcessData()
-        );
-        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(layout, effectiveValues);
-        return ProcessNodeStaffView.of(context, layout, events, initialData);
+        return ProcessNodeStaffView.ofPrefilled(context, layout, events, prefilledValues(layout, context));
+    }
+
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull GroupLayoutElement layout,
+                                                  @Nonnull ProcessNodeExecutionContextUIStaff<ApprovalActionNodeV1Config> context) {
+        return authoredInputValueService.toPrefilledValues(layout,
+                elementDataTransformService.buildEffectiveValues(layout, context.getThisTask().getProcessData()));
     }
 
     @Nonnull
@@ -501,21 +505,25 @@ public class ApprovalActionNodeV1 implements ProcessNodeDefinition<ApprovalActio
         var approved = PORT_APPROVED.equals(port);
         var configuration = context.getConfigurationOfExecutingNode();
         var reviewItems = reviewItems(context, configuration);
+        var layout = buildStaffTaskLayout(configuration, reviewItems);
+        var prefilledValues = prefilledValues(layout, context);
         var derivedRuntimeData = elementDerivationService
-                .derive(new ElementDerivationRequest(buildStaffTaskLayout(configuration, reviewItems), update,
+                .derive(new ElementDerivationRequest(layout, update,
+                        new ElementDerivationOptions().setPrefilledValues(prefilledValues),
                         context.getCurrentProcessExecutionData()));
         if (derivedRuntimeData.hasAnyError()) {
             throw ResponseException.badRequest(derivedRuntimeData);
         }
         var effectiveValues = derivedRuntimeData.getEffectiveValues();
         var remarkText = (String) effectiveValues.get(TASK_VIEW_REMARK_FIELD_ID);
-        var processDataUiDefinition = MODE_DATA.equals(configuration.contentMode)
-                ? configuration.dataContent
-                : null;
+        var processDataUiDefinitions = MODE_DATA.equals(configuration.contentMode)
+                ? List.of(configuration.dataContent)
+                : List.<GroupLayoutElement>of();
         var updatedProcessData = elementDataTransformService.buildUpdatedProcessData(
-                processDataUiDefinition,
+                processDataUiDefinitions,
                 derivedRuntimeData,
-                context.getThisTask().getProcessData()
+                context.getThisTask().getProcessData(),
+                prefilledValues
         );
 
         var nodeData = new LinkedHashMap<String, Object>();

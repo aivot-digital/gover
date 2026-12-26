@@ -453,9 +453,7 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
         var uiDefinition = customTaskView(context.getConfigurationOfExecutingNode());
         if (uiDefinition != null) {
             layout.setChildren(List.of(copyOf(uiDefinition)));
-            var initialData = authoredInputValueService.toLiteralAuthoredElementValues(uiDefinition,
-                    elementDataTransformService.buildEffectiveValues(uiDefinition, context.getThisTask().getProcessData()));
-            return ProcessNodeStaffView.of(context, layout, events, initialData);
+            return ProcessNodeStaffView.ofPrefilled(context, layout, events, prefilledValues(uiDefinition, context));
         }
 
         var fileNumberField = new TextInputElement();
@@ -466,6 +464,13 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
         fileNumberField.setMaxCharacters(MAX_FILE_NUMBER_LENGTH);
         layout.setChildren(List.of(fileNumberField));
         return ProcessNodeStaffView.of(context, layout, events, new AuthoredElementValues());
+    }
+
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull GroupLayoutElement uiDefinition,
+                                                  @Nonnull ProcessNodeExecutionContextUIStaff<FileNumberAssignmentActionNodeV1Config> context) {
+        return authoredInputValueService.toPrefilledValues(uiDefinition,
+                elementDataTransformService.buildEffectiveValues(uiDefinition, context.getThisTask().getProcessData()));
     }
 
     @Nonnull
@@ -485,9 +490,11 @@ public class FileNumberAssignmentActionNodeV1 implements ProcessNodeDefinition<F
         }
 
         // Derive like the task view controller did, so visibility conditions on process data agree with its validation.
+        var prefilledValues = prefilledValues(uiDefinition, context);
         var derived = elementDerivationService.derive(new ElementDerivationRequest(uiDefinition, update,
-                new ElementDerivationOptions(), context.getCurrentProcessExecutionData()));
-        var processData = elementDataTransformService.buildUpdatedProcessData(uiDefinition, derived, context.getThisTask().getProcessData());
+                new ElementDerivationOptions().setPrefilledValues(prefilledValues), context.getCurrentProcessExecutionData()));
+        var processData = elementDataTransformService.buildUpdatedProcessData(List.of(uiDefinition), derived,
+                context.getThisTask().getProcessData(), prefilledValues);
         // Read the derived field value: a hidden field must not fall back to a file number stored in the process data.
         var fileNumber = requireEnteredFileNumber(findFileNumberInput(uiDefinition, config.fileNumberDataKey)
                 .map(input -> derived.getEffectiveValues().get(input.getId()))

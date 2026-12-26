@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.submission.services;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.EffectiveValueSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
@@ -14,7 +15,9 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
@@ -23,6 +26,10 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Builds the outbound destination payload from authored element values and the element tree.
@@ -53,6 +60,13 @@ import java.util.*;
 @Service
 public class ElementDataTransformService {
     private static final Object PAYLOAD_VALUE_NOT_FOUND = new Object();
+    private static final Pattern READS_ALL_DATA = Pattern.compile("(?<![\\w$])\\$(?!\\s*(\\?\\.|[.\\[\\w{$]))");
+    private static final Pattern MOVES_ROWS = Pattern.compile("\\.\\s*(sort|toSorted|sortBy|orderBy|reverse|toReversed)\\s*\\(");
+    // Not filter(Boolean), which usually joins the texts of one row.
+    private static final Pattern REMOVES_ROWS = Pattern.compile("\\.\\s*(flatMap|slice|splice|toSpliced|shift|pop|filter(?!\\s*\\(\\s*Boolean))\\s*\\(");
+    private static final Pattern ADDS_ROWS = Pattern.compile("\\.\\s*(concat|unshift|splice|toSpliced)\\s*\\(|\\[\\s*\\.\\.\\.");
+    // Such as id: index + 1, but not id: member.id or id: 1.
+    private static final Pattern NUMBERS_ROWS = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?!\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))");
 
     /**
      * Creates a payload map for the given form tree.
@@ -130,36 +144,13 @@ public class ElementDataTransformService {
     }
 
     /**
-     * Applies runtime-derived form values to a null-preserving copy of the current process data.
-     * The supplied process data is not mutated. If no form tree is provided, an unchanged copy is
-     * returned.
-     *
-     * @param rootElement the form tree defining which values are written and their destination keys
-     * @param derivedRuntimeData the effective values and runtime element states to apply
-     * @param currentProcessData the process data to copy and update
-     * @return a copy of the process data with the mapped form values applied
-     */
-    @Nonnull
-    public Map<String, Object> buildUpdatedProcessData(@Nullable BaseElement rootElement,
-                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
-                                                       @Nonnull Map<String, Object> currentProcessData) {
-        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
-        return buildPayload(
-                rootElement,
-                derivedRuntimeData.getEffectiveValues(),
-                derivedRuntimeData.getElementStates(),
-                processDataCopy
-        );
-    }
-
-    /**
-     * Applies runtime-derived form values like
-     * {@link #buildUpdatedProcessData(BaseElement, DerivedRuntimeElementData, Map)}, but keeps data that the form does
-     * not contain with its row when rows were added, removed or moved. Rows are matched by ID instead of position, and
-     * new rows start without data of another row.
+     * Applies runtime-derived form values to a null-preserving copy of the current process data, which is not mutated.
+     * Data that the form does not contain stay with their row when rows were added, removed or moved. Rows are matched by
+     * ID instead of position, and new rows start without data of another row.
      *
      * @param rootElements  the form trees, whose element IDs differ. Where several write to the same destination, the
-     *                      first one decides the value and, for an array, which rows it has.
+     *                      first one decides the value and, for an array, which rows it has. Within a form tree, the first
+     *                      list that people can edit decides the rows. Without form trees, the copy is unchanged.
      * @param currentValues the values that the rows of the form are based on, with the IDs that the form used
      */
     @Nonnull
@@ -186,9 +177,9 @@ public class ElementDataTransformService {
         // A copy, because lists that share an array get the same rows.
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var elementStates = derivedRuntimeData.getElementStates();
-        var rowOrders = new HashMap<List<String>, List<Integer>>();
+        var alignment = new RowAlignment(rootElements, new HashMap<>(), null);
         for (var rootElement : rootElements) {
-            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, currentInputs, List.of(), rowOrders);
+            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs)), alignment);
         }
         for (var rootElement : rootElements.reversed()) {
             processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
@@ -197,71 +188,186 @@ public class ElementDataTransformService {
     }
 
     /**
-     * Brings the rows in the payload into the order of the form, because values are written to rows by position.
+     * A list for which {@link #buildUpdatedProcessData} would lose something.
+     *
+     * @param decidingList the list that decides the rows of the same array, although someone changed the rows of this list
+     *                     differently. It is {@code null} if the process data would lose data because nothing shows to which
+     *                     of their rows a computed row of this list belongs.
+     */
+    public record RowConflict(@Nonnull ReplicatingContainerLayoutElement list,
+                              @Nonnull ComputedElementState state,
+                              @Nullable ReplicatingContainerLayoutElement decidingList) {
+    }
+
+    /** Finds the lists for which {@link #buildUpdatedProcessData} would lose something with the same arguments. */
+    @Nonnull
+    public List<RowConflict> findRowConflicts(@Nonnull BaseElement rootElement,
+                                              @Nonnull DerivedRuntimeElementData derivedRuntimeData,
+                                              @Nonnull Map<String, Object> currentProcessData,
+                                              @Nonnull AuthoredElementValues currentValues) {
+        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
+        var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
+        var conflicts = new ArrayList<RowConflict>();
+        alignRows(List.of(RowScope.of(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, currentValues, List.of())),
+                new RowAlignment(List.of(rootElement), new HashMap<>(), conflicts));
+        return conflicts;
+    }
+
+    /**
+     * @param rootElements the form trees
+     * @param rowOrders    the rows of all arrays that are in order already, by their path in the process data
+     * @param conflicts    receives the conflicts, or is {@code null} if nobody asks for them
+     */
+    private record RowAlignment(@Nonnull List<? extends BaseElement> rootElements,
+                                @Nonnull Map<List<String>, RowOrder> rowOrders,
+                                @Nullable List<RowConflict> conflicts) {
+    }
+
+    /**
+     * @param indices the original positions of the rows, with -1 for new rows
+     * @param list    the list that decides these rows
+     */
+    private record RowOrder(@Nonnull List<Integer> indices, @Nonnull ScopedList list) {
+    }
+
+    /**
+     * The form, or one row of a list in it.
      *
      * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
-     * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
+     * @param payload         the process data, or the item that belongs to the row
+     * @param payloadPath     the path of the payload in the process data
+     * @param currentValues   the values that the rows of the form are based on
      * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
-     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
-     *                        the process data, with -1 for new rows
+     * @param editable        whether people can edit lists in it
+     * @param computedBy      the list whose function has computed the row, or {@code null}
+     * @param readsRows       whether that function can read the array of the row, and not only rows from elsewhere
      */
-    private void alignRows(@Nonnull BaseElement element,
-                           @Nonnull Map<String, Object> effectiveValues,
-                           @Nonnull ComputedElementStates computedElementStates,
-                           @Nonnull Map<String, Object> payload,
-                           @Nonnull List<String> payloadPath,
-                           @Nonnull AuthoredElementValues currentValues,
-                           @Nonnull List<BaseFormElement> currentInputs,
-                           @Nonnull List<Integer> replicationIndices,
-                           @Nonnull Map<List<String>, List<Integer>> rowOrders) {
-        var elementState = computedElementStates.get(element.getId());
-        var runtimeElement = resolveRuntimeElement(element, elementState);
-        if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
-            if (runtimeElement instanceof LayoutElement<?> layoutElement) {
-                for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, currentInputs, replicationIndices, rowOrders);
+    private record RowScope(@Nonnull List<? extends BaseElement> elements,
+                            @Nonnull Map<String, Object> effectiveValues,
+                            @Nonnull ComputedElementStates elementStates,
+                            @Nonnull Map<String, Object> payload,
+                            @Nonnull List<String> payloadPath,
+                            @Nonnull AuthoredElementValues currentValues,
+                            @Nonnull List<BaseFormElement> currentInputs,
+                            @Nonnull List<Integer> replicationIndices,
+                            boolean editable,
+                            @Nullable ReplicatingContainerLayoutElement computedBy,
+                            boolean readsRows) {
+        @Nonnull
+        private static RowScope of(@Nonnull BaseElement rootElement,
+                                   @Nonnull Map<String, Object> effectiveValues,
+                                   @Nonnull ComputedElementStates elementStates,
+                                   @Nonnull Map<String, Object> processData,
+                                   @Nonnull AuthoredElementValues currentValues,
+                                   @Nonnull List<BaseFormElement> currentInputs) {
+            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, List.of(), true, null, false);
+        }
+    }
+
+    private record ScopedList(@Nonnull RowScope scope,
+                              @Nonnull ReplicatingContainerLayoutElement element,
+                              @Nullable ComputedElementState state,
+                              boolean editable) {
+        /** The list whose function has computed the rows of this list, or {@code null}. */
+        @Nullable
+        private ReplicatingContainerLayoutElement computedBy() {
+            return state != null && state.getValueSource() == EffectiveValueSource.Derived ? element : scope.computedBy();
+        }
+
+        /** The list with the inputs of its current rows, or {@code null} if they are the same. */
+        @Nullable
+        private ReplicatingContainerLayoutElement currentElement() {
+            return scope.currentInputs().stream()
+                    .filter(input -> element.getId().equals(input.getId()))
+                    .filter(ReplicatingContainerLayoutElement.class::isInstance)
+                    .map(ReplicatingContainerLayoutElement.class::cast)
+                    .findFirst()
+                    .orElse(null);
+        }
+    }
+
+    /**
+     * Brings the rows in the payload into the order of the form, because values are written to rows by position.
+     * <p>
+     * Lists that nobody can edit come last. They would otherwise undo what someone changes in another list for the same
+     * array.
+     *
+     * @param scopes the form, or all rows of the lists on the same level
+     */
+    private void alignRows(@Nonnull List<RowScope> scopes, @Nonnull RowAlignment alignment) {
+        var lists = new ArrayList<ScopedList>();
+        for (var scope : scopes) {
+            collectLists(scope.elements(), scope, scope.editable(), lists);
+        }
+        var rowScopes = new ArrayList<RowScope>();
+        for (var editable : List.of(true, false)) {
+            lists.stream().filter(list -> list.editable() == editable).forEach(list -> rowScopes.addAll(alignRows(list, alignment)));
+        }
+        if (!rowScopes.isEmpty()) {
+            alignRows(rowScopes, alignment);
+        }
+    }
+
+    private void collectLists(@Nonnull List<? extends BaseElement> elements, @Nonnull RowScope scope, boolean editable, @Nonnull List<ScopedList> lists) {
+        for (var element : elements) {
+            var state = scope.elementStates().get(element.getId());
+            var runtimeElement = resolveRuntimeElement(element, state);
+            if (runtimeElement instanceof ReplicatingContainerLayoutElement list) {
+                if (scope.effectiveValues().containsKey(list.getId())) {
+                    lists.add(new ScopedList(scope, list, state,
+                            editable && !Boolean.TRUE.equals(list.getDisabled()) && !Boolean.TRUE.equals(list.getTechnical())));
                 }
+            } else if (runtimeElement instanceof LayoutElement<?> layoutElement) {
+                collectLists(layoutElement.getChildren(), scope, editable && !(layoutElement instanceof SummaryLayoutElement), lists);
             }
-            return;
         }
+    }
 
-        if (!effectiveValues.containsKey(replicatingContainer.getId())) {
-            return;
-        }
-
+    /** @return the rows of the list */
+    @Nonnull
+    private List<RowScope> alignRows(@Nonnull ScopedList list, @Nonnull RowAlignment alignment) {
+        var scope = list.scope();
+        var element = list.element();
         // A list without rows has no value.
-        var rows = effectiveValues.get(replicatingContainer.getId()) instanceof List<?> list ? list : List.of();
+        var rows = scope.effectiveValues().get(element.getId()) instanceof List<?> values ? values : List.of();
         var currentRows = Objects.requireNonNullElse(
-                ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
+                ReplicatingContainerLayoutElement._formatValue(scope.currentValues().getLiteral(element.getId())),
                 List.<ReplicatingContainerLayoutElementValue>of()
         );
-        List<Integer> currentIndices = new ArrayList<>();
-        for (var row : rows) {
-            currentIndices.add(findUnusedRowIndex(currentRows, resolveReplicatingContainerItemId(row), currentIndices));
-        }
-
-        var currentContainer = currentInputs.stream()
-                .filter(input -> replicatingContainer.getId().equals(input.getId()))
-                .filter(ReplicatingContainerLayoutElement.class::isInstance)
-                .map(ReplicatingContainerLayoutElement.class::cast)
-                .findFirst()
-                .orElse(null);
-        var rowListSegments = findRowListSegments(replicatingContainer, elementState, currentContainer, replicationIndices);
+        var currentElement = list.currentElement();
+        var rowListSegments = findRowListSegments(list);
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
         var sharedOrder = rowListSegments.stream()
-                .map(segments -> rowOrders.get(append(payloadPath, segments)))
+                .map(segments -> alignment.rowOrders().get(append(scope.payloadPath(), segments)))
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
-        if (sharedOrder != null && !sharedOrder.equals(currentIndices)) {
-            rows = arrangeRows(rows, currentIndices, sharedOrder);
-            currentIndices = sharedOrder;
-            effectiveValues.put(replicatingContainer.getId(), rows);
+        var readsRows = list.computedBy() != null && computationReadsRows(list);
+        List<Integer> currentIndices;
+        if (sharedOrder != null) {
+            rows = list.computedBy() == null
+                    ? followRows(list, rows, currentRows, sharedOrder, alignment)
+                    : followComputedRows(list, rows, currentRows, sharedOrder, alignment);
+            currentIndices = sharedOrder.indices();
+            scope.effectiveValues().put(element.getId(), rows);
+        } else if (list.computedBy() == null) {
+            currentIndices = findRowIndices(rows, currentRows);
+        } else {
+            // A computation that does not read the rows cannot move them either, but it can return the IDs of other rows.
+            var usePosition = rows.size() == currentRows.size()
+                    && !(readsRows ? rearrangesRows(list) : haveOtherIds(list, rows, currentRows));
+            var keepsPositions = !readsRows && usePosition && canKeepPositions(list, rows, currentRows);
+            currentIndices = keepsPositions
+                    ? IntStream.range(0, rows.size()).boxed().toList()
+                    : findComputedRowIndices(list, rows, currentRows, usePosition);
+            if (!keepsPositions && alignment.conflicts() != null && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments)) {
+                alignment.conflicts().add(new RowConflict(element, list.state(), null));
+            }
         }
         for (var segments : rowListSegments) {
-            if (rowOrders.putIfAbsent(append(payloadPath, segments), currentIndices) == null
-                    && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
+            if (alignment.rowOrders().putIfAbsent(append(scope.payloadPath(), segments), new RowOrder(currentIndices, list)) == null
+                    && readPayloadValue(scope.payload(), segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {
                     alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
@@ -270,12 +376,13 @@ public class ElementDataTransformService {
                 while (!alignedItems.isEmpty() && alignedItems.getLast() == null) {
                     alignedItems.removeLast();
                 }
-                writePayloadValue(payload, segments, 0, alignedItems);
+                writePayloadValue(scope.payload(), segments, 0, alignedItems);
             }
         }
 
-        var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
-        var alignedItems = resolveExistingReplicatingContainerItems(payload, replicatingContainer, replicationIndices);
+        var hasOwnRows = StringUtils.isNotNullOrEmpty(element.getDestinationKey());
+        var alignedItems = resolveExistingReplicatingContainerItems(scope.payload(), element, scope.replicationIndices());
+        var rowScopes = new ArrayList<RowScope>();
         for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
             if (rowValues == null) {
@@ -286,22 +393,479 @@ public class ElementDataTransformService {
             // A shared array can have more rows than the values of this container.
             var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
             var currentRowValues = currentRow == null ? null : currentRow.getValues();
-            for (var child : replicatingContainer.getChildren()) {
-                alignRows(
-                        child,
-                        rowValues,
-                        resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
-                        hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
-                        hasOwnRows
-                                ? append(append(payloadPath, rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
-                                : payloadPath,
-                        currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
-                        currentRow == null || currentContainer == null ? List.of() : currentContainer.getRowChildren(currentRow.getId()),
-                        appendReplicationIndex(replicationIndices, rowIndex),
-                        rowOrders
-                );
+            rowScopes.add(new RowScope(
+                    element.getChildren(),
+                    rowValues,
+                    resolveReplicatingContainerItemStates(list.state(), rows.get(rowIndex), rowIndex),
+                    hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : scope.payload(),
+                    hasOwnRows
+                            ? append(append(scope.payloadPath(), rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
+                            : scope.payloadPath(),
+                    currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
+                    currentRow == null || currentElement == null ? List.of() : currentElement.getRowChildren(currentRow.getId()),
+                    appendReplicationIndex(scope.replicationIndices(), rowIndex),
+                    list.editable(),
+                    list.computedBy(),
+                    readsRows
+            ));
+        }
+        return rowScopes;
+    }
+
+    /** The rows of a list in the order that another list for the same array has decided. */
+    @Nonnull
+    private List<?> followRows(@Nonnull ScopedList list,
+                               @Nonnull List<?> rows,
+                               @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                               @Nonnull RowOrder order,
+                               @Nonnull RowAlignment alignment) {
+        var currentIndices = findRowIndices(rows, currentRows);
+        if (order.indices().equals(currentIndices)) {
+            return rows;
+        }
+        if (alignment.conflicts() != null && list.editable() && list.state() != null && list.state().isAuthoredValueAdopted()
+                && hasChangedRows(list.element(), list.state(), rows, currentRows, order.indices())) {
+            alignment.conflicts().add(new RowConflict(list.element(), list.state(), order.list().element()));
+        }
+        return arrangeRows(rows, currentIndices, order.indices());
+    }
+
+    /** Like {@link #followRows}, for rows that a function has computed. */
+    @Nonnull
+    private List<?> followComputedRows(@Nonnull ScopedList list,
+                                       @Nonnull List<?> rows,
+                                       @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                       @Nonnull RowOrder order,
+                                       @Nonnull RowAlignment alignment) {
+        var other = order.list().element();
+        var readsRows = computationReadsRows(list) || computationCode(list.computedBy()).contains(other.getId());
+        // The computation sees the changes of the other list only if that list comes first in the form.
+        var seesChanges = !readsRows || comesFirst(alignment.rootElements(), other, list.computedBy());
+        var originalRows = seesChanges ? changedRows(list, order) : currentRows;
+        // Nothing but the position connects rows from elsewhere with the array, until someone removes or moves its rows.
+        var hasOriginalPositions = order.indices().size() >= currentRows.size() && IntStream.range(0, order.indices().size())
+                .allMatch(index -> order.indices().get(index) == (index < currentRows.size() ? index : -1));
+        var positions = findComputedRowIndices(list, rows, originalRows, readsRows
+                ? rows.size() == originalRows.size() && !rearrangesRows(list)
+                : hasOriginalPositions && rows.size() <= originalRows.size());
+        if (alignment.conflicts() != null && list.state() != null && positions.contains(-1)) {
+            var canBeResolved = list.editable() && list.scope().computedBy() == null;
+            alignment.conflicts().add(new RowConflict(list.element(), list.state(), canBeResolved ? order.list().element() : null));
+        }
+        if (!seesChanges) {
+            positions.replaceAll(index -> index < 0 ? -1 : order.indices().indexOf(index));
+        }
+        return arrangeRows(rows, positions, IntStream.range(0, order.indices().size()).boxed().toList());
+    }
+
+    /** What the list shows after the other list has written its values to the array that both address. */
+    @Nonnull
+    private List<?> changedRows(@Nonnull ScopedList list, @Nonnull RowOrder order) {
+        var other = order.list();
+        var payload = JsonMapperFactory.Utils.convertToMapPreservingNulls(list.scope().payload());
+        mergeReplicatingContainerPayload(other.element(), other.scope().effectiveValues(), payload, other.scope().replicationIndices(), other.state());
+        var values = new EffectiveElementValues();
+        mergeReplicatingContainerEffectiveValues(list.element(), payload, values, list.scope().replicationIndices(), "");
+        var rows = new ArrayList<Object>(values.get(list.element().getId()) instanceof List<?> changedRows ? changedRows : List.of());
+        while (rows.size() < order.indices().size()) {
+            rows.add(Map.of());
+        }
+        return rows;
+    }
+
+    private static boolean comesFirst(@Nonnull List<? extends BaseElement> rootElements, @Nonnull BaseElement element, @Nonnull BaseElement other) {
+        var ids = new ArrayList<String>();
+        rootElements.forEach(rootElement -> ElementStreamUtils.applyAction(rootElement, child -> ids.add(child.getId())));
+        return ids.indexOf(element.getId()) < ids.indexOf(other.getId());
+    }
+
+    /** Whether someone added, removed or moved rows of the list, or changed a row that is missing in the other order. */
+    private boolean hasChangedRows(@Nonnull ReplicatingContainerLayoutElement list,
+                                   @Nonnull ComputedElementState state,
+                                   @Nonnull List<?> rows,
+                                   @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                   @Nonnull List<Integer> order) {
+        if (!findRowIndices(rows, currentRows).equals(IntStream.range(0, currentRows.size()).boxed().toList())) {
+            return true;
+        }
+        return IntStream.range(0, rows.size()).anyMatch(index -> !order.contains(index)
+                && resolveReplicatingContainerItemValues(rows.get(index)) instanceof Map<String, Object> values
+                && hasChangedInputs(list.getChildren(), values, resolveReplicatingContainerItemStates(state, rows.get(index), index),
+                        Objects.requireNonNullElseGet(currentRows.get(index).getValues(), AuthoredElementValues::new)));
+    }
+
+    /** Whether someone changed an input. Computed and hidden ones can differ from the process data without that. */
+    private boolean hasChangedInputs(@Nonnull List<? extends BaseElement> elements,
+                                     @Nonnull Map<String, Object> values,
+                                     @Nonnull ComputedElementStates states,
+                                     @Nonnull AuthoredElementValues currentValues) {
+        return elements.stream().anyMatch(element -> {
+            var state = states.get(element.getId());
+            var runtimeElement = resolveRuntimeElement(element, state);
+            if (!(runtimeElement instanceof BaseInputElement<?> input)) {
+                return runtimeElement instanceof LayoutElement<?> layoutElement && hasChangedInputs(layoutElement.getChildren(), values, states, currentValues);
+            }
+            if (state == null || !state.isAuthoredValueAdopted()) {
+                return false;
+            }
+            var value = values.get(input.getId());
+            var currentValue = currentValues.getLiteral(input.getId());
+            return input instanceof ReplicatingContainerLayoutElement nestedList
+                    ? hasChangedRows(nestedList, state, value instanceof List<?> rows ? rows : List.of(),
+                            Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(currentValue), List.of()), List.of())
+                    : !Objects.equals(comparableValue(input, value), comparableValue(input, currentValue));
+        });
+    }
+
+    /**
+     * Finds the original position of each computed row, because expressions see the rows of the process data without the
+     * IDs of the form. A computed row belongs to an original one if the computation returns the ID that the process data
+     * have for it, or else if it still shows the same values. The position decides about the remaining rows, unless
+     * something shows that the computation moves or replaces rows.
+     *
+     * @param originalRows the rows that the computation can have read
+     * @param usePosition  whether the remaining rows can belong to the original ones at the same position
+     * @return a changeable list, with -1 for rows that belong to no original row or could belong to several ones
+     */
+    @Nonnull
+    private List<Integer> findComputedRowIndices(@Nonnull ScopedList scopedList,
+                                                 @Nonnull List<?> rows,
+                                                 @Nonnull List<?> originalRows,
+                                                 boolean usePosition) {
+        var list = scopedList.element();
+        var rowIds = findSourceIds(scopedList, rows, originalRows);
+        var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
+        var positions = IntStream.range(0, rows.size()).boxed().toList();
+        // The shown values must not decide here: a new value can be the one that another row had before.
+        if (usePosition && computationReadsRows(scopedList) && mapsRows(scopedList)) {
+            return new ArrayList<>(positions.stream().map(index -> hasOtherId(rowIds.get(index), sourceIds.get(index)) ? -1 : index).toList());
+        }
+
+        var indices = new ArrayList<Integer>();
+        for (var rowId : rowIds) {
+            var isUnique = rowId != null && Collections.frequency(rowIds, rowId) == 1 && Collections.frequency(sourceIds, rowId) == 1;
+            indices.add(isUnique ? sourceIds.indexOf(rowId) : -1);
+        }
+
+        var contents = rows.stream().map(row -> visibleContents(list, row)).toList();
+        var originalContents = originalRows.stream().map(row -> visibleContents(list, row)).toList();
+        // Fields that no original row has filled in can get their first value from the computation, and hidden ones have none.
+        var fields = originalContents.stream().flatMap(row -> row.keySet().stream()).collect(Collectors.toSet());
+        rows.stream().map(this::resolveReplicatingContainerItemValues).filter(Objects::nonNull).forEach(values -> fields.retainAll(values.keySet()));
+        var fieldsWithoutLists = new HashSet<>(fields);
+        ElementStreamUtils.applyAction(list, element -> {
+            if (element instanceof ReplicatingContainerLayoutElement) {
+                fieldsWithoutLists.remove(element.getId());
+            }
+        });
+        // The computation can also change the rows of nested lists, so the second attempt leaves these lists out.
+        for (var comparedFields : List.of(fields, fieldsWithoutLists)) {
+            var rowsByContents = positions.stream().filter(index -> indices.get(index) < 0)
+                    .collect(Collectors.groupingBy(index -> only(contents.get(index), comparedFields)));
+            var originalsByContents = IntStream.range(0, originalRows.size()).boxed().filter(index -> !indices.contains(index))
+                    .collect(Collectors.groupingBy(index -> only(originalContents.get(index), comparedFields)));
+            originalsByContents.forEach((values, originals) -> {
+                var candidates = rowsByContents.getOrDefault(values, List.of());
+                // Rows with equal contents can take each other's place as long as none is missing: each original row is
+                // then still there with all its data.
+                if (!values.isEmpty() && candidates.size() >= originals.size()
+                        && !contradicts(contents.get(candidates.getFirst()), originalContents.get(originals.getFirst()))
+                        && candidates.stream().map(contents::get).distinct().count() == 1
+                        && originals.stream().map(originalContents::get).distinct().count() == 1) {
+                    // With more rows than before, those at the original positions are not the new ones.
+                    var hasNewRows = candidates.size() > originals.size();
+                    var otherCandidates = candidates.stream().filter(index -> !hasNewRows || !originals.contains(index)).iterator();
+                    for (var original : originals) {
+                        var candidate = hasNewRows && candidates.contains(original) ? original : otherCandidates.next();
+                        if (!hasOtherId(rowIds.get(candidate), sourceIds.get(original))) {
+                            indices.set(candidate, original);
+                        }
+                    }
+                }
+            });
+        }
+
+        if (usePosition && positions.stream().allMatch(index -> indices.get(index) < 0 || indices.get(index).equals(index))) {
+            positions.stream().filter(index -> !hasOtherId(rowIds.get(index), sourceIds.get(index))).forEach(index -> indices.set(index, index));
+        }
+        return indices;
+    }
+
+    /** Whether as many rows from elsewhere belong to the original ones, because they have no IDs of these and none shows another value. */
+    private boolean canKeepPositions(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        return findSourceIds(list, rows, originalRows).stream().allMatch(Objects::isNull)
+                && IntStream.range(0, rows.size()).noneMatch(index ->
+                        contradicts(visibleContents(list.element(), rows.get(index)), visibleContents(list.element(), originalRows.get(index))));
+    }
+
+    /** Whether both rows show a different value in a field. A field can be hidden in other rows, which leaves it out there. */
+    private static boolean contradicts(@Nonnull Map<String, Object> contents, @Nonnull Map<String, Object> originalContents) {
+        return contents.entrySet().stream().anyMatch(entry -> !(entry.getValue() instanceof List<?>)
+                && !entry.getValue().equals(originalContents.getOrDefault(entry.getKey(), entry.getValue())));
+    }
+
+    @Nullable
+    private String resolveSourceId(@Nonnull Object row) {
+        return row instanceof ReplicatingContainerLayoutElementValue value ? value.getSourceId() : resolveReplicatingContainerItemId(row);
+    }
+
+    /**
+     * The IDs of the computed rows, or only {@code null} if they are not those of the process data. The computation can
+     * also number its rows, and such a number can be the ID of another row.
+     */
+    @Nonnull
+    private List<String> findSourceIds(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
+        var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
+        return rowIds.stream().anyMatch(id -> id != null && sourceIds.contains(id))
+                && !areNumbered(list, rowIds) && !haveUnclearNumbers(list, rows, originalRows)
+                ? rowIds : Collections.nCopies(rows.size(), null);
+    }
+
+    private static boolean areRunningNumbers(@Nonnull List<String> rowIds) {
+        return IntStream.of(0, 1).anyMatch(start -> IntStream.range(0, rowIds.size())
+                .allMatch(index -> String.valueOf(start + index).equals(rowIds.get(index))));
+    }
+
+    /** Whether the computation has numbered its rows instead of returning IDs that it has read. */
+    private boolean areNumbered(@Nonnull ScopedList list, @Nonnull List<String> rowIds) {
+        return areRunningNumbers(rowIds) && NUMBERS_ROWS.matcher(computationCode(list.computedBy())).find();
+    }
+
+    /**
+     * Whether rows from elsewhere have running numbers that are IDs of the process data, while one of the rows shows more
+     * values of another original row, also as a part of a text such as "Ada (33)". The numbers can then be those of the
+     * process data or of the other data, whose rows were numbered again.
+     */
+    private boolean haveUnclearNumbers(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
+        if (!areRunningNumbers(rowIds) || areNumbered(list, rowIds) || computationReadsRows(list)) {
+            return false;
+        }
+
+        var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
+        var originalContents = originalRows.stream().map(row -> visibleContents(list.element(), row)).toList();
+        return IntStream.range(0, rows.size()).filter(index -> sourceIds.contains(rowIds.get(index))).anyMatch(index -> {
+            var contents = visibleContents(list.element(), rows.get(index));
+            var counts = originalContents.stream().map(original -> countShownValues(contents, original)).toList();
+            return counts.get(sourceIds.indexOf(rowIds.get(index))) < Collections.max(counts);
+        });
+    }
+
+    private static long countShownValues(@Nonnull Map<String, Object> contents, @Nonnull Map<String, Object> originalContents) {
+        return originalContents.entrySet().stream()
+                .filter(entry -> contents.containsKey(entry.getKey()))
+                .filter(entry -> Pattern.compile("(?iU)(?<!\\w)" + Pattern.quote(entry.getValue().toString()) + "(?!\\w)")
+                        .matcher(contents.get(entry.getKey()).toString()).find())
+                .count();
+    }
+
+    /**
+     * Whether rows from elsewhere have IDs that show that they are not the original rows at the same positions. IDs show
+     * nothing if a row still has the values of the original one there, because the other data then have IDs of another kind.
+     */
+    private boolean haveOtherIds(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
+        var otherRows = IntStream.range(0, rows.size())
+                .filter(index -> hasOtherId(rowIds.get(index), resolveSourceId(originalRows.get(index)))).boxed().toList();
+        return !otherRows.isEmpty() && !areNumbered(list, rowIds)
+                && findSourceIds(list, rows, originalRows).stream().allMatch(Objects::isNull)
+                && otherRows.stream().noneMatch(index ->
+                        visibleContents(list.element(), rows.get(index)).equals(visibleContents(list.element(), originalRows.get(index))));
+    }
+
+    /** Whether the computation returned another ID for the row than the process data have for the original row. */
+    private static boolean hasOtherId(@Nullable String rowId, @Nullable String sourceId) {
+        // shortcut: a UUIDv4 in the process data counts as no ID, because rows without one get it, track these rows if that matters
+        return rowId != null && !AuthoredInputValueService.isGeneratedRowId(rowId)
+                && sourceId != null && !AuthoredInputValueService.isRandomRowId(sourceId) && !rowId.equals(sourceId);
+    }
+
+    /** The filled in {@link ComparableElementValue comparable values} that a list shows in an effective or prefilled row. */
+    @Nonnull
+    private Map<String, Object> visibleContents(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Object row) {
+        var contents = new HashMap<String, Object>();
+        addVisibleContents(list.getChildren(), row, contents);
+        return contents;
+    }
+
+    private void addVisibleContents(@Nonnull List<? extends BaseElement> elements, @Nonnull Object row, @Nonnull Map<String, Object> contents) {
+        for (var element : elements) {
+            if (element instanceof BaseInputElement<?> input) {
+                var value = row instanceof ReplicatingContainerLayoutElementValue prefilledRow
+                        ? prefilledRow.getValues() == null ? null : prefilledRow.getValues().getLiteral(input.getId())
+                        : resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values ? values.get(input.getId()) : null;
+                var comparableValue = !(input instanceof ReplicatingContainerLayoutElement nestedList)
+                        ? comparableValue(input, value)
+                        : ComparableElementValue.of(value instanceof List<?> nestedRows
+                                ? nestedRows.stream().map(nestedRow -> visibleContents(nestedList, nestedRow)).toList() : null);
+                if (comparableValue != null) {
+                    contents.put(input.getId(), comparableValue);
+                }
+            } else if (element instanceof LayoutElement<?> layoutElement) {
+                addVisibleContents(layoutElement.getChildren(), row, contents);
             }
         }
+    }
+
+    /** The process data can contain values of another type than the input, such as a number for a text field. */
+    @Nullable
+    private static Object comparableValue(@Nonnull BaseInputElement<?> input, @Nullable Object value) {
+        try {
+            return ComparableElementValue.of(input.formatValue(value));
+        } catch (RuntimeException e) {
+            // The input cannot show the value at all.
+            return ComparableElementValue.of(value);
+        }
+    }
+
+    @Nonnull
+    private static Map<String, Object> only(@Nonnull Map<String, Object> contents, @Nonnull Set<String> fields) {
+        var filtered = new HashMap<>(contents);
+        filtered.keySet().retainAll(fields);
+        return filtered;
+    }
+
+    /**
+     * Whether a row of the process data is missing in the computed rows and has data that the list does not show, while one
+     * of the new rows can be this row with other values. That is not the case for a row with another ID than the one in the
+     * process data, unless it still shows the same values.
+     */
+    private boolean hasAmbiguousRows(@Nonnull ScopedList list,
+                                     @Nonnull List<?> rows,
+                                     @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                     @Nonnull List<Integer> currentIndices,
+                                     @Nonnull Set<List<String>> rowListSegments) {
+        var rowIds = findSourceIds(list, rows, currentRows);
+        var matchedIndices = haveUnclearNumbers(list, rows, currentRows) ? Collections.nCopies(rows.size(), -1) : currentIndices;
+        for (var segments : rowListSegments) {
+            if (!(readPayloadValue(list.scope().payload(), segments, 0) instanceof List<?> items)) {
+                continue;
+            }
+
+            for (var itemIndex = 0; itemIndex < items.size() && itemIndex < currentRows.size(); itemIndex++) {
+                if (matchedIndices.contains(itemIndex) || !(items.get(itemIndex) instanceof Map<?, ?> item)) {
+                    continue;
+                }
+                var itemId = resolveReplicatingContainerItemId(item);
+                var contents = visibleContents(list.element(), currentRows.get(itemIndex));
+                var changedRow = IntStream.range(0, rows.size())
+                        .filter(index -> matchedIndices.get(index) < 0)
+                        .filter(index -> itemId == null || rowIds.get(index) == null || itemId.equals(rowIds.get(index))
+                                || AuthoredInputValueService.isGeneratedRowId(rowIds.get(index))
+                                || contents.equals(visibleContents(list.element(), rows.get(index))))
+                        .mapToObj(rows::get)
+                        .findFirst();
+                if (changedRow.isPresent() && hasOtherData(list, item, changedRow.get(), segments)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the function that computes the rows of a list can read the array to which they are written, and not only an
+     * array with the same key elsewhere, such as {@code $.application.members}.
+     */
+    private boolean computationReadsRows(@Nonnull ScopedList list) {
+        if (list.computedBy() == list.scope().computedBy() && !list.scope().readsRows()) {
+            return false;
+        }
+        var code = computationCode(list.computedBy());
+        // Code that passes on all process data, such as Object.values($), can read every array.
+        return READS_ALL_DATA.matcher(code).find() || findRowListSegments(list).stream().anyMatch(segments -> {
+            var keys = segments.stream().filter(segment -> !isArraySegment(segment)).toList();
+            // The rows of nested lists are read from the outer row, whose name the author chooses.
+            var isRoot = list.scope().payloadPath().isEmpty();
+            return IntStream.range(0, keys.size()).allMatch(index -> Pattern
+                    .compile("(?U)" + (isRoot && index == 0 ? "(\\$\\s*\\??\\.\\s*|(?<![\\w.]))" : "(?<!\\w)") + Pattern.quote(keys.get(index)) + "(?!\\w)")
+                    .matcher(code).find());
+        });
+    }
+
+    /** Whether the function that computes the rows of a list returns one row for each row of the array to which they are written. */
+    private boolean mapsRows(@Nonnull ScopedList list) {
+        // Such as $.members.map( at the start, or pets: member.pets.map( for a list in the computed rows.
+        var start = list.scope().computedBy() == null ? "^\\s*(return\\b)?[\\s(\\[.]*\\$" : ":\\s*\\w+";
+        return findKeyPatterns(list).anyMatch(key -> Pattern.compile("(?U)" + start + "\\W{1,4}" + key + "\\W+map\\s*\\(")
+                .matcher(computationCode(list.computedBy())).find());
+    }
+
+    /**
+     * Whether the function that computes the rows of a list visibly moves rows, looks them up one by one, or replaces some
+     * with others. Their position then shows nothing.
+     */
+    private boolean rearrangesRows(@Nonnull ScopedList list) {
+        // shortcut: only knows the usual functions, not code that moves rows in a loop, analyse the code if that matters
+        var code = codeOutsideRows(list);
+        return MOVES_ROWS.matcher(code).find()
+                || REMOVES_ROWS.matcher(code).find() && ADDS_ROWS.matcher(code).find()
+                || findKeyPatterns(list).anyMatch(key -> Pattern.compile("(?U)(?<!\\w)" + key + "['\"\\]]*\\s*(\\?\\.)?(\\[|\\s*\\.?\\s*(find|findLast|at)\\s*\\()")
+                        .matcher(code).find());
+    }
+
+    /**
+     * The code of the function that computes the rows of a list, without the part that runs for each row of the array and
+     * only concerns its values, such as {@code member.name.split(' ').reverse()}. A part that reads the array again can
+     * take another row, and any other use of map or push can handle several rows at once, such as those of a group.
+     */
+    @Nonnull
+    private String codeOutsideRows(@Nonnull ScopedList list) {
+        var code = computationCode(list.computedBy());
+        var keys = "(?:" + findKeyPatterns(list).collect(Collectors.joining("|")) + ")";
+        var array = (list.scope().computedBy() == null ? "\\$" : ":\\s*\\w+") + "\\W{1,4}" + keys + "\\W+";
+        // Such as $.members.map( or for (const member of $.members) { rows.push(
+        var call = Pattern.compile("(?U)" + array + "map\\s*\\(|\\bof\\s+" + array + "\\w+\\.push\\s*\\((?!\\s*\\.\\.\\.)").matcher(code);
+        var end = call.find() ? findClosingBracket(code, call.end() - 1) : -1;
+        return end < 0 || Pattern.compile("(?U)(?<!\\w)" + keys + "(?!\\w)").matcher(code.substring(call.end(), end)).find()
+                ? code : code.substring(0, call.end()) + code.substring(end);
+    }
+
+    /** @return the position, or -1 if the brackets do not match, such as with a single one in a text */
+    private static int findClosingBracket(@Nonnull String code, int start) {
+        var open = new ArrayDeque<Character>();
+        for (var index = start; index < code.length(); index++) {
+            var character = code.charAt(index);
+            if ("([{".indexOf(character) >= 0) {
+                open.push(character);
+            } else if (")]}".indexOf(character) >= 0) {
+                if ("([{".indexOf(open.pop()) != ")]}".indexOf(character)) {
+                    return -1;
+                }
+                if (open.isEmpty()) {
+                    return index;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** Expressions that find the array of a list in the code of a function. */
+    @Nonnull
+    private Stream<String> findKeyPatterns(@Nonnull ScopedList list) {
+        return findRowListSegments(list).stream()
+                .map(segments -> segments.stream().filter(segment -> !isArraySegment(segment)).map(Pattern::quote).collect(Collectors.joining("\\W{1,4}")));
+    }
+
+    @Nonnull
+    private static String computationCode(@Nonnull ReplicatingContainerLayoutElement computedList) {
+        var function = Objects.requireNonNull(computedList.getValue());
+        var javascriptCode = function.getJavascriptCode();
+        return javascriptCode != null && javascriptCode.isNotEmpty()
+                ? javascriptCode.getCode()
+                : JsonMapperFactory.getInstance().writeValueAsString(function.getNoCode());
+    }
+
+    /** Whether the item of the process data has data that a row of the list would not write to a new item. */
+    private boolean hasOtherData(@Nonnull ScopedList list, @Nonnull Map<?, ?> item, @Nonnull Object row, @Nonnull List<String> segments) {
+        var effectiveValues = Map.<String, Object>of(list.element().getId(), List.of(row));
+        var changedItem = new LinkedHashMap<String, Object>();
+        writePayloadValue(changedItem, segments, 0, List.of(JsonMapperFactory.Utils.convertToMapPreservingNulls(item)));
+        var newItem = new LinkedHashMap<String, Object>();
+        mergeReplicatingContainerPayload(list.element(), effectiveValues, changedItem, list.scope().replicationIndices(), list.state());
+        mergeReplicatingContainerPayload(list.element(), effectiveValues, newItem, list.scope().replicationIndices(), list.state());
+        return !Objects.equals(ComparableElementValue.of(changedItem), ComparableElementValue.of(newItem));
     }
 
     /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */
@@ -402,6 +966,11 @@ public class ElementDataTransformService {
     }
 
     @Nonnull
+    private Set<List<String>> findRowListSegments(@Nonnull ScopedList list) {
+        return findRowListSegments(list.element(), list.state(), list.currentElement(), list.scope().replicationIndices());
+    }
+
+    @Nonnull
     private static List<String> append(@Nonnull List<String> path, @Nonnull List<String> segments) {
         var appended = new ArrayList<>(path);
         appended.addAll(segments);
@@ -409,15 +978,17 @@ public class ElementDataTransformService {
     }
 
     /** Uses each row once, so that a submitted row that repeats an ID does not get data of the original row. */
-    private static int findUnusedRowIndex(@Nonnull List<ReplicatingContainerLayoutElementValue> rows,
-                                          @Nullable String rowId,
-                                          @Nonnull List<Integer> usedIndices) {
-        for (var index = 0; index < rows.size(); index++) {
-            if (rowId != null && rowId.equals(rows.get(index).getId()) && !usedIndices.contains(index)) {
-                return index;
-            }
+    @Nonnull
+    private List<Integer> findRowIndices(@Nonnull List<?> rows, @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows) {
+        var indices = new ArrayList<Integer>();
+        for (var row : rows) {
+            var rowId = resolveReplicatingContainerItemId(row);
+            indices.add(IntStream.range(0, currentRows.size())
+                    .filter(index -> rowId != null && rowId.equals(currentRows.get(index).getId()) && !indices.contains(index))
+                    .findFirst()
+                    .orElse(-1));
         }
-        return -1;
+        return indices;
     }
 
     /**
@@ -725,7 +1296,10 @@ public class ElementDataTransformService {
                 mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices, itemPath);
             }
 
-            mappedItems.add(createReplicatingContainerItemValue(itemEffectiveValues));
+            mappedItems.add(createReplicatingContainerItemValue(
+                    itemEffectiveValues,
+                    findItemId(replicatingContainer, payload, replicationIndices, itemIndex)
+            ));
         }
 
         effectiveValues.put(replicatingContainer.getId(), mappedItems);
@@ -743,9 +1317,18 @@ public class ElementDataTransformService {
         return null;
     }
 
-    @Nonnull
-    private EffectiveReplicatingContainerLayoutElementValue createReplicatingContainerItemValue(@Nonnull EffectiveElementValues itemEffectiveValues) {
-        return createReplicatingContainerItemValue(itemEffectiveValues, null);
+    /** The ID that the payload has for a row of a container without its own destination key. */
+    @Nullable
+    private String findItemId(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                              @Nonnull Map<String, Object> payload,
+                              @Nonnull List<Integer> replicationIndices,
+                              int itemIndex) {
+        return findRowListSegments(replicatingContainer, null, null, replicationIndices).stream()
+                .map(segments -> readPayloadValue(payload, append(segments, List.of(String.valueOf(itemIndex))), 0))
+                .map(item -> item instanceof Map<?, ?> itemMap ? resolveReplicatingContainerItemId(itemMap) : null)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
     }
 
     @Nonnull
