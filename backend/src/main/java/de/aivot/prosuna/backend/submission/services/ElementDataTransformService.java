@@ -65,6 +65,8 @@ public class ElementDataTransformService {
     // Not filter(Boolean), which usually joins the texts of one row.
     private static final Pattern REMOVES_ROWS = Pattern.compile("\\.\\s*(flatMap|slice|splice|toSpliced|shift|pop|filter(?!\\s*\\(\\s*Boolean))\\s*\\(");
     private static final Pattern ADDS_ROWS = Pattern.compile("\\.\\s*(concat|unshift|splice|toSpliced)\\s*\\(|\\[\\s*\\.\\.\\.");
+    // Such as id: index + 1, but not id: member.id or id: 1.
+    private static final Pattern NUMBERS_ROWS = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?!\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))");
 
     /**
      * Creates a payload map for the given form tree.
@@ -350,12 +352,14 @@ public class ElementDataTransformService {
             currentIndices = findRowIndices(rows, currentRows);
         } else {
             var readsRows = computationReadsRows(list);
-            // A computation that does not read the rows cannot move them either.
-            var usePosition = rows.size() == currentRows.size() && !(readsRows && rearrangesRows(list));
-            currentIndices = !readsRows && usePosition && canKeepPositions(list, rows, currentRows)
+            // A computation that does not read the rows cannot move them either, but it can return the IDs of other rows.
+            var usePosition = rows.size() == currentRows.size()
+                    && !(readsRows ? rearrangesRows(list) : haveOtherIds(list, rows, currentRows));
+            var keepsPositions = !readsRows && usePosition && canKeepPositions(list, rows, currentRows);
+            currentIndices = keepsPositions
                     ? IntStream.range(0, rows.size()).boxed().toList()
                     : findComputedRowIndices(list, rows, currentRows, usePosition);
-            if (alignment.conflicts() != null && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments, usePosition)) {
+            if (!keepsPositions && alignment.conflicts() != null && list.state() != null && hasAmbiguousRows(list, rows, currentRows, currentIndices, rowListSegments)) {
                 alignment.conflicts().add(new RowConflict(element, list.state(), null));
             }
         }
@@ -526,7 +530,7 @@ public class ElementDataTransformService {
                                                  @Nonnull List<?> originalRows,
                                                  boolean usePosition) {
         var list = scopedList.element();
-        var rowIds = findSourceIds(list, rows, originalRows, usePosition);
+        var rowIds = findSourceIds(scopedList, rows, originalRows);
         var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
         var positions = IntStream.range(0, rows.size()).boxed().toList();
         // The shown values must not decide here: a new value can be the one that another row had before.
@@ -586,7 +590,7 @@ public class ElementDataTransformService {
 
     /** Whether as many rows from elsewhere belong to the original ones, because they have no IDs of these and none shows another value. */
     private boolean canKeepPositions(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
-        return findSourceIds(list.element(), rows, originalRows, true).stream().allMatch(Objects::isNull)
+        return findSourceIds(list, rows, originalRows).stream().allMatch(Objects::isNull)
                 && IntStream.range(0, rows.size()).noneMatch(index ->
                         contradicts(visibleContents(list.element(), rows.get(index)), visibleContents(list.element(), originalRows.get(index))));
     }
@@ -604,45 +608,67 @@ public class ElementDataTransformService {
 
     /**
      * The IDs of the computed rows, or only {@code null} if they are not those of the process data. The computation can
-     * also number its rows, and such a number can be the ID of another row. Running numbers therefore only count if the
-     * position does not decide, the process data have all of them as IDs, and the shown values do not contradict them.
+     * also number its rows, and such a number can be the ID of another row.
      */
     @Nonnull
-    private List<String> findSourceIds(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<?> rows,
-                                       @Nonnull List<?> originalRows, boolean usePosition) {
+    private List<String> findSourceIds(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
         var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
         var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
-        var areNumbers = IntStream.of(0, 1).anyMatch(start -> IntStream.range(0, rows.size())
+        return rowIds.stream().anyMatch(id -> id != null && sourceIds.contains(id))
+                && !areNumbered(list, rowIds) && !haveUnclearNumbers(list, rows, originalRows)
+                ? rowIds : Collections.nCopies(rows.size(), null);
+    }
+
+    private static boolean areRunningNumbers(@Nonnull List<String> rowIds) {
+        return IntStream.of(0, 1).anyMatch(start -> IntStream.range(0, rowIds.size())
                 .allMatch(index -> String.valueOf(start + index).equals(rowIds.get(index))));
-        var areSourceIds = areNumbers
-                ? !usePosition && sourceIds.containsAll(rowIds)
-                        && canBelongTo(list, rows, originalRows, rowIds.stream().map(sourceIds::indexOf).toList())
-                : rowIds.stream().anyMatch(id -> id != null && sourceIds.contains(id));
-        return areSourceIds ? rowIds : Collections.nCopies(rows.size(), null);
+    }
+
+    /** Whether the computation has numbered its rows instead of returning IDs that it has read. */
+    private boolean areNumbered(@Nonnull ScopedList list, @Nonnull List<String> rowIds) {
+        return areRunningNumbers(rowIds) && NUMBERS_ROWS.matcher(computationCode(list.computedBy())).find();
     }
 
     /**
-     * Whether the shown values allow that each row belongs to the original one at the given index: either all rows still
-     * show more of its values than of any other row, also as a part of a text such as "Ada (33)", or none shows a value of
-     * an original row at all.
+     * Whether rows from elsewhere have running numbers that are IDs of the process data, while one of the rows shows more
+     * values of another original row, also as a part of a text such as "Ada (33)". The numbers can then be those of the
+     * process data or of the other data, whose rows were numbered again.
      */
-    private boolean canBelongTo(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<?> rows,
-                                @Nonnull List<?> originalRows, @Nonnull List<Integer> indices) {
-        var matches = IntStream.range(0, rows.size()).mapToObj(index -> {
-            var counts = originalRows.stream().map(original -> countShownValues(list, rows.get(index), original)).toList();
-            var highestCount = Collections.max(counts);
-            return highestCount == 0 ? "none" : String.valueOf(counts.get(indices.get(index)).equals(highestCount));
-        }).distinct().toList();
-        return matches.size() == 1 && !matches.contains("false");
+    private boolean haveUnclearNumbers(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
+        if (!areRunningNumbers(rowIds) || areNumbered(list, rowIds) || computationReadsRows(list)) {
+            return false;
+        }
+
+        var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
+        var originalContents = originalRows.stream().map(row -> visibleContents(list.element(), row)).toList();
+        return IntStream.range(0, rows.size()).filter(index -> sourceIds.contains(rowIds.get(index))).anyMatch(index -> {
+            var contents = visibleContents(list.element(), rows.get(index));
+            var counts = originalContents.stream().map(original -> countShownValues(contents, original)).toList();
+            return counts.get(sourceIds.indexOf(rowIds.get(index))) < Collections.max(counts);
+        });
     }
 
-    private long countShownValues(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Object row, @Nonnull Object originalRow) {
-        var contents = visibleContents(list, row);
-        return visibleContents(list, originalRow).entrySet().stream()
+    private static long countShownValues(@Nonnull Map<String, Object> contents, @Nonnull Map<String, Object> originalContents) {
+        return originalContents.entrySet().stream()
                 .filter(entry -> contents.containsKey(entry.getKey()))
                 .filter(entry -> Pattern.compile("(?iU)(?<!\\w)" + Pattern.quote(entry.getValue().toString()) + "(?!\\w)")
                         .matcher(contents.get(entry.getKey()).toString()).find())
                 .count();
+    }
+
+    /**
+     * Whether rows from elsewhere have IDs that show that they are not the original rows at the same positions. IDs show
+     * nothing if a row still has the values of the original one there, because the other data then have IDs of another kind.
+     */
+    private boolean haveOtherIds(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows) {
+        var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
+        var otherRows = IntStream.range(0, rows.size())
+                .filter(index -> hasOtherId(rowIds.get(index), resolveSourceId(originalRows.get(index)))).boxed().toList();
+        return !otherRows.isEmpty() && !areNumbered(list, rowIds)
+                && findSourceIds(list, rows, originalRows).stream().allMatch(Objects::isNull)
+                && otherRows.stream().noneMatch(index ->
+                        visibleContents(list.element(), rows.get(index)).equals(visibleContents(list.element(), originalRows.get(index))));
     }
 
     /** Whether the computation returned another ID for the row than the process data have for the original row. */
@@ -701,29 +727,27 @@ public class ElementDataTransformService {
      * Whether a row of the process data is missing in the computed rows and has data that the list does not show, while one
      * of the new rows can be this row with other values. That is not the case for a row with another ID than the one in the
      * process data, unless it still shows the same values.
-     *
-     * @param usePosition whether the position could decide about the rows
      */
     private boolean hasAmbiguousRows(@Nonnull ScopedList list,
                                      @Nonnull List<?> rows,
                                      @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
                                      @Nonnull List<Integer> currentIndices,
-                                     @Nonnull Set<List<String>> rowListSegments,
-                                     boolean usePosition) {
-        var rowIds = findSourceIds(list.element(), rows, currentRows, usePosition);
+                                     @Nonnull Set<List<String>> rowListSegments) {
+        var rowIds = findSourceIds(list, rows, currentRows);
+        var matchedIndices = haveUnclearNumbers(list, rows, currentRows) ? Collections.nCopies(rows.size(), -1) : currentIndices;
         for (var segments : rowListSegments) {
             if (!(readPayloadValue(list.scope().payload(), segments, 0) instanceof List<?> items)) {
                 continue;
             }
 
             for (var itemIndex = 0; itemIndex < items.size() && itemIndex < currentRows.size(); itemIndex++) {
-                if (currentIndices.contains(itemIndex) || !(items.get(itemIndex) instanceof Map<?, ?> item)) {
+                if (matchedIndices.contains(itemIndex) || !(items.get(itemIndex) instanceof Map<?, ?> item)) {
                     continue;
                 }
                 var itemId = resolveReplicatingContainerItemId(item);
                 var contents = visibleContents(list.element(), currentRows.get(itemIndex));
                 var changedRow = IntStream.range(0, rows.size())
-                        .filter(index -> currentIndices.get(index) < 0)
+                        .filter(index -> matchedIndices.get(index) < 0)
                         .filter(index -> itemId == null || rowIds.get(index) == null || itemId.equals(rowIds.get(index))
                                 || AuthoredInputValueService.isGeneratedRowId(rowIds.get(index))
                                 || contents.equals(visibleContents(list.element(), rows.get(index))))

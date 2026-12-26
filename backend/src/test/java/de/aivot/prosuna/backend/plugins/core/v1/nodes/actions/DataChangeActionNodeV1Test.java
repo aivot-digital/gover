@@ -1123,6 +1123,48 @@ class DataChangeActionNodeV1Test {
                 completeMembers("$.members.filter(member => member.id === 1).map(member => ({id: member.id, values: {memberName: 'Grace'}}))", List.of(ada, bob)));
     }
 
+    @Test
+    void computedRowsBelongToTheIdThatTheComputationReturnsWhateverTheyShow() throws Exception {
+        var ada = Map.<String, Object>of("id", 1, "name", "offen", "age", 33);
+        var bob = Map.<String, Object>of("id", 2, "name", "erledigt", "age", 41);
+        var cem = Map.<String, Object>of("id", 3, "name", "offen", "age", 52);
+        var adaDone = Map.of("id", 1, "name", "erledigt", "age", 33);
+        var done = ".map(member => ({id: member.id, values: {memberName: 'erledigt'}}))";
+
+        // Another row had the new value before.
+        assertEquals(List.of(adaDone), completeMembers("$.members.filter(member => member.id === 1)" + done, List.of(ada, bob, cem)));
+        assertEquals(List.of(adaDone, bob), completeMembers("$.members.slice(0, 2)" + done, List.of(ada, bob, cem)));
+        // The process data do not have the ID of the new row yet.
+        assertEquals(List.of(adaDone, bob, Map.of("name", "erledigt")), completeMembers("[...$.members, {id: 3}]" + done, List.of(ada, bob)));
+        // Counted rows show nothing, also if no other row has their value.
+        assertAmbiguousRows("$.members.filter(member => member.age > 40).map((member, index) => ({id: index + 1, values: {memberName: 'neu'}}))", List.of(ada, bob));
+    }
+
+    @Test
+    void computedRowsFromOtherDataBelongToTheirIdInsteadOfTheirPosition() throws Exception {
+        var ada = Map.<String, Object>of("id", 1, "name", "Ada", "age", 33);
+        var bob = Map.<String, Object>of("id", 2, "name", "Bob", "age", 41);
+        var renamed = List.of(Map.of("id", 1, "name", "Ada L."), Map.of("id", 2, "name", "Bob L."));
+
+        assertEquals(List.of(Map.of("id", 1, "name", "Ada L.", "age", 33), Map.of("id", 2, "name", "Bob L.", "age", 41)),
+                completeFromApplicationWithIds(renamed, List.of(bob, ada)));
+        // After Ada was removed, the other data have numbered Bob again. The number and the name say something different.
+        assertThrows(ResponseException.class, () -> completeFromApplicationWithIds(List.of(Map.of("id", 1, "name", "Bob")), List.of(ada, bob)));
+        // Dana has another ID than Ada, so she is not a renamed Ada.
+        var persons = List.of(Map.of("id", "a-1", "name", "Ada", "age", 33));
+        assertThrows(ResponseException.class, () -> completeFromApplicationWithIds(List.of(Map.of("id", "c-3", "name", "Dana")), persons));
+        // The IDs can also have nothing to do with those of the process data, which the row of Ada shows.
+        assertEquals(persons, completeFromApplicationWithIds(List.of(Map.of("id", "c-3", "name", "Ada")), persons));
+        assertEquals(List.of(persons.getFirst(), Map.of("id", "b-2", "name", "Bob L.", "age", 41)),
+                completeFromApplicationWithIds(List.of(Map.of("id", "c-3", "name", "Ada"), Map.of("id", "d-4", "name", "Bob L.")),
+                        List.of(persons.getFirst(), Map.of("id", "b-2", "name", "Bob", "age", 41))));
+    }
+
+    private Object completeFromApplicationWithIds(List<?> applicants, List<?> members) throws Exception {
+        return complete(ListRowTestSupport.computedMembersList("$.application.persons.map(person => ({id: person.id, values: {memberName: person.name}}))"),
+                Map.of("application", Map.of("persons", applicants), "members", members)).getProcessData().get("members");
+    }
+
     private Object completeMembers(String code, List<?> members) throws Exception {
         return complete(ListRowTestSupport.computedMembersList(code), Map.of("members", members)).getProcessData().get("members");
     }
