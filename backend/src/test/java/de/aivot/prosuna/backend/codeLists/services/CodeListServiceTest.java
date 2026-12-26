@@ -217,6 +217,19 @@ class CodeListServiceTest {
     }
 
     @Test
+    void createRejectsASourceReferenceThatDoesNotFitTheColumn() {
+        var sourceRef = "urn:" + "x".repeat(93);
+
+        var exception = assertThrows(ResponseException.class, () -> service.create(createManualCodeList()
+                .setSourceType(CodeListSourceType.XRepository)
+                .setSourceRef(sourceRef)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("Die Quellenreferenz der Codeliste darf maximal 96 Zeichen lang sein.", exception.getTitle());
+        verify(codeListRepository, never()).save(any());
+    }
+
+    @Test
     void createRejectsKeyWithSlash() {
         assertThrows(ResponseException.class, () -> service.create(createManualCodeList().setKey("a/b")));
 
