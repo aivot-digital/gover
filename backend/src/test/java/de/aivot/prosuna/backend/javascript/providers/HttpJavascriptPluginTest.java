@@ -67,4 +67,36 @@ class HttpJavascriptPluginTest {
             fail(e);
         }
     }
+
+    @Test
+    void getAndPost_ShouldSendTheHeaderValuesOfTheScript() throws Exception {
+        assertSentHeaders("{'Authorization': 'Bearer abc'}", "Authorization=Bearer abc;");
+        assertSentHeaders("(token => ({'Authorization': `Bearer ${token}`}))('ä' + 'bc')", "Authorization=Bearer äbc;");
+        assertSentHeaders("{'X-Empty': ''}", "X-Empty=;");
+        assertSentHeaders("{'X-Number': 5}", "X-Number=5;");
+        assertSentHeaders("{'X-Boolean': true}", "X-Boolean=true;");
+        assertSentHeaders("{'X-Null': null, 'X-Undefined': undefined}", "");
+    }
+
+    private void assertSentHeaders(String headers, String expected) throws Exception {
+        try (var jsService = new JavascriptEngine(new HttpJavascriptV1(httpService))) {
+            HttpResponse<String> mockResponse = mock(HttpResponse.class);
+            var sent = new StringBuilder();
+            when(httpService.get(any(URI.class), any(HttpServiceHeaders.class))).thenAnswer(call -> {
+                call.getArgument(1, HttpServiceHeaders.class).forEach((name, value) -> sent.append("%s=%s;".formatted(name, value)));
+                return mockResponse;
+            });
+            when(httpService.post(any(URI.class), any(), any(HttpServiceHeaders.class))).thenAnswer(call -> {
+                call.getArgument(2, HttpServiceHeaders.class).forEach((name, value) -> sent.append("%s=%s;".formatted(name, value)));
+                return mockResponse;
+            });
+
+            jsService.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://prosuna.test', %s);".formatted(headers)));
+            assertEquals(expected, sent.toString());
+
+            sent.setLength(0);
+            jsService.evaluateCode(new JavascriptCode().setCode("_http_v1.post('https://prosuna.test', '{}', %s);".formatted(headers)));
+            assertEquals(expected, sent.toString());
+        }
+    }
 }
