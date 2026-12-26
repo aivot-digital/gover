@@ -1,7 +1,9 @@
 package de.aivot.prosuna.backend.department.services;
 
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.DepartmentRepository;
+import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
@@ -16,6 +18,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -31,16 +34,19 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
     private final ThemeRepository themeRepository;
     private final SystemService systemService;
     private final ProcessRepository processRepository;
+    private final VDepartmentShadowedRepository shadowedDepartmentRepository;
 
     @Autowired
     public DepartmentService(DepartmentRepository departmentRepository,
                              ThemeRepository themeRepository,
                              SystemService systemService,
-                             ProcessRepository processRepository) {
+                             ProcessRepository processRepository,
+                             VDepartmentShadowedRepository shadowedDepartmentRepository) {
         this.departmentRepository = departmentRepository;
         this.themeRepository = themeRepository;
         this.systemService = systemService;
         this.processRepository = processRepository;
+        this.shadowedDepartmentRepository = shadowedDepartmentRepository;
     }
 
     @Nonnull
@@ -251,6 +257,14 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
         }
     }
 
+    // The sub-departments change together with the deletion; neither may take effect without the other.
+    @Nonnull
+    @Override
+    @Transactional(rollbackFor = ResponseException.class)
+    public DepartmentEntity delete(@Nonnull Integer id) throws ResponseException {
+        return EntityService.super.delete(id);
+    }
+
     @Override
     public void performDelete(@Nonnull DepartmentEntity department) throws ResponseException {
         // The database deletes the processes a department manages together with it, including their instances.
@@ -259,8 +273,51 @@ public class DepartmentService implements EntityService<DepartmentEntity, Intege
             throw ResponseException.conflict("Die Organisationseinheit verwaltet noch einen oder mehrere Prozesse und kann deshalb nicht gelöscht werden.");
         }
 
+        moveSubDepartmentsToTopLevel(department);
+
         departmentRepository
                 .delete(department);
+    }
+
+    /**
+     * Sub-departments of a deleted department move to the top level. There they no longer inherit anything, so the
+     * settings they inherited so far become their own, as when a department is moved to the top level explicitly.
+     * Without this they would lose these settings, including the ones a top-level department must have.
+     */
+    private void moveSubDepartmentsToTopLevel(@Nonnull DepartmentEntity department) {
+        for (var subDepartment : departmentRepository.findAllByParentDepartmentId(department.getId())) {
+            shadowedDepartmentRepository
+                    .findById(subDepartment.getId())
+                    .ifPresent(effective -> storeInheritedSettings(subDepartment, effective));
+
+            subDepartment
+                    .setParentDepartmentId(null)
+                    .setUpdated(Instant.now());
+
+            departmentRepository.save(subDepartment);
+        }
+    }
+
+    private static void storeInheritedSettings(@Nonnull DepartmentEntity department,
+                                               @Nonnull VDepartmentShadowedEntity effective) {
+        department
+                .setPostalAddress(ownOrInherited(department.getPostalAddress(), effective.getPostalAddress()))
+                .setTechnicalSupportEmail(ownOrInherited(department.getTechnicalSupportEmail(), effective.getTechnicalSupportEmail()))
+                .setTechnicalSupportPhone(ownOrInherited(department.getTechnicalSupportPhone(), effective.getTechnicalSupportPhone()))
+                .setTechnicalSupportInfo(ownOrInherited(department.getTechnicalSupportInfo(), effective.getTechnicalSupportInfo()))
+                .setSpecialSupportEmail(ownOrInherited(department.getSpecialSupportEmail(), effective.getSpecialSupportEmail()))
+                .setSpecialSupportPhone(ownOrInherited(department.getSpecialSupportPhone(), effective.getSpecialSupportPhone()))
+                .setSpecialSupportInfo(ownOrInherited(department.getSpecialSupportInfo(), effective.getSpecialSupportInfo()))
+                .setImprint(ownOrInherited(department.getImprint(), effective.getImprint()))
+                .setCommonPrivacy(ownOrInherited(department.getCommonPrivacy(), effective.getCommonPrivacy()))
+                .setCommonAccessibility(ownOrInherited(department.getCommonAccessibility(), effective.getCommonAccessibility()))
+                .setDefaultMailSignature(ownOrInherited(department.getDefaultMailSignature(), effective.getDefaultMailSignature()))
+                .setThemeId(ownOrInherited(department.getThemeId(), effective.getThemeId()));
+    }
+
+    @Nullable
+    private static <V> V ownOrInherited(@Nullable V own, @Nullable V inherited) {
+        return own != null ? own : inherited;
     }
 
     /**

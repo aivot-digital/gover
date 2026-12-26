@@ -30,6 +30,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -253,6 +254,12 @@ public class DepartmentController {
                 .findById(id)
                 .orElseThrow(ResponseException::notFound);
 
+        // The deletion moves the sub-departments to the top level; their state before it is needed for the audit log.
+        var subDepartmentStates = new LinkedHashMap<Integer, Map<String, Object>>();
+        for (var subDepartment : departmentRepository.findAllByParentDepartmentId(id)) {
+            subDepartmentStates.put(subDepartment.getId(), AuditLogPayload.toMap(subDepartment));
+        }
+
         departmentService.delete(id);
 
         auditService.create()
@@ -271,5 +278,31 @@ public class DepartmentController {
                 )
                 .log();
 
+        for (var subDepartmentState : subDepartmentStates.entrySet()) {
+            var subDepartment = departmentRepository
+                    .findById(subDepartmentState.getKey())
+                    .orElse(null);
+            if (subDepartment == null) {
+                continue;
+            }
+
+            auditService.create()
+                    .withUser(user)
+                    .withAuditAction(AuditAction.Update, DepartmentEntity.class,
+                            subDepartment.getId(),
+                            "id",
+                            Map.of(
+                                    "name", subDepartment.getName()
+                            ))
+                    .withDiff(subDepartmentState.getValue(), AuditLogPayload.toMap(subDepartment))
+                    .withMessage(
+                            "Die Organisationseinheit %s mit der ID %s wurde auf die höchste Ebene verschoben, weil die Mitarbeiter:in %s die übergeordnete Organisationseinheit %s gelöscht hat. Bisher geerbte Angaben wurden als eigene Angaben gespeichert.",
+                            StringUtils.quote(subDepartment.getName()),
+                            StringUtils.quote(String.valueOf(subDepartment.getId())),
+                            StringUtils.quote(user.getFullName()),
+                            StringUtils.quote(dep.getName())
+                    )
+                    .log();
+        }
     }
 }
