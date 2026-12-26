@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInputElement;
@@ -42,6 +43,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeStaffView;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
@@ -65,6 +67,7 @@ import org.springframework.http.HttpStatus;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -672,6 +675,56 @@ class DataChangeActionNodeV1Test {
                 ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), "complete").orElseThrow();
 
         assertEquals(0, new BigDecimal(result.getProcessData().get("firstAge").toString()).compareTo(BigDecimal.valueOf(41)));
+    }
+
+    @Test
+    void draftsOfSortableListsKeepTheOnlyRowThatIsLeft() throws Exception {
+        var members = ListRowTestSupport.membersList();
+        members.setSortable(true);
+        var configuration = configuration(List.of(members), null);
+        var draft = authored("membersList", List.of(Map.of("id", "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values", authored("memberName", "Ada L."))));
+        var context = draftContext(configuration, draft, Map.of("members", List.of(Map.of("name", "Ada", "age", 33))));
+
+        var view = node.getStaffTaskView(context);
+
+        assertTrue(view.layout().findChild(ProcessNodeStaffView.UNMATCHED_LISTS_ALERT_ID).isEmpty());
+        assertEquals(List.of(Map.of("name", "Ada L.", "age", 33)),
+                node.onEventFromStaffTaskView(context, view.data(), "complete").orElseThrow().getProcessData().get("members"));
+    }
+
+    @Test
+    void draftsNameTheListsThatStartOver() throws Exception {
+        var members = ListRowTestSupport.membersListWithPets();
+        members.setLabel("Mitglieder");
+        var pets = (ReplicatingContainerLayoutElement) members.getChildren().getLast();
+        pets.setLabel("Haus*tiere");
+        pets.setSortable(true);
+        var processData = Map.<String, Object>of("members", List.of(
+                Map.of("name", "Ada", "pets", List.of()),
+                Map.of("name", "Bob", "pets", List.of(Map.of("name", "Mia", "chip", 1), Map.of("name", "Rex", "chip", 2)))));
+        var configuration = configuration(List.of(members), null);
+
+        assertEquals("„Haus\\*tiere“ („Mitglieder“, Datensatz 2)", namedLists(draftContext(configuration, petsDraft("Mia", "Rexi"), processData)));
+        assertEquals("„Haus\\*tiere“ („Mitglieder“, Datensatz 2)", namedLists(draftContext(configuration, petsDraft("Rex"), processData)));
+        // The draft contains no changes that could get lost.
+        assertNull(namedLists(draftContext(configuration, petsDraft("Mia", "Rex"), processData)));
+
+        // The next draft has the row IDs of the task view.
+        var data = node.getStaffTaskView(draftContext(configuration, petsDraft("Rex"), processData)).data();
+        assertNull(namedLists(draftContext(configuration, data, processData)));
+    }
+
+    private AuthoredElementValues petsDraft(String... pets) {
+        var rows = Arrays.stream(pets).map(pet -> Map.of("id", UUID.randomUUID().toString(), "values", authored("petName", pet))).toList();
+        return authored("membersList", List.of(
+                Map.of("id", UUID.randomUUID().toString(), "values", authored("memberName", "Ada")),
+                Map.of("id", UUID.randomUUID().toString(), "values", authored("memberName", "Bob", "petsList", rows))));
+    }
+
+    private String namedLists(ProcessNodeExecutionContextUIStaff<DataChangeActionNodeV1Config> context) throws Exception {
+        return node.getStaffTaskView(context).layout().findChild(ProcessNodeStaffView.UNMATCHED_LISTS_ALERT_ID, AlertContentElement.class)
+                .map(alert -> alert.getText().replaceAll("(?s).*Betroffen: (.*?)\\. .*", "$1"))
+                .orElse(null);
     }
 
     @Test

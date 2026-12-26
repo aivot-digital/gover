@@ -224,6 +224,11 @@ class AuthoredInputValueServiceTest {
         assertEquals(prefilledIds, rowIds(ambiguous));
         list.setSortable(true);
         assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, bob), prefilled));
+
+        // Only one row of the process data is left for the row, wherever it is now.
+        var onlyOneLeft = inputs(added, bob, prefilledIds.getFirst());
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, onlyOneLeft, prefilled));
+        assertEquals(List.of(added, prefilledIds.getLast(), prefilledIds.getFirst()), rowIds(onlyOneLeft));
     }
 
     @Test

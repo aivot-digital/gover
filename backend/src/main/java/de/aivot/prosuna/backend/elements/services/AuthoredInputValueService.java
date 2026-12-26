@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -165,7 +166,7 @@ public class AuthoredInputValueService {
      * A list with rows that could belong to several prefilled rows starts over with the prefilled rows. The lists around it
      * keep their inputs.
      *
-     * @return the lists that start over
+     * @return the lists that start over and lose changes
      */
     @Nonnull
     public static List<UnmatchedList> adoptPrefilledRowIds(@Nonnull BaseElement rootElement,
@@ -213,8 +214,11 @@ public class AuthoredInputValueService {
         }
         var openRows = rows.stream().filter(row -> !matches.containsKey(row) && !addedRows.contains(row)).toList();
         var openPrefilledRows = prefilledRows.stream().filter(row -> !matches.containsValue(row)).toList();
-        if (!openRows.isEmpty() && (openRows.size() != openPrefilledRows.size() || Boolean.TRUE.equals(list.getSortable()))) {
-            unmatchedLists.add(new UnmatchedList(surroundingRows, list.getId()));
+        // The order of a single row is certain, also if the list can be sorted.
+        if (!openRows.isEmpty() && (openRows.size() != openPrefilledRows.size() || openRows.size() > 1 && Boolean.TRUE.equals(list.getSortable()))) {
+            if (!Objects.equals(ComparableElementValue.of(rows), ComparableElementValue.of(prefilledRows))) {
+                unmatchedLists.add(new UnmatchedList(surroundingRows, list.getId()));
+            }
             inputs.put(list.getId(), prefilledValues.get(list.getId()));
             return;
         }
