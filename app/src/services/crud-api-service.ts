@@ -1,6 +1,9 @@
 import {Api} from '../hooks/use-api';
 import {Page} from '../models/dtos/page';
 import {SortOrder} from '../components/generic-list/generic-list-props';
+import {listAllAsSinglePage} from '../utils/page-utils';
+
+const LIST_ALL_PAGE_SIZE = 999;
 
 
 export abstract class CrudApiService<Request, ListRes, PublicListRes, DetailsRes, PublicDetailsRes, Id, Filter> {
@@ -21,7 +24,7 @@ export abstract class CrudApiService<Request, ListRes, PublicListRes, DetailsRes
     }
 
     public async listAll(filters?: Partial<Filter>) {
-        return await this.list(0, 999, undefined, undefined, filters);
+        return await listAllAsSinglePage((page) => this.list(page, LIST_ALL_PAGE_SIZE, undefined, undefined, filters));
     }
 
     public async listAllOrdered(
@@ -29,7 +32,7 @@ export abstract class CrudApiService<Request, ListRes, PublicListRes, DetailsRes
         order?: SortOrder,
         filters?: Partial<Filter>,
     ) {
-        return await this.list(0, 999, sort, order, filters);
+        return await listAllAsSinglePage((page) => this.list(page, LIST_ALL_PAGE_SIZE, sort, order, filters));
     }
 
     public async list(
