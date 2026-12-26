@@ -101,7 +101,7 @@ class AiProcessDataTransformationActionNodeV1Test {
                 """);
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(f.context(config)));
         assertEquals("success", result.getViaPort());
-        assertEquals(Map.of("person", Map.of("name", "Ada")), result.getProcessData());
+        assertNull(result.getProcessData());
         var values = assertInstanceOf(Map.class, result.getNodeData().get("result"));
         assertTrue(values.containsKey("name"));
         assertNull(values.get("name"));

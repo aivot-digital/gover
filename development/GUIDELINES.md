@@ -115,6 +115,16 @@ Preserve existing auditable actions, including staff-side mutations, and add the
 Record the actual outcome: do not log an operation as successful before it succeeds. Failure or denied-access events, where applicable, are distinct from success events.
 Prefer services for these events, with justified controller exceptions. Cover changed audit behavior with focused tests.
 
+# Process Nodes That Wait for External Services
+
+By default, `ProcessNodeDefinition.init` runs in the database transaction that locks the process instance and stores the result. A node that waits for an external service would hold the lock and a database connection for that time. Such a node returns `true` from `runsOutsideTransaction()`. The platform then creates the task with the status `Executing`, runs `init` without a transaction on separate consumers and stores the result in a second short transaction.
+
+The node must be automatic, complete with `ProcessNodeExecutionResultTaskCompleted` and limit the duration of its external calls. Its result must not contain process data: the platform continues from the stored data of the previous task and applies the output mappings, so changes made during the call are kept. Record what is about to be sent with `context.recordNodeData(...)` right before the call; it stays available if the call fails, and it rejects the call if the task has ended meanwhile. `context.reportStep(...)` optionally shows staff the current step while the task is executing. Steps are values of `ProcessTaskExecutionStep` with a fixed label in the app, so progress never contains prompts, file names or results. Anything else the node stores itself is committed at once and remains if the execution is interrupted. For the same reason, scripts in the configuration of such a node cannot change attachment sets.
+
+Staff can lock or terminate the instance during the call. A result that arrives for a locked instance is stored and the process continues after unlocking. A result that arrives after the task has ended is discarded and noted in the history. The platform never repeats an interrupted call, because its external effects are unknown: a task whose backend has not reported for five minutes fails with the history entry „Ergebnis unbekannt“ and staff decide whether to run it again. An instance with an executing task cannot be deleted, except by ending its test session.
+
+`PROSUNA_PROCESS_EXECUTION_CONCURRENCY` (default 4) limits how many of these nodes one backend runs at the same time. On shutdown, running nodes get `PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT` (default `PT25S`) to finish; the container platform must allow more time than that.
+
 # Process Node Ports
 
 Implement `ProcessNodeDefinition.getPorts(@Nonnull NodeConfig configuration)` to return the outgoing connections available for a node's authored configuration. The former parameterless method is no longer supported; rebuild external plugins against the new interface and deploy matching backend and frontend versions together.

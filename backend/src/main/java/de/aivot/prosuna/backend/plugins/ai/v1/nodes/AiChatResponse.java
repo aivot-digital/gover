@@ -179,12 +179,19 @@ record AiChatResponse(@Nonnull String content, @Nonnull String finishReason, @Nu
 
     @Nonnull
     Map<String, Object> nodeData(@Nonnull String prompt, @Nonnull Map<String, Object> request) {
-        var data = new LinkedHashMap<String, Object>();
-        data.put(OUTPUT_PROMPT, prompt);
-        data.put(OUTPUT_REQUEST, request);
+        var data = requestData(prompt, request);
         data.put(OUTPUT_FINISH_REASON, finishReason);
         data.put(OUTPUT_RESPONSE_MODEL, model);
         data.put(OUTPUT_USAGE, usage);
+        return data;
+    }
+
+    /** The part of the element data that is known before the request is sent. */
+    @Nonnull
+    static Map<String, Object> requestData(@Nonnull String prompt, @Nonnull Map<String, Object> request) {
+        var data = new LinkedHashMap<String, Object>();
+        data.put(OUTPUT_PROMPT, prompt);
+        data.put(OUTPUT_REQUEST, request);
         return data;
     }
 

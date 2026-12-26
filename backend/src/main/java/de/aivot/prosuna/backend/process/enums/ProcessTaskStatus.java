@@ -18,6 +18,8 @@ public enum ProcessTaskStatus {
     InProgress(8),
     AwaitingStaff(9),
     DeadlineExceeded(10),
+    /** The element runs outside a transaction, so the task is visible although nobody can act on it yet. */
+    Executing(11),
     ;
 
     private final short databaseValue;

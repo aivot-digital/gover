@@ -29,6 +29,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BiConsumer;
 
 import static de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiRequestConfig.*;
 
@@ -53,12 +54,16 @@ public class AiAttachmentService {
         this.limits = limits;
     }
 
+    /** Reports the number of the file it is about to prepare and the number of all files. */
     @Nonnull
-    Prepared prepare(@Nonnull Long instanceId, @Nonnull List<String> keys, @Nonnull String mode) throws ProcessNodeExecutionException {
+    Prepared prepare(@Nonnull Long instanceId, @Nonnull List<String> keys, @Nonnull String mode,
+                     @Nonnull BiConsumer<Integer, Integer> progress) throws ProcessNodeExecutionException {
         var prepared = new Prepared(limits.getMaxRequestBytes(), mode);
         int remainingBytes = limits.getMaxRequestBytes();
         int remainingPages = limits.getMaxPdfPages();
-        for (var selected : selectedFiles(instanceId, keys, mode)) {
+        var files = selectedFiles(instanceId, keys, mode);
+        for (var selected : files) {
+            progress.accept(prepared.documents.size() + 1, files.size());
             var file = selected.file();
             var name = file.getFileName();
             var label = "Anlage " + (prepared.documents.size() + 1);

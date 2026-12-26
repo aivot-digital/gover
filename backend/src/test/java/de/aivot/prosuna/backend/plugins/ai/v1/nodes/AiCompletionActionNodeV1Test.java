@@ -3,11 +3,14 @@ package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.process.exceptions.*;
+import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,7 +44,7 @@ class AiCompletionActionNodeV1Test {
         f.reply(answer);
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(f.context(config)));
         assertEquals("success", result.getViaPort());
-        assertEquals(f.data.getProcessData(), result.getProcessData());
+        assertNull(result.getProcessData());
         assertEquals(node.getOutputs().stream().map(ProcessNodeOutput::key).sorted().toList(),
                 result.getNodeData().keySet().stream().sorted().toList());
         assertEquals("Anfrage", result.getNodeData().get("prompt"));
@@ -71,9 +74,44 @@ class AiCompletionActionNodeV1Test {
         assertTrue(snapshot.path("attachments").isEmpty());
         assertEquals(Set.of("maxTokens"), snapshot.path("parameters").propertyNames());
         assertEquals(1337, snapshot.at("/parameters/maxTokens").asInt());
-        assertFalse(result.getProcessData().containsKey("request"));
         assertNull(result.getRuntimeData());
+        assertEquals(List.of("WaitingForAiProvider", "ProcessingResponse"), f.steps);
         verifyNoInteractions(f.sets, f.files, f.storage);
+    }
+
+    @Test
+    void recordsTheRequestBeforeSendingItAndSendsNothingIfTheTaskHasEnded() throws Exception {
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, nodeData -> {
+            throw ended;
+        }))));
+        verify(f.http, never()).sendAsync(any(), any());
+
+        var recorded = new HashMap<String, Object>();
+        var result = node.init(f.context(config, nodeData -> {
+            verify(f.http, never()).sendAsync(any(), any());
+            recorded.putAll(nodeData);
+        }));
+        assertEquals(Set.of("prompt", "request"), recorded.keySet());
+        assertEquals(result.getNodeData().get("prompt"), recorded.get("prompt"));
+        assertEquals(result.getNodeData().get("request"), recorded.get("request"));
+        assertTrue(node.runsOutsideTransaction());
+    }
+
+    /** Reporting a step waits for the instance lock, so staff may terminate the instance meanwhile. */
+    @Test
+    void sendsNothingIfTheTaskEndsWhileAStepIsReported() throws Exception {
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        var terminated = new boolean[1];
+        var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), f.node, f.instance, f.task, null,
+                f.data, config, new EffectiveElementValues(), nodeData -> {
+            if (terminated[0]) throw ended;
+        }, (step, current, total) -> terminated[0] = true);
+
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(context)));
+        verify(f.http, never()).sendAsync(any(), any());
     }
 
     @Test
@@ -133,7 +171,6 @@ class AiCompletionActionNodeV1Test {
         assertEquals(123, snapshot.at("/parameters/maxTokens").asInt());
         assertEquals(0.25, snapshot.at("/parameters/temperature").asDouble());
         assertNull(result.getRuntimeData());
-        assertFalse(result.getProcessData().toString().contains("Bonn"));
         assertEquals(123, body.path("max_tokens").asInt());
         assertEquals(0.25, body.path("temperature").asDouble());
         assertFalse(body.has("top_p"));
@@ -165,7 +202,6 @@ class AiCompletionActionNodeV1Test {
             assertFalse(f.bodyText().contains(marker));
             assertFalse(snapshot.toString().contains(marker));
         }
-        assertEquals(original.getProcessData(), result.getProcessData());
         assertEquals(original, f.data);
     }
 

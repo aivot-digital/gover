@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessHistoryEventScope;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryInterventions;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -20,6 +21,9 @@ import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -124,11 +128,11 @@ public class ProcessInstanceEventLogService {
         if (historyScope != null) {
             specification = specification.and((root, query, builder) -> {
                 var manual = builder.and(builder.isNotNull(root.get("triggeringUserId")), builder.isTrue(root.get("isAudit")),
-                        builder.equal(builder.coalesce(builder.function("jsonb_extract_path_text", String.class,
-                                root.get("details"), builder.literal(ProcessHistoryInterventions.DETAILS_KEY)), "false"), "true"));
+                        hasMarker(root, builder, ProcessHistoryInterventions.DETAILS_KEY));
                 return switch (historyScope) {
-                    // Restart ancestors contribute only manual interventions, never their old results or errors.
-                    case Task -> builder.or(manual, builder.and(
+                    // Restart ancestors contribute only manual interventions and notices on an uncertain outcome,
+                    // never their old results or errors.
+                    case Task -> builder.or(manual, hasMarker(root, builder, ProcessHistoryExecutionNotices.DETAILS_KEY), builder.and(
                             builder.equal(root.get("processInstanceTaskId"), processInstanceTaskId),
                             builder.isTrue(root.get("isHistoryRelevant"))));
                     case ManualInterventions -> manual;
@@ -174,6 +178,13 @@ public class ProcessInstanceEventLogService {
                 ),
                 entries
         );
+    }
+
+    @Nonnull
+    private static Predicate hasMarker(@Nonnull Root<ProcessInstanceEventEntity> root, @Nonnull CriteriaBuilder builder,
+                                       @Nonnull String key) {
+        return builder.equal(builder.coalesce(builder.function("jsonb_extract_path_text", String.class,
+                root.get("details"), builder.literal(key)), "false"), "true");
     }
 
     @Nonnull

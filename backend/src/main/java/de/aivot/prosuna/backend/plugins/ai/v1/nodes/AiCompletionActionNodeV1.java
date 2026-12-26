@@ -67,6 +67,11 @@ public class AiCompletionActionNodeV1 implements ProcessNodeDefinition<AiComplet
         return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public String getName() {
@@ -170,7 +175,6 @@ public class AiCompletionActionNodeV1 implements ProcessNodeDefinition<AiComplet
         var data = reply.nodeData();
         data.put(OUTPUT_COMPLETION, reply.response().content());
         return ProcessNodeExecutionResultTaskCompleted.of(SUCCESS_PORT)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData())
                 .setNodeData(data);
     }
 

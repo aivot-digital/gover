@@ -69,7 +69,7 @@ public class ProcessInstanceRestartHistoryTest {
                     process_data text default '{}', process_data_diff text default '{}', assigned_user_id varchar(36),
                     assigned_customer_identity_id varchar(36), deadline timestamp with time zone, deadline_key varchar(32),
                     deadline_strict boolean not null default false,
-                    postponed_until timestamp with time zone, retry_count int, next_retry_at timestamp with time zone,
+                    postponed_until timestamp with time zone, retry_count int, next_retry_at timestamp with time zone, execution_heartbeat timestamp with time zone,
                     foreign key (process_instance_id) references process_instances(id) on delete cascade,
                     constraint process_instance_tasks_restart_for_task_fk
                         foreign key (restart_for_task_id) references process_instance_tasks(id),
@@ -227,6 +227,18 @@ public class ProcessInstanceRestartHistoryTest {
                 .map(ProcessInstanceEventLogDTO.Entry::id).getContent());
         assertThrows(ResponseException.class, () -> service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, 5L, page));
         assertThrows(ResponseException.class, () -> service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, null, page));
+    }
+
+    /** Staff must still see that an earlier request may have been processed, although its attempt is hidden. */
+    @Test
+    void taskHistoryKeepsExecutionNoticesOfReplacedAttemptsWithTheirTask() throws Exception {
+        sql("update process_instance_tasks set status = 5 where id in (1,2)");
+        sql("update process_instance_events set details = '{\"executionNotice\":true}' where id in (11,14,16,17)");
+        var page = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "timestamp"));
+        var events = service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, 3L, page);
+        assertEquals(List.of(13L, 11L), events.map(ProcessInstanceEventLogDTO.Entry::id).getContent());
+        assertEquals(1L, events.getContent().getLast().processInstanceTaskId());
+        assertTrue(service.getHistoryEvents(12L, ProcessHistoryEventScope.ManualInterventions, null, page).isEmpty());
     }
 
     @Test

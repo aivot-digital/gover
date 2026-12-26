@@ -12,6 +12,7 @@ export enum ProcessTaskStatus {
     InProgress = 'InProgress',
     AwaitingStaff = 'AwaitingStaff',
     DeadlineExceeded = 'DeadlineExceeded',
+    Executing = 'Executing',
 }
 
 // Mirrors the backend staff task view, which rejects tasks outside these statuses.
@@ -37,6 +38,7 @@ export const ProcessTaskStatusLabels: Record<ProcessTaskStatus, string> = {
     [ProcessTaskStatus.InProgress]: 'In Bearbeitung',
     [ProcessTaskStatus.AwaitingStaff]: 'Wartet auf Bearbeitung',
     [ProcessTaskStatus.DeadlineExceeded]: 'Frist überschritten',
+    [ProcessTaskStatus.Executing]: 'Wird ausgeführt',
 };
 
 export const ProcessTaskStatusColors: Record<ProcessTaskStatus, 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error'> = {
@@ -51,4 +53,5 @@ export const ProcessTaskStatusColors: Record<ProcessTaskStatus, 'default' | 'pri
     [ProcessTaskStatus.InProgress]: 'primary',
     [ProcessTaskStatus.AwaitingStaff]: 'warning',
     [ProcessTaskStatus.DeadlineExceeded]: 'error',
+    [ProcessTaskStatus.Executing]: 'info',
 };

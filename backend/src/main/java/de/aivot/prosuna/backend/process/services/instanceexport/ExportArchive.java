@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.services.TemplateLoaderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.NumberUtils;
@@ -27,6 +28,9 @@ import java.util.zip.ZipOutputStream;
 
 @Component
 class ExportArchive {
+    private static final Set<ProcessTaskStatus> WITHOUT_OUTCOME = EnumSet.of(
+            ProcessTaskStatus.Executing, ProcessTaskStatus.Failed, ProcessTaskStatus.Aborted);
+
     private final JsonMapper json;
     private final StorageService storage;
     private final DataSize limit;
@@ -64,8 +68,10 @@ class ExportArchive {
                 archive.json(prefix + "task.json", step);
                 archive.json(prefix + "node-data.json", data.element());
                 archive.json(prefix + "process-data.json", data.process());
-                archive.json(prefix + "changes.json", Map.of("available", previous != null, "changes",
-                        previous == null ? List.of() : ExportData.changes(previous.process(), data.process())));
+                // Tasks start with empty process data. Without an outcome, this does not mean that all fields were removed.
+                var available = previous != null && !(data.process().isEmpty() && WITHOUT_OUTCOME.contains(step.status()));
+                archive.json(prefix + "changes.json", Map.of("available", available, "changes",
+                        available ? ExportData.changes(previous.process(), data.process()) : List.of()));
             }
             for (var file : prepared.files()) {
                 try (var input = storage.getDocumentContent(file.providerId(), file.storagePath())) {

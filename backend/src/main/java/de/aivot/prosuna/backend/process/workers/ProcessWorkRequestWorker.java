@@ -35,6 +35,9 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -50,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ProcessWorkRequestWorker {
     private static final Logger logger = LoggerFactory.getLogger(ProcessWorkRequestWorker.class);
     private static final int HANDOFF_DELIVERY_ATTEMPT_LIMIT = 3;
+    private static final Duration EXECUTION_HEARTBEAT_TIMEOUT = Duration.ofMinutes(5);
     // Paused and failed instances only hold their requests, so they are published once the instance runs again.
     // Completed and aborted instances are still published, so the consumer discards their requests.
     static final List<ProcessInstanceStatus> DISPATCHABLE_INSTANCE_STATUSES = List.of(ProcessInstanceStatus.Running,
@@ -69,6 +73,8 @@ public class ProcessWorkRequestWorker {
     private final Duration redispatchInterval;
     // A new broker connection may lead to a broker that has lost all messages, e.g. after the broker was recreated.
     private final AtomicBoolean publishAllPending = new AtomicBoolean(true);
+    // Tasks of elements that this backend currently runs outside a transaction.
+    private final Set<Long> executingTaskIds = ConcurrentHashMap.newKeySet();
     private final MeterRegistry meterRegistry;
 
     public ProcessWorkRequestWorker(@Nonnull ProcessWorkRequestRepository requests,
@@ -116,6 +122,51 @@ public class ProcessWorkRequestWorker {
         return factory;
     }
 
+    /**
+     * Elements that wait for external services have their own consumers, so they never hold back other process work.
+     */
+    @Bean
+    @Nonnull
+    public Queue processExecutionQueue() {
+        return new Queue(ProcessWorkRequestService.EXECUTION_QUEUE, true);
+    }
+
+    /** At shutdown, running elements get some time to finish. Afterwards they are interrupted and their tasks fail. */
+    @Bean
+    @Nonnull
+    public static SimpleRabbitListenerContainerFactory processExecutionListenerContainerFactory(
+            @Nonnull SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            @Nonnull ConnectionFactory connectionFactory,
+            @Nonnull ContainerCustomizer<SimpleMessageListenerContainer> sentryListenerErrorCustomizer,
+            @Value("${prosuna.process-execution.shutdown-timeout:PT25S}") Duration shutdownTimeout) {
+        var factory = processWorkListenerContainerFactory(configurer, connectionFactory, sentryListenerErrorCustomizer);
+        factory.setContainerCustomizer(container -> {
+            sentryListenerErrorCustomizer.configure(container);
+            container.setShutdownTimeout(shutdownTimeout.toMillis());
+        });
+        return factory;
+    }
+
+    /**
+     * Reports the elements this backend runs and ends tasks whose backend has stopped reporting, e.g. after a crash.
+     * Reporting comes first, so a backend that could not reach the database does not end its own tasks.
+     */
+    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
+    public void checkExecutions() {
+        if (!executingTaskIds.isEmpty()) {
+            tasks.renewExecutionHeartbeats(List.copyOf(executingTaskIds), time.now());
+        }
+        var lastExpectedHeartbeat = time.now().minus(EXECUTION_HEARTBEAT_TIMEOUT);
+        for (var taskId : tasks.findInterruptedExecutionIds(lastExpectedHeartbeat)) {
+            try {
+                worker.failInterruptedExecution(taskId, lastExpectedHeartbeat);
+            } catch (RuntimeException exception) {
+                // The next run tries again; other interrupted tasks must not wait for this one.
+                logger.warn("Could not end the interrupted task {}", taskId, exception);
+            }
+        }
+    }
+
     @Scheduled(fixedDelayString = "${prosuna.process-work.dispatch-interval:PT30S}")
     public void dispatch() {
         var publishAll = publishAllPending.getAndSet(false);
@@ -152,6 +203,16 @@ public class ProcessWorkRequestWorker {
     @RabbitListener(queues = ProcessWorkRequestService.QUEUE, concurrency = "${prosuna.process-work.concurrency:4}",
             containerFactory = "processWorkListenerContainerFactory")
     public void consume(@Nonnull Long requestId) {
+        consume(requestId, false);
+    }
+
+    @RabbitListener(queues = ProcessWorkRequestService.EXECUTION_QUEUE, concurrency = "${prosuna.process-execution.concurrency:4}",
+            containerFactory = "processExecutionListenerContainerFactory")
+    public void consumeExecution(@Nonnull Long requestId) {
+        consume(requestId, true);
+    }
+
+    private void consume(@Nonnull Long requestId, boolean onExecutionQueue) {
         var sample = Timer.start(meterRegistry);
         var outcome = "success";
         ProcessWorkRequestEntity request = null;
@@ -161,7 +222,9 @@ public class ProcessWorkRequestWorker {
                 outcome = "discarded";
                 return;
             }
-            if (request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
+            if (!onExecutionQueue && worker.runsOutsideTransaction(request)) {
+                outcome = forwardToExecutionQueue(requestId);
+            } else if (request.getKind() == ProcessWorkRequestKind.HandoffInvitation) {
                 outcome = consumeHandoffInvitation(request, null);
             } else if (request.getKind() == ProcessWorkRequestKind.Resume) {
                 consumeResume(request);
@@ -199,7 +262,16 @@ public class ProcessWorkRequestWorker {
         }
     }
 
+    @Nonnull
+    private String forwardToExecutionQueue(@Nonnull Long requestId) {
+        if (requestService.publishExecution(requestId)) return "forwarded";
+        // The next dispatch publishes the request again instead of waiting for the redispatch interval.
+        requests.releaseDispatch(requestId);
+        return "retry";
+    }
+
     private void consumeLocked(long requestId, long instanceId) throws ResponseException {
+        var pendingExecution = new AtomicReference<ProcessWorker.PendingExecution<?>>();
         execution.inInstance(instanceId, () -> {
             // A concurrent consumer may have run this request while this consumer waited for the lock.
             var request = requests.findById(requestId).orElse(null);
@@ -211,9 +283,9 @@ public class ProcessWorkRequestWorker {
             }
             if (instance.getStatus() != ProcessInstanceStatus.Running) return null;
             var done = switch (request.getKind()) {
-                case Start -> start(instance);
-                case Transition -> transition(instance, request);
-                case Restart -> restart(instance, request);
+                case Start -> start(instance, pendingExecution);
+                case Transition -> transition(instance, request, pendingExecution);
+                case Restart -> restart(instance, request, pendingExecution);
                 case Resume, HandoffInvitation -> throw new IllegalStateException("This work request requires a task execution.");
             };
             // Keep the request if the target definition failed before a task could be created; the failed instance
@@ -221,17 +293,31 @@ public class ProcessWorkRequestWorker {
             if (done) requests.delete(request);
             return null;
         });
+        // The task is committed, so the element runs without holding the instance lock or a database connection.
+        if (pendingExecution.get() != null) runExecution(pendingExecution.get());
     }
 
-    private boolean start(@Nonnull ProcessInstanceEntity instance) {
+    private void runExecution(@Nonnull ProcessWorker.PendingExecution<?> pendingExecution) {
+        var taskId = pendingExecution.task().getId();
+        executingTaskIds.add(taskId);
+        try {
+            worker.runExecution(pendingExecution);
+        } finally {
+            executingTaskIds.remove(taskId);
+        }
+    }
+
+    private boolean start(@Nonnull ProcessInstanceEntity instance,
+                          @Nonnull AtomicReference<ProcessWorker.PendingExecution<?>> pendingExecution) {
         if (!tasks.existsByProcessInstanceId(instance.getId())) {
-            worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(), null, null, null,
-                    instance.getInitialNodeId(), null));
+            pendingExecution.set(worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(), null, null, null,
+                    instance.getInitialNodeId(), null)));
         }
         return tasks.existsByProcessInstanceId(instance.getId());
     }
 
-    private boolean transition(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessWorkRequestEntity request) {
+    private boolean transition(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessWorkRequestEntity request,
+                               @Nonnull AtomicReference<ProcessWorker.PendingExecution<?>> pendingExecution) {
         var predecessor = tasks.findById(request.getTaskId()).orElse(null);
         // The request is committed with the predecessor's final status, so a mismatch indicates inconsistent data.
         if (predecessor == null || !instance.getId().equals(predecessor.getProcessInstanceId())
@@ -241,13 +327,14 @@ public class ProcessWorkRequestWorker {
             return true;
         }
         if (!tasks.existsByPreviousProcessInstanceTaskId(predecessor.getId())) {
-            worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(), predecessor.getId(),
-                    predecessor.getProcessNodeId(), request.getViaPort(), request.getToNodeId(), null));
+            pendingExecution.set(worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(), predecessor.getId(),
+                    predecessor.getProcessNodeId(), request.getViaPort(), request.getToNodeId(), null)));
         }
         return tasks.existsByPreviousProcessInstanceTaskId(predecessor.getId());
     }
 
-    private boolean restart(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessWorkRequestEntity request) {
+    private boolean restart(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessWorkRequestEntity request,
+                            @Nonnull AtomicReference<ProcessWorker.PendingExecution<?>> pendingExecution) {
         var previousAttempt = tasks.findById(request.getTaskId()).orElse(null);
         // The request is committed with the task's Restarted status, so a mismatch indicates inconsistent data.
         if (previousAttempt == null || !instance.getId().equals(previousAttempt.getProcessInstanceId())
@@ -256,10 +343,10 @@ public class ProcessWorkRequestWorker {
             return true;
         }
         if (!tasks.existsByRestartForTaskId(previousAttempt.getId())) {
-            worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(),
+            pendingExecution.set(worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(instance.getId(),
                     previousAttempt.getPreviousProcessInstanceTaskId(), previousAttempt.getPreviousProcessNodeId(),
                     previousAttempt.getPreviousProcessNodePortKey(), previousAttempt.getProcessNodeId(),
-                    previousAttempt.getId()));
+                    previousAttempt.getId())));
         }
         return tasks.existsByRestartForTaskId(previousAttempt.getId());
     }

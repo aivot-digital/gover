@@ -219,7 +219,7 @@ describe('Process instance history preview', () => {
                 : options.scope === ProcessHistoryEventScope.InstanceErrors
                     ? event.processInstanceTaskId == null && event.level === ProcessNodeExecutionLogLevel.Error && event.details.manualIntervention !== true
                     : event.processInstanceTaskId === options.taskId ||
-                      (ancestors.has(event.processInstanceTaskId!) && event.details.manualIntervention === true));
+                      (ancestors.has(event.processInstanceTaskId!) && (event.details.manualIntervention === true || event.details.executionNotice === true)));
             return page(content);
         });
         vi.spyOn(ProcessInstanceEventApiService.prototype, 'list').mockResolvedValue(page([]));
@@ -749,6 +749,24 @@ describe('Process instance history preview', () => {
             expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
         });
 
+        it('reports no changes while an element is executing, but shows its recorded request', async () => {
+            await renderHistory([node(1, 'Eingang'), node(2, 'Text mit KI erstellen')], [], [
+                {...task(1, 1, ProcessTaskStatus.Completed), processData: {ort: 'Köln'}},
+                {...task(2, 2, ProcessTaskStatus.Executing), previousProcessInstanceTaskId: 1, nodeData: {request: 'Anfrage'}},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^2\. Text mit KI erstellen:/}));
+            await userEvent.click(within(screen.getByRole('region', {name: /^2\. Text mit KI erstellen:/})).getByRole('button', {name: 'Datenänderungen anzeigen'}));
+            const dialog = screen.getByRole('dialog', {name: 'Änderungen an den Vorgangsdaten'});
+            expect(dialog).toHaveTextContent('Die Aufgabe wird noch ausgeführt. Änderungen an den Vorgangsdaten stehen erst nach ihrem Abschluss fest.');
+            expect(dialog).not.toHaveTextContent(/Entfernte Felder|Köln|Zwischenstand/);
+            expect(dialog.querySelector('[data-diff-kind]')).toBeNull();
+            await userEvent.click(within(dialog).getAllByRole('button', {name: 'Schließen'})[1]);
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+            await userEvent.click(within(screen.getByRole('region', {name: /^2\. Text mit KI erstellen:/})).getByRole('button', {name: 'Elementdaten anzeigen'}));
+            expect(screen.getByRole('dialog', {name: 'Elementdaten'})).toHaveTextContent('Anfrage');
+        });
+
         it('still shows a real removal when a completed task returns an empty object', async () => {
             await renderHistory([node(1, 'Prüfung')], [], [
                 {...task(1, 1, ProcessTaskStatus.Completed), processData: {entwurf: 'Text'}},
@@ -947,6 +965,36 @@ describe('Process instance history preview', () => {
             },
         );
 
+        it('links an uncertain outcome of a replaced attempt to its recorded request', async () => {
+            const replaced = {...task(42, 1, ProcessTaskStatus.Restarted), nodeData: {request: 'Erste Anfrage'}};
+            vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(replaced);
+            historyEvents.mockResolvedValue(page([
+                {...historyEvent(), id: 7, processInstanceTaskId: 42, title: 'Ergebnis unbekannt', details: {executionNotice: true}},
+                {...historyEvent(), id: 9, processInstanceTaskId: 43, title: 'Ergebnis nicht übernommen', details: {executionNotice: true}},
+            ]));
+            await renderHistory([node(1, 'Text mit KI erstellen')], [], [
+                replaced,
+                {...task(43, 1), restartForTaskId: 42, nodeData: {request: 'Zweite Anfrage'}},
+            ]);
+            await userEvent.click(screen.getByRole('button', {name: /^1\. Text mit KI erstellen:/}));
+            const entries = within(screen.getByRole('list', {name: 'Ereignisse und Zwischenergebnisse'})).getAllByRole('listitem');
+            expect(entries[0]).toHaveTextContent('Vorheriger Ausführungsversuch · Aufgabe #42');
+            // The own notices of the displayed task need no reference, its element data has a button already.
+            expect(entries[1]).not.toHaveTextContent('Ausführungsversuch');
+            expect(within(entries[1]).queryByRole('button')).not.toBeInTheDocument();
+
+            const open = within(entries[0]).getByRole('button', {name: 'Elementdaten dieses Versuchs anzeigen'});
+            await userEvent.click(open);
+            await waitFor(() => expect(mocks.dispatch).toHaveBeenCalled());
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            await userEvent.click(open);
+            const dialog = await screen.findByRole('dialog', {name: 'Elementdaten'});
+            expect(ProcessInstanceTaskApiService.prototype.retrieve).toHaveBeenLastCalledWith(42);
+            expect(dialog).toHaveTextContent('1. Text mit KI erstellen · Aufgabe #42');
+            expect(dialog).toHaveTextContent('Erste Anfrage');
+            expect(dialog).not.toHaveTextContent('Zweite Anfrage');
+        });
+
         it('omits restarted attempts and their details while keeping other tasks in consecutive order', async () => {
             const user = userEvent.setup();
             historyEvents.mockResolvedValue(page([{
@@ -1032,6 +1080,7 @@ describe('Process instance history preview', () => {
 
     it.each([
         [ProcessTaskStatus.Running, 'Dieses Prozesselement wird derzeit ausgeführt.'],
+        [ProcessTaskStatus.Executing, 'Dieses Prozesselement wird derzeit automatisch ausgeführt.'],
         [ProcessTaskStatus.InProgress, 'Dieses Prozesselement wird derzeit bearbeitet.'],
         [ProcessTaskStatus.AwaitingStaff, 'Dieses Prozesselement wartet auf Bearbeitung durch Mitarbeiter:innen.'],
         [ProcessTaskStatus.AwaitingPayment, 'Dieses Prozesselement wartet auf die Zahlungsbestätigung.'],
@@ -1052,6 +1101,22 @@ describe('Process instance history preview', () => {
         expect(details.getByRole('alert')).toHaveTextContent(notice);
         expect(details.getByText('Aufgabe zugewiesen')).toBeVisible();
         expect(details.getByRole('button', {name: 'Ereignisprotokoll öffnen'})).toBeVisible();
+    });
+
+    it('restores the stored step of an executing element on opening and follows it on refresh', async () => {
+        const executing = task(1, 1, ProcessTaskStatus.Executing);
+        const waiting = {...executing, runtimeData: {executionStep: {step: 'WaitingForAiProvider', current: null, total: null}}};
+        const {eventChannel} = await renderHistory([node(1, 'Text mit KI erstellen')], [], [waiting]);
+        await userEvent.click(screen.getByRole('button', {name: /^1\. Text mit KI erstellen:/}));
+        const notice = () => within(screen.getByRole('region', {name: /^1\. Text mit KI erstellen:/})).getByRole('alert');
+        expect(notice()).toHaveTextContent('Dieses Prozesselement wird derzeit automatisch ausgeführt. Aktueller Schritt: Prosuna wartet auf die Antwort des KI-Dienstes.');
+        expect(screen.getByLabelText('Prosuna wartet auf die Antwort des KI-Dienstes (Systemstatus: Wird ausgeführt)')).toBeVisible();
+
+        // The last step stays stored with a failed attempt, but it is no longer current.
+        vi.mocked(ProcessInstanceTaskApiService.prototype.getHistory).mockResolvedValueOnce(history([{...waiting, status: ProcessTaskStatus.Failed}]));
+        await act(async () => eventChannel.emitEvent('refresh'));
+        expect(notice()).toHaveTextContent('Aufgabe fehlgeschlagen');
+        expect(document.body).not.toHaveTextContent('Aktueller Schritt');
     });
 
     it('expands and collapses tasks together and individually while upcoming entries stay static', async () => {
@@ -1143,7 +1208,7 @@ describe('Process instance history preview', () => {
 
         it.each([
             ProcessTaskStatus.Running, ProcessTaskStatus.InProgress, ProcessTaskStatus.AwaitingStaff,
-            ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment,
+            ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Executing,
         ])('shows wall-clock time since the start for %s', async status => {
             vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-01T12:00:25Z'));
             await renderHistory([node(1, 'Prüfung')], [], [{...task(1, 1, status), started}]);

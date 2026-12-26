@@ -4,6 +4,7 @@ import {ProcessTaskStatus} from '../enums/process-task-status';
 export const activeHistoryTaskStatuses: ReadonlySet<ProcessTaskStatus> = new Set([
     ProcessTaskStatus.Running, ProcessTaskStatus.InProgress, ProcessTaskStatus.AwaitingStaff,
     ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment,
+    ProcessTaskStatus.Executing,
 ]);
 
 export function resolveHistoryTaskTarget(tasks: ProcessInstanceTaskEntity[], target: string): number[] {

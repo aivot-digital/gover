@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.ai.properties.AiPluginProperties;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
@@ -123,7 +124,8 @@ public class AiChatService {
                         "Die KI-Anfrage enthält technische Zugangsdaten oder interne Anlagenverweise. Prüfen Sie die Modellkennung, die Aufgabe, die zusätzlichen Vorgaben und die Kontextdaten.");
             }
             files = attachments.prepare(context.getThisProcessInstance().getId(),
-                    config.attachmentSetDataKeys == null ? List.of() : config.attachmentSetDataKeys, mode);
+                    config.attachmentSetDataKeys == null ? List.of() : config.attachmentSetDataKeys, mode,
+                    (current, total) -> context.reportStep(ProcessTaskExecutionStep.PreparingAttachments, current, total));
             // Generated documents can contain access links. Inspect the extracted text, never the encoded images.
             for (var part : files.parts) {
                 if (part.get("text") instanceof String text && containsTechnicalValues(text, context)) {
@@ -154,11 +156,16 @@ public class AiChatService {
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
+        // The provider may process and charge the request even if its answer never arrives. This also checks that the
+        // task has not ended, so nothing that can take time may come between it and the call.
+        context.recordNodeData(AiChatResponse.requestData(config.prompt, snapshot));
         try {
             var response = AiProviderHttp.send(http, outgoing, properties.getMaxResponseBytes());
             if (response.statusCode() / 100 != 2) {
                 throw AiChatError.rejected(response.statusCode(), response.body(), budget);
             }
+            context.reportStep(ProcessTaskExecutionStep.ProcessingResponse);
             var choice = AiChatResponse.parse(mapper, response.body(), budget);
             return new Reply(choice, choice.nodeData(config.prompt, snapshot));
         } catch (InterruptedException e) {

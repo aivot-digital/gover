@@ -4,9 +4,11 @@ import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
@@ -104,7 +106,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
 
         assertEquals(1, workRuns("Transition", "success"));
@@ -117,7 +119,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).delete(any());
     }
 
@@ -143,7 +145,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -156,7 +158,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).delete(any());
     }
 
@@ -168,7 +170,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -193,7 +195,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -223,7 +225,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -246,7 +248,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).deleteById(any());
     }
 
@@ -373,7 +375,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
         assertEquals(1, workRuns("HandoffInvitation", "discarded"));
     }
@@ -387,7 +389,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -607,6 +609,53 @@ class ProcessWorkRequestWorkerTest {
 
         verify(requests, times(2)).findDispatchableIds(0L, now, ProcessWorkRequestWorker.DISPATCHABLE_INSTANCE_STATUSES,
                 ProcessWorkRequestWorker.HELD_TASK_STATUSES, PageRequest.of(0, 2));
+    }
+
+    @Test
+    void elementsOutsideTransactionsAreHandedToTheirOwnConsumers() {
+        var request = stored(ProcessWorkRequestEntity.start(1L, now));
+        when(processWorker.runsOutsideTransaction(request)).thenReturn(true);
+        when(requestService.publishExecution(10L)).thenReturn(true);
+
+        worker.consume(10L);
+
+        verify(processWorker, never()).workOnNodeLocked(any());
+        verify(requests, never()).delete(any());
+        verify(requests, never()).releaseDispatch(anyLong());
+        assertEquals(1, workRuns("Start", "forwarded"));
+
+        worker.consumeExecution(10L);
+        verify(processWorker).workOnNodeLocked(any());
+    }
+
+    @Test
+    void requestThatCannotBeHandedOverIsPublishedAgainByTheNextDispatch() {
+        var request = stored(ProcessWorkRequestEntity.start(1L, now));
+        when(processWorker.runsOutsideTransaction(request)).thenReturn(true);
+
+        worker.consume(10L);
+
+        verify(requests).releaseDispatch(10L);
+        assertEquals(1, workRuns("Start", "retry"));
+    }
+
+    @Test
+    void failedReportOfRunningElementsDoesNotEndTheirTasks() {
+        var task = new ProcessInstanceTaskEntity().setId(7L);
+        var pending = new ProcessWorker.PendingExecution<>(instance, task, mock(ProcessNodeEntity.class), mock(ProcessNodeDefinition.class));
+        stored(ProcessWorkRequestEntity.start(1L, now));
+        doReturn(pending).when(processWorker).workOnNodeLocked(any());
+        doThrow(new QueryTimeoutException("database busy")).when(tasks).renewExecutionHeartbeats(List.of(7L), now);
+        doAnswer(call -> {
+            assertThrows(QueryTimeoutException.class, worker::checkExecutions);
+            return null;
+        }).when(processWorker).runExecution(pending);
+
+        worker.consumeExecution(10L);
+
+        verify(processWorker).runExecution(pending);
+        verify(tasks, never()).findInterruptedExecutionIds(any());
+        verify(processWorker, never()).failInterruptedExecution(any(), any());
     }
 
     @Test

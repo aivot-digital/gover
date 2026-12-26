@@ -162,6 +162,14 @@ class AiAttachmentServiceTest {
     }
 
     @Test
+    void reportsEachAttachmentTheWaitingTimeAndTheProcessingOfTheAnswer() throws Exception {
+        select(file("a.txt", "A".getBytes(UTF_8)), file("b.txt", "B".getBytes(UTF_8)));
+        f.reply("OK");
+        node.init(f.context(config));
+        assertEquals(List.of("PreparingAttachments 1/2", "PreparingAttachments 2/2", "WaitingForAiProvider", "ProcessingResponse"), f.steps);
+    }
+
+    @Test
     void numbersSetsWithTheSameKeyInCreationOrderAndPreservesFileOrderWithinEachSet() throws Exception {
         when(f.sets.findAllByProcessInstanceIdAndDataKey(99L, "docs")).thenReturn(List.of(
                 new ProcessInstanceAttachmentSetEntity().setId(33), new ProcessInstanceAttachmentSetEntity().setId(17)));
