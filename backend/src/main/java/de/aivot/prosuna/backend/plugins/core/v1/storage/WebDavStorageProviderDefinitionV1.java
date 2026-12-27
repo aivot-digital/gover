@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.enums.StorageConnectionFailure;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
@@ -1018,7 +1019,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
             try {
                 response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             } catch (IOException e) {
-                throw new StorageException(e, "Die Verbindung zum WebDAV-Speicher konnte nicht hergestellt werden.");
+                throw connectionFailed(e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new StorageException(e, "Die Verbindung zum WebDAV-Speicher wurde unterbrochen.");
@@ -1081,6 +1082,26 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
             throw unexpectedStatus(response, "Das WebDAV-Element konnte nicht kopiert oder verschoben werden.");
         }
 
+        /**
+         * Describes a connection that failed, with the reason where it is known. The technical message of the HTTP
+         * client stays in the cause.
+         */
+        @Nonnull
+        static StorageException connectionFailed(@Nonnull IOException cause) {
+            var message = "Die Verbindung zum WebDAV-Speicher konnte nicht hergestellt werden.";
+            var reason = StorageConnectionFailure
+                    .of(cause)
+                    .map(failure -> switch (failure) {
+                        case Unreachable -> "Der Speicher ist unter der angegebenen Basis-URL nicht erreichbar. Prüfen Sie Adresse und Port.";
+                        case NoAnswerInTime -> "Der Speicher hat nicht rechtzeitig geantwortet.";
+                        case UnknownServerName -> "Der Servername in der Basis-URL wurde nicht gefunden. Prüfen Sie die Schreibweise.";
+                        case EncryptionFailed -> "Die verschlüsselte Verbindung (HTTPS) konnte nicht aufgebaut werden. " +
+                                "Prüfen Sie, ob der Speicher unter der Basis-URL HTTPS anbietet und ob der Prosuna-Server sein Zertifikat akzeptiert.";
+                    });
+
+            return new StorageException(reason.map(sentence -> message + " " + sentence).orElse(message), cause);
+        }
+
         @Nonnull
         private HttpRequest.Builder requestBuilder(@Nonnull URI uri) {
             return HttpRequest
@@ -1094,7 +1115,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
             try {
                 return httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
             } catch (IOException e) {
-                throw new StorageException(e, "Die Verbindung zum WebDAV-Speicher konnte nicht hergestellt werden.");
+                throw connectionFailed(e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new StorageException(e, "Die Verbindung zum WebDAV-Speicher wurde unterbrochen.");
