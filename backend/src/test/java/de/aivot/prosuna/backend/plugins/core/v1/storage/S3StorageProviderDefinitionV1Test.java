@@ -15,6 +15,8 @@ import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.Directive;
+import io.minio.GetObjectArgs;
+import io.minio.GetObjectResponse;
 import io.minio.Http;
 import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
@@ -24,18 +26,24 @@ import io.minio.RemoveObjectsArgs;
 import io.minio.Result;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
+import io.minio.errors.ErrorResponseException;
+import io.minio.errors.MinioException;
 import io.minio.messages.DeleteResult;
+import io.minio.messages.ErrorResponse;
 import io.minio.messages.Item;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collections;
@@ -45,14 +53,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -373,8 +386,7 @@ class S3StorageProviderDefinitionV1Test {
 
     @Test
     void writableCheckUsesAUniqueObjectAndRemovesIt() throws Exception {
-        var client = mock(MinioClient.class);
-        when(client.bucketExists(any(BucketExistsArgs.class))).thenReturn(true);
+        var client = writableCheckClient();
         var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
 
         provider.testConnection(createConfig(), true);
@@ -392,6 +404,263 @@ class S3StorageProviderDefinitionV1Test {
         assertNotEquals(firstName, secondName);
         assertEquals(firstName, removeArguments.getAllValues().get(0).object());
         assertEquals(secondName, removeArguments.getAllValues().get(1).object());
+    }
+
+    @Test
+    void writableCheckOnlyCreatesItsObjectIfTheNameIsFree() throws Exception {
+        var client = writableCheckClient();
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true);
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        // The storage rejects the write instead of replacing an object that already has this name.
+        assertEquals("*", ifNoneMatch(putArguments.getValue()));
+        assertEquals("bucket", putArguments.getValue().bucket());
+    }
+
+    @Test
+    void connectionTestWithoutWritableCheckChangesNothing() throws Exception {
+        var client = writableCheckClient();
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), false);
+
+        verify(client, never()).putObject(any(PutObjectArgs.class));
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @Test
+    void writableCheckReportsAMissingWritePermissionAndRemovesNothing() throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(s3Error("AccessDenied"));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertTrue(exception.getMessage().contains("zu schreiben"), exception.getMessage());
+        assertFalse(exception.getMessage().contains("löschen"), exception.getMessage());
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @Test
+    void writableCheckReportsAMissingDeletePermissionAndNamesTheRemainingObject() throws Exception {
+        var client = writableCheckClient();
+        doThrow(s3Error("AccessDenied")).when(client).removeObject(any(RemoveObjectArgs.class));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        // Writing worked, so the message must not blame the write permission.
+        assertTrue(exception.getMessage().contains("zu löschen"), exception.getMessage());
+        assertFalse(exception.getMessage().contains("zu schreiben"), exception.getMessage());
+        // The object stays in the bucket; its name lets an administrator remove it.
+        assertTrue(exception.getMessage().contains(putArguments.getValue().object()), exception.getMessage());
+    }
+
+    @Test
+    void writableCheckNamesAnObjectItCouldNotRemoveForAnotherReason() throws Exception {
+        var client = writableCheckClient();
+        doThrow(s3Error("InternalError")).when(client).removeObject(any(RemoveObjectArgs.class));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        assertTrue(exception.getMessage().contains(putArguments.getValue().object()), exception.getMessage());
+        // The reason is unknown, so the message must not claim a missing permission.
+        assertFalse(exception.getMessage().contains("Recht"), exception.getMessage());
+    }
+
+    @Test
+    void writableCheckLeavesAnObjectOfTheSameNameUntouched() throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(s3Error("PreconditionFailed"));
+        // The object under the name of the test object belongs to someone else.
+        when(client.getObject(any(GetObjectArgs.class))).thenAnswer(invocation -> storedObject("fremder Inhalt"));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertTrue(exception.getMessage().contains("existiert bereits"), exception.getMessage());
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+        verify(client, times(1)).putObject(any(PutObjectArgs.class));
+    }
+
+    @Test
+    void writableCheckRemovesItsOwnObjectWhenARepeatedRequestFindsIt() throws Exception {
+        var client = writableCheckClient();
+        // The HTTP client repeats a request whose answer was lost, and the repetition then meets the object that
+        // the first attempt created.
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(s3Error("PreconditionFailed"));
+        when(client.getObject(any(GetObjectArgs.class))).thenAnswer(invocation -> ownObject(invocation.getArgument(0)));
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true);
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removeArguments = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        verify(client).removeObject(removeArguments.capture());
+        assertEquals(putArguments.getValue().object(), removeArguments.getValue().object());
+    }
+
+    @Test
+    void writableCheckWorksWithAStorageThatDoesNotSupportConditionalWrites() throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class)))
+                .thenThrow(s3Error("NotImplemented"))
+                .thenReturn(null);
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true);
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removeArguments = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(client, times(2)).putObject(putArguments.capture());
+        verify(client).removeObject(removeArguments.capture());
+        var conditionalWrite = putArguments.getAllValues().get(0);
+        var plainWrite = putArguments.getAllValues().get(1);
+        assertEquals("*", ifNoneMatch(conditionalWrite));
+        assertNull(ifNoneMatch(plainWrite));
+        // The second attempt keeps the unique name, which is the remaining protection of existing objects.
+        assertEquals(conditionalWrite.object(), plainWrite.object());
+        assertEquals(plainWrite.object(), removeArguments.getValue().object());
+    }
+
+    @Test
+    void writableCheckReportsAMissingWritePermissionOfAStorageWithoutConditionalWrites() throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class)))
+                .thenThrow(s3Error("NotImplemented"))
+                .thenThrow(s3Error("AccessDenied"));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertTrue(exception.getMessage().contains("zu schreiben"), exception.getMessage());
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAnAnswerOfTheStorage")
+    void writableCheckRemovesItsObjectWhenTheOutcomeOfTheWriteIsUnknown(Exception failure) throws Exception {
+        var client = writableCheckClient();
+        // The connection broke after the storage had stored the object.
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(failure);
+        when(client.getObject(any(GetObjectArgs.class))).thenAnswer(invocation -> ownObject(invocation.getArgument(0)));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertSame(failure, exception.getCause());
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        var removeArguments = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        verify(client).removeObject(removeArguments.capture());
+        assertEquals(putArguments.getValue().object(), removeArguments.getValue().object());
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAnAnswerOfTheStorage")
+    void writableCheckRemovesNothingWhenTheWriteNeverReachedTheStorage(Exception failure) throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(failure);
+        when(client.getObject(any(GetObjectArgs.class))).thenThrow(s3Error("NoSuchKey"));
+
+        assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAnAnswerOfTheStorage")
+    void writableCheckRemovesNothingWhenItCannotTellWhetherTheObjectIsItsOwn(Exception failure) throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(failure);
+        // The storage stays unreachable, so the check has no proof that an object of this name is its own.
+        when(client.getObject(any(GetObjectArgs.class))).thenThrow(failure);
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertSame(failure, exception.getCause());
+        verify(client, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAnAnswerOfTheStorage")
+    void writableCheckNamesItsObjectWhenTheAnswerToTheRemovalIsLost(Exception failure) throws Exception {
+        var client = writableCheckClient();
+        doThrow(failure).when(client).removeObject(any(RemoveObjectArgs.class));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        var putArguments = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(client).putObject(putArguments.capture());
+        assertTrue(exception.getMessage().contains(putArguments.getValue().object()), exception.getMessage());
+        assertFalse(exception.getMessage().contains("Recht"), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAnAnswerOfTheStorage")
+    void writableCheckReportsTheWriteFailureWhenTheCleanupFailsAsWell(Exception writeFailure) throws Exception {
+        var client = writableCheckClient();
+        when(client.putObject(any(PutObjectArgs.class))).thenThrow(writeFailure);
+        when(client.getObject(any(GetObjectArgs.class))).thenAnswer(invocation -> ownObject(invocation.getArgument(0)));
+        doThrow(new IllegalStateException(new IOException("Connection reset"))).when(client).removeObject(any(RemoveObjectArgs.class));
+
+        var exception = assertThrows(StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).testConnection(createConfig(), true));
+
+        assertSame(writeFailure, exception.getCause());
+    }
+
+    /**
+     * How a request ends that the storage did not answer. The S3 client reports a failed or interrupted connection
+     * as an unchecked exception and an answer it cannot read as its own exception.
+     */
+    private static Stream<Exception> failuresWithoutAnAnswerOfTheStorage() {
+        return Stream.of(
+                new IllegalStateException(new IOException("unexpected end of stream")),
+                new MinioException("Invalid response")
+        );
+    }
+
+    /** A client for a bucket that exists and accepts every request unless a test says otherwise. */
+    private static MinioClient writableCheckClient() throws Exception {
+        var client = mock(MinioClient.class);
+        when(client.bucketExists(any(BucketExistsArgs.class))).thenReturn(true);
+        return client;
+    }
+
+    private static ErrorResponseException s3Error(String code) {
+        var error = new ErrorResponse(code, "Message of the storage", "bucket", "object", "/bucket/object", "request", "host");
+        // The exception describes itself with the HTTP exchange, so it needs one to be printed in a test report.
+        var response = new okhttp3.Response.Builder()
+                .request(new okhttp3.Request.Builder().url("http://localhost/bucket/object").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(400)
+                .message(code)
+                .build();
+        return new ErrorResponseException(error, response, null);
+    }
+
+    private static String ifNoneMatch(PutObjectArgs arguments) {
+        return arguments.headers() == null ? null : arguments.headers().getFirst("If-None-Match");
+    }
+
+    /** The object as the writable check stores it: its content repeats its unique name. */
+    private static GetObjectResponse ownObject(GetObjectArgs arguments) {
+        return storedObject(arguments.object());
+    }
+
+    private static GetObjectResponse storedObject(String content) {
+        return new GetObjectResponse(new okhttp3.Headers.Builder().build(), "bucket", "us-east-1", "object",
+                new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

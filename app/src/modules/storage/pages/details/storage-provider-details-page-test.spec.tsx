@@ -20,7 +20,7 @@ vi.mock('../../../permissions/hooks/use-permissions', () => ({
 
 // The real block highlights its text, which splits it into several elements.
 vi.mock('../../../../components/expandable-code-block/expandable-code-block', () => ({
-    ExpandableCodeBlock: (props: {value: string}) => <pre>{props.value}</pre>,
+    ExpandableCodeBlock: (props: {value: string; wrapLines?: boolean}) => <pre data-wrap-lines={props.wrapLines === true}>{props.value}</pre>,
 }));
 
 const writableCheckLabel = 'Beschreibbarkeit testen (optional)';
@@ -105,7 +105,8 @@ describe('StorageProviderDetailsPageTest', () => {
         startTest();
 
         expect(await screen.findByText('Test von Verbindung und Beschreibbarkeit fehlgeschlagen')).toBeInTheDocument();
-        expect(screen.getByText('Dem Access Key fehlt das Recht, Dateien zu löschen.')).toBeInTheDocument();
+        // The reason is a sentence that names what to do; it wraps instead of running out of view on one line.
+        expect(screen.getByText('Dem Access Key fehlt das Recht, Dateien zu löschen.')).toHaveAttribute('data-wrap-lines', 'true');
     });
 
     it('shows the reason the server gives for refusing a test', async () => {

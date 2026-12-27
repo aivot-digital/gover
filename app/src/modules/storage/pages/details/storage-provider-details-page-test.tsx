@@ -72,7 +72,7 @@ export function StorageProviderDetailsPageTest() {
                 Technisch wird ein Health-Check durchgeführt, bei welchem Prosuna eine Anfrage an den Speicheranbieter sendet und prüft, ob eine erfolgreiche Verbindung aufgebaut werden kann.
             </Typography>
             <Typography sx={{mb: 1, maxWidth: 900}}>
-                Optional kann auch die Beschreibbarkeit des Anbieters getestet werden. Je nach Speicheranbieter kann es sein, dass zu diesem Zweck eine Testdatei hochgeladen und wieder gelöscht wird. Aktivieren Sie diese Option nur, wenn Sie sicher sind, dass dies bei Ihrem Speicheranbieter keine Probleme verursacht.
+                Optional kann auch die Beschreibbarkeit des Anbieters getestet werden. Je nach Speicheranbieter lädt Prosuna dafür eine Testdatei hoch und löscht sie wieder; der Test gelingt dann nur, wenn Prosuna Dateien anlegen und löschen darf. Aktivieren Sie diese Option nur, wenn Sie sicher sind, dass dies bei Ihrem Speicheranbieter keine Probleme verursacht.
             </Typography>
 
             <CheckboxFieldComponent
@@ -125,7 +125,7 @@ export function StorageProviderDetailsPageTest() {
                                     ? 'Die Verbindung zum Speicheranbieter und dessen Beschreibbarkeit konnten nicht bestätigt werden.'
                                     : 'Die Verbindung zum Speicheranbieter konnte nicht bestätigt werden.'}
                                 {testResult.error && (
-                                    <ExpandableCodeBlock value={testResult.error} sx={{ mt: 2 }} />
+                                    <ExpandableCodeBlock value={testResult.error} wrapLines sx={{ mt: 2 }} />
                                 )}
                             </>
                         )

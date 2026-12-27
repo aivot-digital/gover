@@ -30,7 +30,9 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,11 @@ import java.util.regex.Pattern;
 @Component
 public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<S3StorageProviderDefinitionV1.Config> {
     private static final String ACCESS_DENIED_ERROR_CODE = "AccessDenied";
+    private static final String PRECONDITION_FAILED_ERROR_CODE = "PreconditionFailed";
+    // S3 answers a request header it does not support with this code.
+    private static final String NOT_IMPLEMENTED_ERROR_CODE = "NotImplemented";
+    private static final String WRITABLE_CHECK_OBJECT_PREFIX = "permissions-check-temp-";
+    private static final String WRITABLE_CHECK_FAILED_MESSAGE = "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.";
 
     private final SecretService secretService;
     private final KnownExtensionsService knownExtensionsService;
@@ -226,37 +233,165 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         }
 
         if (mustCheckWritable) {
-            // A unique name keeps the check from overwriting and then removing an object that already exists.
-            String testObjectName = "permissions-check-temp-" + UUID.randomUUID();
-
-            try {
-                // 1. Attempt a 0-byte upload
-                // This is the "PutObject" action
-                client.putObject(
-                        PutObjectArgs.builder()
-                                .bucket(config.bucket)
-                                .object(testObjectName)
-                                .stream(new ByteArrayInputStream(new byte[0]), 0L, -1L)
-                                .build()
-                );
-
-                // 2. Clean up immediately
-                client.removeObject(
-                        RemoveObjectArgs.builder()
-                                .bucket(config.bucket)
-                                .object(testObjectName)
-                                .build()
-                );
-            } catch (ErrorResponseException e) {
-                if (ACCESS_DENIED_ERROR_CODE.equals(e.errorResponse().code())) {
-                    throw new StorageException("Auf den S3-kompatiblen Speicher kann nicht schreibend zugegriffen werden. Bitte überprüfen Sie die Berechtigungen des Access Keys.");
-                } else {
-                    throw new StorageException(e, "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.");
-                }
-            } catch (MinioException e) {
-                throw new StorageException(e, "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.");
-            }
+            checkWritable(client, config.bucket);
         }
+    }
+
+    /**
+     * Proves that Prosuna can create and remove objects by doing both with a test object of its own. The check
+     * requires both rights because Prosuna also removes and moves objects of a writable storage.
+     * <p>
+     * The check never replaces or removes an object it did not create. The test object gets a unique name, which also
+     * keeps concurrent checks apart, and is only created if that name is free. It repeats its name as content, so the
+     * check recognizes its own object where the outcome of the write is unknown.
+     * <p>
+     * A request can end without an answer of the storage. The S3 client reports a failed or interrupted connection as
+     * an {@link IllegalStateException} and an answer it cannot read as a {@link MinioException}.
+     */
+    private void checkWritable(@Nonnull MinioClient client, @Nonnull String bucket) throws StorageException {
+        var testObjectName = WRITABLE_CHECK_OBJECT_PREFIX + UUID.randomUUID();
+
+        createWritableCheckObject(client, bucket, testObjectName);
+
+        try {
+            removeWritableCheckObject(client, bucket, testObjectName);
+        } catch (ErrorResponseException e) {
+            if (ACCESS_DENIED_ERROR_CODE.equals(e.errorResponse().code())) {
+                // Writing worked, so the missing right is named instead of reporting the storage as not writable.
+                throw new StorageException(
+                        e,
+                        "Die Testdatei %s wurde angelegt, konnte aber nicht wieder entfernt werden: " +
+                                "Dem Access Key fehlt das Recht, Dateien im Bucket %s zu löschen. " +
+                                "Die Testdatei liegt noch im Bucket. Entfernen Sie sie dort und prüfen Sie die Berechtigungen des Access Keys.",
+                        StringUtils.quote(testObjectName),
+                        StringUtils.quote(bucket)
+                );
+            }
+            throw writableCheckObjectNotRemoved(e, bucket, testObjectName);
+        } catch (MinioException | IllegalStateException e) {
+            throw writableCheckObjectNotRemoved(e, bucket, testObjectName);
+        }
+    }
+
+    /**
+     * Creates the test object of the writable check. Returns only if the object exists and belongs to this check.
+     */
+    private void createWritableCheckObject(@Nonnull MinioClient client,
+                                           @Nonnull String bucket,
+                                           @Nonnull String testObjectName) throws StorageException {
+        try {
+            try {
+                putWritableCheckObject(client, bucket, testObjectName, true);
+            } catch (ErrorResponseException e) {
+                if (!NOT_IMPLEMENTED_ERROR_CODE.equals(e.errorResponse().code())) {
+                    throw e;
+                }
+                // Not every S3-compatible storage can create an object only if its name is free. Such a storage
+                // would never pass the check, so the unique name has to protect existing objects on its own there.
+                putWritableCheckObject(client, bucket, testObjectName, false);
+            }
+        } catch (ErrorResponseException e) {
+            var errorCode = e.errorResponse().code();
+            if (ACCESS_DENIED_ERROR_CODE.equals(errorCode)) {
+                throw new StorageException(
+                        e,
+                        "Im S3-kompatiblen Speicher konnte keine Testdatei angelegt werden: " +
+                                "Dem Access Key fehlt das Recht, Dateien in den Bucket %s zu schreiben. " +
+                                "Prüfen Sie die Berechtigungen des Access Keys.",
+                        StringUtils.quote(bucket)
+                );
+            }
+            if (PRECONDITION_FAILED_ERROR_CODE.equals(errorCode)) {
+                // The HTTP client repeats a request whose answer was lost. The repetition then meets the object the
+                // first attempt created, which the check still has to remove.
+                if (isOwnWritableCheckObject(client, bucket, testObjectName)) {
+                    return;
+                }
+                throw new StorageException(
+                        e,
+                        "Unter dem Namen der Testdatei %s existiert bereits eine Datei im S3-kompatiblen Speicher. " +
+                                "Sie wurde nicht verändert. Führen Sie den Test erneut aus.",
+                        StringUtils.quote(testObjectName)
+                );
+            }
+            throw new StorageException(e, WRITABLE_CHECK_FAILED_MESSAGE);
+        } catch (MinioException | IllegalStateException e) {
+            // Without an answer of the storage the object may exist nevertheless, for example after a lost connection.
+            if (isOwnWritableCheckObject(client, bucket, testObjectName)) {
+                try {
+                    removeWritableCheckObject(client, bucket, testObjectName);
+                } catch (MinioException | IllegalStateException removalFailure) {
+                    e.addSuppressed(removalFailure);
+                }
+            }
+            throw new StorageException(e, WRITABLE_CHECK_FAILED_MESSAGE);
+        }
+    }
+
+    private static void putWritableCheckObject(@Nonnull MinioClient client,
+                                               @Nonnull String bucket,
+                                               @Nonnull String testObjectName,
+                                               boolean onlyIfNameIsFree) throws MinioException {
+        var content = testObjectName.getBytes(StandardCharsets.UTF_8);
+        var putObjectArgs = PutObjectArgs
+                .builder()
+                .bucket(bucket)
+                .object(testObjectName)
+                .stream(new ByteArrayInputStream(content), (long) content.length, -1L);
+
+        if (onlyIfNameIsFree) {
+            // Lets the storage reject the write instead of replacing an object that already has this name.
+            putObjectArgs.headers(Map.of("If-None-Match", "*"));
+        }
+
+        client.putObject(putObjectArgs.build());
+    }
+
+    private static void removeWritableCheckObject(@Nonnull MinioClient client,
+                                                  @Nonnull String bucket,
+                                                  @Nonnull String testObjectName) throws MinioException {
+        client.removeObject(
+                RemoveObjectArgs
+                        .builder()
+                        .bucket(bucket)
+                        .object(testObjectName)
+                        .build()
+        );
+    }
+
+    /**
+     * Tells whether the object under the name of a test object was created by the check with that name. Without
+     * that proof the object counts as someone else's and stays untouched.
+     */
+    private static boolean isOwnWritableCheckObject(@Nonnull MinioClient client,
+                                                    @Nonnull String bucket,
+                                                    @Nonnull String testObjectName) {
+        var expectedContent = testObjectName.getBytes(StandardCharsets.UTF_8);
+        var getObjectArgs = GetObjectArgs
+                .builder()
+                .bucket(bucket)
+                .object(testObjectName)
+                .build();
+
+        try (var content = client.getObject(getObjectArgs)) {
+            // Reading one byte more tells a longer object with the same beginning apart.
+            return Arrays.equals(expectedContent, content.readNBytes(expectedContent.length + 1));
+        } catch (MinioException | IOException | IllegalStateException e) {
+            return false;
+        }
+    }
+
+    @Nonnull
+    private static StorageException writableCheckObjectNotRemoved(@Nonnull Exception cause,
+                                                                  @Nonnull String bucket,
+                                                                  @Nonnull String testObjectName) {
+        return new StorageException(
+                cause,
+                "Die Testdatei %s wurde angelegt, konnte aber nicht wieder aus dem S3-kompatiblen Speicher entfernt werden. " +
+                        "Prüfen Sie, ob sie noch im Bucket %s liegt, und entfernen Sie sie dort.",
+                StringUtils.quote(testObjectName),
+                StringUtils.quote(bucket)
+        );
     }
 
     @Nonnull
