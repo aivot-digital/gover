@@ -133,6 +133,16 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
     void testConnection(@Nonnull T config, @Nonnull Boolean mustCheckWritable) throws StorageException;
 
     /**
+     * Gibt an, ob die Prüfung auf Schreibrechte in {@link #testConnection(Object, Boolean)} das Speichersystem unverändert lässt, also dort nichts anlegt, verändert oder
+     * löscht. Nur dann darf die Prüfung auch unbeaufsichtigt laufen, zum Beispiel im regelmäßigen Health-Check.
+     *
+     * @return true, wenn die Prüfung auf Schreibrechte keine Spuren im Speichersystem hinterlässt, andernfalls false.
+     */
+    default boolean writableCheckLeavesStorageUnchanged() {
+        return false;
+    }
+
+    /**
      * Gibt das Stammverzeichnis des Speicheranbieters zurück. Das Stammverzeichnis ist der oberste Ordner im Speicheranbieter, von dem aus alle anderen Ordner und Dokumente
      * organisiert sind. Die Methode ruft intern {@link #retrieveFolder(T, String)} mit dem Pfad {@code "/"} auf, um das Stammverzeichnis zu erhalten. Wenn das Stammverzeichnis
      * nicht existiert, wird eine {@link StorageException} mit einer aussagekräftigen Fehlermeldung geworfen.

@@ -11,20 +11,30 @@ import {Permission} from '../../../../data/permissions/permission';
 import {useHasSystemPermission} from '../../../permissions/hooks/use-permissions';
 import {formatMissingPermissionTooltip} from '../../../permissions/utils/permission-utils';
 import {DisabledTooltip} from '../../../../components/disabled-tooltip/disabled-tooltip';
+import {isApiError} from '../../../../models/api-error';
+
+interface StorageProviderTestResult {
+    success: boolean;
+    error?: string;
+    /** Whether this test included the writability check. */
+    writable: boolean;
+}
 
 export function StorageProviderDetailsPageTest() {
     const {
         item: storageProvider,
     } = useContext<GenericDetailsPageContextType<StorageProviderEntity, void>>(GenericDetailsPageContext);
 
-    const [testResult, setTestResult] = useState<{ success: boolean; error?: string } | null>(null);
+    const [testResult, setTestResult] = useState<StorageProviderTestResult | null>(null);
     const [isTesting, setIsTesting] = useState(false);
     const [writable, setWritable] = useState(false);
     const canTestStorageProvider = useHasSystemPermission(Permission.STORAGE_PROVIDER_UPDATE);
+    // A read-only provider is never written to, even if the check was selected before the provider became read-only.
+    const checkWritable = writable && storageProvider?.readOnlyStorage !== true;
 
     useEffect(() => {
         setTestResult(null);
-    }, [writable]);
+    }, [checkWritable]);
 
     const handleTest = async () => {
         if (!storageProvider) return;
@@ -34,10 +44,15 @@ export function StorageProviderDetailsPageTest() {
         setTestResult(null);
         try {
             const api = new StorageProvidersApiService();
-            const result = await api.testStorageProvider(storageProvider.id, writable);
-            setTestResult(result);
+            const result = await api.testStorageProvider(storageProvider.id, checkWritable);
+            setTestResult({...result, writable: checkWritable});
         } catch (e) {
-            setTestResult({ success: false, error: 'Beim Testen des Speicheranbieters ist ein Fehler aufgetreten.' });
+            setTestResult({
+                success: false,
+                // The server explains why it refuses a test, for example the writability check of a read-only provider.
+                error: isApiError(e) && e.displayableToUser ? e.message : 'Beim Testen des Speicheranbieters ist ein Fehler aufgetreten.',
+                writable: checkWritable,
+            });
         } finally {
             setIsTesting(false);
         }
@@ -62,7 +77,7 @@ export function StorageProviderDetailsPageTest() {
 
             <CheckboxFieldComponent
                 label="Beschreibbarkeit testen (optional)"
-                value={writable}
+                value={checkWritable}
                 onChange={setWritable}
                 disabled={!!storageProvider?.readOnlyStorage || !canTestStorageProvider}
                 hint={
@@ -98,15 +113,15 @@ export function StorageProviderDetailsPageTest() {
             {testResult && (
                 <AlertComponent
                     color={testResult.success ? 'success' : 'error'}
-                    title={testResult.success ? (writable ? 'Verbindung und Beschreibbarkeit erfolgreich getestet' : 'Verbindung erfolgreich getestet') : (writable ? 'Test von Verbindung und Beschreibbarkeit fehlgeschlagen' : 'Test der Verbindung fehlgeschlagen')}
+                    title={testResult.success ? (testResult.writable ? 'Verbindung und Beschreibbarkeit erfolgreich getestet' : 'Verbindung erfolgreich getestet') : (testResult.writable ? 'Test von Verbindung und Beschreibbarkeit fehlgeschlagen' : 'Test der Verbindung fehlgeschlagen')}
                 >
                     {testResult.success
-                        ? writable
+                        ? testResult.writable
                             ? 'Die Verbindung zum Speicheranbieter war erfolgreich und der Anbieter ist beschreibbar.'
                             : 'Die Verbindung zum Speicheranbieter war erfolgreich.'
                         : (
                             <>
-                                {writable
+                                {testResult.writable
                                     ? 'Die Verbindung zum Speicheranbieter und dessen Beschreibbarkeit konnten nicht bestätigt werden.'
                                     : 'Die Verbindung zum Speicheranbieter konnte nicht bestätigt werden.'}
                                 {testResult.error && (
