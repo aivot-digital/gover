@@ -55,6 +55,7 @@ public class DataObjectItemFilter implements Filter<DataObjectItemEntity>, Seria
     /**
      * Rejects field filters that would not restrict the list: a filter without a path, without a comparison value or
      * with an unknown operator adds no condition, so the list would silently contain all items of the schema.
+     * A missing comparison value is rejected as well, because it is not a search for empty fields.
      */
     public void validate() throws ResponseException {
         if (dataFields == null) {
@@ -64,6 +65,15 @@ public class DataObjectItemFilter implements Filter<DataObjectItemEntity>, Seria
         for (var field : dataFields) {
             if (field == null || field.path == null || field.path.isBlank()) {
                 throw ResponseException.badRequest("Ein Feldfilter für Datenobjekte enthält keinen Feldpfad.");
+            }
+
+            if (field.operator == null || field.operator.isBlank()) {
+                throw ResponseException.badRequest(
+                        "Der Feldfilter für %s enthält keinen Vergleich. Unterstützt werden %s und %s.",
+                        StringUtils.quote(field.path),
+                        StringUtils.quote(OPERATOR_EQUALS),
+                        StringUtils.quote(OPERATOR_NOT_EQUALS)
+                );
             }
 
             if (!OPERATOR_EQUALS.equals(field.operator) && !OPERATOR_NOT_EQUALS.equals(field.operator)) {
@@ -78,7 +88,7 @@ public class DataObjectItemFilter implements Filter<DataObjectItemEntity>, Seria
 
             if (field.value == null) {
                 throw ResponseException.badRequest(
-                        "Der Feldfilter für %s enthält keinen Vergleichswert.",
+                        "Der Feldfilter für %s enthält keinen Vergleichswert. Eine Suche nach leeren Feldern wird nicht unterstützt.",
                         StringUtils.quote(field.path)
                 );
             }

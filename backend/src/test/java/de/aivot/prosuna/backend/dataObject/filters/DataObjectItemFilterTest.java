@@ -49,11 +49,34 @@ class DataObjectItemFilterTest {
         var withoutValue = new DataObjectItemFilter().setDataFields(List.of(field("ort", "eq", null)));
 
         assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class, withoutPath::validate).getStatus());
+        // A missing value is not a search for empty fields, so the message says that there is no such search.
         assertEquals(
-                "Der Feldfilter für „ort“ enthält keinen Vergleichswert.",
+                "Der Feldfilter für „ort“ enthält keinen Vergleichswert. Eine Suche nach leeren Feldern wird nicht unterstützt.",
                 assertThrows(ResponseException.class, withoutValue::validate).getTitle()
         );
         assertDoesNotThrow(withoutPath::build);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " "})
+    void validateNamesAMissingOperatorInsteadOfAnUnknownOne(String operator) {
+        var filter = new DataObjectItemFilter().setDataFields(List.of(field("ort", operator, "Musterstadt")));
+
+        assertEquals(
+                "Der Feldfilter für „ort“ enthält keinen Vergleich. Unterstützt werden „eq“ und „ne“.",
+                assertThrows(ResponseException.class, filter::validate).getTitle()
+        );
+    }
+
+    @Test
+    void validateNamesAnUnknownOperator() {
+        var filter = new DataObjectItemFilter().setDataFields(List.of(field("ort", "equals", "Musterstadt")));
+
+        assertEquals(
+                "Der Feldfilter für „ort“ verwendet den unbekannten Vergleich „equals“. Unterstützt werden „eq“ und „ne“.",
+                assertThrows(ResponseException.class, filter::validate).getTitle()
+        );
     }
 
     private static DataObjectItemFilter.DataObjectFilterField field(String path, String operator, String value) {
