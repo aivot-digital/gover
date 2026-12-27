@@ -53,7 +53,7 @@ import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {type StorageProviderEntity} from '../entities/storage-provider-entity';
 import {humanizeFileSize} from '../../../utils/humanization-utils';
 import {Page} from '../../../models/dtos/page';
-import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
+import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../../utils/temporal-utils';
 
 interface StorageExplorerProps {
     providerId: number;
@@ -556,7 +556,10 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             headerName: 'Aktualisiert',
             minWidth: 190,
             flex: 0.36,
-            valueGetter: (_, row) => formatDateTime(row.updated),
+            // The table sorts by the value, so the value is the point in time. The displayed text starts with the
+            // day and would order the rows by the day of the month.
+            valueGetter: (_, row) => instantToEpochMillis(row.updated),
+            valueFormatter: (_, row) => formatDateTime(row.updated),
         },
     ], []);
 

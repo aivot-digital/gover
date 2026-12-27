@@ -340,3 +340,35 @@ describe('StorageExplorer folders among the search hits', () => {
         expect(onFolderSelect).toHaveBeenCalledWith('/Archiv-2025/');
     });
 });
+
+describe('StorageExplorer sorting by the time of the last change', () => {
+    const files = [
+        file('Briefkopf.docx', '/', '2027-01-03T08:15:00Z'),
+        file('Gebührenordnung.pdf', '/', '2026-08-15T16:40:00Z'),
+        file('Logo.svg', '/', '2026-12-27T13:05:00Z'),
+        file('Satzung.pdf', '/', '2025-02-21T08:30:00Z'),
+        file('Wappen.png', '/', '2025-11-09T10:12:00Z'),
+    ];
+    const oldestFirst = ['Satzung.pdf', 'Wappen.png', 'Gebührenordnung.pdf', 'Logo.svg', 'Briefkopf.docx'];
+
+    it('orders the files of a folder by time, not by the displayed text', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': files});
+        const grid = await renderExplorer();
+        await within(grid).findByText('Briefkopf.docx');
+
+        await user.click(columnHeader('Aktualisiert'));
+        await showsNames(grid, oldestFirst);
+
+        await user.click(columnHeader('Aktualisiert'));
+        await showsNames(grid, [...oldestFirst].reverse());
+    });
+
+    it('still displays the time in the German format of the application time zone', async () => {
+        serveFolders({'/': files});
+        const grid = await renderExplorer();
+
+        expect(await within(grid).findByText('03.01.2027, 09:15 Uhr')).toBeVisible();
+        expect(within(grid).getByText('15.08.2026, 18:40 Uhr')).toBeVisible();
+    });
+});

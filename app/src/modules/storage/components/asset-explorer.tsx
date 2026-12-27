@@ -53,7 +53,7 @@ import {Page} from '../../../models/dtos/page';
 import {AssetsApiService} from '../../assets/assets-api-service';
 import {SearchInput} from '../../../components/search-input/search-input';
 import {type AssetStorageProvider} from '../../assets/models/asset-storage-provider';
-import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
+import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../../utils/temporal-utils';
 import {FormFieldTokens} from '../../../theming/form-field-tokens';
 import {AssetVisibility} from '../../assets/models/asset-visibility';
 
@@ -683,7 +683,10 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
             headerName: 'Aktualisiert',
             minWidth: 190,
             flex: 0.36,
-            valueGetter: (_, row) => formatDateTime(row.updated),
+            // The table sorts by the value, so the value is the point in time. The displayed text starts with the
+            // day and would order the rows by the day of the month.
+            valueGetter: (_, row) => instantToEpochMillis(row.updated),
+            valueFormatter: (_, row) => formatDateTime(row.updated),
         },
     ], [disableMissingFiles]);
 
