@@ -717,6 +717,12 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     };
 
     const navigateToFolder = (path: string): void => {
+        if (hasActiveSearch) {
+            // The search covers the whole storage provider. Opening a folder leaves it, so that the table shows
+            // this folder from its first page on.
+            setSearch('');
+            showFirstPage();
+        }
         setCurrentPath(normalizeDirectoryPath(path));
     };
 

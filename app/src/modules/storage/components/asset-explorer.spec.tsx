@@ -327,3 +327,58 @@ describe('AssetExplorer search paging', () => {
         await showsNames(screen.getByRole('grid'), other.slice(0, 12).map((item) => item.filename));
     });
 });
+
+describe('AssetExplorer folders among the search hits', () => {
+    const archive = [file('Bericht.pdf', '/Archiv-2025/'), file('Protokoll.pdf', '/Archiv-2025/')];
+
+    it('opens a folder from the hits and leaves the search', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Archiv-2025'), file('Haushalt-2025.pdf')], '/Archiv-2025/': archive});
+        serveHits([folder('Archiv-2025'), ...archive, file('Haushalt-2025.pdf')]);
+        const grid = await renderExplorer();
+        searchFor('2025');
+        await screen.findByText('4 Treffer');
+
+        await user.click(within(grid).getByText('Archiv-2025'));
+
+        expect(await screen.findByText('0 Ordner, 2 Dateien')).toBeVisible();
+        expect(searchField()).toHaveValue('');
+        await showsNames(grid, ['Bericht.pdf', 'Protokoll.pdf']);
+        expect(within(screen.getByRole('navigation', {name: 'Ordnerpfad'})).getByRole('button', {name: 'Archiv-2025'})).toBeVisible();
+        expect(requests()).toHaveLength(1);
+    });
+
+    it('starts on the first page of the opened folder', async () => {
+        const user = userEvent.setup();
+        const large = numbered(15, 'datei').map((item) => file(item.filename, '/Zweite-Seite/'));
+        serveFolders({'/': [folder('Zweite-Seite')], '/Zweite-Seite/': large});
+        serveHits([...numbered(12), folder('Zweite-Seite'), ...large]);
+        const grid = await renderExplorer();
+        searchFor('e');
+        await screen.findByText('1–12 von 28');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 28');
+
+        await user.click(within(grid).getByText('Zweite-Seite'));
+
+        expect(await screen.findByText('1–12 von 15')).toBeVisible();
+        await showsNames(grid, large.slice(0, 12).map((item) => item.filename));
+    });
+
+    it('leaves the search when a folder of the path bar is opened', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Archiv-2025'), file('Haushalt-2025.pdf')], '/Archiv-2025/': archive});
+        serveHits([file('Haushalt-2025.pdf')]);
+        const grid = await renderExplorer();
+        await user.click(await within(grid).findByText('Archiv-2025'));
+        await within(grid).findByText('Bericht.pdf');
+        searchFor('haushalt');
+        await screen.findByText('1 Treffer');
+
+        await user.click(within(screen.getByRole('navigation', {name: 'Ordnerpfad'})).getByRole('button', {name: 'Medien'}));
+
+        expect(await screen.findByText('1 Ordner, 1 Datei')).toBeVisible();
+        expect(searchField()).toHaveValue('');
+        await showsNames(grid, ['Archiv-2025', 'Haushalt-2025.pdf']);
+    });
+});
