@@ -541,7 +541,9 @@ export function PresetEditPage() {
                                         overflow: 'hidden',
                                     }}
                                 >
+                                    {/* A copied function refers to elements of its own preset, so another preset starts a new tree. */}
                                     <ElementTree
+                                        key={presetVersion.presetKey}
                                         value={presetVersion.rootElement}
                                         onChange={(p) => {
                                             handlePatch({

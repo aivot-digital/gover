@@ -7,6 +7,7 @@ import {IdentityConfigElementSlotWithProviders} from '../../models/elements/form
 import {type ElementPanelDraft} from './element-panel-draft';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
+import {type CopiedElementFunction} from './components/use-copied-element-function';
 
 export interface ElementTreeDragItem {
     id: string;
@@ -46,6 +47,8 @@ export interface ElementTreeContextType {
     panelDraft?: ElementPanelDraft | null;
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
     applyPanelDraft?: (draft: ElementPanelDraft, element: AnyElement) => boolean;
+    copiedFunction?: CopiedElementFunction | null;
+    onCopyFunction?: (copied: CopiedElementFunction) => void;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     /** Server-side configuration errors of {@link root}; null until validated or while not editable. */
     configurationErrors?: ElementConfigurationErrors | null;

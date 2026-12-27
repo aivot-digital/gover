@@ -9,6 +9,10 @@ export interface BaseCodeTabProps {
     onRequirementsChange: (changedRequirement: string | undefined) => void;
 
     onDeleteFunction: () => void;
+    onCopyFunction?: () => void;
+    /** Only set if a function was copied that fits this tab. */
+    onPasteFunction?: () => void;
+    copiedFunctionSource?: string;
 
     hasFunction: boolean;
     functionActionsDisabled?: boolean;

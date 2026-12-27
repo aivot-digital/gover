@@ -54,7 +54,7 @@ function deepCloneElement<T extends AnyElement>(
     };
 }
 
-function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
+export function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
     let fixedElement = {
         ...element,
     };

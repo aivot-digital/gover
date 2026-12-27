@@ -29,6 +29,7 @@ import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
+import {type CopiedElementFunction} from './components/use-copied-element-function';
 
 export interface ElementTreeProps<T extends AnyElement> {
     value: T;
@@ -94,6 +95,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     // Creation provenance is editor-only: an empty destinationKey alone cannot distinguish a new field from
     // an intentionally unmapped or imported one. Applying a field ends its automatic naming phase.
     const [newElements, setNewElements] = useState({rootId: value.id, ids: new Set<string>()});
+    const [copiedFunction, setCopiedFunction] = useState<CopiedElementFunction | null>(null);
     const [showSearch, setShowSearch] = useState(false);
     const [search, setSearch] = useState('');
     const [currentSearchResultIndex, setCurrentSearchResultIndex] = useState(0);
@@ -544,6 +546,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                                 onChange(result.tree);
                                 return true;
                             },
+                            copiedFunction: copiedFunction,
+                            onCopyFunction: setCopiedFunction,
                             editable: editable,
                             parentModalZIndex: parentModalZIndex,
                             scrollToElement: handleScrollToElement,

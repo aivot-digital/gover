@@ -13,6 +13,7 @@ import {copyToClipboardText} from '../../../utils/copy-to-clipboard';
 import {AnyElement} from '../../../models/elements/any-element';
 import {useElementTreeContext} from '../element-tree-context';
 import {useElementTreeEditorContext} from './element-tree-editor-context';
+import {useCopiedElementFunction} from './use-copied-element-function';
 
 const exampleOverrideCode = `(function(){
     // Hier kann der Code eingefügt werden, um die Struktur des Elements zu überschreiben.
@@ -37,6 +38,7 @@ export function ElementTreeEditorContentTabOverride<T extends AnyElement>() {
         onChangeCurrentElement,
     } = useElementTreeEditorContext<T>();
     const codeTypeHints = useElementCodeTypeHints();
+    const copiedFunctionProps = useCopiedElementFunction('override');
 
     const {
         override: _override,
@@ -71,6 +73,7 @@ export function ElementTreeEditorContentTabOverride<T extends AnyElement>() {
     return (
         <>
             <BaseCodeTab
+                {...copiedFunctionProps}
                 functionToolbarRef={override.type === 'Javascript' && editable ? setToolbarContainer : undefined}
                 label="Dynamische Struktur"
                 description="Hier können Sie die Struktur des Elements dynamisch anpassen bzw. überschreiben. Dies ist besonders nützlich, wenn die Struktur des Elements von den Nutzereingaben abhängt oder wenn Sie eine komplexe Logik implementieren möchten."

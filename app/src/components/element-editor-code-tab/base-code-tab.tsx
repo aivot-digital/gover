@@ -1,5 +1,6 @@
 import {
     Box,
+    Button,
     Dialog,
     DialogContent,
     Divider,
@@ -21,12 +22,15 @@ import {ConfirmDialog} from '../../dialogs/confirm-dialog/confirm-dialog';
 import {DialogTitleWithClose} from '../dialog-title-with-close/dialog-title-with-close';
 import {ElementEditorSectionHeader} from '../element-editor-section-header/element-editor-section-header';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
+import ContentCopy from '@aivot/mui-material-symbols-400-n25-outlined/ContentCopy';
+import ContentPaste from '@aivot/mui-material-symbols-400-n25-outlined/ContentPaste';
 
 export function BaseCodeTab(props: PropsWithChildren<BaseCodeTabProps>) {
     const [anchorEl, setAnchorEl] = useState<Element>();
     const [showFunctionSelector, setShowFunctionSelector] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState<() => void>();
     const [confirmChangeFunction, setConfirmChangeFunction] = useState<() => void>();
+    const [confirmPaste, setConfirmPaste] = useState<() => void>();
 
     const notEditable = !props.editable;
 
@@ -89,6 +93,19 @@ export function BaseCodeTab(props: PropsWithChildren<BaseCodeTabProps>) {
                             props.onSelectFunction('expression');
                         }}
                     />
+                }
+
+                {
+                    props.editable &&
+                    !props.hasFunction &&
+                    props.onPasteFunction != null &&
+                    <Button
+                        sx={{mt: 2}}
+                        startIcon={<ContentPaste/>}
+                        onClick={props.onPasteFunction}
+                    >
+                        Kopierte Funktion aus „{props.copiedFunctionSource}“ einfügen
+                    </Button>
                 }
 
                 {
@@ -166,6 +183,41 @@ export function BaseCodeTab(props: PropsWithChildren<BaseCodeTabProps>) {
                     setAnchorEl(undefined);
                 }}
             >
+                {
+                    props.onCopyFunction != null &&
+                    <MenuItem
+                        onClick={() => {
+                            setAnchorEl(undefined);
+                            props.onCopyFunction?.();
+                        }}
+                    >
+                        <ListItemIcon>
+                            <ContentCopy/>
+                        </ListItemIcon>
+                        <ListItemText>
+                            Funktion kopieren
+                        </ListItemText>
+                    </MenuItem>
+                }
+                {
+                    props.onPasteFunction != null &&
+                    <MenuItem
+                        onClick={() => {
+                            setAnchorEl(undefined);
+                            setConfirmPaste(() => () => {
+                                props.onPasteFunction?.();
+                                setConfirmPaste(undefined);
+                            });
+                        }}
+                    >
+                        <ListItemIcon>
+                            <ContentPaste/>
+                        </ListItemIcon>
+                        <ListItemText>
+                            Kopierte Funktion einfügen
+                        </ListItemText>
+                    </MenuItem>
+                }
                 <MenuItem
                     onClick={() => {
                         setAnchorEl(undefined);
@@ -269,6 +321,19 @@ export function BaseCodeTab(props: PropsWithChildren<BaseCodeTabProps>) {
             >
                 <Typography>
                     Die bisherige Funktion wird durch eine neue Funktion des ausgewählten Typs ersetzt.
+                </Typography>
+            </ConfirmDialog>
+            <ConfirmDialog
+                title="Funktion ersetzen"
+                confirmButtonText="Ersetzen"
+                onConfirm={confirmPaste}
+                onCancel={() => {
+                    setConfirmPaste(undefined);
+                }}
+            >
+                <Typography>
+                    Die bisherige Funktion wird durch die kopierte Funktion aus „{props.copiedFunctionSource}“ ersetzt.
+                    Die fachlichen Anforderungen bleiben unverändert.
                 </Typography>
             </ConfirmDialog>
         </>

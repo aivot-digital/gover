@@ -56,6 +56,23 @@ describe('function actions', () => {
         expect(await screen.findByRole('dialog', {name: 'Funktionstyp ändern'})).toBeInTheDocument();
     });
 
+    it('copies the function and replaces an existing one only after confirmation', async () => {
+        const onCopyFunction = vi.fn();
+        const onPasteFunction = vi.fn();
+        setup({onCopyFunction, onPasteFunction, copiedFunctionSource: 'Vorname'});
+        fireEvent.click(screen.getByRole('button', {name: 'Mehr'}));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Funktion kopieren'}));
+        expect(onCopyFunction).toHaveBeenCalledOnce();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Mehr', hidden: true}));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Kopierte Funktion einfügen'}));
+        const confirmation = await screen.findByRole('dialog', {name: 'Funktion ersetzen'});
+        expect(confirmation).toHaveTextContent('Die bisherige Funktion wird durch die kopierte Funktion aus „Vorname“ ersetzt.');
+        expect(onPasteFunction).not.toHaveBeenCalled();
+        fireEvent.click(within(confirmation).getByRole('button', {name: 'Ersetzen'}));
+        expect(onPasteFunction).toHaveBeenCalledOnce();
+    });
+
     it('keeps the standalone creation heading and actions', () => {
         const {onSelectFunction} = setup({hasFunction: false});
         expect(screen.getByRole('heading', {name: 'No-/Low-Code-Funktion'})).toBeInTheDocument();
