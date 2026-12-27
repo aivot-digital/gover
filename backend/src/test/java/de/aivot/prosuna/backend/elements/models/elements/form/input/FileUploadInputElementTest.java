@@ -23,7 +23,15 @@ class FileUploadInputElementTest {
         assertThrows(ValidationException.class, () -> element.performValidation(List.of(file(0))));
     }
 
-    private static FileUploadInputElementItem file(int size) {
+    @Test
+    void requiresTheSizeOnlyForFilesThatAreNotStoredYet() {
+        var element = new FileUploadInputElement().setExtensions(List.of("pdf"));
+
+        assertDoesNotThrow(() -> element.performValidation(List.of(file(null))));
+        assertThrows(ValidationException.class, () -> element.performValidation(List.of(file(null).setUri("blob:nachweis"))));
+    }
+
+    private static FileUploadInputElementItem file(Integer size) {
         return new FileUploadInputElementItem()
                 .setName("nachweis.pdf")
                 .setUri("process-instance-attachment://1")

@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.exceptions.RequiredValidationException;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -108,7 +109,9 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
                     throw new ValidationException(this, "Datei-URI fehlt.");
                 }
 
-                if (file.getSize() == null || file.getSize() <= 0) {
+                // Stored attachments were checked during the upload, and mappings can reference them without a size.
+                var isSizeRequired = !file.getUri().startsWith(FileUploadMultipartInputService.PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX);
+                if (file.getSize() == null ? isSizeRequired : file.getSize() <= 0) {
                     throw new ValidationException(this, "Dateigröße fehlt oder ist ungültig.");
                 }
                 // No size limit here: uploads are limited by the storage provider and the system-wide upload limit.
