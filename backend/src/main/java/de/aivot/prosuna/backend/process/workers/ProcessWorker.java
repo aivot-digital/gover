@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -779,13 +780,16 @@ public class ProcessWorker {
         }
 
         if (configuration.derivedRuntimeElementData().hasAnyError()) {
+            // Other errors can contain process data or internals, so the history only names this one.
+            var advice = configuration.derivedRuntimeElementData().hasError(AttachmentChangeRejectedException.MESSAGE)
+                    ? AttachmentChangeRejectedException.MESSAGE
+                    : "Prüfen Sie die dynamischen Eingaben des Prozesselements.";
             var ex = new ProcessNodeExecutionExceptionInvalidConfiguration(
                     "Die dynamische Konfiguration des Prozesselementanbieters %s konnte nicht aufgelöst werden.",
                     StringUtils.quote(currentNodeProvider.getKey())
             ).setHistoryMessage(
-                    ("Die dynamische Konfiguration des Prozesselements %s konnte nicht aufgelöst werden. "
-                            + "Prüfen Sie die dynamischen Eingaben des Prozesselements.")
-                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)))
+                    "Die dynamische Konfiguration des Prozesselements %s konnte nicht aufgelöst werden. %s"
+                            .formatted(StringUtils.quote(currentNode.resolveName(currentNodeProvider)), advice)
             ).setHistoryDetails(Map.of("providerName", currentNodeProvider.getName()));
             logger.logException(ex);
             throw ex;

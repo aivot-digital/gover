@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 
+import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -184,7 +185,7 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
 
         // Without a transaction, files stay if the element fails, and the next attempt would pass them on again.
         if (processInstanceRepository.hasExecutingTask(processInstanceId)) {
-            throw new IllegalStateException("Anlagensätze können in der Konfiguration dieses Prozesselements nicht geändert werden. Legen Sie die Dateien in einem vorherigen Prozesselement an.");
+            throw new AttachmentChangeRejectedException();
         }
 
         if (processInstanceTaskId == null) {

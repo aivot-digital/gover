@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
@@ -398,6 +399,12 @@ class ProcessWorkerTest {
         if (executionFailure == ExecutionFailure.MISSING_RESULT) {
             assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
         }
+        if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
+            assertTrue(event.getMessage().endsWith("Prüfen Sie die dynamischen Eingaben des Prozesselements."));
+        }
+        if (executionFailure == ExecutionFailure.REJECTED_ATTACHMENT_CHANGE) {
+            assertTrue(event.getMessage().endsWith(AttachmentChangeRejectedException.MESSAGE));
+        }
         assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
         assertFalse(output.getAll().contains(processNode.getName()));
         assertFalse(output.getAll().contains(processNodeDefinition.getName()));
@@ -566,6 +573,12 @@ class ProcessWorkerTest {
         if (executionFailure == ExecutionFailure.MISSING_RESULT) {
             assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
         }
+        if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
+            assertTrue(event.getMessage().endsWith("Prüfen Sie die dynamischen Eingaben des Prozesselements."));
+        }
+        if (executionFailure == ExecutionFailure.REJECTED_ATTACHMENT_CHANGE) {
+            assertTrue(event.getMessage().endsWith(AttachmentChangeRejectedException.MESSAGE));
+        }
         assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
         assertFalse(output.getAll().contains(processNode.getName()));
         assertFalse(output.getAll().contains(processNodeDefinition.getName()));
@@ -624,6 +637,7 @@ class ProcessWorkerTest {
 
     private enum ExecutionFailure {
         RUNTIME_CONFIGURATION,
+        REJECTED_ATTACHMENT_CHANGE,
         RUNTIME_CONFIGURATION_EXCEPTION,
         PROVIDER,
         MISSING_RESULT,
@@ -772,6 +786,9 @@ class ProcessWorkerTest {
             var derivedRuntimeElementData = new DerivedRuntimeElementData();
             if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
                 derivedRuntimeElementData.putError("configuration", "invalid runtime configuration");
+            }
+            if (executionFailure == ExecutionFailure.REJECTED_ATTACHMENT_CHANGE) {
+                derivedRuntimeElementData.putError("configuration", AttachmentChangeRejectedException.MESSAGE);
             }
             return new ProcessConfigurationDetails<>(configuration, derivedRuntimeElementData);
         }

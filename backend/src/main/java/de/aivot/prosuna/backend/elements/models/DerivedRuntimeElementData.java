@@ -7,6 +7,7 @@ import java.io.Serializable;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 public class DerivedRuntimeElementData implements Serializable {
     @Nonnull
@@ -96,16 +97,20 @@ public class DerivedRuntimeElementData implements Serializable {
     }
 
     public boolean hasAnyError() {
-        return hasAnyError(elementStates);
+        return hasAnyError(elementStates, Objects::nonNull);
     }
 
-    private static boolean hasAnyError(@Nonnull ComputedElementStates computedElementStates) {
+    public boolean hasError(@Nonnull String error) {
+        return hasAnyError(elementStates, error::equals);
+    }
+
+    private static boolean hasAnyError(@Nonnull ComputedElementStates computedElementStates, @Nonnull Predicate<String> matches) {
         return computedElementStates
                 .values()
                 .stream()
-                .anyMatch(elementState -> elementState.getError() != null || (
+                .anyMatch(elementState -> matches.test(elementState.getError()) || (
                         elementState.getSubStates() != null &&
-                                elementState.getSubStates().stream().anyMatch(subState -> hasAnyError(subState.getStates()))
+                                elementState.getSubStates().stream().anyMatch(subState -> hasAnyError(subState.getStates(), matches))
                 ));
     }
 
