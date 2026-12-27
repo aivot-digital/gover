@@ -763,7 +763,7 @@ export function UserDetailsPageIndex() {
                 open={showConstraintDialog}
                 onClose={() => setShowConstraintDialog(false)}
                 message="Diese Mitarbeiter:in kann (noch) nicht gelöscht werden, da ihr noch nicht abgeschlossene Aufgaben oder Vorgänge zugewiesen sind."
-                solutionText="Bitte weisen Sie die Aufgaben und Vorgänge einer anderen Mitarbeiter:in zu oder schließen Sie sie ab und versuchen Sie es erneut:"
+                solutionText="Bitte weisen Sie die Aufgaben und Vorgänge einer anderen Mitarbeiter:in zu oder schließen Sie sie ab. Bei gesperrten Vorgängen ist die Zuweisung erst nach dem Entsperren möglich. Versuchen Sie das Löschen anschließend erneut:"
                 links={blockingLinks}
             />
 

@@ -76,6 +76,7 @@ it.each([
 
     expect(await screen.findByRole('dialog', {name: 'Löschen nicht möglich'})).toBeVisible();
     expect(screen.getByRole('link', {name: /^Aufgabe #7 in Vorgang #3/})).toHaveAttribute('href', '/tasks/3/7');
+    expect(screen.getByText(/Bei gesperrten Vorgängen ist die Zuweisung erst nach dem Entsperren möglich\./)).toBeVisible();
 });
 
 it.each([
