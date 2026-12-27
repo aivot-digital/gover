@@ -1,0 +1,329 @@
+import {type ComponentProps, type ReactNode} from 'react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {createTheme, ThemeProvider} from '@mui/material/styles';
+import {deDE as coreDeDE} from '@mui/material/locale';
+import {deDE} from '@mui/x-data-grid/locales';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {AssetExplorer} from './asset-explorer';
+import {AssetVisibility} from '../../assets/models/asset-visibility';
+import {type StorageIndexItem} from '../entities/storage-index-item-entity';
+import {StorageProviderType} from '../enums/storage-provider-type';
+import {type Page} from '../../../models/dtos/page';
+
+const mocks = vi.hoisted(() => ({
+    dispatch: vi.fn(),
+    retrieveStorageProvider: vi.fn(),
+    listFolderContent: vi.fn(),
+    search: vi.fn(),
+}));
+
+vi.mock('../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => mocks.dispatch}));
+vi.mock('simplebar-react', () => ({default: ({children}: {children: ReactNode}) => <div>{children}</div>}));
+vi.mock('../../assets/assets-api-service', () => ({
+    AssetsApiService: class {
+        retrieveStorageProvider = mocks.retrieveStorageProvider;
+        listFolderContent = mocks.listFolderContent;
+        search = mocks.search;
+    },
+}));
+
+// The application theme sets the German texts of the table, for example "Zur nächsten Seite".
+const theme = createTheme({}, deDE, coreDeDE);
+
+function entry(pathFromRoot: string, directory: boolean, updated: string): StorageIndexItem {
+    const name = pathFromRoot.split('/').filter((part) => part.length > 0).at(-1) ?? '';
+    return {
+        storageProviderId: 7,
+        storageProviderType: StorageProviderType.Assets,
+        pathFromRoot,
+        directory,
+        filename: name,
+        mimeType: directory ? '' : 'text/plain',
+        sizeInBytes: directory ? 0 : 12,
+        missing: false,
+        metadata: {},
+        created: updated,
+        updated,
+        assetKey: directory ? undefined : `key-${name}`,
+        assetIsPrivate: false,
+    };
+}
+
+const file = (name: string, folder = '/', updated = '2026-12-27T13:05:00Z') => entry(`${folder}${name}`, false, updated);
+const folder = (name: string, parent = '/') => entry(`${parent}${name}/`, true, '2026-12-27T13:05:00Z');
+const numbered = (count: number, prefix = 'treffer') =>
+    Array.from({length: count}, (_, index) => file(`${prefix}-${String(index + 1).padStart(2, '0')}.txt`));
+
+function pageOf(content: StorageIndexItem[], number: number, totalElements: number, size = 12): Page<StorageIndexItem> {
+    return {content, page: {size, number, totalElements, totalPages: Math.ceil(totalElements / size)}};
+}
+
+interface SearchRequest {
+    page?: number;
+    size?: number;
+    sort?: string;
+    order?: string;
+}
+
+/** Answers every search like the server: with the requested page of all hits. */
+function serveHits(all: StorageIndexItem[]) {
+    mocks.search.mockImplementation(async (_providerId: number, _term: string, request: SearchRequest) => {
+        const size = request?.size ?? 10;
+        const number = request?.page ?? 0;
+        return pageOf(all.slice(number * size, (number + 1) * size), number, all.length, size);
+    });
+}
+
+/** The search requests so far: term, page, page size and sorting. */
+const requests = () => mocks.search.mock.calls.map((call) => {
+    const [, term, request] = call as [number, string, SearchRequest | undefined];
+    return {term, page: request?.page, size: request?.size, sort: request?.sort, order: request?.order};
+});
+
+function serveFolders(folders: Record<string, StorageIndexItem[]>) {
+    mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => folders[path] ?? []);
+}
+
+async function renderExplorer(props: Partial<ComponentProps<typeof AssetExplorer>> = {}) {
+    render(
+        <ThemeProvider theme={theme}>
+            <AssetExplorer
+                providerId={7}
+                showTopNavigationBar={true}
+                {...props}
+            />
+        </ThemeProvider>,
+    );
+    return await screen.findByRole('grid');
+}
+
+const searchField = () => screen.getByRole<HTMLInputElement>('searchbox', {name: 'Dateien oder Ordner suchen'});
+
+function searchFor(term: string) {
+    fireEvent.change(searchField(), {target: {value: term}});
+    // The field waits a moment before it searches; leaving it submits the entry at once.
+    fireEvent.blur(searchField());
+}
+
+/** The names in the table, row by row. */
+const names = (grid: HTMLElement) => within(grid)
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => within(row).getAllByRole('gridcell')[0].textContent);
+
+/** Waits until the table shows exactly these names. It renders new rows a moment after the texts around it. */
+const showsNames = (grid: HTMLElement, expected: string[]) => waitFor(() => expect(names(grid)).toEqual(expected));
+
+/** A column header. Once the column is sorted, its name also contains the label of the sort icon. */
+const columnHeader = (label: string) => screen.getByRole('columnheader', {name: new RegExp(`^${label}`)});
+
+/** The page size field of the table. The test environment has no layout, in which the table hides the field. */
+const rowsPerPage = () => screen.getByRole('combobox', {name: /Zeilen pro Seite/, hidden: true});
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('ResizeObserver', class {
+        observe(): void {}
+
+        unobserve(): void {}
+
+        disconnect(): void {}
+    });
+    mocks.retrieveStorageProvider.mockResolvedValue({
+        id: 7,
+        name: 'Medien',
+        readOnlyStorage: false,
+        maxFileSizeInBytes: 10_000_000,
+        metadataAttributes: [],
+    });
+    serveFolders({'/': [folder('Bilder'), file('eins.txt'), file('zwei.txt')]});
+    serveHits([]);
+});
+
+describe('AssetExplorer search paging', () => {
+    it('requests the first page of hits in the page size of the table', async () => {
+        serveHits(numbered(37));
+        const grid = await renderExplorer();
+
+        searchFor('treffer');
+
+        expect(await screen.findByText('37 Treffer')).toBeVisible();
+        expect(requests()).toEqual([{term: 'treffer', page: 0, size: 12}]);
+        await showsNames(grid, numbered(12).map((item) => item.filename));
+        expect(screen.getByText('1–12 von 37')).toBeVisible();
+    });
+
+    it('loads the next page from the server when paging on', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        const grid = await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+
+        expect(await screen.findByText('13–24 von 37')).toBeVisible();
+        expect(requests()).toEqual([
+            {term: 'treffer', page: 0, size: 12},
+            {term: 'treffer', page: 1, size: 12},
+        ]);
+        await showsNames(grid, numbered(37).slice(12, 24).map((item) => item.filename));
+        expect(screen.getByText('37 Treffer')).toBeVisible();
+    });
+
+    it('reaches the last hit and offers no page behind it', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(25));
+        const grid = await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 25');
+
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 25');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+
+        expect(await screen.findByText('25–25 von 25')).toBeVisible();
+        await showsNames(grid, ['treffer-25.txt']);
+        expect(screen.getByRole('button', {name: 'Zur nächsten Seite'})).toBeDisabled();
+        expect(requests().map((request) => request.page)).toEqual([0, 1, 2]);
+    });
+
+    it('requests the rows per page chosen in the table', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        const grid = await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+
+        expect(await screen.findByText('1–24 von 37')).toBeVisible();
+        expect(requests().at(-1)).toEqual({term: 'treffer', page: 0, size: 24});
+        await waitFor(() => expect(names(grid)).toHaveLength(24));
+    });
+
+    it('sorts the hits on the server and starts again at the first page', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 37');
+
+        await user.click(columnHeader('Name'));
+
+        await waitFor(() => expect(requests().at(-1)).toEqual({term: 'treffer', page: 0, size: 12, sort: 'filename', order: 'asc'}));
+        expect(await screen.findByText('1–12 von 37')).toBeVisible();
+        // The page of the old order is not requested again.
+        expect(requests()).toHaveLength(3);
+    });
+
+    it('starts at the first page for a new search term with a single request', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 37');
+
+        serveHits(numbered(20, 'neu'));
+        searchFor('neu');
+
+        expect(await screen.findByText('1–12 von 20')).toBeVisible();
+        expect(requests().slice(2)).toEqual([{term: 'neu', page: 0, size: 12}]);
+    });
+
+    it('ignores the late answer of an outdated request', async () => {
+        const outdated = Promise.withResolvers<Page<StorageIndexItem>>();
+        mocks.search
+            .mockReturnValueOnce(outdated.promise)
+            .mockResolvedValueOnce(pageOf([file('neu.txt')], 0, 1));
+        const grid = await renderExplorer();
+
+        searchFor('alt');
+        searchFor('neu');
+        expect(await within(grid).findByText('neu.txt')).toBeVisible();
+        await act(async () => outdated.resolve(pageOf([file('alt.txt')], 0, 1)));
+
+        await showsNames(grid, ['neu.txt']);
+    });
+
+    it('shows the folder again after the search is cleared', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        const grid = await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 37');
+
+        searchFor('');
+
+        expect(await screen.findByText('1 Ordner, 2 Dateien')).toBeVisible();
+        await showsNames(grid, ['Bilder', 'eins.txt', 'zwei.txt']);
+        // The folder is paged in the browser again: the table counts its own rows.
+        expect(screen.getByText('1–3 von 3')).toBeVisible();
+        expect(requests()).toHaveLength(2);
+    });
+
+    it('keeps the selection criteria of the file picker in every page request', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer({filterMimeTypes: ['image/'], filterVisibility: AssetVisibility.Public});
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 37');
+
+        for (const call of mocks.search.mock.calls) {
+            expect(call[3]).toEqual({query: {contentType: ['image/'], isPublic: true}});
+        }
+    });
+
+    it('reports a page that could not be loaded', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        mocks.search
+            .mockResolvedValueOnce(pageOf(numbered(12), 0, 37))
+            .mockRejectedValueOnce(new Error('offline'));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+
+        expect(await screen.findByText('Die Suche konnte nicht ausgeführt werden.')).toBeVisible();
+    });
+
+    it('shows another storage provider from its first page', async () => {
+        const user = userEvent.setup();
+        const other = numbered(15, 'andere');
+        // The first provider has enough files for a second page, so only a fresh start explains the first page.
+        mocks.listFolderContent.mockImplementation(async (providerId: number) => (providerId === 8 ? other : numbered(30, 'alte')));
+        serveHits(numbered(37));
+        const view = render(
+            <ThemeProvider theme={theme}>
+                <AssetExplorer providerId={7}/>
+            </ThemeProvider>,
+        );
+        await screen.findByRole('grid');
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await screen.findByText('13–24 von 37');
+
+        view.rerender(
+            <ThemeProvider theme={theme}>
+                <AssetExplorer providerId={8}/>
+            </ThemeProvider>,
+        );
+
+        expect(await screen.findByText('1–12 von 15')).toBeVisible();
+        await showsNames(screen.getByRole('grid'), other.slice(0, 12).map((item) => item.filename));
+    });
+});

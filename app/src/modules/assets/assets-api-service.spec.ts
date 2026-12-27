@@ -60,4 +60,26 @@ describe('AssetsApiService', () => {
         expect(put.mock.calls[0][1]).toEqual({color: 'blue'});
         expect(put.mock.calls[0][2]).toEqual({query: {basedOnUpdated: UPDATED}});
     });
+
+    it('requests one page of search hits in the page size of the table', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue({content: [], page: {size: 12, number: 2, totalElements: 0, totalPages: 0}} as never);
+
+        await service.search(42, 'logo', {page: 2, size: 12}, {query: {contentType: ['image/'], isPublic: true}});
+
+        expect(get.mock.calls[0]).toEqual(['/api/assets/42/search/', {
+            query: {contentType: ['image/'], isPublic: true, search: 'logo', page: 2, size: 12},
+        }]);
+        // The server does not know "limit"; it would answer with its own default page size.
+        expect(get.mock.calls[0][1]?.query).not.toHaveProperty('limit');
+    });
+
+    it('passes the sorting of the table on to the search', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue({content: [], page: {size: 24, number: 0, totalElements: 0, totalPages: 0}} as never);
+
+        await service.search(42, 'logo', {page: 0, size: 24, sort: 'updated', order: 'desc'});
+
+        expect(get.mock.calls[0][1]).toEqual({query: {search: 'logo', page: 0, size: 24, sort: 'updated,desc'}});
+    });
 });

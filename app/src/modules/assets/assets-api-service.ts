@@ -5,6 +5,7 @@ import {Api} from '../../hooks/use-api';
 import {VStorageIndexItemWithAssetEntity} from '../storage/entities/storage-index-item-entity';
 import {Page} from '../../models/dtos/page';
 import {type AssetStorageProvider} from './models/asset-storage-provider';
+import {type StorageSearchRequest, toStorageSearchSort} from '../storage/entities/storage-search-request';
 
 export class AssetsApiService extends BaseApiService {
     constructor(api?: Api) {
@@ -256,13 +257,18 @@ export class AssetsApiService extends BaseApiService {
         };
     }
 
-    public search(storageProviderId: number, search: string, options?: RequestOptions): Promise<Page<VStorageIndexItemWithAssetEntity>> {
+    public search(storageProviderId: number, search: string, request: StorageSearchRequest, options?: RequestOptions): Promise<Page<VStorageIndexItemWithAssetEntity>> {
+        // Further filters are merged by name; a URLSearchParams query has no named properties to merge.
+        const filters = options?.query instanceof URLSearchParams ? undefined : options?.query;
+
         return this.get<Page<VStorageIndexItemWithAssetEntity>>(`/api/assets/${storageProviderId}/search/`, {
             ...options,
             query: {
-                ...options?.query,
+                ...filters,
                 search: search,
-                limit: 64,
+                page: request.page,
+                size: request.size,
+                sort: toStorageSearchSort(request),
             },
         });
     }

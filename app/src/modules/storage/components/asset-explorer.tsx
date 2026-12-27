@@ -26,7 +26,13 @@ import {
     Typography,
 } from '@mui/material';
 import {alpha} from '@mui/material/styles';
-import {DataGrid, type GridColDef, type GridRenderCellParams} from '@mui/x-data-grid';
+import {
+    DataGrid,
+    type GridColDef,
+    type GridPaginationModel,
+    type GridRenderCellParams,
+    type GridSortModel,
+} from '@mui/x-data-grid';
 import SimpleBar from 'simplebar-react';
 import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Folder';
 import DownloadOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Download';
@@ -65,6 +71,8 @@ interface StorageExplorerProps {
 }
 
 const ROOT_PATH = '/';
+const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
+const INITIAL_PAGINATION_MODEL: GridPaginationModel = {page: 0, pageSize: 12};
 
 function normalizeDirectoryPath(path: string): string {
     if (path.trim().length === 0 || path === ROOT_PATH) {
@@ -297,6 +305,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const [currentFolder, setCurrentFolder] = useState<StorageIndexItem[]>([]);
 
     const [search, setSearch] = useState('');
+    const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
+    const [sortModel, setSortModel] = useState<GridSortModel>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isSearching, setIsSearching] = useState(false);
     const [hasProviderLoadError, setHasProviderLoadError] = useState(false);
@@ -379,6 +389,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         setExpandedPaths([ROOT_PATH]);
         setProbedPaths({});
         setSearch('');
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
 
         let isActive = true;
 
@@ -445,10 +456,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
 
     const filteredItems = currentFolder;
 
+    const trimmedSearch = search.trim();
+    const hasActiveSearch = trimmedSearch.length > 0;
+    const sortField = sortModel[0]?.sort != null ? sortModel[0].field : undefined;
+    const sortOrder = sortModel[0]?.sort ?? undefined;
+
     const [searchResults, setSearchResults] = useState<Page<StorageIndexItem>>();
     useEffect(() => {
-        const trimmedSearch = search.trim();
-
         if (trimmedSearch.length === 0) {
             setSearchResults(undefined);
             setIsSearching(false);
@@ -460,8 +474,14 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         setIsSearching(true);
         setSearchLoadError(false);
 
+        // The search answers page by page. Each page is requested in the size and order the table shows.
         new AssetsApiService()
             .search(providerId, trimmedSearch, {
+                page: paginationModel.page,
+                size: paginationModel.pageSize,
+                sort: sortField,
+                order: sortOrder,
+            }, {
                 query: {
                     contentType: filterMimeTypes,
                     isPublic: filterVisibility === AssetVisibility.Public
@@ -496,16 +516,48 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         return () => {
             isActive = false;
         };
-    }, [dispatch, filterMimeTypes, filterVisibility, providerId, search]);
+    }, [
+        dispatch,
+        filterMimeTypes,
+        filterVisibility,
+        paginationModel.page,
+        paginationModel.pageSize,
+        providerId,
+        sortField,
+        sortOrder,
+        trimmedSearch,
+    ]);
+
+    // Once the search field is empty the folder is shown at once; the hits are only discarded a moment later.
+    const searchHits = hasActiveSearch ? searchResults : undefined;
+    // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
+    // paging and sorting them is the server's part.
+    const tableMode = searchHits != null ? 'server' : 'client';
 
     const rows = useMemo(() => {
-        return searchResults?.content ?? filteredItems;
-    }, [searchResults, filteredItems]);
+        return searchHits?.content ?? filteredItems;
+    }, [searchHits, filteredItems]);
 
-    const hasActiveSearch = search.trim().length > 0;
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
-    const searchResultCount = searchResults?.page.totalElements ?? rows.length;
+    const searchResultCount = searchHits?.page.totalElements ?? rows.length;
+
+    const showFirstPage = (): void => {
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+    };
+
+    const handleSearchChange = (nextSearch: string): void => {
+        // Another term has other hits, so the page shown for the previous term means nothing for it.
+        if (nextSearch.trim() !== trimmedSearch) {
+            showFirstPage();
+        }
+        setSearch(nextSearch);
+    };
+
+    const handleSortModelChange = (nextSortModel: GridSortModel): void => {
+        setSortModel(nextSortModel);
+        showFirstPage();
+    };
 
     const breadcrumbParts = useMemo(() => currentPath
         .split('/')
@@ -815,7 +867,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                             borderRadius: 1,
                             minHeight: treeItemHeightPx,
                         }}
-                        disabled={searchResults != null}
+                        disabled={searchHits != null}
                     >
                         {renderExpandButton(pathFromRoot)}
 
@@ -1163,7 +1215,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                 label="Dateien oder Ordner suchen"
                                 placeholder="Name der Datei oder des Ordners eingeben…"
                                 value={search}
-                                onChange={setSearch}
+                                onChange={handleSearchChange}
                                 debounce={300}
                                 size="small"
                                 sx={{minWidth: 240, flexGrow: 1}}
@@ -1225,15 +1277,14 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                             loading={isLoading || isSearching}
                             autoHeight={true}
                             columnHeaderHeight={treeItemHeightPx}
-                            pageSizeOptions={[12, 24, 48, 96]}
-                            initialState={{
-                                pagination: {
-                                    paginationModel: {
-                                        page: 0,
-                                        pageSize: 12,
-                                    },
-                                },
-                            }}
+                            pageSizeOptions={PAGE_SIZE_OPTIONS}
+                            paginationMode={tableMode}
+                            rowCount={searchHits?.page.totalElements}
+                            paginationModel={paginationModel}
+                            onPaginationModelChange={setPaginationModel}
+                            sortingMode={tableMode}
+                            sortModel={sortModel}
+                            onSortModelChange={handleSortModelChange}
                             getRowClassName={(params) => {
                                 const rowClasses: string[] = [];
 

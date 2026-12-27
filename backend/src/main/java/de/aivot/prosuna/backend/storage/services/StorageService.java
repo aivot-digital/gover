@@ -788,7 +788,8 @@ public class StorageService {
         );
 
         if (filteredPageable.getSort().isSorted()) {
-            return filteredPageable;
+            // The path is unique within a storage provider. It keeps the pages of a sorted search free of overlaps and gaps.
+            return PaginationUtils.withUniqueOrder(filteredPageable, "pathFromRoot");
         }
 
         return PageRequest.of(

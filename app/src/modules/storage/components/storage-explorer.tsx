@@ -26,7 +26,13 @@ import {
     Typography,
 } from '@mui/material';
 import {alpha} from '@mui/material/styles';
-import {DataGrid, type GridColDef, type GridRenderCellParams} from '@mui/x-data-grid';
+import {
+    DataGrid,
+    type GridColDef,
+    type GridPaginationModel,
+    type GridRenderCellParams,
+    type GridSortModel,
+} from '@mui/x-data-grid';
 import SimpleBar from 'simplebar-react';
 import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Folder';
 import DownloadOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Download';
@@ -67,6 +73,8 @@ interface StorageExplorerProps {
 }
 
 const ROOT_PATH = '/';
+const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
+const INITIAL_PAGINATION_MODEL: GridPaginationModel = {page: 0, pageSize: 12};
 
 function normalizeDirectoryPath(path: string): string {
     if (path.trim().length === 0 || path === ROOT_PATH) {
@@ -234,7 +242,10 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     const [currentFolder, setCurrentFolder] = useState<StorageIndexItem[]>([]);
 
     const [search, setSearch] = useState('');
+    const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
+    const [sortModel, setSortModel] = useState<GridSortModel>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [isSearching, setIsSearching] = useState(false);
     const [isDownloading, setIsDownloading] = useState(false);
 
     // Keep content during close transition to avoid dialog flicker before unmount.
@@ -303,6 +314,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         setExpandedPaths([ROOT_PATH]);
         setProbedPaths({});
         setSearch('');
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
 
         new StorageProvidersApiService()
             .retrieve(providerId)
@@ -358,25 +370,88 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         });
     }, [currentFolder, filterItem, filterMimeTypes]);
 
+    const trimmedSearch = search.trim();
+    const hasActiveSearch = trimmedSearch.length > 0;
+    const sortField = sortModel[0]?.sort != null ? sortModel[0].field : undefined;
+    const sortOrder = sortModel[0]?.sort ?? undefined;
+
     const [searchResults, setSearchResults] = useState<Page<StorageIndexItem>>();
     useEffect(() => {
-        const trimmedSearch = search.trim();
-
-        if (trimmedSearch.length > 0) {
-            new StorageProvidersApiService()
-                .search(providerId, trimmedSearch)
-                .then(setSearchResults);
-        } else {
+        if (trimmedSearch.length === 0) {
             setSearchResults(undefined);
+            setIsSearching(false);
+            return;
         }
-    }, [search]);
+
+        // Answers can arrive in another order than the requests. Only the answer to the latest request is shown.
+        let isActive = true;
+        setIsSearching(true);
+
+        // The search answers page by page. Each page is requested in the size and order the table shows.
+        new StorageProvidersApiService()
+            .search(providerId, trimmedSearch, {
+                page: paginationModel.page,
+                size: paginationModel.pageSize,
+                sort: sortField,
+                order: sortOrder,
+            })
+            .then((page) => {
+                if (!isActive) {
+                    return;
+                }
+
+                setSearchResults(page);
+            })
+            .catch((err) => {
+                if (!isActive) {
+                    return;
+                }
+
+                setSearchResults(undefined);
+                dispatch(showApiErrorSnackbar(err, 'Bei der Suche ist ein Fehler aufgetreten.'));
+            })
+            .finally(() => {
+                if (!isActive) {
+                    return;
+                }
+
+                setIsSearching(false);
+            });
+
+        return () => {
+            isActive = false;
+        };
+    }, [dispatch, paginationModel.page, paginationModel.pageSize, providerId, sortField, sortOrder, trimmedSearch]);
+
+    // Once the search field is empty the folder is shown at once; the hits are only discarded a moment later.
+    const searchHits = hasActiveSearch ? searchResults : undefined;
+    // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
+    // paging and sorting them is the server's part.
+    const tableMode = searchHits != null ? 'server' : 'client';
 
     const rows = useMemo(() => {
-        return searchResults?.content ?? filteredItems;
-    }, [searchResults, filteredItems]);
+        return searchHits?.content ?? filteredItems;
+    }, [searchHits, filteredItems]);
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
+
+    const showFirstPage = (): void => {
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+    };
+
+    const handleSearchChange = (nextSearch: string): void => {
+        // Another term has other hits, so the page shown for the previous term means nothing for it.
+        if (nextSearch.trim() !== trimmedSearch) {
+            showFirstPage();
+        }
+        setSearch(nextSearch);
+    };
+
+    const handleSortModelChange = (nextSortModel: GridSortModel): void => {
+        setSortModel(nextSortModel);
+        showFirstPage();
+    };
 
     const breadcrumbParts = useMemo(() => currentPath
         .split('/')
@@ -665,7 +740,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             borderRadius: 1,
                             minHeight: treeItemHeightPx,
                         }}
-                        disabled={searchResults != null}
+                        disabled={searchHits != null}
                     >
                         {renderExpandButton(pathFromRoot)}
 
@@ -1002,7 +1077,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                 placeholder="Dateien oder Ordner suchen"
                                 value={search}
                                 onChange={(event) => {
-                                    setSearch(event.target.value);
+                                    handleSearchChange(event.target.value);
                                 }}
                                 sx={{minWidth: 240, flexGrow: 1}}
                                 slotProps={{
@@ -1021,7 +1096,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                                     <IconButton
                                                         size="small"
                                                         onClick={() => {
-                                                            setSearch('');
+                                                            handleSearchChange('');
                                                         }}
                                                     >
                                                         <ClearOutlinedIcon fontSize="small"/>
@@ -1039,7 +1114,9 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                     whiteSpace: 'nowrap',
                                     pl: 1
                                 }}>
-                                {folderCount} Ordner, {fileCount} Dateien
+                                {searchHits != null
+                                    ? `${searchHits.page.totalElements} Treffer`
+                                    : `${folderCount} Ordner, ${fileCount} Dateien`}
                             </Typography>
                         </Stack>
 
@@ -1050,18 +1127,17 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             disableRowSelectionOnClick={true}
                             disableColumnMenu={true}
                             density="standard"
-                            loading={isLoading}
+                            loading={isLoading || isSearching}
                             autoHeight={true}
                             columnHeaderHeight={treeItemHeightPx}
-                            pageSizeOptions={[12, 24, 48, 96]}
-                            initialState={{
-                                pagination: {
-                                    paginationModel: {
-                                        page: 0,
-                                        pageSize: 12,
-                                    },
-                                },
-                            }}
+                            pageSizeOptions={PAGE_SIZE_OPTIONS}
+                            paginationMode={tableMode}
+                            rowCount={searchHits?.page.totalElements}
+                            paginationModel={paginationModel}
+                            onPaginationModelChange={setPaginationModel}
+                            sortingMode={tableMode}
+                            sortModel={sortModel}
+                            onSortModelChange={handleSortModelChange}
                             getRowClassName={(params) => {
                                 if (!isDirectory(params.row) && disableFileDialog) {
                                     return 'storage-explorer-row--file-dialog-disabled';

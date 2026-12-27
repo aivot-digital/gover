@@ -100,6 +100,36 @@ class VStorageIndexItemWithAssetServiceTest {
         assertEquals(Sort.Direction.DESC, effectivePageable.getSort().getOrderFor("updated").getDirection());
     }
 
+    @Test
+    void searchIndexItems_WithExplicitSort_AppendsThePathAsTieBreaker() {
+        when(repository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        service.searchIndexItems(3, "readme", null, null, PageRequest.of(1, 12, Sort.by(Sort.Order.desc("mimeType"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(repository).findAll(any(Specification.class), pageableCaptor.capture());
+
+        // Many files share a type. Without a unique last criterion a file could appear on two pages or on none.
+        assertEquals(
+                Sort.by(Sort.Order.desc("mimeType"), Sort.Order.asc("pathFromRoot")),
+                pageableCaptor.getValue().getSort()
+        );
+    }
+
+    @Test
+    void searchIndexItems_SortedByPath_KeepsTheRequestedDirection() {
+        when(repository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        service.searchIndexItems(3, "readme", null, null, PageRequest.of(0, 12, Sort.by(Sort.Order.desc("pathFromRoot"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(repository).findAll(any(Specification.class), pageableCaptor.capture());
+
+        assertEquals(Sort.by(Sort.Order.desc("pathFromRoot")), pageableCaptor.getValue().getSort());
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     @Test
     void searchIndexItems_WithContentTypeFilter_AddsMimeTypePrefixPredicate() {

@@ -6,6 +6,7 @@ import {
 import {StorageProviderStatus} from './enums/storage-provider-status';
 import {StorageProviderType} from './enums/storage-provider-type';
 import {type StorageIndexItem} from './entities/storage-index-item-entity';
+import {type StorageSearchRequest, toStorageSearchSort} from './entities/storage-search-request';
 import {Page} from '../../models/dtos/page';
 import {type AuthoredElementValues, type DerivedRuntimeElementData} from '../../models/element-data';
 import {type ElementDerivationOptions} from '../elements/elements-api-service';
@@ -92,11 +93,13 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
         return await this.post<any, { success: boolean; error?: string }>(`${this.buildPath(id)}test/?writable=${writable}`, {});
     }
 
-    public async search(storageProviderId: number, search: string): Promise<Page<StorageIndexItem>> {
+    public async search(storageProviderId: number, search: string, request: StorageSearchRequest): Promise<Page<StorageIndexItem>> {
         return await this.get<Page<StorageIndexItem>>(`${this.buildPath(storageProviderId)}search/`, {
             query: {
                 search: search,
-                limit: 64,
+                page: request.page,
+                size: request.size,
+                sort: toStorageSearchSort(request),
             },
         });
     }
