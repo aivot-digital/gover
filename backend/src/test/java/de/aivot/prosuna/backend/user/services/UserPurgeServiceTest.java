@@ -137,6 +137,7 @@ class UserPurgeServiceTest {
         assertEquals("m******@example.org", purged.getEmail());
         assertEquals(false, purged.getEnabled());
         assertEquals(true, purged.getDeletedInIdp());
+        assertEquals(false, purged.getVerified());
         assertEquals(null, purged.getSystemRoleId());
         assertEquals("Erika", users.findById("kept").orElseThrow().getFirstName());
     }
@@ -155,6 +156,7 @@ class UserPurgeServiceTest {
         assertEquals("max@example.org", revoked.getEmail());
         assertEquals(false, revoked.getEnabled());
         assertEquals(false, revoked.getDeletedInIdp());
+        assertEquals(true, revoked.getVerified());
         assertEquals(null, revoked.getSystemRoleId());
     }
 

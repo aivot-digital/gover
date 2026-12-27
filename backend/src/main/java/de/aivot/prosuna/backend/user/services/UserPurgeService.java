@@ -79,7 +79,9 @@ public class UserPurgeService {
     public UserEntity purge(@Nonnull UserEntity user) {
         removeAccess(user);
         user.clearPersonalData();
-        user.setDeletedInIdp(true);
+        // Only the original address was confirmed, not the masked one that remains.
+        user.setVerified(false)
+                .setDeletedInIdp(true);
 
         return userRepository.save(user);
     }
