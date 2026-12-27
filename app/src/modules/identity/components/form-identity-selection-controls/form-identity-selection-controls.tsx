@@ -20,7 +20,8 @@ import type {AuthoredElementValues, DerivedRuntimeElementData} from '../../../..
 import {createDerivedRuntimeElementData} from '../../../../models/element-data';
 import {ElementDerivationContext} from '../../../elements/components/element-derivation-context';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
-import {showApiErrorSnackbar} from '../../../../slices/snackbar-slice';
+import {isApiError} from '../../../../models/api-error';
+import {showApiErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 import {IdentityButton} from '../identity-button/identity-button';
 import type {IdentityCommunicationState, IdentitySlot} from '../../models/identity-slot';
 import type {IdentitySelectionApi} from '../../models/identity-selection-api';
@@ -60,6 +61,7 @@ export interface FormIdentitySelectionControlsStatus {
 }
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const codeLength = 6;
 
 export const FormIdentitySelectionControls = forwardRef<
     FormIdentitySelectionControlsHandle,
@@ -77,6 +79,9 @@ export const FormIdentitySelectionControls = forwardRef<
     const dispatch = useAppDispatch();
     const [emailAddress, setEmailAddress] = useState(slot.emailAddress ?? '');
     const [emailError, setEmailError] = useState<string | null>(null);
+    const [code, setCode] = useState('');
+    const [codeError, setCodeError] = useState<string | null>(null);
+    const [codeRequested, setCodeRequested] = useState(false);
     const [communication, setCommunication] = useState<IdentityCommunicationState | null>(slot.communication);
     const [selectedBindingId, setSelectedBindingId] = useState<number | null>(
         slot.communication?.selectedBindingId ?? null,
@@ -92,6 +97,8 @@ export const FormIdentitySelectionControls = forwardRef<
     useEffect(() => {
         setEmailAddress(slot.emailAddress ?? '');
         setEmailError(null);
+        setCode('');
+        setCodeError(null);
         setCommunication(slot.communication);
         setSelectedBindingId(slot.communication?.selectedBindingId ?? null);
         setCustomerData(slot.communication?.customerData ?? {});
@@ -103,26 +110,56 @@ export const FormIdentitySelectionControls = forwardRef<
         onChange(nextSlot);
     }, [onChange]);
 
-    const handleEmailSave = useCallback(async (): Promise<boolean> => {
+    const saveEmail = useCallback(async (): Promise<IdentitySlot | null> => {
         const normalizedEmail = emailAddress.trim();
         if (!emailPattern.test(normalizedEmail)) {
             setEmailError('Geben Sie eine gültige E-Mail-Adresse ein.');
-            return false;
+            return null;
         }
 
         setBusy(true);
         setEmailError(null);
         try {
             const nextSlot = await api.setEmailIdentity(slot.id, normalizedEmail);
+            setCodeRequested(true);
             replaceSlot(nextSlot);
-            return nextSlot.isReady;
+            return nextSlot;
         } catch (error) {
             dispatch(showApiErrorSnackbar(error, 'Die E-Mail-Adresse konnte nicht gespeichert werden.'));
-            return false;
+            return null;
         } finally {
             setBusy(false);
         }
     }, [api, dispatch, emailAddress, replaceSlot, slot.id]);
+
+    const handleEmailSave = useCallback(async (): Promise<boolean> => {
+        return (await saveEmail())?.isReady ?? false;
+    }, [saveEmail]);
+
+    const handleCodeResend = async () => {
+        if (await saveEmail() != null) {
+            dispatch(showSuccessSnackbar('Ein neuer Code wurde angefordert. Frühere Codes sind nicht mehr gültig.'));
+        }
+    };
+
+    const handleCodeConfirm = useCallback(async (): Promise<boolean> => {
+        setBusy(true);
+        setCodeError(null);
+        try {
+            const nextSlot = await api.confirmEmailIdentity(slot.id, code);
+            replaceSlot(nextSlot);
+            return nextSlot.isReady;
+        } catch (error) {
+            if (isApiError(error) && error.status === 400 && error.displayableToUser) {
+                setCodeError(error.message);
+            } else {
+                dispatch(showApiErrorSnackbar(error, 'Die E-Mail-Adresse konnte nicht bestätigt werden.'));
+            }
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    }, [api, code, dispatch, replaceSlot, slot.id]);
 
     const handleClear = async () => {
         // Reset this form's selection only; the session at the identity provider remains active.
@@ -230,6 +267,11 @@ export const FormIdentitySelectionControls = forwardRef<
     const emailNeedsCommit = slot.identityType === 'Email'
         ? normalizedEmailAddress !== savedEmailAddress
         : slot.identityType == null && hasEmailDraft;
+    // The code belongs to the saved address. While another address is entered, that address needs to be saved first.
+    const emailNeedsCode = slot.identityType === 'Email'
+        && slot.requiresEmailConfirmation
+        && !slot.isReady
+        && !emailNeedsCommit;
     const communicationNeedsCommit = slot.identityType === 'IdentityProvider'
         && (communicationChanged || !slot.isReady);
     const hasSelection = slot.identityType != null || hasEmailDraft;
@@ -238,7 +280,9 @@ export const FormIdentitySelectionControls = forwardRef<
             ? hasEmailDraft
             : communicationNeedsCommit
                 ? selectedBindingId != null
-                : slot.isReady
+                : emailNeedsCode
+                    ? code.length === codeLength
+                    : slot.isReady
     );
 
     const commitPendingSelection = useCallback(async (): Promise<boolean> => {
@@ -251,15 +295,28 @@ export const FormIdentitySelectionControls = forwardRef<
         if (communicationNeedsCommit) {
             return handleCommunicationSave();
         }
+        if (emailNeedsCode) {
+            return handleCodeConfirm();
+        }
         return slot.isReady;
-    }, [busy, communicationNeedsCommit, emailNeedsCommit, handleCommunicationSave, handleEmailSave, slot.isReady]);
+    }, [
+        busy,
+        communicationNeedsCommit,
+        emailNeedsCode,
+        emailNeedsCommit,
+        handleCodeConfirm,
+        handleCommunicationSave,
+        handleEmailSave,
+        slot.isReady,
+    ]);
 
     const persistPendingSelection = useCallback(async (): Promise<boolean> => {
         if (busy) {
             return false;
         }
         if (emailNeedsCommit) {
-            return handleEmailSave();
+            // The server keeps an unconfirmed address, so its code can still be entered after the redirect.
+            return await saveEmail() != null;
         }
         if (slot.identityType === 'IdentityProvider' && communicationChanged) {
             return await saveCommunication(false) != null;
@@ -269,8 +326,8 @@ export const FormIdentitySelectionControls = forwardRef<
         busy,
         communicationChanged,
         emailNeedsCommit,
-        handleEmailSave,
         saveCommunication,
+        saveEmail,
         slot,
     ]);
 
@@ -334,6 +391,7 @@ export const FormIdentitySelectionControls = forwardRef<
                         <Typography variant="body2" color="text.secondary" sx={{mb: 1.5}}>
                             Fahren Sie ohne Authentifizierung mit Ihrer E-Mail-Adresse fort. Diese wird ebenfalls zu
                             Kommunikationszwecken verwendet.
+                            {slot.requiresEmailConfirmation && ' Sie bestätigen die Adresse mit einem Code, der per E-Mail gesendet wird.'}
                         </Typography>
                         <Stack direction={{xs: 'column', sm: 'row'}} spacing={1} sx={{alignItems: {sm: 'flex-start'}}}>
                             <TextField
@@ -349,6 +407,8 @@ export const FormIdentitySelectionControls = forwardRef<
                                 onChange={(event) => {
                                     setEmailAddress(event.target.value);
                                     setEmailError(null);
+                                    // The code field must not take the focus when the saved address is typed again.
+                                    setCodeRequested(false);
                                 }}
                             />
                             {
@@ -363,7 +423,57 @@ export const FormIdentitySelectionControls = forwardRef<
                                 </Button>
                             }
                         </Stack>
-                        {slot.identityType === 'Email' && slot.emailAddress != null &&
+                        {
+                            emailNeedsCode &&
+                            <Stack spacing={1.5} sx={{mt: 2}}>
+                                <Alert severity="info">
+                                    Geben Sie den {codeLength}-stelligen Code ein, der an {slot.emailAddress} gesendet
+                                    wird. Er ist eine Stunde lang gültig. Wenn Sie keinen Code erhalten, prüfen Sie die
+                                    E-Mail-Adresse und Ihren Spam-Ordner. Möglicherweise sind nur bestimmte
+                                    E-Mail-Adressen zugelassen.
+                                </Alert>
+                                <Stack direction={{xs: 'column', sm: 'row'}} spacing={1} sx={{alignItems: {sm: 'flex-start'}}}>
+                                    <TextField
+                                        label="Code"
+                                        value={code}
+                                        required
+                                        fullWidth
+                                        autoFocus={codeRequested}
+                                        autoComplete="one-time-code"
+                                        error={codeError != null}
+                                        helperText={codeError ?? undefined}
+                                        disabled={busy}
+                                        slotProps={{htmlInput: {inputMode: 'numeric'}}}
+                                        onChange={(event) => {
+                                            setCode(event.target.value.replace(/\D/g, '').slice(0, codeLength));
+                                            setCodeError(null);
+                                        }}
+                                    />
+                                    {
+                                        saveMode === 'explicit' &&
+                                        <Button
+                                            variant="outlined"
+                                            onClick={handleCodeConfirm}
+                                            disabled={busy || code.length !== codeLength}
+                                            sx={{minHeight: 56, whiteSpace: 'nowrap'}}
+                                        >
+                                            Bestätigen
+                                        </Button>
+                                    }
+                                </Stack>
+                                <Button
+                                    variant="text"
+                                    color="inherit"
+                                    startIcon={<Mail/>}
+                                    onClick={handleCodeResend}
+                                    disabled={busy}
+                                    sx={{alignSelf: 'flex-start'}}
+                                >
+                                    Code erneut senden
+                                </Button>
+                            </Stack>
+                        }
+                        {slot.identityType === 'Email' && slot.emailAddress != null && slot.isReady &&
                             <Alert severity="success" icon={<CheckCircle/>} sx={{mt: 1.5}}>
                                 Nachrichten werden an {slot.emailAddress} gesendet.
                             </Alert>}

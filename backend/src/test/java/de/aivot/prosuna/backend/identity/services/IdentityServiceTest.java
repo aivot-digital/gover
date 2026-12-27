@@ -95,7 +95,7 @@ class IdentityServiceTest {
         when(identityCacheRepository.save(any(IdentityCacheEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        var stored = identityService.setEmailIdentity("session", 42, "applicant", " customer@example.test ");
+        var stored = identityService.setEmailIdentity("session", 42, "applicant", " customer@example.test ", false);
 
         assertEquals(IdentityType.Email, stored.getType());
         assertEquals("session", stored.getSessionId());
@@ -111,9 +111,31 @@ class IdentityServiceTest {
     }
 
     @Test
+    void pendingEmailIdentityHasNoIdentityDataUntilItIsConfirmedInANewSession() {
+        when(identityCacheRepository.save(any(IdentityCacheEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        var pending = identityService.setEmailIdentity("session", 42, "applicant", "customer@example.test", true);
+        when(identityCacheRepository.findAllBySessionIdAndRelatedProcessNodeId("session", 42))
+                .thenReturn(List.of(pending));
+
+        assertFalse(pending.isEmailConfirmed());
+        assertTrue(identityService.getIdentityDataMap("session", 42).isEmpty());
+        assertEquals(pending, identityService.findEmailIdentity("session", 42, "applicant").orElseThrow());
+        assertTrue(identityService.findEmailIdentity("session", 42, "other").isEmpty());
+        assertTrue(identityService.findEmailIdentity(null, 42, "applicant").isEmpty());
+
+        var confirmed = identityService.confirmEmailIdentity(pending);
+
+        assertTrue(confirmed.isEmailConfirmed());
+        assertEquals(Map.of("email", "customer@example.test"), confirmed.getIdentityData());
+        assertNotEquals("session", confirmed.getSessionId());
+    }
+
+    @Test
     void setEmailIdentityRejectsInvalidAddressesWithoutChangingTheCache() {
         assertThrows(IllegalArgumentException.class, () ->
-                identityService.setEmailIdentity("session", 42, "applicant", "first@example.test,second@example.test")
+                identityService.setEmailIdentity("session", 42, "applicant", "first@example.test,second@example.test", false)
         );
 
         verify(identityCacheRepository, org.mockito.Mockito.never()).save(any());

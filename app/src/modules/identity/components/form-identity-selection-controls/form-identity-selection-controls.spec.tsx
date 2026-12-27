@@ -1,7 +1,7 @@
 import {createTheme, ThemeProvider} from '@mui/material/styles';
 import {act, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import {createRef} from 'react';
+import {createRef, useState} from 'react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {createDerivedRuntimeElementData} from '../../../../models/element-data';
 import {IdentityProviderType} from '../../enums/identity-provider-type';
@@ -39,6 +39,7 @@ function slot(overrides?: Partial<IdentitySlot>): IdentitySlot {
         isOptional: false,
         isRequired: true,
         allowsEmail: true,
+        requiresEmailConfirmation: false,
         identityType: null,
         emailAddress: null,
         isReady: false,
@@ -52,6 +53,7 @@ function createIdentityApi(overrides?: Partial<IdentitySelectionApi>): IdentityS
     return {
         createIdentityProviderStartLink: vi.fn(() => '/identity/start/'),
         setEmailIdentity: vi.fn(),
+        confirmEmailIdentity: vi.fn(),
         clearIdentity: vi.fn(),
         selectCommunication: vi.fn(),
         deriveCommunication: vi.fn(),
@@ -103,6 +105,114 @@ describe('FormIdentitySelectionControls', () => {
         ));
         expect(selectCommunication).not.toHaveBeenCalled();
         expect(onChange).toHaveBeenCalledWith(emailSlot);
+    });
+
+    it('asks for the code of an unconfirmed email address and shows a rejected code at the field', async () => {
+        const pendingSlot = slot({
+            requiresEmailConfirmation: true,
+            identityType: 'Email',
+            emailAddress: 'customer@example.test',
+        });
+        const confirmedSlot = {...pendingSlot, isReady: true};
+        const confirmEmailIdentity = vi.fn()
+            .mockRejectedValueOnce({status: 400, message: 'Der Code ist falsch.', details: null, displayableToUser: true})
+            .mockResolvedValueOnce(confirmedSlot);
+        const setEmailIdentity = vi.fn().mockResolvedValue({...pendingSlot});
+        const {onChange} = renderControls(pendingSlot, {confirmEmailIdentity, setEmailIdentity});
+        const user = userEvent.setup();
+
+        expect(screen.queryByText(/^Nachrichten werden an/)).not.toBeInTheDocument();
+        const codeField = screen.getByRole('textbox', {name: /Code/});
+        const confirmButton = screen.getByRole('button', {name: 'Bestätigen'});
+        await user.type(codeField, '12 34');
+        expect(confirmButton).toBeDisabled();
+        await user.type(codeField, '567');
+        expect(codeField).toHaveValue('123456');
+        await user.click(confirmButton);
+
+        await waitFor(() => expect(codeField).toHaveAccessibleDescription('Der Code ist falsch.'));
+        expect(codeField).toBeInvalid();
+        expect(onChange).not.toHaveBeenCalled();
+
+        await user.click(confirmButton);
+        await waitFor(() => expect(onChange).toHaveBeenCalledWith(confirmedSlot));
+        expect(confirmEmailIdentity).toHaveBeenLastCalledWith('applicant', '123456');
+
+        await user.click(screen.getByRole('button', {name: 'Code erneut senden'}));
+        await waitFor(() => expect(setEmailIdentity).toHaveBeenCalledWith('applicant', 'customer@example.test'));
+        await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({
+                message: 'Ein neuer Code wurde angefordert. Frühere Codes sind nicht mehr gültig.',
+            }),
+        })));
+    });
+
+    it('focuses the code field after the address is saved, but not while the address is corrected', async () => {
+        const initialSlot = slot({requiresEmailConfirmation: true});
+        const setEmailIdentity = vi.fn((_id: string, emailAddress: string) => Promise.resolve(
+            {...initialSlot, identityType: 'Email' as const, emailAddress},
+        ));
+        const api = createIdentityApi({setEmailIdentity});
+
+        function StatefulControls() {
+            const [currentSlot, setCurrentSlot] = useState(initialSlot);
+            return <FormIdentitySelectionControls slot={currentSlot} api={api} onChange={setCurrentSlot}/>;
+        }
+
+        render(<ThemeProvider theme={createTheme()}><StatefulControls/></ThemeProvider>);
+        const user = userEvent.setup();
+        const emailField = screen.getByRole('textbox', {name: /E-Mail-Adresse/});
+        await user.type(emailField, 'max@example.co');
+        await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+        expect(await screen.findByRole('textbox', {name: /Code/})).toHaveFocus();
+
+        await user.type(emailField, '{Backspace}om');
+
+        expect(emailField).toHaveFocus();
+        expect(emailField).toHaveValue('max@example.com');
+    });
+
+    it('requires saving a changed email address before its code can be entered', async () => {
+        renderControls(slot({
+            requiresEmailConfirmation: true,
+            identityType: 'Email',
+            emailAddress: 'customer@example.test',
+        }));
+        const user = userEvent.setup();
+
+        await user.type(screen.getByRole('textbox', {name: /E-Mail-Adresse/}), '.com');
+
+        expect(screen.queryByRole('textbox', {name: /Code/})).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Übernehmen'})).toBeEnabled();
+    });
+
+    it('persists an unconfirmed email address before another identity login', async () => {
+        const controlsRef = createRef<FormIdentitySelectionControlsHandle>();
+        const setEmailIdentity = vi.fn().mockResolvedValue(slot({
+            requiresEmailConfirmation: true,
+            identityType: 'Email',
+            emailAddress: 'customer@example.test',
+        }));
+        render(
+            <ThemeProvider theme={createTheme()}>
+                <FormIdentitySelectionControls
+                    ref={controlsRef}
+                    slot={slot({requiresEmailConfirmation: true})}
+                    api={createIdentityApi({setEmailIdentity})}
+                    onChange={vi.fn()}
+                    saveMode="deferred"
+                />
+            </ThemeProvider>,
+        );
+        await userEvent.setup().type(screen.getByRole('textbox', {name: /E-Mail-Adresse/}), 'customer@example.test');
+
+        let persisted = false;
+        await act(async () => {
+            persisted = await controlsRef.current!.persistPendingSelection();
+        });
+
+        expect(persisted).toBe(true);
+        expect(setEmailIdentity).toHaveBeenCalledOnce();
     });
 
     it('previews a provider choice and persists it only when explicitly confirmed', async () => {

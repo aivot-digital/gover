@@ -153,17 +153,21 @@ export function CustomerFormPage() {
         dispatch(showDialog(metaDialogName ?? undefined));
     }, [dispatch, metaDialogName]);
 
-    useEffect(() => {
-        if (processSlug == null || formSlug == null) {
-            return;
-        }
-
+    const retrieveForm = useCallback(() => (
         new BaseApiService()
             .get<RetrieveResponse>(`/api/public/form/${processSlug}/${formSlug}/`, {
                 query: {
                     'test-claim': testClaimKey,
                 },
             })
+    ), [processSlug, formSlug, testClaimKey]);
+
+    useEffect(() => {
+        if (processSlug == null || formSlug == null) {
+            return;
+        }
+
+        retrieveForm()
             .then((res) => {
                 if (res.process.slug !== processSlug) {
                     navigate(`/form/${res.process.slug}/${formSlug}${window.location.search}`, {
@@ -184,7 +188,7 @@ export function CustomerFormPage() {
             .catch((err) => {
                 dispatch(setErrorMessage(createCustomerFormLoadError(err)));
             });
-    }, [processSlug, formSlug, testClaimKey, navigate, dispatch]);
+    }, [processSlug, formSlug, retrieveForm, navigate, dispatch]);
 
     const metaDialog = useAppSelector((state) => state.app.showDialog);
     const provider = useAppSelector(selectSystemConfigValue(SystemConfigKeys.provider.name));
@@ -462,7 +466,21 @@ export function CustomerFormPage() {
                                     )),
                                 });
                             }}
-                            onDismiss={() => {
+                            onDismiss={async () => {
+                                // The server delivers the steps of the form only after the email address is confirmed.
+                                if (data.identitySlots.some(slot => slot.isRequired && slot.requiresEmailConfirmation)) {
+                                    try {
+                                        const nextData = await retrieveForm();
+                                        setData(nextData);
+                                        // The identity can have expired since it was confirmed.
+                                        if (nextData.identitySlots.some(slot => slot.isRequired && !slot.isReady)) {
+                                            return;
+                                        }
+                                    } catch (error) {
+                                        dispatch(showApiErrorSnackbar(error, CustomerFormLoadErrorMessage));
+                                        return;
+                                    }
+                                }
                                 setDismissAuthentication(true);
                             }}
                         />
@@ -573,7 +591,7 @@ interface AuthPlaceholderProps {
     identitySlots: RetrieveResponse['identitySlots'];
     customerInputDraftDate: InstantIso | null;
     onIdentitySlotChange: (slot: IdentitySlot) => void;
-    onDismiss: () => void;
+    onDismiss: () => Promise<void>;
 }
 
 function AuthPlaceholder(props: AuthPlaceholderProps) {
@@ -705,7 +723,7 @@ function AuthPlaceholder(props: AuthPlaceholderProps) {
             }
 
             if (allCommitted) {
-                onDismiss();
+                await onDismiss();
             }
         } finally {
             heldIdentitySlotChangesRef.current = null;

@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     eventResolved: vi.fn(),
     navigate: vi.fn(),
+    observeElement: vi.fn(),
     observeScrollContainer: vi.fn(),
     observeSubmitted: vi.fn(),
     submitValues: {} as Record<string, unknown>,
@@ -65,12 +66,15 @@ vi.mock('../../components/code-editor/code-editor', () => ({CodeEditor: () => nu
 
 vi.mock('../../modules/elements/components/element-derivation-context', () => ({
     ElementDerivationContext: function ElementDerivationContextMock({
+        element,
         onEvent,
         scrollContainerRef,
     }: {
+        element: unknown;
         onEvent: (values: Record<string, unknown>, event: string, derivedData?: unknown) => Promise<void>;
         scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
     }) {
+        mocks.observeElement(element);
         mocks.observeScrollContainer(scrollContainerRef);
         const [isBusy, setIsBusy] = React.useState(false);
 
@@ -129,6 +133,7 @@ describe('CustomerFormPage', () => {
         mocks.dispatch.mockReset();
         mocks.eventResolved.mockReset();
         mocks.navigate.mockReset();
+        mocks.observeElement.mockReset();
         mocks.observeSubmitted.mockReset();
         mocks.submitValues = {};
         mocks.submitDerivedData = undefined;
@@ -399,6 +404,63 @@ describe('CustomerFormPage', () => {
             undefined,
         ));
         expect(await screen.findByRole('button', {name: 'Formular absenden'})).toBeVisible();
+    });
+
+    it('loads the steps of a protected form after the email address is confirmed', async () => {
+        const initialSlot = createIdentitySlot({requiresEmailConfirmation: true});
+        const pendingSlot = {...initialSlot, identityType: 'Email' as const, emailAddress: 'customer@example.test'};
+        const confirmedSlot = {...pendingSlot, isReady: true};
+        const hiddenLayout = createFormLayout();
+        const fullLayout = createFormLayout([{id: 'step', type: ElementType.Step, children: []}]);
+        const get = vi.mocked(BaseApiService.prototype.get)
+            .mockResolvedValue(createRetrieveResponse(hiddenLayout, [initialSlot]));
+        vi.spyOn(FormTriggerApiService.prototype, 'setEmailIdentity').mockResolvedValue(pendingSlot);
+        const confirmEmail = vi.spyOn(FormTriggerApiService.prototype, 'confirmEmailIdentity')
+            .mockResolvedValue(confirmedSlot);
+        const user = userEvent.setup();
+
+        render(<CustomerFormPage/>);
+
+        const continueButton = await screen.findByRole('button', {name: 'Mit Formular fortfahren'});
+        await user.type(screen.getByRole('textbox', {name: /E-Mail-Adresse/}), 'customer@example.test');
+        await user.click(continueButton);
+
+        const codeField = await screen.findByRole('textbox', {name: /Code/});
+        await waitFor(() => expect(codeField).toHaveFocus());
+        expect(continueButton).toBeDisabled();
+        expect(screen.queryByRole('button', {name: 'Formular absenden'})).not.toBeInTheDocument();
+
+        const formUrl = '/api/public/form/test-process/test-form/';
+        const countFormRequests = () => get.mock.calls.filter(([url]) => url === formUrl).length;
+        expect(countFormRequests()).toBe(1);
+        get.mockResolvedValue(createRetrieveResponse(fullLayout, [confirmedSlot]));
+        await user.type(codeField, '123456');
+        await waitFor(() => expect(continueButton).toBeEnabled());
+        await user.click(continueButton);
+
+        expect(await screen.findByRole('button', {name: 'Formular absenden'})).toBeVisible();
+        expect(confirmEmail).toHaveBeenCalledWith('test-process', 'test-form', 'applicant', '123456', undefined);
+        expect(countFormRequests()).toBe(2);
+        expect(mocks.observeElement).toHaveBeenLastCalledWith(fullLayout);
+        expect(mocks.observeElement).not.toHaveBeenCalledWith(hiddenLayout);
+    });
+
+    it('returns to the identity step when the confirmed email identity has expired', async () => {
+        const slot = createIdentitySlot({requiresEmailConfirmation: true});
+        vi.mocked(BaseApiService.prototype.get).mockResolvedValue(createRetrieveResponse(createFormLayout(), [
+            {...slot, identityType: 'Email', emailAddress: 'customer@example.test', isReady: true},
+        ]));
+        const user = userEvent.setup();
+        render(<CustomerFormPage/>);
+
+        const continueButton = await screen.findByRole('button', {name: 'Mit Formular fortfahren'});
+        await waitFor(() => expect(continueButton).toBeEnabled());
+        vi.mocked(BaseApiService.prototype.get).mockResolvedValue(createRetrieveResponse(createFormLayout(), [slot]));
+        await user.click(continueButton);
+
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /E-Mail-Adresse/})).toHaveValue(''));
+        expect(continueButton).toBeDisabled();
+        expect(screen.queryByRole('button', {name: 'Formular absenden'})).not.toBeInTheDocument();
     });
 
     it('validates a direct email identity without leaving the identity step', async () => {
@@ -1034,6 +1096,7 @@ function createIdentitySlot(overrides?: Partial<IdentitySlot>): IdentitySlot {
         isOptional: false,
         isRequired: true,
         allowsEmail: true,
+        requiresEmailConfirmation: false,
         identityType: null,
         emailAddress: null,
         isReady: false,

@@ -92,6 +92,9 @@ export class FormTriggerApiService extends BaseApiService {
             setEmailIdentity: (identityId, emailAddress) => (
                 this.setEmailIdentity(processSlug, formSlug, identityId, emailAddress, testClaim)
             ),
+            confirmEmailIdentity: (identityId, code) => (
+                this.confirmEmailIdentity(processSlug, formSlug, identityId, code, testClaim)
+            ),
             clearIdentity: (identityId) => (
                 this.clearIdentity(processSlug, formSlug, identityId, testClaim)
             ),
@@ -153,6 +156,20 @@ export class FormTriggerApiService extends BaseApiService {
         return this.put(
             `/api/public/form/${encodeURIComponent(processSlug)}/${encodeURIComponent(formSlug)}/identities/${encodeURIComponent(identityId)}/email/`,
             {emailAddress},
+            {query: {'test-claim': testClaim}, skipAuthCheck: true},
+        );
+    }
+
+    public confirmEmailIdentity(
+        processSlug: string,
+        formSlug: string,
+        identityId: string,
+        code: string,
+        testClaim?: string,
+    ): Promise<IdentitySlot> {
+        return this.post(
+            `/api/public/form/${encodeURIComponent(processSlug)}/${encodeURIComponent(formSlug)}/identities/${encodeURIComponent(identityId)}/email/verify/`,
+            {code},
             {query: {'test-claim': testClaim}, skipAuthCheck: true},
         );
     }
