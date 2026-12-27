@@ -15,9 +15,11 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
+import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -53,7 +55,8 @@ class InstanceAssignmentActionNodeV1EligibilityTest {
         var tasks = mock(ProcessInstanceTaskRepository.class);
         var assignments = new ProcessAssignmentService(permissions, users, instances, tasks, mock(AuditService.class),
                 mock(ProcessNodeExecutionLoggerFactory.class), mock(UserService.class),
-                mock(AbstractConfigurableTemplateResolver.class));
+                mock(AbstractConfigurableTemplateResolver.class), mock(ProcessNodeRepository.class),
+                mock(ProcessNodeDefinitionService.class));
         var resolver = new AssignmentContextAssigneeResolverService(
                 mock(VPotentialProcessInstanceAccessRepository.class), tasks, assignments);
         node = new InstanceAssignmentActionNodeV1(resolver, assignments, mock(UserDeputyService.class));

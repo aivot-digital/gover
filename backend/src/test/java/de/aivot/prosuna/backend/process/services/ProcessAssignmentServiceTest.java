@@ -6,15 +6,19 @@ import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -45,20 +49,23 @@ class ProcessAssignmentServiceTest {
     private final PermissionService permissions = new PermissionService(null, null, systemPermissions, null, null, null, instances);
     private final AuditService auditService = mock(AuditService.class);
     private final ScopedAuditService audit = mock(ScopedAuditService.class);
+    private final ProcessNodeRepository nodes = mock(ProcessNodeRepository.class);
+    private final ProcessNodeDefinitionService nodeDefinitions = mock(ProcessNodeDefinitionService.class);
     private ProcessAssignmentService service;
     private final UserEntity actor = user("actor");
     private final UserEntity recipient = user("recipient");
     private final ProcessInstanceEntity instance = new ProcessInstanceEntity().setId(17L).setProcessId(2)
             .setStatus(ProcessInstanceStatus.Running).setAssignedUserId("previous");
     private final ProcessInstanceTaskEntity task = new ProcessInstanceTaskEntity().setId(5L).setProcessInstanceId(17L)
-            .setStatus(ProcessTaskStatus.Running).setAssignedUserId("previous");
+            .setProcessNodeId(8).setStatus(ProcessTaskStatus.Running).setAssignedUserId("previous");
 
     @BeforeEach
     void setup() throws ResponseException {
         when(auditService.createScopedAuditService(any(), anyString())).thenReturn(audit);
         when(audit.create()).thenAnswer(invocation -> AuditLogPayload.create(audit));
         service = new ProcessAssignmentService(permissions, users, instances, tasks, auditService,
-                new ProcessNodeExecutionLoggerFactory(events, null), userService, mock(AbstractConfigurableTemplateResolver.class));
+                new ProcessNodeExecutionLoggerFactory(events, null), userService, mock(AbstractConfigurableTemplateResolver.class),
+                nodes, nodeDefinitions);
         when(userService.retrieve("previous")).thenReturn(Optional.of(user("previous")));
         when(userService.retrieve("recipient")).thenReturn(Optional.of(recipient));
         when(instances.lockAccessById(17L)).thenReturn(Optional.of(17L));
@@ -446,6 +453,56 @@ class ProcessAssignmentServiceTest {
         assertEquals("previous", task.getAssignedUserId());
         verify(tasks, never()).saveAndFlush(any());
         verify(instances).lockAccessById(17L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void instanceAssignmentTasksRequireTheRecipientsOwnReassignPermission(boolean systemAccess) throws Exception {
+        useNodeDefinition(new InstanceAssignmentActionNodeV1(null, null, null));
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        // Neither a deputyship nor the permission for another instance is sufficient.
+        when(instances.hasPermission("recipient", 17L, PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        when(instances.hasPermissionWithoutDeputies("recipient", 18L, PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        when(users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc()).thenReturn(List.of(recipient));
+
+        assertTrue(service.taskOptions("actor", 5L).isEmpty());
+        var error = assertThrows(ResponseException.class, () -> service.reassignTask(actor, 5L, "recipient"));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertThrows(ResponseException.class, () -> service.saveRuntimeAssignment(task, "recipient"));
+        assertEquals("previous", task.getAssignedUserId());
+        verify(tasks, never()).saveAndFlush(any());
+        verifyNoInteractions(audit, events);
+
+        if (systemAccess) {
+            when(systemPermissions.hasPermissionWithoutDeputies("recipient", PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        } else {
+            grant("recipient", PROCESS_INSTANCE_REASSIGN);
+        }
+        assertEquals(List.of("recipient"), service.taskOptions("actor", 5L).stream().map(option -> option.id()).toList());
+        assertEquals("recipient", service.reassignTask(actor, 5L, "recipient").getAssignedUserId());
+        task.setAssignedUserId("previous");
+        service.saveRuntimeAssignment(task, "recipient");
+        assertEquals("recipient", task.getAssignedUserId());
+    }
+
+    @Test
+    void otherTasksDoNotRequireTheReassignPermission() throws Exception {
+        useNodeDefinition(mock(ProcessNodeDefinition.class, CALLS_REAL_METHODS));
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        when(users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc()).thenReturn(List.of(recipient));
+
+        assertEquals(List.of("recipient"), service.taskOptions("actor", 5L).stream().map(option -> option.id()).toList());
+        assertEquals("recipient", service.reassignTask(actor, 5L, "recipient").getAssignedUserId());
+    }
+
+    private void useNodeDefinition(ProcessNodeDefinition<?> definition) {
+        var node = new ProcessNodeEntity().setId(8);
+        when(nodes.findById(8)).thenReturn(Optional.of(node));
+        when(nodeDefinitions.getProcessNodeDefinition(node)).thenReturn(Optional.of(definition));
     }
 
     private void grant(String userId, String permission) {
