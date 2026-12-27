@@ -18,7 +18,8 @@ export async function listAllPages<T>(
 }
 
 export function isNotLastPage(page: Page<unknown>): boolean {
-    return page.page.number <= page.page.totalPages;
+    // The page number starts at 0, so the last page has the number totalPages - 1.
+    return page.page.number + 1 < page.page.totalPages;
 }
 
 /**

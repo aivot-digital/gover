@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {type Page} from '../models/dtos/page';
-import {listAllAsSinglePage} from './page-utils';
+import {listAllAsSinglePage, listAllPages} from './page-utils';
 
 function page(content: number[], number: number, totalPages: number, totalElements: number): Page<number> {
     return {content, page: {size: 2, number, totalElements, totalPages}};
@@ -33,5 +33,36 @@ describe('listAllAsSinglePage', () => {
         const response = {content: [1]} as Page<number>;
 
         await expect(listAllAsSinglePage(vi.fn().mockResolvedValue(response))).resolves.toBe(response);
+    });
+});
+
+describe('listAllPages', () => {
+    // Answers like the server: the page number of the response is the requested one, also beyond the last page.
+    function serve(entries: number[], size: number) {
+        return vi.fn(async (number: number): Promise<Page<number>> => ({
+            content: entries.slice(number * size, (number + 1) * size),
+            page: {size, number, totalElements: entries.length, totalPages: Math.ceil(entries.length / size)},
+        }));
+    }
+
+    it('requests a single page when it holds all entries', async () => {
+        const fetchPage = serve([1, 2], 2);
+
+        await expect(listAllPages(fetchPage)).resolves.toEqual([1, 2]);
+        expect(fetchPage.mock.calls).toEqual([[0]]);
+    });
+
+    it('requests a single page when there are no entries', async () => {
+        const fetchPage = serve([], 2);
+
+        await expect(listAllPages(fetchPage)).resolves.toEqual([]);
+        expect(fetchPage.mock.calls).toEqual([[0]]);
+    });
+
+    it('stops after the last page', async () => {
+        const fetchPage = serve([1, 2, 3, 4, 5], 2);
+
+        await expect(listAllPages(fetchPage)).resolves.toEqual([1, 2, 3, 4, 5]);
+        expect(fetchPage.mock.calls).toEqual([[0], [1], [2]]);
     });
 });
