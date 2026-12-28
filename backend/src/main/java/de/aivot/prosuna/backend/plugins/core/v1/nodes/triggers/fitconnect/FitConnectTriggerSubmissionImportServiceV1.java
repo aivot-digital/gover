@@ -312,10 +312,11 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
         // The stored name can be shortened, so the extension comes from the original one.
         var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(originalFileName)).orElse("");
         try {
-            if (!FileFormatUtils.matchesContent(extension, content)) {
-                return false;
-            }
-            return FileFormatUtils.hasSignature(extension) ? true : null;
+            return switch (FileFormatUtils.checkContent(extension, content)) {
+                case MATCH -> true;
+                case MISMATCH -> false;
+                case UNCONFIRMED -> null;
+            };
         } catch (IOException | RuntimeException e) {
             logger
                     .atWarn()

@@ -130,8 +130,8 @@ extension and at least one of its content types.
 
 For the default formats, the extension, the reported content type and the file content must also
 match. If a browser reports `application/octet-stream`, the content decides. The content of CSV,
-TXT and Markdown files does not prove the format, so these uploads are rejected unless
-`application/octet-stream` is on your list.
+TXT and Markdown files and of password-protected DOCX, XLSX and PPTX files does not prove the
+format, so these uploads are rejected unless `application/octet-stream` is on your list.
 
 Formats that you add yourself are only checked against the two lists. Browsers often report
 `application/octet-stream` for them, so they may need this entry.

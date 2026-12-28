@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.utils.OfficeFileFixture;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -361,7 +362,24 @@ class AVServiceTest {
                 .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), filename, "application/octet-stream", content, allowed);
     }
 
+    @Test
+    void passwordProtectedOfficeFilesNeedAnAllowedContentType() throws Exception {
+        var passwordProtected = OfficeFileFixture.ole("EncryptedPackage");
+        var openXmlType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+        assertUpload(new MockEnvironment(), "antrag.docx", openXmlType, passwordProtected, true);
+        assertUpload(new MockEnvironment(), "antrag.docx", "application/octet-stream", OfficeFileFixture.of("docx"), true);
+        // The encryption hides the format, so the content does not prove it.
+        assertUpload(new MockEnvironment(), "antrag.docx", "application/octet-stream", passwordProtected, false);
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), "antrag.docx", "application/octet-stream", passwordProtected, true);
+    }
+
     private static void assertUpload(MockEnvironment environment, String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(environment, filename, contentType, content.getBytes(StandardCharsets.UTF_8), allowed);
+    }
+
+    private static void assertUpload(MockEnvironment environment, String filename, String contentType, byte[] content, boolean allowed) throws Exception {
         new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))
                 .forEach(environment.getPropertySources()::addLast);
         var config = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
@@ -372,7 +390,7 @@ class AVServiceTest {
                 scanned.add(file);
             }
         };
-        var file = new MockMultipartFile("file", filename, contentType, content.getBytes(StandardCharsets.UTF_8));
+        var file = new MockMultipartFile("file", filename, contentType, content);
 
         if (allowed) {
             service.testMultipartFiles(new MultipartFile[]{file});

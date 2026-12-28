@@ -177,7 +177,7 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
 
                 Der Vorgangsverlauf nennt den Eingang über FIT-Connect und die zugehörigen Kennungen. Der ursprüngliche Einreichungszeitpunkt bei FIT-Connect wird zusätzlich angezeigt, wenn er aus dem FIT-Connect-Fallprotokoll ermittelt werden konnte. Die Zustellpunkt-ID bezeichnet den empfangenden Endpunkt.
 
-                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, zum Beispiel bei einer Textdatei mit der Endung „.pdf“, wird sie trotzdem übernommen. Der Vorgangsverlauf nennt diese Anlagen, und in den Anlageninformationen steht `contentMatchesExtension` auf `false`. Prüfen Sie solche Anlagen, bevor Sie sie weiterverwenden. Der Wert `null` bedeutet, dass Prosuna den Inhalt nicht bestätigen konnte, zum Beispiel bei leeren Dateien, bei Textformaten wie CSV oder bei Formaten, die Prosuna nicht erkennt.
+                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, zum Beispiel bei einer Textdatei mit der Endung „.pdf“, wird sie trotzdem übernommen. Der Vorgangsverlauf nennt diese Anlagen, und in den Anlageninformationen steht `contentMatchesExtension` auf `false`. Prüfen Sie solche Anlagen, bevor Sie sie weiterverwenden. Der Wert `null` bedeutet, dass Prosuna den Inhalt nicht bestätigen konnte, zum Beispiel bei leeren Dateien, bei Textformaten wie CSV, bei passwortgeschützten Office-Dateien oder bei Formaten, die Prosuna nicht erkennt.
 
                 ### Wie sieht ein Beispiel aus?
 

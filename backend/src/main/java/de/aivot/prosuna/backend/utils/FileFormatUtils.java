@@ -1,24 +1,26 @@
 package de.aivot.prosuna.backend.utils;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.springframework.core.io.InputStreamSource;
 import org.springframework.http.MediaType;
 
 import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.zip.ZipException;
-import java.util.zip.ZipFile;
 
 /**
  * Knows which content types and which content fit the extensions that uploads allow by default. Extensions without a
@@ -27,6 +29,8 @@ import java.util.zip.ZipFile;
 public final class FileFormatUtils {
     private static final int HEADER_LENGTH = 1024;
     private static final int XML_HEADER_LENGTH = 65_536;
+    // Enough for more than 10,000 parts of an Office Open XML package.
+    private static final int MAX_PACKAGE_LIST_LENGTH = 2 * 1024 * 1024;
     private static final int OLE_DIRECTORY_ENTRY_LENGTH = 128;
     private static final String OPEN_DOCUMENT_NAMESPACE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
     private static final String OPEN_DOCUMENT_TYPE_PREFIX = "application/vnd.oasis.opendocument.";
@@ -101,7 +105,7 @@ public final class FileFormatUtils {
     }
 
     /**
-     * @return whether the content alone proves the format; false for text formats and extensions without a rule
+     * @return whether the content can prove the format; false for text formats and extensions without a rule
      */
     public static boolean hasSignature(@Nonnull String extension) {
         return switch (normalize(extension)) {
@@ -111,31 +115,43 @@ public final class FileFormatUtils {
     }
 
     /**
+     * Accepts content that does not show its format. Use {@link #checkContent} where the content has to prove it.
+     */
+    public static boolean matchesContent(@Nonnull String extension, @Nonnull InputStreamSource content) throws IOException {
+        return checkContent(extension, content) != ContentMatch.MISMATCH;
+    }
+
+    /**
      * Checks the content against the extension. Text formats have no signature, so only content that is recognizably
      * another known format is rejected for them.
      */
-    public static boolean matchesContent(@Nonnull String extension, @Nonnull InputStreamSource content) throws IOException {
+    @Nonnull
+    public static ContentMatch checkContent(@Nonnull String extension, @Nonnull InputStreamSource content) throws IOException {
         var header = readHeader(content);
         return switch (normalize(extension)) {
             // PDF readers accept leading bytes before the signature, and some systems write them.
-            case "pdf" -> header.contains(PDF_SIGNATURE);
-            case "png" -> header.startsWith(PNG_SIGNATURE);
-            case "jpg", "jpeg" -> header.startsWith(JPEG_SIGNATURE);
-            case "doc" -> isOle(header, content, "WordDocument");
+            case "pdf" -> ContentMatch.of(header.contains(PDF_SIGNATURE));
+            case "png" -> ContentMatch.of(header.startsWith(PNG_SIGNATURE));
+            case "jpg", "jpeg" -> ContentMatch.of(header.startsWith(JPEG_SIGNATURE));
+            case "doc" -> ContentMatch.of(isOle(header, content, "WordDocument"));
             // Excel 5 and 95 name the stream "Book".
-            case "xls" -> isOle(header, content, "Workbook", "Book") || EARLY_EXCEL_SIGNATURES.stream().anyMatch(header::startsWith);
-            case "ppt" -> isOle(header, content, "PowerPoint Document");
-            case "docx" -> isOpenXml(header, content, "word/");
-            case "xlsx" -> isOpenXml(header, content, "xl/");
-            case "pptx" -> isOpenXml(header, content, "ppt/");
-            case "odt", "ods", "odp", "odg", "odf" -> header.startsWith(ZIP_SIGNATURE)
-                    && isOpenDocumentPackage(content, getContentTypes(extension).getFirst());
-            case "fodt", "fods", "fodp", "fodg" ->
-                    isFlatOpenDocument(content, getContentTypes(extension).getFirst().replace("-flat-xml", ""));
+            case "xls" -> ContentMatch.of(isOle(header, content, "Workbook", "Book")
+                    || EARLY_EXCEL_SIGNATURES.stream().anyMatch(header::startsWith));
+            case "ppt" -> ContentMatch.of(isOle(header, content, "PowerPoint Document"));
+            // Office stores password-protected documents in an OLE container. The encryption hides whether it is a text
+            // document, a spreadsheet or a presentation.
+            case "docx", "xlsx", "pptx" -> isOle(header, content, "EncryptedPackage")
+                    ? ContentMatch.UNCONFIRMED
+                    : ContentMatch.of(isZip(header, content, zip -> isOpenXmlPackage(zip, getContentTypes(extension).getFirst())));
+            // The type also tells documents from templates.
+            case "odt", "ods", "odp", "odg", "odf" -> ContentMatch.of(isZip(header, content, zip ->
+                    isOpenDocumentPackage(zip, getContentTypes(extension).getFirst())));
+            case "fodt", "fods", "fodp", "fodg" -> ContentMatch.of(
+                    isFlatOpenDocument(content, getContentTypes(extension).getFirst().replace("-flat-xml", "")));
             case "csv", "txt", "md" -> List.of(PDF_SIGNATURE, PNG_SIGNATURE, JPEG_SIGNATURE, ZIP_SIGNATURE, OLE_SIGNATURE)
                     .stream()
-                    .noneMatch(header::startsWith);
-            default -> true;
+                    .anyMatch(header::startsWith) ? ContentMatch.MISMATCH : ContentMatch.UNCONFIRMED;
+            default -> ContentMatch.UNCONFIRMED;
         };
     }
 
@@ -150,16 +166,6 @@ public final class FileFormatUtils {
         try (var input = content.getInputStream()) {
             return new String(input.readNBytes(HEADER_LENGTH), StandardCharsets.ISO_8859_1);
         }
-    }
-
-    private static boolean isOpenXml(@Nonnull String header,
-                                     @Nonnull InputStreamSource content,
-                                     @Nonnull String mainFolder) throws IOException {
-        // Office stores password-protected documents in an OLE container. The encryption hides whether it is a text
-        // document, a spreadsheet or a presentation.
-        return isOle(header, content, "EncryptedPackage")
-                || header.startsWith(ZIP_SIGNATURE) && matchesZip(content, zip -> zip.getEntry("[Content_Types].xml") != null
-                && zip.stream().anyMatch(entry -> entry.getName().startsWith(mainFolder)));
     }
 
     // Other programs use OLE containers too, so the format shows in the names of the streams. The directory can be
@@ -182,46 +188,67 @@ public final class FileFormatUtils {
         }
     }
 
-    private static boolean isOpenDocumentPackage(@Nonnull InputStreamSource content,
-                                                 @Nonnull String expectedType) throws IOException {
-        return matchesZip(content, zip -> {
-            var entry = zip.getEntry("mimetype");
-            if (entry == null) {
-                return false;
-            }
-            try (var input = zip.getInputStream(entry)) {
-                return expectedType.equals(new String(input.readNBytes(HEADER_LENGTH), StandardCharsets.US_ASCII).trim());
-            }
-        });
+    private static boolean isZip(@Nonnull String header,
+                                 @Nonnull InputStreamSource content,
+                                 @Nonnull ZipCheck check) throws IOException {
+        if (!header.startsWith(ZIP_SIGNATURE)) {
+            return false;
+        }
+        try {
+            return check.matches(ZipEntryReader.open(content));
+        } catch (ZipException | EOFException | IndexOutOfBoundsException e) {
+            // The archive is damaged. Its lengths can also point outside of the file.
+            return false;
+        }
     }
 
-    // ZipFile needs a file, but reads only the list of entries. Reading the entries from a stream would unpack them,
-    // so a small upload could keep the server busy with gigabytes of data.
-    private static boolean matchesZip(@Nonnull InputStreamSource content, @Nonnull ZipCheck check) throws IOException {
-        var file = Files.createTempFile("prosuna-upload-", ".zip");
+    // Templates and macro-enabled files have the same structure as documents. Only the declared type of the main part,
+    // which the package relationships name, tells them apart.
+    private static boolean isOpenXmlPackage(@Nonnull ZipEntryReader zip, @Nonnull String expectedType) throws IOException {
+        var relationships = zip.read("_rels/.rels", MAX_PACKAGE_LIST_LENGTH);
+        var contentTypes = zip.read("[Content_Types].xml", MAX_PACKAGE_LIST_LENGTH);
+        if (relationships == null || contentTypes == null) {
+            return false;
+        }
+
         try {
-            try (var input = content.getInputStream()) {
-                Files.copy(input, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            // This charset accepts every entry name. Names of older programs are not always valid in UTF-8.
-            try (var zip = new ZipFile(file.toFile(), StandardCharsets.ISO_8859_1)) {
-                return check.matches(zip);
-            } catch (ZipException | EOFException e) {
+            var target = findInXml(relationships, "Relationship", relationship ->
+                    getAttribute(relationship, "Type").endsWith("/relationships/officeDocument")
+                            ? getAttribute(relationship, "Target")
+                            : null);
+            if (target == null) {
                 return false;
             }
-        } finally {
-            Files.deleteIfExists(file);
+
+            var mainPart = target.startsWith("/") ? target.substring(1) : target;
+            var type = findInXml(contentTypes, "Override", override ->
+                    getAttribute(override, "PartName").equalsIgnoreCase("/" + mainPart)
+                            ? getAttribute(override, "ContentType")
+                            : null);
+            if (type == null) {
+                var extension = mainPart.substring(mainPart.lastIndexOf('.') + 1);
+                type = findInXml(contentTypes, "Default", defaultType ->
+                        getAttribute(defaultType, "Extension").equalsIgnoreCase(extension)
+                                ? getAttribute(defaultType, "ContentType")
+                                : null);
+            }
+            return (expectedType + ".main+xml").equalsIgnoreCase(type) && zip.contains(mainPart);
+        } catch (XMLStreamException e) {
+            // A list that is damaged or cut off at the limit can hide the type of the main part.
+            return false;
         }
+    }
+
+    private static boolean isOpenDocumentPackage(@Nonnull ZipEntryReader zip, @Nonnull String expectedType) throws IOException {
+        var type = zip.read("mimetype", HEADER_LENGTH);
+        return type != null && expectedType.equals(new String(type, StandardCharsets.US_ASCII).trim());
     }
 
     private static boolean isFlatOpenDocument(@Nonnull InputStreamSource content,
                                               @Nonnull String expectedType) throws IOException {
-        var factory = XMLInputFactory.newDefaultFactory();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
         try (var input = content.getInputStream()) {
             // The root element is at the start. The limit keeps the parser from collecting an endless comment in memory.
-            var reader = factory.createXMLStreamReader(new ByteArrayInputStream(input.readNBytes(XML_HEADER_LENGTH)));
+            var reader = createXmlReader(input.readNBytes(XML_HEADER_LENGTH));
             try {
                 reader.nextTag();
                 return "document".equals(reader.getLocalName())
@@ -235,8 +262,56 @@ public final class FileFormatUtils {
         }
     }
 
+    /**
+     * @return the first value that the function finds in an element with this name, or null
+     */
+    @Nullable
+    private static String findInXml(@Nonnull byte[] xml,
+                                    @Nonnull String elementName,
+                                    @Nonnull Function<XMLStreamReader, String> find) throws XMLStreamException {
+        var reader = createXmlReader(xml);
+        try {
+            while (reader.hasNext()) {
+                if (reader.next() == XMLStreamConstants.START_ELEMENT && elementName.equals(reader.getLocalName())) {
+                    var value = find.apply(reader);
+                    if (value != null) {
+                        return value;
+                    }
+                }
+            }
+            return null;
+        } finally {
+            reader.close();
+        }
+    }
+
+    @Nonnull
+    private static String getAttribute(@Nonnull XMLStreamReader reader, @Nonnull String name) {
+        return Objects.requireNonNullElse(reader.getAttributeValue(null, name), "");
+    }
+
+    @Nonnull
+    private static XMLStreamReader createXmlReader(@Nonnull byte[] xml) throws XMLStreamException {
+        var factory = XMLInputFactory.newDefaultFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        return factory.createXMLStreamReader(new ByteArrayInputStream(xml));
+    }
+
+    public enum ContentMatch {
+        MATCH,
+        MISMATCH,
+        /** The content does not contradict the extension, but does not prove it either. */
+        UNCONFIRMED;
+
+        @Nonnull
+        private static ContentMatch of(boolean matches) {
+            return matches ? MATCH : MISMATCH;
+        }
+    }
+
     @FunctionalInterface
     private interface ZipCheck {
-        boolean matches(@Nonnull ZipFile zip) throws IOException;
+        boolean matches(@Nonnull ZipEntryReader zip) throws IOException;
     }
 }

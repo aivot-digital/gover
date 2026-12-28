@@ -18,9 +18,9 @@ public final class OfficeFileFixture {
             case "doc" -> ole("WordDocument");
             case "xls" -> ole("Workbook");
             case "ppt" -> ole("PowerPoint Document");
-            case "docx" -> openXml("word/document.xml");
-            case "xlsx" -> openXml("xl/workbook.xml");
-            case "pptx" -> openXml("ppt/presentation.xml");
+            case "docx" -> openXml("word/document.xml", "wordprocessingml.document");
+            case "xlsx" -> openXml("xl/workbook.xml", "spreadsheetml.sheet");
+            case "pptx" -> openXml("ppt/presentation.xml", "presentationml.presentation");
             case "odt" -> openDocument("text");
             case "ods" -> openDocument("spreadsheet");
             case "odp" -> openDocument("presentation");
@@ -54,15 +54,41 @@ public final class OfficeFileFixture {
         return bytes.toByteArray();
     }
 
-    private static byte[] openXml(String mainPart) throws IOException {
-        return zip("[Content_Types].xml", "<Types/>", "_rels/.rels", "<Relationships/>", mainPart, "<document/>");
+    private static byte[] openXml(String mainPart, String type) throws IOException {
+        return zip(
+                "[Content_Types].xml", contentTypes("""
+                        <Override PartName="/%s" ContentType="application/vnd.openxmlformats-officedocument.%s.main+xml"/>
+                        """.formatted(mainPart, type)),
+                "_rels/.rels", relationships(mainPart),
+                mainPart, "<document/>"
+        );
     }
 
-    private static byte[] openDocument(String type) throws IOException {
+    public static String contentTypes(String declarations) {
+        return """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                %s
+                </Types>
+                """.formatted(declarations);
+    }
+
+    public static String relationships(String mainPart) {
+        return """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+                <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="%s"/>
+                </Relationships>
+                """.formatted(mainPart);
+    }
+
+    public static byte[] openDocument(String type) throws IOException {
         return zip("mimetype", "application/vnd.oasis.opendocument." + type, "content.xml", "<document/>");
     }
 
-    private static byte[] flatOpenDocument(String type) {
+    public static byte[] flatOpenDocument(String type) {
         return """
                 <?xml version="1.0"?>
                 <!-- Exported -->

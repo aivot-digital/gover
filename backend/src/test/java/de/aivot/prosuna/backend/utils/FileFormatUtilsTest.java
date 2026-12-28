@@ -8,8 +8,14 @@ import org.springframework.core.io.ByteArrayResource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -87,16 +93,176 @@ class FileFormatUtilsTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "docx, application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml, true",
+            "docx, application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml, false",
+            "docx, application/vnd.ms-word.document.macroEnabled.main+xml, false",
+            "docx, application/vnd.ms-word.template.macroEnabledTemplate.main+xml, false",
+            "xlsx, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml, true",
+            "xlsx, application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml, false",
+            "xlsx, application/vnd.ms-excel.sheet.macroEnabled.main+xml, false",
+            "xlsx, application/vnd.ms-excel.sheet.binary.macroEnabled.main, false",
+            "pptx, application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml, true",
+            "pptx, application/vnd.openxmlformats-officedocument.presentationml.template.main+xml, false",
+            "pptx, application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml, false",
+            "pptx, application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml, false"
+    })
+    void comparesTheDeclaredTypeOfTheMainOpenXmlPart(String extension, String type, boolean expected) throws IOException {
+        var folder = Map.of("docx", "word", "xlsx", "xl", "pptx", "ppt").get(extension);
+        var override = "<Override PartName=\"/%s/main.xml\" ContentType=\"%s\"/>".formatted(folder, type);
+
+        assertEquals(expected, matches(extension, openXml(override, folder + "/main.xml", folder + "/main.xml")));
+        // A type that another part declares does not count.
+        var otherPart = "<Override PartName=\"/%s/other.xml\" ContentType=\"%s\"/>".formatted(folder, type);
+        assertFalse(matches(extension, openXml(otherPart, folder + "/main.xml", folder + "/main.xml", folder + "/other.xml")));
+    }
+
+    @Test
+    void findsTheMainOpenXmlPartInAllValidNotations() throws IOException {
+        var type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+
+        // Some programs declare the type for the extension and use absolute targets. Part names ignore the case.
+        assertTrue(matches("docx", openXml("<Default Extension=\"XML\" ContentType=\"" + type + "\"/>", "/word/document.xml", "word/document.xml")));
+        assertTrue(matches("docx", openXml("<Override PartName=\"/Word/Document2.xml\" ContentType=\"" + type + "\"/>", "word/document2.xml", "word/document2.xml")));
+        // The type of the part has priority over the type of the extension.
+        assertFalse(matches("docx", openXml("<Default Extension=\"xml\" ContentType=\"" + type + "\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/xml\"/>",
+                "word/document.xml", "word/document.xml")));
+        assertTrue(matches("docx", OfficeFileFixture.zip(
+                "word/document.xml", "<document/>",
+                "_rels/.rels", OfficeFileFixture.relationships("word/document.xml").replace(
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships"),
+                "[Content_Types].xml", OfficeFileFixture.contentTypes("<Default Extension=\"xml\" ContentType=\"" + type + "\"/>"))));
+    }
+
+    @Test
+    void rejectsIncompleteOpenXmlPackages() throws IOException {
+        var override = "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>";
+        var contentTypes = OfficeFileFixture.contentTypes(override);
+        var relationships = OfficeFileFixture.relationships("word/document.xml");
+
+        assertFalse(matches("docx", openXml(override, "word/document.xml")));
+        assertFalse(matches("docx", OfficeFileFixture.zip("[Content_Types].xml", contentTypes, "word/document.xml", "")));
+        assertFalse(matches("docx", OfficeFileFixture.zip("_rels/.rels", relationships, "word/document.xml", "")));
+        assertFalse(matches("docx", OfficeFileFixture.zip("[Content_Types].xml", "kein XML", "_rels/.rels", relationships, "word/document.xml", "")));
+        assertFalse(matches("docx", OfficeFileFixture.zip("[Content_Types].xml", contentTypes, "_rels/.rels", "<Relationships><Relationship/>", "word/document.xml", "")));
+    }
+
+    @Test
+    void rejectsOpenXmlPackagesWhoseTypeListIsNotReadToTheEnd() throws IOException {
+        // The type of the main part could follow behind the part that is read.
+        var declaration = "<Default Extension=\"xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>";
+        var macroEnabled = "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.ms-word.document.macroEnabled.main+xml\"/>";
+
+        for (var separator : List.of(" ".repeat(3 * 1024 * 1024), "<damaged>")) {
+            assertFalse(matches("docx", openXml(declaration + separator + macroEnabled, "word/document.xml", "word/document.xml")));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"odt, text-template", "odt, text-master", "ods, spreadsheet-template", "odp, presentation-template", "odg, graphics-template"})
+    void rejectsOpenDocumentTemplatesUnderTheExtensionOfDocuments(String extension, String type) throws IOException {
+        assertFalse(matches(extension, OfficeFileFixture.openDocument(type)));
+        assertFalse(matches("f" + extension, OfficeFileFixture.flatOpenDocument(type)));
+    }
+
+    @Test
+    void doesNotAllocateMemoryByTheEntriesOfAnArchive() throws IOException {
+        // ZipFile reserves up to 256 MB for each of these entries, because it treats the number as a Java version.
+        var entries = new ArrayList<>(List.of(
+                "[Content_Types].xml", OfficeFileFixture.contentTypes("<Default Extension=\"xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"),
+                "_rels/.rels", OfficeFileFixture.relationships("word/document.xml"),
+                "word/document.xml", "<document/>"
+        ));
+        for (var i = 0; i < 100; i++) {
+            entries.addAll(List.of("META-INF/versions/2147483600/" + i, ""));
+        }
+        assertTrue(matches("docx", OfficeFileFixture.zip(entries.toArray(String[]::new))));
+
+        // The entry list has a size limit, no matter where its entries are.
+        for (var i = 0; i < 100; i++) {
+            entries.addAll(List.of(i + "x".repeat(60_000), ""));
+        }
+        assertFalse(matches("docx", OfficeFileFixture.zip(entries.toArray(String[]::new))));
+    }
+
+    @Test
+    void readsArchivesWithAComment() throws IOException {
+        var archive = OfficeFileFixture.of("odt");
+        var comment = "Erstellt mit einem Fachverfahren".getBytes(StandardCharsets.US_ASCII);
+        var withComment = ByteBuffer.allocate(archive.length + comment.length).order(ByteOrder.LITTLE_ENDIAN)
+                .put(archive)
+                .put(comment)
+                .putShort(archive.length - 2, (short) comment.length)
+                .array();
+
+        assertTrue(matches("odt", withComment));
+    }
+
+    @Test
+    void readsZip64Values() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("content.xml"));
+            var type = "application/vnd.oasis.opendocument.text".getBytes(StandardCharsets.US_ASCII);
+            var entry = new ZipEntry("mimetype");
+            entry.setMethod(ZipEntry.STORED);
+            entry.setSize(type.length);
+            var crc = new CRC32();
+            crc.update(type);
+            entry.setCrc(crc.getValue());
+            // Reserves the space for the ZIP64 field with an unused ID.
+            entry.setExtra(ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 0x7777).putShort((short) 24).array());
+            zip.putNextEntry(entry);
+            zip.write(type);
+        }
+        var archive = ByteBuffer.wrap(bytes.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+        var directory = archive.getInt(archive.limit() - 6);
+        var entry = directory + 46 + "content.xml".length();
+        var zip64 = entry + 46 + "mimetype".length();
+        archive.putShort(zip64, (short) 1)
+                .putLong(zip64 + 4, archive.getInt(entry + 24))
+                .putLong(zip64 + 12, archive.getInt(entry + 20))
+                .putLong(zip64 + 20, archive.getInt(entry + 42))
+                .putInt(entry + 24, -1)
+                .putInt(entry + 20, -1)
+                .putInt(entry + 42, -1);
+
+        assertTrue(matches("odt", archive.array()));
+        assertFalse(matches("ods", archive.array()));
+    }
+
+    @Test
+    void readsZip64EndRecords() throws IOException {
+        var archive = OfficeFileFixture.of("odt");
+        var end = archive.length - 22;
+        var numbers = ByteBuffer.wrap(archive).order(ByteOrder.LITTLE_ENDIAN);
+        // Written by "zip -fz", for example: the end record only refers to the ZIP64 record and its locator.
+        var zip64 = ByteBuffer.allocate(archive.length + 76).order(ByteOrder.LITTLE_ENDIAN)
+                .put(archive, 0, end)
+                .putInt(0x06064B50).putLong(44).putShort((short) 45).putShort((short) 45).putInt(0).putInt(0)
+                .putLong(numbers.getShort(end + 8)).putLong(numbers.getShort(end + 10))
+                .putLong(numbers.getInt(end + 12)).putLong(numbers.getInt(end + 16))
+                .putInt(0x07064B50).putInt(0).putLong(end).putInt(1)
+                .put(archive, end, 22);
+
+        for (var field : new int[]{12, 16}) {
+            zip64.putInt(end + 76 + field, -1);
+            assertTrue(matches("odt", zip64.array()));
+            assertFalse(matches("ods", zip64.array()));
+        }
+    }
+
     @Test
     void acceptsZipEntryNamesThatAreNotUtf8() throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes, StandardCharsets.ISO_8859_1)) {
-            for (var name : new String[]{"[Content_Types].xml", "word/document.xml", "word/media/Übersicht.png"}) {
-                zip.putNextEntry(new ZipEntry(name));
-            }
+            zip.putNextEntry(new ZipEntry("Übersicht.png"));
+            zip.putNextEntry(new ZipEntry("mimetype"));
+            zip.write("application/vnd.oasis.opendocument.text".getBytes(StandardCharsets.US_ASCII));
         }
 
-        assertTrue(matches("docx", bytes.toByteArray()));
+        assertTrue(matches("odt", bytes.toByteArray()));
     }
 
     @Test
@@ -136,6 +302,18 @@ class FileFormatUtilsTest {
     })
     void comparesTheContentTypeWithTheExtension(String extension, String contentType, boolean expected) {
         assertEquals(expected, FileFormatUtils.matchesContentType(extension, contentType));
+    }
+
+    /** @param parts names of the parts besides the two lists */
+    private static byte[] openXml(String declarations, String target, String... parts) throws IOException {
+        var entries = new ArrayList<>(List.of(
+                "[Content_Types].xml", OfficeFileFixture.contentTypes(declarations),
+                "_rels/.rels", OfficeFileFixture.relationships(target)
+        ));
+        for (var part : parts) {
+            entries.addAll(List.of(part, "<document/>"));
+        }
+        return OfficeFileFixture.zip(entries.toArray(String[]::new));
     }
 
     private static boolean matches(String extension, byte[] content) throws IOException {

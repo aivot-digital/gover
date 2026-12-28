@@ -156,6 +156,9 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         fixture.receivedAttachments().add(attachment("scan.csv", pdf));
         // The stored name is cut to 255 characters and ends in ".doc".
         fixture.receivedAttachments().add(attachment("a".repeat(251) + ".docx", OfficeFileFixture.of("docx")));
+        // The encryption hides which Office format it is, but not that it is no legacy format.
+        fixture.receivedAttachments().add(attachment("geschuetzt.docx", OfficeFileFixture.ole("EncryptedPackage")));
+        fixture.receivedAttachments().add(attachment("geschuetzt.doc", OfficeFileFixture.ole("EncryptedPackage")));
 
         fixture.service().importSubmission(null, fixture.node(), fixture.config(), reference(), STARTED_AT);
 
@@ -163,7 +166,7 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         verify(fixture.organisation(), never()).reject(any(ReceivedSubmission.class), anyList());
         @SuppressWarnings("unchecked")
         var attachments = (List<Map<String, Object>>) fixture.savedPayloads().getFirst().get(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS);
-        assertEquals(Arrays.asList(true, false, null, null, null, false, true),
+        assertEquals(Arrays.asList(true, false, null, null, null, false, true, null, false),
                 attachments.stream().map(attachment -> attachment.get("contentMatchesExtension")).toList());
     }
 

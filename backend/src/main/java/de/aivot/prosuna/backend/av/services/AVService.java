@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.utils.FileFormatUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -102,7 +103,7 @@ public class AVService {
             return String.format("Der Inhaltstyp der Anlage \"%s\" fehlt. Er muss mit der Datei übermittelt werden.", filename);
         }
 
-        var isGeneric = MediaType.APPLICATION_OCTET_STREAM_VALUE.equalsIgnoreCase(contentType);
+        var isGeneric = isGenericContentType(contentType);
         if (!isAllowedContentType(contentType)) {
             if (!isGeneric) {
                 return String.format("Der Inhaltstyp \"%s\" der Anlage \"%s\" ist nicht erlaubt. Speichern Sie die Datei in einem erlaubten Format und laden Sie sie erneut hoch.",
@@ -124,12 +125,21 @@ public class AVService {
         return null;
     }
 
-    private static String getContentValidationError(@Nonnull MultipartFile file) throws AVCheckFailedException {
+    private String getContentValidationError(@Nonnull MultipartFile file) throws AVCheckFailedException {
         var filename = resolveFilename(file.getOriginalFilename());
         try {
-            return FileFormatUtils.matchesContent(extractExtension(filename), file)
-                    ? null
-                    : String.format("Der Inhalt der Anlage \"%s\" passt nicht zur Dateiendung. Öffnen Sie die Datei, speichern Sie sie im passenden Format und laden Sie sie erneut hoch.", filename);
+            var match = FileFormatUtils.checkContent(extractExtension(filename), file);
+            if (match == FileFormatUtils.ContentMatch.MISMATCH) {
+                return String.format("Der Inhalt der Anlage \"%s\" passt nicht zur Dateiendung. Öffnen Sie die Datei, speichern Sie sie im passenden Format und laden Sie sie erneut hoch.", filename);
+            }
+
+            // A generic type that is not on the list was only accepted because the content can prove the format. The
+            // encryption of a password-protected Office file hides it.
+            var contentType = file.getContentType();
+            if (match == FileFormatUtils.ContentMatch.UNCONFIRMED && isGenericContentType(contentType) && !isAllowedContentType(contentType)) {
+                return String.format("Das Format der Anlage \"%s\" konnte wegen des Passwortschutzes nicht erkannt werden. Entfernen Sie den Passwortschutz oder laden Sie die Datei mit einem anderen Browser hoch.", filename);
+            }
+            return null;
         } catch (IOException ex) {
             throw createUnreadableFileException(filename, ex);
         }
@@ -138,6 +148,10 @@ public class AVService {
     private static String extractExtension(@Nonnull String filename) {
         var splitFilename = filename.split("\\.");
         return splitFilename[splitFilename.length - 1];
+    }
+
+    private static boolean isGenericContentType(@Nullable String contentType) {
+        return MediaType.APPLICATION_OCTET_STREAM_VALUE.equalsIgnoreCase(contentType);
     }
 
     private boolean isAllowedContentType(@Nonnull String contentType) {
