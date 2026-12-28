@@ -10,20 +10,20 @@ A fresh checkout contains the tests, their mapping and the information needed to
 
 ## Current progress
 
-The initial mapping covers 400 original variants and 512 distinct checks, including existing regression
+The current mapping covers 400 original variants and 513 distinct checks, including existing regression
 tests. Two export variants share one audit check. Other variants cover several independent outcomes.
 Each of the 18 assignment states has a dialog check, a manual deletion check and a synchronization check.
 The five pre-existing live E2E tests and ten desktop/mobile browser integration checks are outside these totals.
 
 | Area | Originals | Live E2E | Isolated E2E | Vitest | JUnit | Last review | Status and next action |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| `dynamic-assignment` | 95 | 93 | 52 | 1 | — | A | Partially verified. Run editor, permissions and persistence flows. |
-| `data-review` | 78 | 72 | 6 | — | — | A | Blocked. Check that the review node can be imported with assignment fields. |
-| `automatic-tasks` | 67 | 1 | 66 | — | — | A | Blocked for the worker checks. Run the independent short action when live access is available. |
-| `process-interventions` | 86 | 27 | 59 | 3 | 6 | A | Partially verified. Check real decisions, evidence and deadlines. |
-| `process-export` | 36 | 36 | 10 | 3 | 1 | A | Partially verified. Check generated files, redaction and recovery. |
-| `user-deletion` | 38 | 4 | 18 | 18 | 36 | A | Partially verified. Recheck the 17 differences below and run handover and identity flows. |
-| **Total** | **400** | **233** | **211** | **25** | **43** | | |
+| `dynamic-assignment` | 95 | 93 | 52 | 1 | — | B | Partially verified. Run editor, permissions and persistence flows. |
+| `data-review` | 78 | 72 | 6 | — | — | B | Blocked. Check node import and the attachment filter. |
+| `automatic-tasks` | 67 | 1 | 66 | — | — | B | Blocked for the worker checks. Verify the short action separately. |
+| `process-interventions` | 86 | 28 | 59 | 3 | 6 | B | Partially verified. Check real decisions, evidence and deadlines. |
+| `process-export` | 36 | 36 | 10 | 3 | 1 | B | Partially verified. Check generated files, redaction and recovery. |
+| `user-deletion` | 38 | 4 | 18 | 18 | 36 | B | Partially verified. Recheck the 17 differences below and run handover and identity flows. |
+| **Total** | **400** | **234** | **211** | **25** | **43** | | |
 
 ### Verification history
 
@@ -51,6 +51,19 @@ All 17 differences concern account deletion. Reproduce on the matching build bef
   (`Running`, `Paused`, `AwaitingPayment`, `AwaitingCustomer`, `InProgress`, `AwaitingStaff`) and five case
   states (`Created`, `Running`, `Paused`, `Failed`, `Locked`). Check immediate loss of access and retention
   of identifying details until handover independently.
+
+**B · 2026-12-28** — Merged milestone `b18b3f383` into `bffa2bb81` at `b2d773adb` and reviewed the
+test adjustments in this update. Both type checks, 16 QA checks, two mapping checks and ten browser
+integration tests passed. The focused commands in section 3 reproduced the exact counts and 17 failures
+from review A. The local report contained all 166 results. The synchronization service still calls
+`purge` without checking assignments. Revisit the test setup when that service starts consulting
+assignment state. The updated suggestions test exercised manual ID entry after a failed lookup.
+
+Discovery found 239 live and 211 isolated E2E tests. Neither suite ran against an installation.
+The development backend was unavailable and no disposable installation was provisioned.
+Oversized evidence now has its own outcome. Use a positive attachment limit below 110 MiB to exercise it.
+Recheck the anonymous intervention and export requests, ZIP directory entries and cleanup against a
+matching build. `SyncLauncher` compiled. `FaultLauncher` still requires the worker APIs listed below.
 
 ## Run a review
 
@@ -84,7 +97,7 @@ npm run test:integration
 The permanent QA checks cover discovery, titles, tags, isolation and reporting. Run the separate
 mapping check explicitly after every merge. It compares all entries in [coverage.json](migration/coverage.json)
 with discovered Playwright titles, Vitest and JUnit declarations and the corresponding unit report guides.
-It flags a drop below the initial 512 distinct checks. Also review changes to the mapping in Git.
+It flags a drop below 513 distinct checks. Also review changes to the mapping in Git.
 Source inspection can run even when product dependencies prevent compilation.
 Only an executed test provides a product result.
 
@@ -188,8 +201,9 @@ Verify Mailpit and the local identity administrator for tagged flows.
 
 ### Data review
 
-The baseline lacks `de.aivot.core.data_review`. Check the import in [the review fixture](fixtures/data-review.ts)
+The milestone lacks `de.aivot.core.data_review`. Check the import in [the review fixture](fixtures/data-review.ts)
 with `assignmentContext_selection`, the review and correction deadlines and their outgoing ports.
+Confirm that the attachment endpoint distinguishes `replaced=true` from `replaced=false` for one case.
 Verify the dedicated mailbox, denied account and participant identities where tagged.
 
 1. Agreed values stay protected in later rounds unless staff explicitly reopen them for fresh consent.
@@ -203,6 +217,8 @@ Verify the dedicated mailbox, denied account and participant identities where ta
 ### Automatic tasks
 
 Run `short-action.spec.ts` independently. All three tasks should complete without an extra wait.
+The browser check observes their final states. Once the worker changes arrive, also verify in a worker
+test that the short action completes directly without entering the execution queue.
 Only the text completion and structured AI transformation flows expect `Executing`. A pending
 payment follows its own status transitions. The isolated runner compiles [FaultLauncher](infrastructure/FaultLauncher.java)
 for this whole area. The baseline lacks the execution queue, pending execution and recovery APIs.

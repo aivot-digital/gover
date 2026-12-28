@@ -184,6 +184,8 @@ E2E_WRITE_ORIGIN=http://localhost:9595 npm run test:e2e -- "<file>.spec.ts"
 Check the skipped count. Playwright skips tests that need staff credentials or write access when those
 settings are missing. If the run stops unexpectedly, check for leftover data. Before removing anything,
 verify the ID and unique test marker of each record created by the run. The audit log retains the changes.
+For process tests, use a backend with the department deletion check. Cleanup leaves the department
+in place if the check is unavailable or the department still manages processes.
 
 ### Isolated E2E runs
 
@@ -214,6 +216,7 @@ mail sink. The runner reuses the local identity provider. It does not create a n
 
 Build the current backend and frontends first. Have the development dependencies and local frontend
 proxy ready. The runner uses Docker Compose, a JDK, an offline Maven classpath, OpenSSL, Node and Bash.
+It compiles the required launcher before reserving Redis or creating the database and RabbitMQ virtual host.
 Export the three approvals above for `http://localhost:9595` and the dedicated staff username (email)
 and password in the shell. The runner reads these before Playwright loads `.env.e2e`.
 Only when explicitly provisioning a disposable installation, run for example

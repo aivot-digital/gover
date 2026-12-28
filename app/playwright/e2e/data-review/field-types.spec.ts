@@ -1,5 +1,6 @@
 import {press} from '../../reporting/scenario';
 import {expect, type Locator, type Page} from '@playwright/test';
+import {DateTime} from 'luxon';
 import {ElementType} from '../../../src/data/element-type/element-type';
 import {field} from '../../models/fields';
 import {test} from '../../fixtures/data-review';
@@ -17,7 +18,7 @@ type FieldCase = {
     enter: (page: Page, corrected: boolean) => Promise<void>;
     before: unknown;
     after: unknown;
-    assertValue?: (actual: unknown, expected: unknown) => void;
+    assertValue?: (actual: unknown, expected: unknown, zone: string) => void;
     invalidInput?: string;
     enterInvalid?: (page: Page) => Promise<void>;
 };
@@ -196,8 +197,8 @@ const cases: FieldCase[] = [
     {
         title: 'date and time', type: ElementType.DateTime, properties: {mode: 'minute'},
         enter: (page, corrected) => enterSegments(fieldGroup(page, label), [...dateStart, corrected ? '10' : '09', '15']),
-        before: '2026-03-15T08:15:00Z', after: '2026-03-15T09:15:00Z',
-        assertValue: (actual, expected) => expect(Date.parse(String(actual))).toBe(Date.parse(String(expected))),
+        before: '2026-03-15T09:15', after: '2026-03-15T10:15',
+        assertValue: (actual, expected, zone) => expect(Date.parse(String(actual))).toBe(DateTime.fromISO(String(expected), {zone}).toMillis()),
     },
     {
         title: 'date range', type: ElementType.DateRange, properties: {mode: 'day'},
@@ -216,13 +217,13 @@ const cases: FieldCase[] = [
     {
         title: 'date and time range', type: ElementType.DateTimeRange, properties: {mode: 'minute'},
         enter: (page, corrected) => enterRange(page, [...dateStart, corrected ? '10' : '09', '15'], [...dateEnd, '12', '00']),
-        before: {start: '2026-03-15T08:15:00Z', end: '2026-03-17T11:00:00Z'},
-        after: {start: '2026-03-15T09:15:00Z', end: '2026-03-17T11:00:00Z'},
-        assertValue: (actual, expected) => {
+        before: {start: '2026-03-15T09:15', end: '2026-03-17T12:00'},
+        after: {start: '2026-03-15T10:15', end: '2026-03-17T12:00'},
+        assertValue: (actual, expected, zone) => {
             const range = actual as {start: string; end: string};
             const target = expected as {start: string; end: string};
-            expect(Date.parse(range.start)).toBe(Date.parse(target.start));
-            expect(Date.parse(range.end)).toBe(Date.parse(target.end));
+            expect(Date.parse(range.start)).toBe(DateTime.fromISO(target.start, {zone}).toMillis());
+            expect(Date.parse(range.end)).toBe(DateTime.fromISO(target.end, {zone}).toMillis());
         },
     },
     {
@@ -241,8 +242,9 @@ for (const scenario of cases) {
             intake: page => scenario.enter(page, false),
             staffCorrections: 'accept',
         });
+        const zone = await run.staff.evaluate(() => window.AppConfig.applicationTimeZone);
         const assertValue = scenario.assertValue ?? ((actual, expected) => expect(actual).toEqual(expected));
-        assertValue((await run.task()).processData[dataKey], scenario.before);
+        assertValue((await run.task()).processData[dataKey], scenario.before, zone);
 
         await expect(rating(run.staff, label, 'Nicht bewertet')).toBeVisible();
         await rate(run.staff, label, 'Selbst korrigieren');
@@ -270,13 +272,13 @@ for (const scenario of cases) {
         if (debouncedPickers.has(scenario.type)) {
             await expect(async () => {
                 const draft = (await run.task()).runtimeData.staffTaskViewData as Record<string, {value: unknown}> | undefined;
-                assertValue(draft?.[dataKey]?.value, scenario.after);
+                assertValue(draft?.[dataKey]?.value, scenario.after, zone);
             }).toPass({timeout: 20_000});
         }
 
         await accept(run);
         const completed = await run.task();
-        assertValue(completed.processData[dataKey], scenario.after);
+        assertValue(completed.processData[dataKey], scenario.after, zone);
         expect(completed.nodeData.history).toEqual(expect.arrayContaining([
             expect.objectContaining({elementId: dataKey, action: 'corrected'}),
         ]));

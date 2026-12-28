@@ -29,7 +29,7 @@ export function localProxy(value?: string) {
 export function isolatedTarget(baseURL: string, env: NodeJS.ProcessEnv, tags: string[]) {
     const marker = env.PROSUNA_E2E_ISOLATED_STORAGE_ENV;
     if (!marker || !/^dza_[a-f0-9]{12}$/.test(marker) || !localHosts.has(new URL(baseURL).hostname) ||
-        env.E2E_ISOLATED_ORIGIN !== baseURL || env.E2E_WRITE_ORIGIN !== baseURL) {
+        env.E2E_BASE_URL !== baseURL || env.E2E_ISOLATED_ORIGIN !== baseURL || env.E2E_WRITE_ORIGIN !== baseURL) {
         throw new Error('Isolated E2E tests require an explicitly approved local origin and a disposable installation ID.');
     }
     if (tags.includes('@database') && (env.PROSUNA_E2E_DB_NAME !== marker || env.PROSUNA_E2E_DB_MUTATIONS !== '1')) {

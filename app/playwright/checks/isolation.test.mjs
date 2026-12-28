@@ -8,7 +8,7 @@ import {backendControlPath, checkConfig, isolatedTarget, localProxy, validateTag
 const base = 'http://localhost:9595';
 const marker = 'dza_abc123abc123';
 const approvals = {
-    E2E_ISOLATED_ORIGIN: base, E2E_WRITE_ORIGIN: base, PROSUNA_E2E_ISOLATED_STORAGE_ENV: marker,
+    E2E_BASE_URL: base, E2E_ISOLATED_ORIGIN: base, E2E_WRITE_ORIGIN: base, PROSUNA_E2E_ISOLATED_STORAGE_ENV: marker,
 };
 
 test('a tag alone cannot enable destructive operations or opt a test into the isolated run', () => {
@@ -22,14 +22,14 @@ test('a tag alone cannot enable destructive operations or opt a test into the is
     validateTags([...tags, '@isolated', '@database'], true);
 });
 
-test('both approvals must be explicit, local and exact', () => {
+test('the isolated target and both approvals must be explicit, local and exact', () => {
     assert.equal(isolatedTarget(base, approvals, []), marker);
     for (const key of Object.keys(approvals)) {
         assert.throws(() => isolatedTarget(base, {...approvals, [key]: undefined}, []));
         assert.throws(() => isolatedTarget(base, {...approvals, [key]: base + '/'}, []));
     }
     const remote = 'https://qa.example.test';
-    assert.throws(() => isolatedTarget(remote, {...approvals, E2E_ISOLATED_ORIGIN: remote, E2E_WRITE_ORIGIN: remote}, []));
+    assert.throws(() => isolatedTarget(remote, {...approvals, E2E_BASE_URL: remote, E2E_ISOLATED_ORIGIN: remote, E2E_WRITE_ORIGIN: remote}, []));
     for (const value of [base + '/path', 'http://localhost.example.test', 'http://user@localhost', 'https://example.test']) {
         assert.throws(() => localProxy(value));
     }

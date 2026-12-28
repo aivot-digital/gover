@@ -5,7 +5,7 @@ import {Permission} from '../../../src/data/permissions/permission';
 import type {PermissionSet} from '../../../src/modules/permissions/models/permission-set';
 import {hasProcessInstancePermission, hasProcessPermission, hasSystemPermission} from '../../../src/modules/permissions/utils/permission-utils';
 import {checkStep} from '../../reporting/scenario';
-import {test, cleanupOwned, type ExportRun} from '../../fixtures/process';
+import {test, cleanupOwned, StaffApi, type ExportRun} from '../../fixtures/process';
 import {assertPackage, pdfText} from '../../fixtures/artifacts';
 
 const READ = Permission.PROCESS_INSTANCE_READ;
@@ -134,9 +134,11 @@ test('keeps staff exports unavailable to the person submitting the form', {tag: 
     const readOnly = await exportFixture.start({uploads: false});
     // The participant has a separate context with no staff login, even after submitting the form.
     const anonymousPath = `/api/process-instances/${readOnly.instanceId}/export/`;
-    const anonymousOptions = await readOnly.participant.request.get(anonymousPath, {maxRedirects: 0});
+    // Send a valid CSRF token so a missing token cannot mask an authorization regression.
+    const anonymous = new StaffApi(readOnly.participant);
+    const anonymousOptions = await anonymous.response('GET', anonymousPath);
     expect([401, 403]).toContain(anonymousOptions.status());
-    const anonymousExport = await readOnly.participant.request.post(anonymousPath, {maxRedirects: 0, data: {scope: 'Pdf'}});
+    const anonymousExport = await anonymous.response('POST', anonymousPath, {scope: 'Pdf'});
     expect([401, 403]).toContain(anonymousExport.status());
 });
 

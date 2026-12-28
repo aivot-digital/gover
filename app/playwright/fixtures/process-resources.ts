@@ -1,16 +1,12 @@
 import {expect, type APIResponse, type Page} from '@playwright/test';
 import type {Permission} from '../../src/data/permissions/permission';
+import type {Page as Paginated} from '../../src/models/dtos/page';
 import type {PermissionSet} from '../../src/modules/permissions/models/permission-set';
 import {hasSystemPermission} from '../../src/modules/permissions/utils/permission-utils';
 import {environment} from './environment';
 import {test} from './test';
 
-export interface Paginated<T> {
-    content: T[];
-    totalPages?: number;
-    totalElements?: number;
-    last?: boolean;
-}
+export type {Paginated};
 
 /** Use the cookies of this browser, including for permission-denied and anonymous checks. */
 export class StaffApi {
@@ -54,8 +50,8 @@ export class StaffApi {
         return response;
     }
 
-    async multipart(method: 'POST' | 'PUT', path: string, multipart: Record<string, string>): Promise<APIResponse> {
-        const response = await this.page.request.fetch(path, {...await this.options(method, path), multipart});
+    async multipart(method: 'POST' | 'PUT', path: string, multipart: FormData | Record<string, string>, timeout = 30_000): Promise<APIResponse> {
+        const response = await this.page.request.fetch(path, {...await this.options(method, path), multipart, timeout});
         this.csrf = response.headers()['x-csrf-token'] ?? this.csrf;
         return response;
     }
@@ -82,7 +78,7 @@ export class StaffApi {
         for (let page = 0; ; page++) {
             const batch = await this.get<Paginated<T>>(`${path}${path.includes('?') ? '&' : '?'}size=100&page=${page}`);
             result.push(...batch.content);
-            if (batch.last || (batch.totalPages != null ? page + 1 >= batch.totalPages : batch.content.length < 100)) return result;
+            if (page + 1 >= batch.page.totalPages) return result;
         }
     }
 }
@@ -107,6 +103,11 @@ export async function cleanupOwned<T extends {id: number}>(
     const current = await currentRecord<T>(api, collection, id);
     if (!current) return;
     expect(matches(current), `Refusing to delete ${collection}${id}/ with an unexpected test marker`).toBe(true);
+    if (collection === '/api/departments/') {
+        // A failed child cleanup must never turn into a cascading deletion on an older backend.
+        const check = await api.get<{managedProcessCount: number}>(`${collection}${id}/deletion-check/`);
+        expect(check.managedProcessCount, 'Refusing to delete a department that still manages processes').toBe(0);
+    }
     await api.delete(`${collection}${id}/`);
 }
 

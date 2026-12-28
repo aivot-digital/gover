@@ -56,6 +56,36 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# Check launcher compatibility before reserving Redis or creating any services or databases.
+if [[ ! -f "$repo/backend/target/classes/de/aivot/prosuna/backend/process/models/TaskAssignmentSelection.class" ]]; then
+    echo 'Compile the current backend branch before running the isolated tests.' >&2
+    exit 1
+fi
+mvn --batch-mode -o --file "$repo/backend/pom.xml" dependency:build-classpath -Dmdep.outputFile="$run_dir/classpath" -DincludeScope=runtime > "$report_dir/classpath.log" 2>&1
+
+export DZA_ISOLATED_DIR="$run_dir"
+export DZA_MARKER="$marker"
+export DZA_BACKEND_LOG="$report_dir/backend.log"
+export DZA_CLASS_PATH="$repo/backend/target/classes:$(cat "$run_dir/classpath")"
+export DZA_MAIN=de.aivot.prosuna.backend.ProsunaBackendApplication
+if [[ "$suite" == automatic-tasks ]]; then
+    export PROSUNA_E2E_STAFF_BUILD="$repo/app/build/staff"
+    export PROSUNA_E2E_CUSTOMER_BUILD="$repo/app/build/customer"
+    export PROSUNA_E2E_FAULT_DIR="$run_dir"
+    export PROSUNA_AI_READ_TIMEOUT_SECONDS=60
+    export PROSUNA_PROCESS_WORK_DISPATCH_INTERVAL=PT2S
+    export PROSUNA_E2E_AI_TIMEOUT="$PROSUNA_AI_READ_TIMEOUT_SECONDS"
+    javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/FaultLauncher.java"
+    export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
+    export DZA_MAIN=FaultLauncher
+fi
+if [[ "$suite" == user-deletion ]]; then
+    export PROSUNA_E2E_SYNC_DIR="$run_dir"
+    javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/SyncLauncher.java"
+    export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
+    export DZA_MAIN=SyncLauncher
+fi
+
 if [[ $(docker compose -f "$compose" exec -T cache redis-cli -n "$redis_db" DBSIZE) != 0 ]]; then
     echo "Redis database $redis_db is in use. Select an unused dedicated test database before running." >&2
     exit 1
@@ -92,34 +122,6 @@ if [[ -z "$java_home" ]]; then java_home=$(java -XshowSettings:properties -versi
 cp "$java_home/lib/security/cacerts" "$run_dir/truststore"
 keytool -importcert -noprompt -storepass changeit -keystore "$run_dir/truststore" -alias dza-payment -file "$run_dir/payment.crt" >> "$report_dir/tls-setup.log" 2>&1
 
-if [[ ! -f "$repo/backend/target/classes/de/aivot/prosuna/backend/process/models/TaskAssignmentSelection.class" ]]; then
-    echo 'Compile the current backend branch before running the isolated tests.' >&2
-    exit 1
-fi
-mvn --batch-mode -o --file "$repo/backend/pom.xml" dependency:build-classpath -Dmdep.outputFile="$run_dir/classpath" -DincludeScope=runtime > "$report_dir/classpath.log" 2>&1
-
-export DZA_ISOLATED_DIR="$run_dir"
-export DZA_MARKER="$marker"
-export DZA_BACKEND_LOG="$report_dir/backend.log"
-export DZA_CLASS_PATH="$repo/backend/target/classes:$(cat "$run_dir/classpath")"
-export DZA_MAIN=de.aivot.prosuna.backend.ProsunaBackendApplication
-if [[ "$suite" == automatic-tasks ]]; then
-    export PROSUNA_E2E_STAFF_BUILD="$repo/app/build/staff"
-    export PROSUNA_E2E_CUSTOMER_BUILD="$repo/app/build/customer"
-    export PROSUNA_E2E_FAULT_DIR="$run_dir"
-    export PROSUNA_AI_READ_TIMEOUT_SECONDS=60
-    export PROSUNA_PROCESS_WORK_DISPATCH_INTERVAL=PT2S
-    export PROSUNA_E2E_AI_TIMEOUT="$PROSUNA_AI_READ_TIMEOUT_SECONDS"
-    javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/FaultLauncher.java"
-    export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
-    export DZA_MAIN=FaultLauncher
-fi
-if [[ "$suite" == user-deletion ]]; then
-    export PROSUNA_E2E_SYNC_DIR="$run_dir"
-    javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/SyncLauncher.java"
-    export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
-    export DZA_MAIN=SyncLauncher
-fi
 export DZA_TRUSTSTORE="$run_dir/truststore"
 cat > "$backend_control" <<'CONTROL'
 #!/usr/bin/env bash

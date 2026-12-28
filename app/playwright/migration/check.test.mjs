@@ -26,7 +26,7 @@ test('all 400 original variants retain their mapped checks', () => {
         'process-export': 36, 'process-interventions': 86, 'user-deletion': 38});
     // A merge can drop one reference from a split scenario while leaving every source entry present.
     // Further splits may add checks. One export audit check already serves two variants.
-    assert.ok(mapped.size >= 512, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
+    assert.ok(mapped.size >= 513, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
 });
 
 // Inspect the mapped declarations even when the corresponding product imports cannot load yet.

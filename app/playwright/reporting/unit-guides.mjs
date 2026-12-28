@@ -156,8 +156,9 @@ export function vitestGuide(file, title) {
         return {
             area: 'dynamic-assignment', title,
             prerequisites: ['Use a test process with two versions and technical assistance to simulate unavailable suggestions.'],
-            steps: ['Open an assignment field and wait for suggestions.', 'Change process versions while suggestions are unavailable.'],
-            expected: 'The assignment field remains available and clears suggestions from the previous version.',
+            steps: ['Open an assignment field and wait for suggestions.', 'Change process versions while suggestions are unavailable.',
+                'Enter an ID manually and move focus out of the field.'],
+            expected: 'The field clears stale suggestions and retains the manually entered ID.',
         };
     }
     if (path.endsWith('/src/modules/process/dialogs/process-instance-export-dialog.spec.tsx')

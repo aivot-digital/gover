@@ -70,11 +70,11 @@ test('a strict correction deadline locks the participant link and records expiry
         previousProcessNodePortKey: 'data_correction_overdue',
         status: 'Completed',
     }]);
-    const events = await run.api.get<{content: unknown[]; totalElements: number}>(
+    const events = await run.api.all<unknown>(
         `/api/process-instance-events/?processInstanceId=${run.instanceId}&processInstanceTaskId=${run.taskId}&title=${encodeURIComponent('Frist überschritten')}`,
     );
-    expect(events.totalElements).toBe(1);
-    expect(events.content).toMatchObject([{
+    expect(events).toHaveLength(1);
+    expect(events).toMatchObject([{
         title: 'Frist überschritten',
         processInstanceId: run.instanceId,
         processInstanceTaskId: run.taskId,

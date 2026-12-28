@@ -1,8 +1,11 @@
 import {render, renderHook, screen, waitFor} from '@testing-library/react';
-import {type ReactNode} from 'react';
+import userEvent from '@testing-library/user-event';
+import {type ReactNode, useState} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import {loadDomainAndUserSelectOptions} from '../../../components/domain-user-select-field/domain-user-select-options';
-import type {NoCodeOperand} from '../../../models/functions/no-code-expression';
+import {NoCodeDataType} from '../../../data/no-code-data-type';
+import type {NoCodeOperand, NoCodeStaticValue} from '../../../models/functions/no-code-expression';
+import {NoCodeOperandEditorStaticValue} from '../components/no-code-operand-editor-static-value';
 import {AssignmentSuggestionProvider, useAssignmentSuggestions} from './use-assignment-suggestions';
 
 vi.mock('../../../components/domain-user-select-field/domain-user-select-options', () => ({
@@ -40,6 +43,8 @@ describe('assignment suggestions', () => {
     });
 
     it('keeps the assignment inputs available when suggestions cannot be loaded', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
         const constraint = {processId: 7, processVersion: 2, requiredPermissions: ['process_instance.edit_task']};
         vi.mocked(loadDomainAndUserSelectOptions)
             .mockResolvedValueOnce([
@@ -48,8 +53,20 @@ describe('assignment suggestions', () => {
             .mockRejectedValueOnce(new Error('Suggestions unavailable'));
 
         function AssignmentInputs() {
+            const [value, setValue] = useState<NoCodeStaticValue>({type: 'NoCodeStaticValue', value: 'abc'});
             const suggestions = useAssignmentSuggestions('assignment-selection', {type: 'NoCodeStaticValue', value: 'user'});
-            return <output>{JSON.stringify(suggestions)}</output>;
+            return <NoCodeOperandEditorStaticValue
+                label="ID"
+                desiredType={NoCodeDataType.Runtime}
+                value={value}
+                options={suggestions?.[1]}
+                optionsAreSuggestions
+                onChange={next => {
+                    onChange(next);
+                    if (next != null) setValue(next);
+                }}
+                onAddEnclosingExpression={vi.fn()}
+            />;
         }
 
         const {rerender} = render(
@@ -57,7 +74,7 @@ describe('assignment suggestions', () => {
                 <AssignmentInputs />
             </AssignmentSuggestionProvider>,
         );
-        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Ada'));
+        await waitFor(() => expect(screen.getByRole('combobox', {name: 'ID'})).toHaveAccessibleDescription(/Ada/));
 
         const newVersion = {...constraint, processVersion: 3};
         rerender(
@@ -66,7 +83,14 @@ describe('assignment suggestions', () => {
             </AssignmentSuggestionProvider>,
         );
         expect(loadDomainAndUserSelectOptions).toHaveBeenLastCalledWith(false, newVersion);
-        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('[[],[]]'));
+        const input = await screen.findByRole('textbox', {name: 'ID'});
+        expect(screen.queryByRole('combobox', {name: 'ID'})).not.toBeInTheDocument();
+        expect(input).toHaveValue('abc');
+        await user.clear(input);
+        await user.type(input, 'manual-id');
+        await user.tab();
+        expect(onChange).toHaveBeenLastCalledWith({type: 'NoCodeStaticValue', value: 'manual-id'});
+        expect(input).toHaveValue('manual-id');
     });
 
     it('never loads an unrestricted directory outside an assignment field', () => {

@@ -130,7 +130,7 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     entries = archive.infolist()
     if len(set(entry.filename for entry in entries)) != len(entries):
         raise ValueError('Duplicate ZIP entry names')
-    print(json.dumps({entry.filename: base64.b64encode(archive.read(entry)).decode('ascii') for entry in entries if not entry.is_dir()}))
+    print(json.dumps({entry.filename: base64.b64encode(archive.read(entry)).decode('ascii') for entry in entries}))
 `;
     const output = spawnSync('python3', ['-c', script], {input: bytes, encoding: 'utf8', maxBuffer: MAX_TOOL_OUTPUT});
     if (output.error || output.status !== 0) throw new Error('Python 3 could not read the ZIP or verify its entries.');
@@ -170,7 +170,9 @@ export function assertPackage(bytes: Buffer, scope: 'History' | 'Instance', case
     expect(instance.exportedAt).toBe(manifest.exportedAt);
     expect(instance.attachmentSelection).toBe(manifest.attachmentSelection);
     expect(Number.isNaN(Date.parse(manifest.exportedAt))).toBe(false);
-    expect(Object.keys(manifest.sha256).sort()).toEqual([...entries.keys()].filter(path => path !== 'manifest.json').sort());
+    // Keep explicit directories for layout checks. Only files participate in the manifest.
+    const files = [...entries.keys()].filter(path => !path.endsWith('/'));
+    expect(Object.keys(manifest.sha256).sort()).toEqual(files.filter(path => path !== 'manifest.json').sort());
     for (const [path, checksum] of Object.entries(manifest.sha256)) {
         expect(createHash('sha256').update(entry(entries, path)).digest('hex'), `SHA-256 of ${path}`).toBe(checksum);
     }
@@ -216,7 +218,7 @@ export function assertPackage(bytes: Buffer, scope: 'History' | 'Instance', case
             expect(attachment.exclusionReason).toBeTruthy();
         }
     }
-    expect([...entries.keys()].sort()).toEqual(paths.sort());
+    expect(files.sort()).toEqual(paths.sort());
     const text = pdfText(entry(entries, 'history.pdf'));
     expect(text).toContain(instance.caseNumber);
     expect(text).toContain('Vorgangskennung');

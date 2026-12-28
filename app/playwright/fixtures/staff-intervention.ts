@@ -113,9 +113,7 @@ export async function interventionRequest(run: InterventionRun, action: Action, 
     const multipart = new FormData();
     multipart.append('request', new Blob([JSON.stringify(request)], {type: 'application/json'}), 'request.json');
     for (const upload of uploads) multipart.append('files', new Blob([new Uint8Array(upload.buffer)], {type: upload.mimeType}), upload.name);
-    return api.page.request.post(`/api/process-instances/${run.instanceId}/interventions/`, {
-        headers: await csrfHeaders(api.page), multipart, maxRedirects: 0, timeout: 60_000,
-    });
+    return api.multipart('POST', `/api/process-instances/${run.instanceId}/interventions/`, multipart, 60_000);
 }
 
 export async function expectResponse(response: APIResponse, status: number, reason?: string) {

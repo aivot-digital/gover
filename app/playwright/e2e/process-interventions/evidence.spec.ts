@@ -127,20 +127,32 @@ test('rejects invalid evidence without changing the case and accepts corrected f
         expect(await run.attachments()).toEqual(original);
         expect(await interventionAudit(run)).toEqual(audit);
     }
-    const formCopy = original.find(file => file.originalFileName === 'Kopie der Angaben.pdf');
-    const provider = await run.api.get<{maxFileSizeInBytes: number}>(`/api/storage-providers/${formCopy!.storageProviderId}/`);
-    if (provider.maxFileSizeInBytes > 0 && provider.maxFileSizeInBytes < 110 * 1024 * 1024) {
-        const large = {...valid, name: 'zu-gross.pdf', buffer: Buffer.concat([valid.buffer, Buffer.alloc(provider.maxFileSizeInBytes)])};
-        const response = await interventionRequest(run, 'InstanceLocked', 'Zu großer Nachweis', run.api, [large]);
-        expect(response.status()).toBeGreaterThanOrEqual(400);
-        expect((await run.instance()).status).toBe('Running');
-        expect(await interventionEvents(run)).toEqual(before);
-        expect(await attachmentSets(run)).toEqual(sets);
-    }
     await interveneUi(run, 'InstanceLocked', 'Nachweise korrigiert', run.staff, [valid]);
     expect(await interventionEvents(run)).toHaveLength(before.length + 1);
     expect(await interventionAudit(run)).toHaveLength(audit.length + 1);
     expect((await run.attachments()).filter(file => file.originalFileName === valid.name)).toHaveLength(1);
+});
+
+test('rejects oversized evidence without changing the case', {tag: ['@requires-auth', '@writes']}, async ({interventionFixture}) => {
+    const run = await interventionFixture.start({uploads: false});
+    const limit = await run.staff.evaluate(() => window.AppConfig.maxAttachmentFileSizeInBytes);
+    expect(Number.isSafeInteger(limit)).toBe(true);
+    test.skip(limit <= 0 || limit >= 110 * 1024 * 1024, 'Configure a positive attachment limit below 110 MiB.');
+
+    const sets = await attachmentSets(run);
+    const original = await run.attachments();
+    const before = await interventionEvents(run);
+    const audit = await interventionAudit(run);
+    const large = evidenceFile('zu-gross.pdf', 'DOKUMENT');
+    large.buffer = Buffer.concat([large.buffer, Buffer.alloc(limit)]);
+    const response = await interventionRequest(run, 'InstanceLocked', 'Zu großer Nachweis', run.api, [large]);
+    // The storage provider rejects an oversized file with 400, the multipart request limit with 413.
+    expect([400, 413]).toContain(response.status());
+    expect((await run.instance()).status).toBe('Running');
+    expect(await interventionEvents(run)).toEqual(before);
+    expect(await attachmentSets(run)).toEqual(sets);
+    expect(await run.attachments()).toEqual(original);
+    expect(await interventionAudit(run)).toEqual(audit);
 });
 
 test('keeps evidence available only to authorised readers of the case', {tag: ['@requires-auth', '@writes', '@requires-denied-staff']}, async ({interventionFixture}) => {
