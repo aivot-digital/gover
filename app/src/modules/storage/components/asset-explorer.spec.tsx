@@ -1452,8 +1452,28 @@ describe('AssetExplorer folders the storage no longer has', () => {
             await waitFor(() => expect(within(nameCells()[2]).queryByText('Fehlend')).not.toBeInTheDocument());
             await user.click(await findInTable('akte-3.txt'));
 
-            expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({pathFromRoot: '/Alt-Archiv/akte-3.txt'}));
+            expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({pathFromRoot: '/Alt-Archiv/akte-3.txt'}),
+                expect.any(Function),
+            );
         });
+    });
+
+    it('locks a file at once when its host reports that the storage no longer has it', async () => {
+        const user = userEvent.setup();
+        const onFileSelect = vi.fn((_item: StorageIndexItem, reportMissing: () => void) => reportMissing());
+        serveFolders({'/': [file('alt.txt'), file('eins.txt')]});
+        await renderExplorer({onFileSelect, disableMissingFiles: true});
+        await showsNames(['alt.txt', 'eins.txt']);
+
+        await user.click(await findInTable('alt.txt'));
+
+        // The picker does not have to ask the server: what its host found out is enough to lock the entry.
+        await waitFor(() => expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible());
+        await user.click(await findInTable('alt.txt'));
+        await tableHasSettled();
+        expect(onFileSelect).toHaveBeenCalledTimes(1);
+        expect(mocks.listFolderContent).toHaveBeenCalledTimes(1);
     });
 
     it('does not let the answer to an earlier request lift the lock of a file', async () => {

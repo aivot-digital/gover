@@ -71,7 +71,11 @@ interface StorageExplorerProps {
     providerId: number;
     filterMimeTypes?: string[];
     filterVisibility?: AssetVisibility;
-    onFileSelect?: (item: StorageIndexItem) => void;
+    /**
+     * Called for a file that was clicked. With `reportMissing` its host tells the picker that the storage no longer
+     * has the file, as it found out when it loaded the file. The picker then locks the entry at once.
+     */
+    onFileSelect?: (item: StorageIndexItem, reportMissing: () => void) => void;
     allowFileDownload?: boolean;
     showContainerBorder?: boolean;
     showTopNavigationBar?: boolean;
@@ -1721,7 +1725,12 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                                 }
 
                                 if (onFileSelect != null) {
-                                    onFileSelect(item);
+                                    onFileSelect(item, () => {
+                                        // What the host found out is the latest statement about the file.
+                                        requestCountRef.current += 1;
+                                        const asOf = requestCountRef.current;
+                                        setEntryStates((known) => withAnswerAbout(known, [{...item, missing: true}], asOf));
+                                    });
                                     return;
                                 }
 

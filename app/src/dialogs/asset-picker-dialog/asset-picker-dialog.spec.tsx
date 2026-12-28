@@ -48,7 +48,10 @@ vi.mock('../../modules/storage/components/asset-explorer', () => ({
 
 describe('AssetPickerDialog', () => {
     const goneFileMessage = 'Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.';
+    const missingFileMessage = 'Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
+    /** What the picker is told when its host found out that the storage no longer has the selected file. */
+    const reportMissing = vi.fn();
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -150,7 +153,7 @@ describe('AssetPickerDialog', () => {
             const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
                 filterVisibility: AssetVisibility;
                 reloadToken: number;
-                onFileSelect: (item: StorageIndexItem) => Promise<void>;
+                onFileSelect: (item: StorageIndexItem, reportMissing: () => void) => Promise<void>;
             };
 
             await act(async () => explorerProps.onFileSelect({
@@ -168,7 +171,7 @@ describe('AssetPickerDialog', () => {
                 assetKey: privateAsset.key,
                 assetUploaderId: privateAsset.uploaderId,
                 assetIsPrivate: true,
-            }));
+            }, reportMissing));
 
             return explorerProps;
         }
@@ -262,7 +265,30 @@ describe('AssetPickerDialog', () => {
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({message: goneFileMessage}),
             }));
-            // The table still shows the row of the file. It loads its entries again, so that the row is gone.
+            // The table still shows the row of the file. It is locked at once, whether or not the entries can be
+            // loaded again, and the entries are loaded again so that the row is gone.
+            expect(reportMissing).toHaveBeenCalledOnce();
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('locks the file and loads the entries again when the storage no longer has the confirmed file', async () => {
+            const onSelectAsset = vi.fn();
+            // After a synchronization the server answers with the entry of a file the storage no longer has: it is
+            // marked as missing and has lost its key.
+            retrieveAssetSpy.mockResolvedValue({...privateAsset, key: '', missing: true});
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: missingFileMessage}),
+            }));
+            // The file is not registered incompletely; it is gone.
+            expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: expect.stringContaining('nicht vollständig registriert')}),
+            }));
+            expect(reportMissing).toHaveBeenCalledOnce();
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
@@ -278,6 +304,7 @@ describe('AssetPickerDialog', () => {
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({message: goneFileMessage}),
             }));
+            expect(reportMissing).toHaveBeenCalledOnce();
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
     });
@@ -298,7 +325,7 @@ describe('AssetPickerDialog', () => {
             await screen.findByText('Lokale Dokumente & Medien');
             const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
                 reloadToken: number;
-                onFileSelect: (item: StorageIndexItem) => Promise<void>;
+                onFileSelect: (item: StorageIndexItem, reportMissing: () => void) => Promise<void>;
             };
 
             await act(async () => explorerProps.onFileSelect({
@@ -313,7 +340,7 @@ describe('AssetPickerDialog', () => {
                 metadata: {},
                 created: '2026-09-11T08:00:00Z',
                 updated: '2026-09-11T08:00:00Z',
-            }));
+            }, reportMissing));
 
             return explorerProps;
         }
@@ -329,6 +356,31 @@ describe('AssetPickerDialog', () => {
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({message: goneFileMessage}),
             }));
+            expect(reportMissing).toHaveBeenCalledOnce();
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('locks the file and loads the entries again when the storage no longer has it', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({
+                key: '',
+                storageProviderId: 7,
+                storagePathFromRoot: '/branding/logo.png',
+                filename: 'logo.png',
+                created: '2026-09-11T08:00:00Z',
+                updated: '2026-09-11T08:00:00Z',
+                uploaderId: '',
+                isPrivate: true,
+                missing: true,
+            });
+
+            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: missingFileMessage}),
+            }));
+            expect(reportMissing).toHaveBeenCalledOnce();
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
@@ -342,7 +394,8 @@ describe('AssetPickerDialog', () => {
             expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
                 payload: expect.objectContaining({message: goneFileMessage}),
             }));
-            // Nothing says that the file is gone, so the table keeps its entries.
+            // Nothing says that the file is gone, so the table keeps its entries as they are.
+            expect(reportMissing).not.toHaveBeenCalled();
             expect(reloadToken()).toBe(explorerProps.reloadToken);
         });
     });

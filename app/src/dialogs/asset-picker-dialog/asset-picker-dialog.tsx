@@ -207,16 +207,28 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         setSelectionProcessingMessage(undefined);
     }, []);
 
-    // The table shows the entries it loaded. A file that was removed since still has its row there, until the
-    // entries are loaded again.
-    const reportVanishedFile = useCallback((): void => {
-        dispatch(showErrorSnackbar('Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.'));
+    // The table shows the entries it loaded. A file the storage no longer has can still have its row there. The
+    // picker is told so that it locks the entry at once: the entries are loaded again, but that can fail, and
+    // until then the file must not be offered for selection once more.
+    const lockAndReloadEntries = useCallback((message: string, reportMissing: () => void): void => {
+        dispatch(showErrorSnackbar(message));
+        reportMissing();
         setExplorerReloadToken((token) => token + 1);
     }, [dispatch]);
 
-    const loadAssetForSelection = useCallback(async (item: StorageIndexItem): Promise<Asset | null> => {
+    const reportVanishedFile = useCallback((reportMissing: () => void): void => {
+        lockAndReloadEntries('Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.', reportMissing);
+    }, [lockAndReloadEntries]);
+
+    const loadAssetForSelection = useCallback(async (item: StorageIndexItem, reportMissing: () => void): Promise<Asset | null> => {
         try {
             const asset = await new AssetsApiService(api).retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId);
+            if (asset.missing === true) {
+                // After a synchronization the server knows that the storage no longer has the file. Such a file has
+                // also lost its key, which is no sign of an incomplete registration then.
+                lockAndReloadEntries('Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.', reportMissing);
+                return null;
+            }
             if (asset.key.trim().length === 0) {
                 dispatch(showErrorSnackbar('Die ausgewählte Datei ist in der Dateiverwaltung nicht vollständig registriert und kann nicht verwendet werden.'));
                 return null;
@@ -225,15 +237,15 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             return asset;
         } catch (err) {
             if (isApiError(err) && err.status === 404) {
-                reportVanishedFile();
+                reportVanishedFile(reportMissing);
                 return null;
             }
             dispatch(showApiErrorSnackbar(err, 'Die ausgewählte Datei konnte nicht geladen werden.'));
             return null;
         }
-    }, [api, dispatch, reportVanishedFile]);
+    }, [api, dispatch, lockAndReloadEntries, reportVanishedFile]);
 
-    const handleSelectFile = useCallback(async (item: StorageIndexItem) => {
+    const handleSelectFile = useCallback(async (item: StorageIndexItem, reportMissing: () => void) => {
         if (item.directory || isProcessingSelectionRef.current) {
             return;
         }
@@ -257,7 +269,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             startSelectionProcessing('Datei wird geprüft…');
 
             if (assetKey.length === 0 || (visibility !== AssetVisibility.All && assetIsPrivate == null)) {
-                resolvedAsset = await loadAssetForSelection(item);
+                resolvedAsset = await loadAssetForSelection(item, reportMissing);
                 if (resolvedAsset == null) {
                     return;
                 }
@@ -347,7 +359,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
                 startSelectionProcessing('Datei wird veröffentlicht…');
 
-                const assetToPublish = resolvedAsset ?? (await loadAssetForSelection(item));
+                const assetToPublish = resolvedAsset ?? (await loadAssetForSelection(item, reportMissing));
                 if (assetToPublish == null) {
                     return;
                 }
@@ -384,7 +396,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     }
                     if (isApiError(err) && err.status === 404) {
                         // The file was removed in the last moment.
-                        reportVanishedFile();
+                        reportVanishedFile(reportMissing);
                         return;
                     }
                     dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht veröffentlicht werden.'));
