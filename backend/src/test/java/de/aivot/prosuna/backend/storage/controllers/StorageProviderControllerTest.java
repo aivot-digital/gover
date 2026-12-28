@@ -108,6 +108,20 @@ class StorageProviderControllerTest {
     }
 
     @Test
+    void getFolderDecodesEncodedCharactersOfFolderNames() throws Exception {
+        // The explorer encodes characters with a meaning in an address, for example "#" and "?".
+        when(request.getRequestURL())
+                .thenReturn(new StringBuffer("http://localhost/api/storage-providers/42/folders/Archiv%232026/Was%20ist%20das%3F/"));
+        when(storageIndexItemRepository.listAllInFolder(42, "/Archiv#2026/Was ist das?/", false))
+                .thenReturn(List.of());
+
+        controller.getFolder(jwt, 42, request);
+
+        verify(storageIndexItemRepository)
+                .listAllInFolder(42, "/Archiv#2026/Was ist das?/", false);
+    }
+
+    @Test
     void getFolderWithoutPathListsTheRootFolder() throws Exception {
         when(request.getRequestURL())
                 .thenReturn(new StringBuffer("http://localhost/api/storage-providers/42/folders/"));

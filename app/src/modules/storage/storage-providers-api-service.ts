@@ -20,6 +20,17 @@ export interface StorageProviderFilter {
     storageProviderDefinitionKey: string;
 }
 
+/**
+ * A path of a storage for use in an address. Every name is encoded on its own: the slashes between them stay, and
+ * characters with a meaning in an address, for example "#" and "?", arrive as part of the name.
+ */
+function encodeStoragePath(path: string): string {
+    return path
+        .split('/')
+        .map((name) => encodeURIComponent(name))
+        .join('/');
+}
+
 export class StorageProvidersApiService extends BaseCrudApiService<StorageProviderEntity, StorageProviderEntity, StorageProviderEntity, StorageProviderEntity, number, StorageProviderFilter> {
     constructor() {
         super('/api/storage-providers/');
@@ -68,7 +79,7 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
     }
 
     public async getFolder(id: number, path: string): Promise<StorageIndexItem[]> {
-        const items = await this.get<any[]>(`${this.buildPath(id)}folders${path}`, {});
+        const items = await this.get<any[]>(`${this.buildPath(id)}folders${encodeStoragePath(path)}`, {});
 
         return items.map((item) => {
             const isDirectory = item.directory ?? item.isDirectory ?? String(item.pathFromRoot ?? '').endsWith('/');

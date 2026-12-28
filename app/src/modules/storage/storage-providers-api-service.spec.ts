@@ -24,6 +24,25 @@ describe('StorageProvidersApiService', () => {
         expect(get.mock.calls[0][1]).toEqual({query: {search: 'logo', page: 0, size: 24, sort: 'filename,asc'}});
     });
 
+    it('encodes the names of a folder path, so that characters like "#" and "?" stay part of the name', async () => {
+        const service = new StorageProvidersApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue([] as never);
+
+        await service.getFolder(42, '/Archiv#2026/Was ist das?/');
+
+        // Unencoded, the address would end at "#" and the server would list the folder "Archiv".
+        expect(get.mock.calls[0][0]).toBe('/api/storage-providers/42/folders/Archiv%232026/Was%20ist%20das%3F/');
+    });
+
+    it('requests the root folder without a path', async () => {
+        const service = new StorageProvidersApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue([] as never);
+
+        await service.getFolder(42, '/');
+
+        expect(get.mock.calls[0][0]).toBe('/api/storage-providers/42/folders/');
+    });
+
     it('passes the signal that cancels the search on to the request', async () => {
         const service = new StorageProvidersApiService();
         const get = vi.spyOn(service, 'get').mockResolvedValue(emptyPage as never);
