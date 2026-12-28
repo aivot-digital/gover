@@ -25,11 +25,12 @@ function select(options: string[], overrides: Partial<SelectFieldElement> = {}):
 
 const reference = (elementId: string): NoCodeOperand => ({type: 'NoCodeReference', elementId});
 const fixed = (value: string): NoCodeOperand => ({type: 'NoCodeStaticValue', value});
-const expression = (...operands: NoCodeOperand[]): NoCodeOperand => ({
+const call = (operatorIdentifier: string, ...operands: NoCodeOperand[]): NoCodeOperand => ({
     type: 'NoCodeExpression',
-    operatorIdentifier: 'equals',
+    operatorIdentifier,
     operands,
 });
+const expression = (...operands: NoCodeOperand[]) => call('equals', ...operands);
 
 describe('findOptionValueChanges', () => {
     it.each<[string, string[], string[], Record<string, string>]>([
@@ -86,11 +87,62 @@ describe('replaceOptionValues', () => {
 
     it.each<[string, NoCodeOperand, NoCodeOperand]>([
         ['next to the reference', expression(reference('breed'), fixed('sonstiges')), expression(reference('breed'), fixed('sonstige'))],
-        ['in a nested expression', expression(expression(fixed('sonstiges'), reference('breed'))), expression(expression(fixed('sonstige'), reference('breed')))],
+        ['in a nested expression', call('not', expression(fixed('sonstiges'), reference('breed'))), call('not', expression(fixed('sonstige'), reference('breed')))],
         ['in a fixed list', expression(reference('breed'), fixed('["hund", "sonstiges"]')), expression(reference('breed'), fixed('["hund","sonstige"]'))],
-        ['only once for shifted values', expression(reference('breed'), fixed('1'), fixed('2')), expression(reference('breed'), fixed('2'), fixed('3'))],
+        ['only once for shifted values', call('list-overlaps', reference('breed'), fixed('["1","2"]')), call('list-overlaps', reference('breed'), fixed('["2","3"]'))],
     ])('replaces values %s', (_, noCode, expected) => {
         expect(replace(noCode)).toEqual({noCode: expected, affected: ['details']});
+    });
+
+    it.each<[string, string, string]>([
+        ['equals', 'sonstiges', 'sonstige'],
+        ['not-equals', 'sonstiges', 'sonstige'],
+        ['text-equals-ignore-case', 'Sonstiges', 'sonstige'],
+        ['list-contains', 'sonstiges', 'sonstige'],
+        ['list-count', 'sonstiges', 'sonstige'],
+        ['list-contains-all', '["sonstiges"]', '["sonstige"]'],
+        ['list-overlaps', '["sonstiges"]', '["sonstige"]'],
+        ['list-intersection', '["sonstiges"]', '["sonstige"]'],
+    ])('replaces the value checked by %s', (operator, value, expected) => {
+        expect(replace(call(operator, reference('breed'), fixed(value))).noCode).toEqual(call(operator, reference('breed'), fixed(expected)));
+    });
+
+    it.each<[string, NoCodeOperand]>([
+        ['the position of a list entry', call('list-get', reference('breed'), fixed('1'))],
+        ['the threshold of a number comparison', call('greater-than', reference('breed'), fixed('1'))],
+        ['the number of matches', expression(call('list-count', reference('breed'), fixed('hund')), fixed('1'))],
+        ['the length of a list', expression(call('list-length', reference('breed')), fixed('1'))],
+        ['a factor', call('multiply', reference('breed'), fixed('1'))],
+        ['a result', call('if', call('is-defined', reference('breed')), reference('breed'), fixed('1'))],
+        ['a part of a text', call('text-contains', reference('breed'), fixed('1'))],
+        ['a value added to a list', call('list-concat', reference('breed'), fixed('["1"]'))],
+        ['the name of a field', call('list-select', reference('breed'), fixed('1'))],
+        ['a list at the position of a single value', call('list-contains', reference('breed'), fixed('["1"]'))],
+    ])('keeps %s that looks like an option value', (_, noCode) => {
+        expect(replace(noCode)).toEqual({noCode, affected: []});
+    });
+
+    it.each(['list-contains', 'list-count', 'list-contains-all', 'list-overlaps', 'list-intersection'])('replaces numbers in a fixed list that %s treats like the option value', (operator) => {
+        expect(replace(call(operator, fixed('[1, 1.0, 7, null, true]'), reference('breed'))).noCode)
+            .toEqual(call(operator, fixed('["2","2",7,null,true]'), reference('breed')));
+    });
+
+    it.each([['1,5', '[1.5]', '["neu"]'], [' 1 ', '[1]', '["neu"]'], ['true', '[true]', '["neu"]'], ['', '[0]', '[0]'], ['0x1', '[1]', '[1]']])(
+        'compares the option value "%s" with entries of a fixed list like the backend', (optionValue, list, expected) => {
+            const element = {
+                ...generateElementWithDefaultValues(ElementType.Text),
+                visibility: {type: 'NoCode', noCode: call('list-contains', fixed(list), reference('breed'))},
+            } as AnyFormElement;
+
+            const {tree} = replaceOptionValues(element, new Map([['breed', new Map([[optionValue, 'neu']])]]));
+
+            expect(tree.visibility?.noCode).toEqual(call('list-contains', fixed(expected), reference('breed')));
+        });
+
+    it('keeps numbers in a list that is compared as a whole, because they never equal text there', () => {
+        const noCode = expression(reference('breed'), fixed('[1]'));
+
+        expect(replace(noCode)).toEqual({noCode, affected: []});
     });
 
     it.each<[string, NoCodeOperand]>([
@@ -120,6 +172,18 @@ describe('replaceOptionValues', () => {
 
         expect(tree.visibility?.conditionSet).toEqual(conditionSet('sonstige'));
         expect(affected).toHaveLength(1);
+    });
+
+    it.each([
+        ['of another kind of condition', {operator: ConditionOperator.ReplicatingListLengthEquals}],
+        ['that are unused because two elements are compared', {operator: ConditionOperator.Equals, target: 'other'}],
+    ])('keeps values in legacy rules %s', (_, condition) => {
+        const element = {
+            ...generateElementWithDefaultValues(ElementType.Text),
+            visibility: {type: 'ConditionSet', conditionSet: {operator: ConditionSetOperator.All, conditions: [{...condition, reference: 'breed', value: '1'}]}},
+        } as unknown as AnyFormElement;
+
+        expect(replaceOptionValues(element, changes)).toEqual({tree: element, affected: []});
     });
 
     it('covers all functions of nested elements without changing the original tree', () => {

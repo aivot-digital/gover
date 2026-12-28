@@ -1,4 +1,5 @@
 import {createContext, useContext} from 'react';
+import {type Theme} from '@mui/material';
 import {ElementType} from '../../data/element-type/element-type';
 import {ElementWithParents} from '../../utils/flatten-elements';
 import {AnyElement} from '../../models/elements/any-element';
@@ -46,6 +47,8 @@ export interface ElementTreeContextType {
     panelDraft?: ElementPanelDraft | null;
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
     applyPanelDraft?: (draft: ElementPanelDraft, element: AnyElement) => boolean;
+    /** Asks whether No-Code and dependent selects follow changed option values. The answer applies to the next edit of the tree. */
+    confirmOptionValueChanges?: (base: AnyElement, updated: AnyElement, theme: Theme) => Promise<void>;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     /** Server-side configuration errors of {@link root}; null until validated or while not editable. */
     configurationErrors?: ElementConfigurationErrors | null;
