@@ -48,6 +48,11 @@ describe('findOptionValueChanges', () => {
         ['an ambiguous replacement', ['A|a', 'B|b', 'C|c'], ['D|d', 'C|c'], {}],
         ['unchanged options with the same label', ['A|1', 'A|2'], ['A|1', 'A|2'], {}],
         ['a corrected duplicate value', ['A|a', 'B|a'], ['A|a', 'B|b'], {}],
+        ['a value that another option already has', ['A|a', 'B|b'], ['A|a', 'B|a'], {}],
+        ['the same new value for two options', ['A|a', 'B|b', 'C|c'], ['A|x', 'B|x', 'C|d'], {c: 'd'}],
+        ['two new values for a duplicate value', ['A|a', 'B|a'], ['A|x', 'B|y'], {}],
+        ['a duplicate value of a deleted option', ['A|a', 'B|a'], ['B|b'], {}],
+        ['a value that another option gives up', ['A|a', 'B|b'], ['A|b', 'B|c'], {a: 'b', b: 'c'}],
         ['an emptied value', ['A|a'], ['A|'], {}],
     ])('detects %s', (_, before, after, expected) => {
         const changes = findOptionValueChanges(select(before), select(after));

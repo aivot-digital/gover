@@ -19,10 +19,12 @@ export function findOptionValueChanges(before: AnyElement, after: AnyElement): O
     for (const element of flattenElements(after)) {
         const previous = previousElements.get(element.id);
         if (previous == null || previous === element) continue;
-        const pairs = matchOptions(getReferencedElementOptions(previous, new Map()), getReferencedElementOptions(element, new Map()));
-        // After correcting a duplicate, the other option still has the value and its usages remain valid.
-        const isKept = (value: string) => pairs.some(([from, to]) => from.value === value && to.value === value);
-        const changes = pairs.filter(([from, to]) => from.value !== '' && to.value !== '' && !isKept(from.value));
+        const previousOptions = getReferencedElementOptions(previous, new Map());
+        const options = getReferencedElementOptions(element, new Map());
+        // Usages do not tell which of two options with the same value they mean, neither before nor after the change.
+        const isUnique = (value: string, among: NoCodeParameterOption[]) => among.filter((option) => option.value === value).length === 1;
+        const changes = matchOptions(previousOptions, options).filter(([from, to]) => from.value !== to.value &&
+            from.value !== '' && to.value !== '' && isUnique(from.value, previousOptions) && isUnique(to.value, options));
         if (changes.length > 0) result.set(element.id, new Map(changes.map(([from, to]) => [from.value, to.value])));
     }
     return result;

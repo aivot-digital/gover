@@ -179,6 +179,21 @@ it('keeps No-Code and group values when the adjustment is declined', async () =>
     expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'vogel', 'sonstige'], rule: 'sonstiges', groups: ['hund', 'sonstiges']});
 });
 
+it('keeps the usages of two options apart while they temporarily have the same value', async () => {
+    const {onChange} = renderTree();
+    const usages = {rule: 'sonstiges', groups: ['hund', 'sonstiges']};
+
+    await applyOptions('Hund|hund\nVogel|vogel\nSonstiges|hund');
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'vogel', 'hund'], ...usages});
+    await waitFor(() => expect(screen.queryByRole('button', {name: 'Übernehmen', hidden: true})).not.toBeInTheDocument());
+
+    await applyOptions('Hund|hund\nVogel|vogel\nSonstiges|anderes');
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+    expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'vogel', 'anderes'], ...usages});
+    expect(screen.queryByRole('dialog', {name: 'Verwendungen der Optionswerte anpassen?'})).not.toBeInTheDocument();
+});
+
 it('does not ask when no element uses the changed value', async () => {
     const {onChange} = renderTree();
 
