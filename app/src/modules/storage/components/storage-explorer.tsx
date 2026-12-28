@@ -32,6 +32,7 @@ import {
     type GridPaginationModel,
     type GridRenderCellParams,
     type GridSortModel,
+    useGridApiRef,
 } from '@mui/x-data-grid';
 import SimpleBar from 'simplebar-react';
 import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Folder';
@@ -428,6 +429,15 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
     // paging and sorting them is the server's part.
     const tableMode = searchHits != null ? 'server' : 'client';
+
+    const gridApiRef = useGridApiRef();
+    // Workaround for the DataGrid: rows that arrive in the same render as a new sorting mode are still handled in
+    // the previous mode. A folder shown after a search would stay in the order of the server although the header
+    // shows a sorting, and the first page of hits would be sorted in the browser. The effect has to be a passive
+    // one: it runs after the table has taken the new rows, a layout effect would run before.
+    useEffect(() => {
+        gridApiRef.current?.applySorting();
+    }, [gridApiRef, tableMode]);
 
     const rows = useMemo(() => {
         return searchHits?.content ?? filteredItems;
@@ -1130,6 +1140,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                         </Stack>
 
                         <DataGrid
+                            apiRef={gridApiRef}
                             rows={rows}
                             columns={columns}
                             getRowId={(row) => row.pathFromRoot}

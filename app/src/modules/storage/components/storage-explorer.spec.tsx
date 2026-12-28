@@ -372,3 +372,67 @@ describe('StorageExplorer sorting by the time of the last change', () => {
         expect(within(grid).getByText('15.08.2026, 18:40 Uhr')).toBeVisible();
     });
 });
+
+describe('StorageExplorer sorting when the search starts and ends', () => {
+    // The server lists the files of a folder in an order of its own.
+    const files = [
+        file('b.txt', '/', '2026-03-01T10:00:00Z'),
+        file('a.txt', '/', '2026-01-01T10:00:00Z'),
+        file('c.txt', '/', '2026-02-01T10:00:00Z'),
+    ];
+    const asListed = ['b.txt', 'a.txt', 'c.txt'];
+
+    it('keeps the folder sorted by name after the search is cleared', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': files});
+        serveHits([file('a.txt')]);
+        const grid = await renderExplorer();
+        await showsNames(grid, asListed);
+        await user.click(columnHeader('Name'));
+        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+        searchFor('a');
+        await screen.findByText('1 Treffer');
+
+        searchFor('');
+
+        expect(await screen.findByText('0 Ordner, 3 Dateien')).toBeVisible();
+        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+        // The header still shows the sorting, so the rows have to follow it.
+        expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'ascending');
+    });
+
+    it('keeps the newest file on top after the search is cleared', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': files});
+        serveHits([file('a.txt')]);
+        const grid = await renderExplorer();
+        await showsNames(grid, asListed);
+        await user.click(columnHeader('Aktualisiert'));
+        await user.click(columnHeader('Aktualisiert'));
+        await showsNames(grid, ['b.txt', 'c.txt', 'a.txt']);
+        searchFor('a');
+        await screen.findByText('1 Treffer');
+
+        searchFor('');
+
+        expect(await screen.findByText('0 Ordner, 3 Dateien')).toBeVisible();
+        await showsNames(grid, ['b.txt', 'c.txt', 'a.txt']);
+    });
+
+    it('shows the hits in the order of the server when a sorted folder is searched', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': files});
+        // The server decides the order of the hits. Sorted in the browser, "alpha.txt" would come first.
+        serveHits([file('zeta.txt'), file('alpha.txt')]);
+        const grid = await renderExplorer();
+        await showsNames(grid, asListed);
+        await user.click(columnHeader('Name'));
+        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+
+        searchFor('txt');
+
+        expect(await screen.findByText('2 Treffer')).toBeVisible();
+        await showsNames(grid, ['zeta.txt', 'alpha.txt']);
+        expect(requests().at(-1)).toEqual({term: 'txt', page: 0, size: 12, sort: 'filename', order: 'asc'});
+    });
+});
