@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import jakarta.annotation.Nonnull;
 import org.graalvm.polyglot.HostAccess;
@@ -62,6 +63,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
                 Ermöglicht HTTP-Aufrufe aus JavaScript-Ausdrücken, um externe Dienste anzusprechen.
 
                 Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung.
+
+                In der Konfiguration von KI-Elementen sind nur GET-Anfragen möglich. Senden Sie POST-Anfragen dafür in einem vorherigen Prozesselement.
                 """;
     }
 
@@ -111,6 +114,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
      */
     @HostAccess.Export
     public HttpResult post(String url, String body, Value headerValue) throws IOException, InterruptedException {
+        ScriptChangeGuard.requireChangesAllowed();
+
         var uri = URI.create(url);
 
         var headers = polyglotValueToMap(headerValue);

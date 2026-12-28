@@ -7,8 +7,11 @@ import de.aivot.prosuna.backend.dataObject.filters.DataObjectItemFilter;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
@@ -32,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -92,6 +96,24 @@ class DataObjectJavascriptPluginTest {
         } catch (Exception e) {
             fail(e);
         }
+    }
+
+    @Test
+    void rejectsChangesWhileAnElementRunsOutsideATransaction() throws Exception {
+        when(dataObjectSchemaService.retrieve("contacts")).thenReturn(Optional.of(schemaEntity()));
+        when(dataObjectItemService.retrieve(any(DataObjectItemEntityId.class)))
+                .thenReturn(Optional.of(item("contacts", "item-1", mapOf("name", "Ada"))));
+
+        try (var jsService = new JavascriptEngine(new DataObjectJavascriptV1(dataObjectSchemaService, dataObjectItemService));
+             var ignored = ScriptChangeGuard.readOnly()) {
+            assertEquals("Ada", jsService.evaluateCode(new JavascriptCode().setCode("_data_objects_v1.retrieve('contacts', 'item-1').name")).asString());
+            for (var code : List.of("_data_objects_v1.create('contacts', {name: 'Ada'})", "_data_objects_v1.update('contacts', 'item-1', {name: 'Ada'})")) {
+                var error = assertThrows(JavascriptException.class, () -> jsService.evaluateCode(new JavascriptCode().setCode(code)), code);
+                assertTrue(ScriptChangeRejectedException.isCauseOf(error), code);
+            }
+        }
+        verify(dataObjectItemService, never()).create(any());
+        verify(dataObjectItemService, never()).update(any(), any());
     }
 
     @Test

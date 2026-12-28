@@ -8,10 +8,21 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
+import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
@@ -154,6 +165,8 @@ class ProcessExecutionPostgresTest {
     @Autowired private ProcessWorkRequestRepository requests;
     @Autowired private ProcessInstanceHistoryEventRepository events;
     @Autowired private ProcessInstanceAttachmentSetRepository attachmentSets;
+    @Autowired private DataObjectSchemaRepository schemas;
+    @Autowired private DataObjectItemRepository items;
     @Autowired private ProcessInstanceService instanceService;
     @MockitoBean private ProcessInstanceAttachmentService attachments;
     @MockitoBean private ProcessVersionRepository versions;
@@ -604,6 +617,48 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(other, "belege").size());
     }
 
+    /** A data object that a script changes without a transaction stays changed, and the next attempt changes it again. */
+    @Test
+    void scriptsOutsideTheTransactionReadDataObjectsButDoNotChangeThem() throws Exception {
+        sql.update("insert into data_object_schemas (key, name, description, id_gen, schema) values ('standorte', 'Standorte', '', '__UUID__', '{\"type\": 3, \"id\": \"root\", \"children\": []}')");
+        sql.update("insert into data_object_items (schema_key, id, data) values ('standorte', 'a', '{\"name\": \"alt\"}')");
+        var derivation = mock(ElementDerivationService.class);
+        when(derivation.derive(any(ElementDerivationRequest.class))).thenAnswer(call -> DerivedRuntimeElementData.empty());
+        var script = new DataObjectJavascriptV1(new DataObjectSchemaService(schemas),
+                new DataObjectItemService(items, schemas, derivation, new AuthoredInputValueService(JsonMapperTestUtils.createMapper())));
+        var rejected = new AtomicInteger();
+        var read = new CopyOnWriteArrayList<String>();
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            try (var engine = new JavascriptEngine(script)) {
+                read.add(engine.evaluateCode(new JavascriptCode().setCode("_data_objects_v1.retrieve('standorte', 'a').name")).asString());
+                for (var change : List.of("_data_objects_v1.create('standorte', {})", "_data_objects_v1.update('standorte', 'a', {})")) {
+                    try {
+                        engine.evaluateCode(new JavascriptCode().setCode(change));
+                    } catch (JavascriptException exception) {
+                        rejected.incrementAndGet();
+                    }
+                }
+            }
+            return new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), DerivedRuntimeElementData.empty());
+        });
+        var id = startSlowCall();
+        sql.update("update process_instance_tasks set started = now() - interval '1 hour' where process_instance_id = ?", id);
+        otherBackend().checkExecutions();
+        restarts.restartFailedInstance(id, userId, () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+
+        assertEquals(List.of("alt", "alt"), read);
+        assertEquals(List.of("a {\"name\": \"alt\"}"), sql.queryForList("select id || ' ' || data::text from data_object_items", String.class));
+        assertEquals(4, rejected.get());
+
+        // Within the transaction of an element, the changes commit or roll back together with its result.
+        deliver(instance(quickNodeId)).get(10, TimeUnit.SECONDS);
+        assertEquals(4, rejected.get());
+        assertEquals(2, sql.queryForObject("select count(*) from data_object_items where data::text not like '%alt%'", Integer.class));
+        finishCalls();
+    }
+
     /** There are three attempts, so after three lost acknowledgements only the fallback is left. */
     @ParameterizedTest
     @ValueSource(ints = {1, 3})
@@ -875,11 +930,11 @@ class ProcessExecutionPostgresTest {
 
     @Configuration(proxyBeanMethods = false)
     @EntityScan("de.aivot.prosuna.backend")
-    @EnableJpaRepositories(basePackageClasses = ProcessInstanceRepository.class,
+    @EnableJpaRepositories(basePackageClasses = {ProcessInstanceRepository.class, DataObjectItemRepository.class},
             includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = {
                     ProcessInstanceRepository.class, ProcessInstanceTaskRepository.class, ProcessWorkRequestRepository.class,
                     ProcessInstanceHistoryEventRepository.class, ProcessInstanceAttachmentRepository.class,
-                    ProcessInstanceAttachmentSetRepository.class}))
+                    ProcessInstanceAttachmentSetRepository.class, DataObjectSchemaRepository.class, DataObjectItemRepository.class}))
     @Import(ProcessInstanceService.class)
     static class Config {
         @Bean

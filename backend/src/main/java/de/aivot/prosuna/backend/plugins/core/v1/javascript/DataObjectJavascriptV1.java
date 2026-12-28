@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import jakarta.annotation.Nonnull;
@@ -78,6 +79,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
                 Bindet Prosuna-Datenmodelle und ihre Datenobjekte in JavaScript-Ausdrücke ein.
 
                 Die Funktionsbibliothek stellt Funktionen zum Abrufen der Feldstruktur von Datenmodellen sowie zum Auflisten, Erstellen, Laden und Aktualisieren von Datenobjekten bereit. Mit Feldfiltern können Abfragen auf passende Datenobjekte eingegrenzt werden.
+
+                In der Konfiguration von KI-Elementen können Datenobjekte nur gelesen werden. Erstellen und aktualisieren Sie Datenobjekte dafür in einem vorherigen Prozesselement.
                 """;
     }
 
@@ -159,6 +162,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
     @HostAccess.Export
     public ProxyObject create(@Nullable String schemaKey, @Nullable Value value) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         if (schemaKey == null) {
             return null;
         }
@@ -223,6 +228,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
     @HostAccess.Export
     public ProxyObject update(@Nullable String schemaKey, @Nullable String itemId, @Nullable Value value) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         if (schemaKey == null) {
             return null;
         }

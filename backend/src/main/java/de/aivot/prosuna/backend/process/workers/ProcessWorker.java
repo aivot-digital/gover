@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.workers;
 
-import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -481,7 +482,7 @@ public class ProcessWorker {
         ProcessNodeExecutionInitContext<NodeConfig> context = null;
         ProcessNodeExecutionResult result = null;
         ProcessNodeExecutionException failure = null;
-        try {
+        try (var ignored = ScriptChangeGuard.readOnly()) {
             context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
             result = pending.definition().init(context);
         } catch (ProcessNodeExecutionException exception) {
@@ -810,8 +811,8 @@ public class ProcessWorker {
 
         if (configuration.derivedRuntimeElementData().hasAnyError()) {
             // Other errors can contain process data or internals, so the history only names this one.
-            var advice = configuration.derivedRuntimeElementData().hasError(AttachmentChangeRejectedException.MESSAGE)
-                    ? AttachmentChangeRejectedException.MESSAGE
+            var advice = configuration.derivedRuntimeElementData().hasError(ScriptChangeRejectedException.MESSAGE)
+                    ? ScriptChangeRejectedException.MESSAGE
                     : "Prüfen Sie die dynamischen Eingaben des Prozesselements.";
             var ex = new ProcessNodeExecutionExceptionInvalidConfiguration(
                     "Die dynamische Konfiguration des Prozesselementanbieters %s konnte nicht aufgelöst werden.",

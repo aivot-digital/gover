@@ -1,8 +1,8 @@
 package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 
-import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
@@ -175,17 +175,14 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
 
     private void ensureAttachmentSetCanBeChanged(@Nonnull Long processInstanceId,
                                                  @Nullable Long processInstanceTaskId) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         var processInstance = processInstanceRepository
                 .findById(processInstanceId)
                 .orElseThrow(() -> new IllegalArgumentException("Der Vorgang wurde nicht gefunden. Vorgangs-ID: " + processInstanceId));
 
         if (processInstance.getStatus() != ProcessInstanceStatus.Running) {
             throw new IllegalStateException("Anlagensätze können nur in laufenden Vorgängen geändert werden. Vorgangs-ID: " + processInstanceId);
-        }
-
-        // Without a transaction, files stay if the element fails, and the next attempt would pass them on again.
-        if (processInstanceRepository.hasExecutingTask(processInstanceId)) {
-            throw new AttachmentChangeRejectedException();
         }
 
         if (processInstanceTaskId == null) {

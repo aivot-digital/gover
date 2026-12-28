@@ -7,10 +7,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElem
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ManualActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
-import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
@@ -68,10 +65,11 @@ import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElemen
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
-import de.aivot.prosuna.backend.javascript.exceptions.AttachmentChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -2407,26 +2405,26 @@ class ElementDerivationServiceTest {
 
     /** Template errors do not repeat the script error, and script errors name internal classes. */
     @Test
-    void namesTheReasonWhenAScriptMayNotChangeAttachmentSets() {
-        var instances = Mockito.mock(ProcessInstanceRepository.class);
-        Mockito.when(instances.findById(42L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(42L).setStatus(ProcessInstanceStatus.Running)));
-        Mockito.when(instances.hasExecutingTask(42L)).thenReturn(true);
-        var service = createService(Mockito.mock(AssetRepository.class), List.of(new ProcessAttachmentSetJavascriptV1(null, null, instances, null)));
+    void namesTheReasonWhenAScriptMayNotChangeData() {
+        var service = createService(Mockito.mock(AssetRepository.class), List.of(new ProcessAttachmentSetJavascriptV1(null, null, null, null)));
         var script = "_attachments_v1.create('belege', 'Belege', 42, 9)";
 
         for (var value : List.of(new LowCodeAuthoredInputValue(script), new LiteralAuthoredInputValue("{{ " + script + " }}"))) {
             var values = new AuthoredElementValues();
             values.put("field", value);
 
-            var result = service.derive(
-                    new ElementDerivationRequest(createRoot(List.of(dynamicTextField())), values, new ElementDerivationOptions(), new ProcessExecutionData()),
-                    new IdentityDataMap(),
-                    new ElementDerivationLogger(),
-                    InputModeEvaluationContext.Runtime
-            );
+            DerivedRuntimeElementData result;
+            try (var ignored = ScriptChangeGuard.readOnly()) {
+                result = service.derive(
+                        new ElementDerivationRequest(createRoot(List.of(dynamicTextField())), values, new ElementDerivationOptions(), new ProcessExecutionData()),
+                        new IdentityDataMap(),
+                        new ElementDerivationLogger(),
+                        InputModeEvaluationContext.Runtime
+                );
+            }
 
-            assertEquals(AttachmentChangeRejectedException.MESSAGE, result.getElementStates().get("field").getError());
-            assertTrue(result.hasError(AttachmentChangeRejectedException.MESSAGE));
+            assertEquals(ScriptChangeRejectedException.MESSAGE, result.getElementStates().get("field").getError());
+            assertTrue(result.hasError(ScriptChangeRejectedException.MESSAGE));
         }
     }
 
