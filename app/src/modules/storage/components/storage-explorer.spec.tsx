@@ -649,27 +649,6 @@ describe('StorageExplorer when a search request fails', () => {
         expect(requestedPages()).toEqual([0, 1]);
     });
 
-    it('removes the hits when the access to another page of them is refused', async () => {
-        const user = userEvent.setup();
-        serveHits(numbered(37));
-        await renderExplorer();
-        searchFor('treffer');
-        await screen.findByText('1–12 von 37');
-        mocks.search.mockRejectedValueOnce({status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true});
-
-        await user.click(nextPage());
-        await screen.findByRole('alert');
-        await tableHasSettled();
-
-        // Unlike a lost connection, a refusal says that the hits loaded before may not be seen any more.
-        expect(names()).toEqual([]);
-        expect(screen.queryByText('37 Treffer')).not.toBeInTheDocument();
-        expect(searchError()).toHaveTextContent('Die Suche konnte nicht ausgeführt werden.');
-        // The rights known in the browser are outdated, so they are loaded again.
-        expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
-        expect(requestedPages()).toEqual([0, 1]);
-    });
-
     it('does not load the rights again when a page fails for another reason', async () => {
         await afterFailedSecondPage();
         await tableHasSettled();
@@ -773,6 +752,155 @@ describe('StorageExplorer when a search request fails', () => {
         expect(names()).toEqual([]);
         expect(screen.queryByText(/Treffer/)).not.toBeInTheDocument();
         expect(requests().map((request) => `${request.term}:${request.page}`)).toEqual(['treffer:0', 'anderes:0']);
+    });
+});
+
+describe('StorageExplorer when the server withdraws the content of the storage provider', () => {
+    const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
+    const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
+    const rootFolder = [folder('Archiv'), file('urlaub-01.txt')];
+    const archive = [file('rechnung-01.txt', '/Archiv/')];
+    const refusal = 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt. Seine Inhalte werden deshalb nicht mehr angezeigt.';
+    const notice = () => screen.getByRole('alert');
+    const startAnew = () => within(notice()).getByRole('button', {name: 'Erneut versuchen'});
+    const explorer = (providerId: number) => (
+        <ThemeProvider theme={theme}>
+            <StorageExplorer
+                providerId={providerId}
+                showTopNavigationBar={true}
+            />
+        </ThemeProvider>
+    );
+
+    beforeEach(() => {
+        // The explorer logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        serveFolders({'/': rootFolder, '/Archiv/': archive});
+    });
+
+    /** Answers the root folder and refuses every request for the folder "Archiv". */
+    function refuseArchive() {
+        mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? rootFolder : await Promise.reject(refused);
+        });
+    }
+
+    /** Opens the folder "Archiv", searches and lets the server answer the second page of 37 hits with the error. */
+    async function afterSecondPageAnsweredWith(error: object, props: Partial<ComponentProps<typeof StorageExplorer>> = {}) {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer(props);
+        await user.click(await findInTable('Archiv'));
+        await screen.findByText('0 Ordner, 1 Dateien');
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        mocks.search.mockRejectedValueOnce(error);
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+        return user;
+    }
+
+    it('shows nothing loaded before once the access to another page of hits is refused', async () => {
+        await afterSecondPageAnsweredWith(refused);
+
+        expect(notice()).toHaveTextContent(refusal);
+        // Unlike a lost connection, a refusal says that what was loaded before may not be seen any more: neither the
+        // hits nor the folder opened before nor the folder tree stay.
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+        expect(screen.queryByText('treffer-01.txt')).not.toBeInTheDocument();
+        expect(screen.queryByText('Archiv')).not.toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('Dateien oder Ordner suchen')).not.toBeInTheDocument();
+        // The rights known in the browser are outdated, so they are loaded again.
+        expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
+        // Nothing asks the server again on its own.
+        expect(requestedPages()).toEqual([0, 1]);
+    });
+
+    it('offers no folder for selection after a refused access', async () => {
+        const onFolderSelect = vi.fn();
+        await afterSecondPageAnsweredWith(refused, {onFolderSelect, folderSelectLabel: 'Diesen Ordner auswählen', disableFileDialog: true});
+
+        expect(screen.queryByRole('button', {name: 'Diesen Ordner auswählen'})).not.toBeInTheDocument();
+    });
+
+    it('starts anew on request and shows what the server answers then', async () => {
+        const user = await afterSecondPageAnsweredWith(refused);
+        const folderRequests = mocks.getFolder.mock.calls.length;
+
+        await user.click(startAnew());
+
+        // The explorer starts in the root folder and without a search term, with the entries the server gave now.
+        expect(await screen.findByText('1 Ordner, 1 Dateien')).toBeVisible();
+        await showsNames(['Archiv', 'urlaub-01.txt']);
+        expect(searchField()).toHaveValue('');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(mocks.getFolder.mock.calls.length).toBeGreaterThan(folderRequests);
+    });
+
+    it('shows the notice again when the server still refuses the access', async () => {
+        const user = await afterSecondPageAnsweredWith(refused);
+        mocks.getFolder.mockRejectedValue(refused);
+        const folderRequests = mocks.getFolder.mock.calls.length;
+
+        await user.click(startAnew());
+        await waitFor(() => expect(mocks.getFolder.mock.calls.length).toBeGreaterThan(folderRequests));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+    });
+
+    it('shows nothing loaded before once a folder is refused', async () => {
+        const user = userEvent.setup();
+        refuseArchive();
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 1 Dateien');
+
+        await user.click(within(table()).getByText('Archiv'));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+        expect(screen.queryByText('urlaub-01.txt')).not.toBeInTheDocument();
+    });
+
+    it('shows nothing loaded before once the subfolders for the folder tree are refused', async () => {
+        const user = userEvent.setup();
+        refuseArchive();
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 1 Dateien');
+
+        await user.click(screen.getByRole('button', {name: 'Unterordner laden'}));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+        expect(screen.queryByText('urlaub-01.txt')).not.toBeInTheDocument();
+    });
+
+    it('shows nothing loaded before once the storage provider is not found', async () => {
+        await afterSecondPageAnsweredWith(notFound);
+
+        expect(notice()).toHaveTextContent('Dieser Speicheranbieter wurde nicht gefunden. Seine Inhalte werden deshalb nicht mehr angezeigt.');
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+        expect(screen.queryByText('treffer-01.txt')).not.toBeInTheDocument();
+        // Nothing says that the rights of the account have changed.
+        expect(mocks.refreshPermissionSet).not.toHaveBeenCalled();
+    });
+
+    it('shows the explorer of another storage provider instead of the notice', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        const view = render(explorer(7));
+        await screen.findByRole('grid');
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        mocks.search.mockRejectedValueOnce(refused);
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+
+        view.rerender(explorer(8));
+
+        // The notice belongs to the provider the access was refused for.
+        expect(await screen.findByText('1 Ordner, 1 Dateien')).toBeVisible();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 });
 

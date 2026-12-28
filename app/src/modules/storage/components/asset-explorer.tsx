@@ -50,6 +50,7 @@ import {type StorageIndexItem} from '../entities/storage-index-item-entity';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {isApiError} from '../../../models/api-error';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
+import {type ContentWithdrawal, getContentWithdrawal, WithdrawnContentNotice} from './explorer-content-withdrawal';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {humanizeFileSize, pluralize} from '../../../utils/humanization-utils';
@@ -324,19 +325,48 @@ function AssetExplorerSkeleton(props: {
  * The file picker of a storage provider. Everything it holds belongs to one provider: the opened folder, the folder
  * tree, the search term and the answers that are still on their way. Another provider therefore gets a picker of its
  * own, so that nothing of the previous one is shown or asked for again.
+ *
+ * The same holds once the server withdraws the content of the provider, see `ContentWithdrawal`. Nothing the picker
+ * has loaded may stay visible or selectable then, so the picker makes way for a notice. A picker started anew from
+ * there only shows what the server answers from then on.
  */
 export function AssetExplorer(props: StorageExplorerProps): ReactNode {
+    const {providerId} = props;
+    const [withdrawn, setWithdrawn] = useState<{providerId: number; withdrawal: ContentWithdrawal}>();
+    const handleContentWithdrawn = useCallback((withdrawal: ContentWithdrawal): void => {
+        setWithdrawn({providerId, withdrawal});
+    }, [providerId]);
+
+    // The notice belongs to the provider it was given for.
+    if (withdrawn?.providerId === providerId) {
+        return (
+            <WithdrawnContentNotice
+                withdrawal={withdrawn.withdrawal}
+                onRetry={() => {
+                    setWithdrawn(undefined);
+                }}
+                sx={props.sx}
+            />
+        );
+    }
+
     return (
         <AssetExplorerOfProvider
-            key={props.providerId}
+            key={providerId}
             {...props}
+            onContentWithdrawn={handleContentWithdrawn}
         />
     );
 }
 
-function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
+interface AssetExplorerOfProviderProps extends StorageExplorerProps {
+    onContentWithdrawn: (withdrawal: ContentWithdrawal) => void;
+}
+
+function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode {
     const {
         providerId,
+        onContentWithdrawn,
         filterMimeTypes,
         filterVisibility = AssetVisibility.All,
         onFileSelect,
@@ -351,6 +381,21 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
 
     const dispatch = useAppDispatch();
     const refreshPermissionSet = useRefreshPermissionSet();
+
+    // Hands a failed request over when its answer withdraws the content of the provider. The picker is replaced by
+    // a notice then; every other failure is left to the place it occurred in.
+    const reportWithdrawnContent = useCallback((err: unknown): void => {
+        const withdrawal = getContentWithdrawal(err);
+        if (withdrawal == null) {
+            return;
+        }
+
+        if (isApiError(err) && err.status === 403) {
+            // The rights known in the browser no longer match those on the server.
+            refreshPermissionSet().catch(() => undefined);
+        }
+        onContentWithdrawn(withdrawal);
+    }, [onContentWithdrawn, refreshPermissionSet]);
 
     const [provider, setProvider] = useState<AssetStorageProvider>();
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
@@ -426,6 +471,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                 }));
             })
             .catch((err) => {
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
@@ -434,7 +480,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                     [normalizedPath]: false,
                 }));
             });
-    }, [fetchFolderItems, folderCache, treeLoadingPaths]);
+    }, [fetchFolderItems, folderCache, reportWithdrawnContent, treeLoadingPaths]);
 
     useEffect(() => {
         setCurrentPath(ROOT_PATH);
@@ -500,6 +546,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
 
                 setLoadedFolder(undefined);
                 setFolderLoadError(true);
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
@@ -511,7 +558,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
         return () => {
             isActive = false;
         };
-    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reloadToken]);
+    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reloadToken, reportWithdrawnContent]);
 
     // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
     // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
@@ -575,15 +622,11 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                 }
 
                 // Hits of this search stay in the table: only another page, page size or order of them could not
-                // be loaded. Hits of another search do not answer this one. A refused access is no passing failure
-                // either: it says that the hits loaded before may not be seen any more, so they do not stay.
-                const accessRefused = isApiError(err) && (err.status === 401 || err.status === 403);
-                setSearchResults((loaded) => (!accessRefused && loaded?.searchKey === searchKey ? loaded : undefined));
+                // be loaded. Hits of another search do not answer this one. That holds for a passing failure; an
+                // answer that withdraws the content leaves nothing of the picker, see `reportWithdrawnContent`.
+                setSearchResults((loaded) => (loaded?.searchKey === searchKey ? loaded : undefined));
                 setSearchLoadError(true);
-                if (isApiError(err) && err.status === 403) {
-                    // The rights known in the browser no longer match those on the server.
-                    refreshPermissionSet().catch(() => undefined);
-                }
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Bei der Suche ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
@@ -605,8 +648,8 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
         filterVisibility,
         pageSize,
         providerId,
-        refreshPermissionSet,
         reloadToken,
+        reportWithdrawnContent,
         searchKey,
         searchPage,
         searchRetryCount,
