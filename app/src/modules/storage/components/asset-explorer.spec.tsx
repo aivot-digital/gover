@@ -109,11 +109,14 @@ function searchFor(term: string) {
 /** The table. It is looked up for every use: the folder and the search hits are shown by a table of their own. */
 const table = () => screen.getByRole('grid');
 
-/** The names in the table, row by row. */
-const names = () => within(table())
+/** The first cell of every row; it holds the name of the entry. */
+const nameCells = () => within(table())
     .getAllByRole('row')
     .slice(1)
-    .map((row) => within(row).getAllByRole('gridcell')[0].textContent);
+    .map((row) => within(row).getAllByRole('gridcell')[0]);
+
+/** The names in the table, row by row. A hit states its folder below the name; that is left out here. */
+const names = () => nameCells().map((cell) => within(cell).getAllByText(/./)[0].textContent);
 
 /** Waits until the table shows exactly these names. It renders new rows a moment after the texts around it. */
 const showsNames = (expected: string[]) => waitFor(() => expect(names()).toEqual(expected));
@@ -880,6 +883,32 @@ describe('AssetExplorer folders among the search hits', () => {
         expect(await screen.findByText('1 Ordner, 1 Datei')).toBeVisible();
         expect(searchField()).toHaveValue('');
         await showsNames(['Archiv-2025', 'Haushalt-2025.pdf']);
+    });
+});
+
+describe('AssetExplorer hits of the same name', () => {
+    it('states below the name of every hit the folder it lies in', async () => {
+        // Only the folder tells the three files apart. The last hit is a folder; it states where it lies, too.
+        serveHits([file('logo.png', '/Alt/'), file('logo.png', '/Neu/'), file('logo.png'), folder('Logos', '/Alt/')]);
+        await renderExplorer();
+
+        searchFor('logo');
+
+        await showsNames(['logo.png', 'logo.png', 'logo.png', 'Logos']);
+        const folders = nameCells().map((cell) => within(cell).getAllByText(/./)[1].textContent);
+        expect(folders).toEqual(['/Alt/', '/Neu/', '/', '/Alt/']);
+    });
+
+    it('does not repeat the folder for the entries of an opened folder', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Alt')], '/Alt/': [file('logo.png', '/Alt/')]});
+        await renderExplorer();
+
+        await user.click(await findInTable('Alt'));
+
+        await showsNames(['logo.png']);
+        // The path above the table names the folder of every row.
+        expect(within(table()).queryByText('/Alt/')).not.toBeInTheDocument();
     });
 });
 

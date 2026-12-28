@@ -154,6 +154,11 @@ function getFolderPath(pathFromRoot: string): string {
     return folder.length > 0 ? folder : ROOT_PATH;
 }
 
+/** The folder an entry lies in: "/Alt/" for the file "/Alt/logo.png" as well as for the folder "/Alt/Neu/". */
+function getContainingFolderPath(item: StorageIndexItem): string {
+    return getFolderPath(isDirectory(item) ? item.pathFromRoot.replace(/\/+$/, '') : item.pathFromRoot);
+}
+
 function matchesMimeTypeFilter(itemMimeType: string, filterMimeType: string): boolean {
     const normalizedFilter = filterMimeType.trim().toLowerCase();
     if (normalizedFilter.length === 0) {
@@ -722,6 +727,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
             renderCell: (params: GridRenderCellParams<StorageIndexItem, string>) => {
                 const item = params.row;
                 const itemIsDirectory = isDirectory(item);
+                const containingFolderPath = getContainingFolderPath(item);
                 const itemIsNonPublicAsset = isNonPublicAsset(item);
                 const disabledReason = getDisabledFileReason(item, disableMissingFiles);
 
@@ -741,20 +747,27 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                 : getFileTypeIcon(item.mimeType, {fontSize: 'small'})}
                         </Box>
 
-                        <Typography
-                            variant="body2"
-                            noWrap={true}
-                            title={item.filename}
-                            sx={{
-                                minWidth: 0,
-                                flex: 1,
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                            }}
-                        >
-                            {item.filename}
-                        </Typography>
+                        <Box sx={{minWidth: 0, flex: 1}}>
+                            <Typography
+                                variant="body2"
+                                noWrap={true}
+                                title={item.filename}
+                            >
+                                {item.filename}
+                            </Typography>
+
+                            {/* Hits come from all folders. Files of the same name can only be told apart by theirs. */}
+                            {hasActiveSearch && (
+                                <Typography
+                                    variant="caption"
+                                    noWrap={true}
+                                    title={containingFolderPath}
+                                    sx={{display: 'block', color: 'text.secondary', lineHeight: 1.3}}
+                                >
+                                    {containingFolderPath}
+                                </Typography>
+                            )}
+                        </Box>
 
                         {item.missing && (
                             <Tooltip
@@ -824,7 +837,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
             valueGetter: (_, row) => instantToEpochMillis(row.updated),
             valueFormatter: (_, row) => formatDateTime(row.updated),
         },
-    ], [disableMissingFiles]);
+    ], [disableMissingFiles, hasActiveSearch]);
 
     const metadataEntries = useMemo(() => {
         if (dialogItem?.metadata == null) {
