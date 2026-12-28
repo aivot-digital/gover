@@ -37,6 +37,24 @@ const definition = {
     options: [{label: 'E-Mail', value: 'mail'}, {label: 'In-App', value: 'inapp'}],
 };
 
+const otherDefinition = {
+    ...definition,
+    key: 'notification.task.completed',
+    label: 'Aufgabe erledigt',
+    description: 'Eine Ihrer Aufgaben wurde erledigt.',
+};
+
+/** A save that stays pending until the test settles it. */
+function pendingSave() {
+    let resolve!: (value: unknown) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+    });
+    return {promise, resolve, reject};
+}
+
 describe('AccountDetailsPageNotifications', () => {
     beforeEach(() => {
         testState.dispatch.mockReset();
@@ -83,5 +101,98 @@ describe('AccountDetailsPageNotifications', () => {
             message: 'Fehler beim Speichern der Benachrichtigungseinstellung: "Neue Aufgabe".',
             severity: 'error',
         });
+        expect(mailSwitch).toBeEnabled();
+    });
+
+    it('locks the switches of a setting while it is being saved', async () => {
+        testState.listDefinitions.mockResolvedValue([definition, otherDefinition]);
+        testState.list.mockResolvedValue({content: [
+            {userId: 'user-1', key: definition.key, value: ['mail', 'inapp']},
+            {userId: 'user-1', key: otherDefinition.key, value: ['mail', 'inapp']},
+        ]});
+        const save = pendingSave();
+        testState.save.mockReturnValueOnce(save.promise).mockResolvedValue({});
+        render(<AccountDetailsPageNotifications/>);
+
+        const [mailSwitch, inAppSwitch, otherMailSwitch, otherInAppSwitch] = await screen.findAllByRole('switch');
+        fireEvent.click(mailSwitch);
+
+        expect(mailSwitch).toBeDisabled();
+        expect(inAppSwitch).toBeDisabled();
+        expect(otherMailSwitch).toBeEnabled();
+        expect(otherInAppSwitch).toBeEnabled();
+
+        fireEvent.click(otherMailSwitch);
+        expect(testState.save).toHaveBeenLastCalledWith('user-1', otherDefinition.key, ['inapp']);
+        await waitFor(() => expect(otherMailSwitch).toBeEnabled());
+        expect(mailSwitch).toBeDisabled();
+
+        save.resolve({});
+        await waitFor(() => expect(mailSwitch).toBeEnabled());
+        expect(inAppSwitch).toBeEnabled();
+        expect(mailSwitch).not.toBeChecked();
+    });
+
+    it('accepts no further change of a setting until its failing save has ended', async () => {
+        testState.list.mockResolvedValue({content: [{userId: 'user-1', key: definition.key, value: ['mail', 'inapp']}]});
+        const save = pendingSave();
+        testState.save.mockReturnValueOnce(save.promise).mockResolvedValue({});
+        render(<AccountDetailsPageNotifications/>);
+
+        const mailSwitch = await screen.findByRole('switch', {name: 'E-Mail'});
+        const inAppSwitch = screen.getByRole('switch', {name: 'In-App'});
+        fireEvent.click(mailSwitch);
+        fireEvent.click(inAppSwitch);
+
+        expect(testState.save).toHaveBeenCalledTimes(1);
+        expect(inAppSwitch).toBeChecked();
+
+        save.reject(new Error('offline'));
+        await waitFor(() => expect(mailSwitch).toBeChecked());
+        expect(inAppSwitch).toBeChecked();
+        expect(mailSwitch).toBeEnabled();
+        expect(inAppSwitch).toBeEnabled();
+
+        fireEvent.click(inAppSwitch);
+        expect(testState.save).toHaveBeenLastCalledWith('user-1', definition.key, ['mail']);
+    });
+
+    it('returns the focus to the changed switch once its setting is unlocked', async () => {
+        testState.listDefinitions.mockResolvedValue([definition, otherDefinition]);
+        testState.list.mockResolvedValue({content: [{userId: 'user-1', key: definition.key, value: ['mail', 'inapp']}]});
+        const save = pendingSave();
+        testState.save.mockReturnValueOnce(save.promise);
+        render(<AccountDetailsPageNotifications/>);
+
+        const [mailSwitch, , otherMailSwitch] = await screen.findAllByRole('switch');
+        mailSwitch.focus();
+        fireEvent.click(mailSwitch);
+        expect(mailSwitch).toBeDisabled();
+        // Browsers take the focus from a switch that gets locked. jsdom leaves it there and cannot blur a locked
+        // element, so the focus is taken away through another switch.
+        otherMailSwitch.focus();
+        otherMailSwitch.blur();
+        expect(document.body).toHaveFocus();
+
+        save.resolve({});
+        await waitFor(() => expect(mailSwitch).toBeEnabled());
+        expect(mailSwitch).toHaveFocus();
+    });
+
+    it('leaves the focus where it has moved to while the setting was locked', async () => {
+        testState.listDefinitions.mockResolvedValue([definition, otherDefinition]);
+        testState.list.mockResolvedValue({content: [{userId: 'user-1', key: definition.key, value: ['mail', 'inapp']}]});
+        const save = pendingSave();
+        testState.save.mockReturnValueOnce(save.promise);
+        render(<AccountDetailsPageNotifications/>);
+
+        const [mailSwitch, , otherMailSwitch] = await screen.findAllByRole('switch');
+        mailSwitch.focus();
+        fireEvent.click(mailSwitch);
+        otherMailSwitch.focus();
+
+        save.resolve({});
+        await waitFor(() => expect(mailSwitch).toBeEnabled());
+        expect(otherMailSwitch).toHaveFocus();
     });
 });
