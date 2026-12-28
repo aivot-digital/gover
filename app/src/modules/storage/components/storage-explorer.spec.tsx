@@ -667,6 +667,26 @@ describe('StorageExplorer when a folder is opened', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    it('starts on the first page of a folder opened from a later page of another folder', async () => {
+        const user = userEvent.setup();
+        const inside = numbered(15, 'inhalt').map((item) => file(item.filename, '/Unterordner/'));
+        // The folder to open is the last entry of a folder with three pages; it has two pages itself.
+        serveFolders({'/': [...numbered(29, 'ablage'), folder('Unterordner')], '/Unterordner/': inside});
+        await renderExplorer();
+        await screen.findByText('1–12 von 30');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 30');
+        await user.click(nextPage());
+        await screen.findByText('25–30 von 30');
+
+        await user.click(await findInTable('Unterordner'));
+        await screen.findByText('0 Ordner, 15 Dateien');
+        await tableHasSettled();
+
+        expect(screen.getByText('1–12 von 15')).toBeVisible();
+        expect(names()).toEqual(inside.slice(0, 12).map((item) => item.filename));
+    });
+
     it('ignores the late answer for a folder that was left again', async () => {
         const user = userEvent.setup();
         const late = Promise.withResolvers<StorageIndexItem[]>();
