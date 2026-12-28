@@ -585,6 +585,13 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         trimmedSearch,
     ]);
 
+    // Hits are given up for good with the search they answer. A term that is entered again is a new search: it
+    // starts with its first page. The hits of whatever page it had reached before would be shown as its first ones,
+    // and paging on from them would skip the first page.
+    useEffect(() => () => {
+        setSearchResults(undefined);
+    }, [searchKey]);
+
     // Hits answer one search. They are no longer shown once another term is entered, also while the first page of
     // the new search is still on its way: paging on in them would lead past the first hits of the new search. Once
     // the search field is empty the folder is shown at once; the hits are only discarded a moment later.

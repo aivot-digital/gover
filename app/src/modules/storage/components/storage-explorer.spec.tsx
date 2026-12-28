@@ -355,6 +355,40 @@ describe('StorageExplorer search paging', () => {
         expect(requests().slice(1)).toEqual([{term: 'neu', page: 0, size: 12}]);
     });
 
+    it('starts a term that is entered again as a new search, without the hits it had reached before', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('alt');
+        await screen.findByText('1–12 von 37');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 37');
+        await user.click(nextPage());
+        await screen.findByText('25–36 von 37');
+        // Neither the other term nor the first term entered again is answered yet.
+        const other = Promise.withResolvers<Page<StorageIndexItem>>();
+        const again = Promise.withResolvers<Page<StorageIndexItem>>();
+        mocks.search.mockReturnValueOnce(other.promise).mockReturnValueOnce(again.promise);
+
+        searchFor('neu');
+        await tableHasSettled();
+        searchFor('alt');
+        await tableHasSettled();
+
+        // The hits of the third page were given up with the term. Below "1–12 von 37" they would be taken for the
+        // first hits, and paging on would skip the first page.
+        expect(names()).toEqual([]);
+        expect(nextPage()).toBeDisabled();
+        expect(screen.queryByText(/von 37/)).not.toBeInTheDocument();
+        expect(screen.queryByText('37 Treffer')).not.toBeInTheDocument();
+
+        await act(async () => again.resolve(pageOf(numbered(37).slice(0, 12), 0, 37)));
+
+        expect(await screen.findByText('1–12 von 37')).toBeVisible();
+        await showsNames(numbered(12).map((item) => item.filename));
+        expect(requests().slice(3)).toEqual([{term: 'neu', page: 0, size: 12}, {term: 'alt', page: 0, size: 12}]);
+    });
+
     it('ignores the late answer of an outdated request', async () => {
         const outdated = Promise.withResolvers<Page<StorageIndexItem>>();
         mocks.search
