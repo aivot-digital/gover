@@ -126,6 +126,16 @@ const tableHasSettled = () => act(async () => {
 
 const nextPage = () => screen.getByRole('button', {name: 'Zur nächsten Seite'});
 
+/** Lets the next search request fail, as if the server could not be reached. The requests after it are answered. */
+const failNextSearch = () => mocks.search.mockRejectedValueOnce(new Error('offline'));
+
+/** The message about a failed search above the table. */
+const searchError = () => screen.getByRole('alert');
+const retry = () => within(searchError()).getByRole('button', {name: 'Erneut versuchen'});
+
+/** The pages the search was asked for so far. */
+const requestedPages = () => requests().map((request) => request.page);
+
 /** A column header. Once the column is sorted, its name also contains the label of the sort icon. */
 const columnHeader = (label: string) => screen.getByRole('columnheader', {name: new RegExp(`^${label}`)});
 
@@ -296,21 +306,6 @@ describe('StorageExplorer search paging', () => {
         expect(names()).toEqual(files.slice(0, 12).map((item) => item.filename));
     });
 
-    it('reports a failed search and shows the folder', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        mocks.search.mockRejectedValue(new Error('offline'));
-        await renderExplorer();
-        await findInTable('eins.txt');
-
-        searchFor('treffer');
-
-        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-            payload: expect.objectContaining({message: 'Bei der Suche ist ein Fehler aufgetreten.'}),
-        })));
-        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
-        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
-    });
-
     it('shows another storage provider from its first page', async () => {
         const user = userEvent.setup();
         const other = numbered(15, 'andere');
@@ -340,6 +335,212 @@ describe('StorageExplorer search paging', () => {
 
         expect(screen.getByText('1–12 von 15')).toBeVisible();
         expect(names()).toEqual(other.slice(0, 12).map((item) => item.filename));
+    });
+});
+
+describe('StorageExplorer when a search request fails', () => {
+    const firstPage = numbered(12).map((item) => item.filename);
+    const secondPage = numbered(37).slice(12, 24).map((item) => item.filename);
+    const byName = {term: 'treffer', page: 0, size: 12, sort: 'filename', order: 'asc'};
+
+    beforeEach(() => {
+        // The explorer logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    /** Searches, turns to the second page of 37 hits and lets the next request fail. */
+    async function onSecondPageBeforeFailure() {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 37');
+        failNextSearch();
+        return user;
+    }
+
+    /** Searches and lets the request for the second page of 37 hits fail. */
+    async function afterFailedSecondPage() {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        failNextSearch();
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+        return user;
+    }
+
+    it('reports a failed search and shows the folder', async () => {
+        failNextSearch();
+        await renderExplorer();
+        await findInTable('eins.txt');
+
+        searchFor('treffer');
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Die Suche konnte nicht ausgeführt werden.');
+        expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Bei der Suche ist ein Fehler aufgetreten.'}),
+        }));
+        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
+        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+    });
+
+    it('searches again on request after a failed search', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        failNextSearch();
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByRole('alert');
+
+        await user.click(retry());
+
+        expect(await screen.findByText('1–12 von 37')).toBeVisible();
+        await showsNames(firstPage);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(requestedPages()).toEqual([0, 0]);
+    });
+
+    it('does not search again when the folder is paged after a failed search', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': numbered(15, 'datei')});
+        failNextSearch();
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByRole('alert');
+
+        await user.click(nextPage());
+        await screen.findByText('13–15 von 15');
+        await tableHasSettled();
+
+        expect(requests()).toHaveLength(1);
+        expect(searchError()).toBeVisible();
+    });
+
+    it('removes the message when the search is cleared', async () => {
+        failNextSearch();
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByRole('alert');
+
+        searchFor('');
+
+        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    });
+
+    it('keeps the hits and their page when the next page cannot be loaded', async () => {
+        await afterFailedSecondPage();
+        await tableHasSettled();
+
+        expect(searchError()).toHaveTextContent('Die Suche konnte nicht ausgeführt werden.');
+        // The table still shows the first page of hits and states it.
+        expect(names()).toEqual(firstPage);
+        expect(screen.getByText('1–12 von 37')).toBeVisible();
+        expect(screen.getByText('37 Treffer')).toBeVisible();
+        // Nothing asks the search again on its own.
+        expect(requestedPages()).toEqual([0, 1]);
+    });
+
+    it('loads the page that failed on request', async () => {
+        const user = await afterFailedSecondPage();
+
+        await user.click(retry());
+
+        expect(await screen.findByText('13–24 von 37')).toBeVisible();
+        await showsNames(secondPage);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(requestedPages()).toEqual([0, 1, 1]);
+    });
+
+    it('loads the page that failed when paging on once more', async () => {
+        const user = await afterFailedSecondPage();
+
+        await user.click(nextPage());
+
+        expect(await screen.findByText('13–24 von 37')).toBeVisible();
+        await showsNames(secondPage);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(requestedPages()).toEqual([0, 1, 1]);
+    });
+
+    it('keeps the hits, their page and their order when another order cannot be loaded', async () => {
+        const user = await onSecondPageBeforeFailure();
+
+        await user.click(columnHeader('Name'));
+        await screen.findByRole('alert');
+        await tableHasSettled();
+
+        expect(names()).toEqual(secondPage);
+        expect(screen.getByText('13–24 von 37')).toBeVisible();
+        // The header states the order of the rows shown, not the one that could not be loaded.
+        expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'none');
+        expect(requests().slice(2)).toEqual([byName]);
+    });
+
+    it('loads the order that failed on request', async () => {
+        const user = await onSecondPageBeforeFailure();
+        await user.click(columnHeader('Name'));
+        await screen.findByRole('alert');
+
+        await user.click(retry());
+
+        expect(await screen.findByText('1–12 von 37')).toBeVisible();
+        await showsNames(firstPage);
+        expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'ascending');
+        expect(requests().slice(2)).toEqual([byName, byName]);
+    });
+
+    it('pages on in the order shown after another order could not be loaded', async () => {
+        const user = await onSecondPageBeforeFailure();
+        await user.click(columnHeader('Name'));
+        await screen.findByRole('alert');
+
+        await user.click(nextPage());
+
+        expect(await screen.findByText('25–36 von 37')).toBeVisible();
+        await tableHasSettled();
+        expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'none');
+        expect(requests().slice(3)).toEqual([{term: 'treffer', page: 2, size: 12}]);
+    });
+
+    it('keeps the hits and their page size when another page size cannot be loaded', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        failNextSearch();
+
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+        await screen.findByRole('alert');
+        await tableHasSettled();
+
+        expect(names()).toEqual(firstPage);
+        expect(screen.getByText('1–12 von 37')).toBeVisible();
+        expect(rowsPerPage()).toHaveTextContent('12');
+        expect(requests().slice(1)).toEqual([{term: 'treffer', page: 0, size: 24}]);
+    });
+
+    it('discards the hits of another term when the search for a new term fails', async () => {
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        failNextSearch();
+
+        searchFor('anderes');
+        await screen.findByRole('alert');
+        await tableHasSettled();
+
+        // The hits answered the previous term, so the table shows the folder again.
+        expect(names()).toEqual(['Bilder', 'eins.txt', 'zwei.txt']);
+        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+        expect(requests().map((request) => `${request.term}:${request.page}`)).toEqual(['treffer:0', 'anderes:0']);
     });
 });
 

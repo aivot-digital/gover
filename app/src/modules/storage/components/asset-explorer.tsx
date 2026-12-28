@@ -51,7 +51,6 @@ import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {humanizeFileSize, pluralize} from '../../../utils/humanization-utils';
-import {Page} from '../../../models/dtos/page';
 import {AssetsApiService} from '../../assets/assets-api-service';
 import {SearchInput} from '../../../components/search-input/search-input';
 import {type AssetStorageProvider} from '../../assets/models/asset-storage-provider';
@@ -70,6 +69,17 @@ interface StorageExplorerProps {
     minGridHeight?: number;
     disableMissingFiles?: boolean;
     sx?: SxProps<Theme>;
+}
+
+/** The search hits the table shows, together with what they were loaded for. */
+interface SearchHits {
+    /** The search they answer: the storage provider, the term and the selection criteria. */
+    searchKey: string;
+    rows: StorageIndexItem[];
+    /** The number of all hits of the search; the rows are one page of them. */
+    total: number;
+    paginationModel: GridPaginationModel;
+    sortModel: GridSortModel;
 }
 
 const ROOT_PATH = '/';
@@ -309,6 +319,9 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const [search, setSearch] = useState('');
     const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
     const [sortModel, setSortModel] = useState<GridSortModel>([]);
+    // The page of hits the search is asked for. The page of the pagination model belongs to the folder, so paging
+    // through a folder never asks the search.
+    const [searchPage, setSearchPage] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [isSearching, setIsSearching] = useState(false);
     const [hasProviderLoadError, setHasProviderLoadError] = useState(false);
@@ -316,6 +329,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const [searchLoadError, setSearchLoadError] = useState(false);
     const [providerReloadCount, setProviderReloadCount] = useState(0);
     const [folderReloadCount, setFolderReloadCount] = useState(0);
+    const [searchRetryCount, setSearchRetryCount] = useState(0);
     const [isDownloading, setIsDownloading] = useState(false);
 
     // Keep content during close transition to avoid dialog flicker before unmount.
@@ -392,6 +406,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         setProbedPaths({});
         setSearch('');
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+        setSearchPage(0);
 
         let isActive = true;
 
@@ -462,8 +477,10 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const hasActiveSearch = trimmedSearch.length > 0;
     const sortField = sortModel[0]?.sort != null ? sortModel[0].field : undefined;
     const sortOrder = sortModel[0]?.sort ?? undefined;
+    const pageSize = paginationModel.pageSize;
+    const searchKey = JSON.stringify([providerId, trimmedSearch, filterMimeTypes, filterVisibility]);
 
-    const [searchResults, setSearchResults] = useState<Page<StorageIndexItem>>();
+    const [searchResults, setSearchResults] = useState<SearchHits>();
     useEffect(() => {
         if (trimmedSearch.length === 0) {
             setSearchResults(undefined);
@@ -479,8 +496,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         // The search answers page by page. Each page is requested in the size and order the table shows.
         new AssetsApiService()
             .search(providerId, trimmedSearch, {
-                page: paginationModel.page,
-                size: paginationModel.pageSize,
+                page: searchPage,
+                size: pageSize,
                 sort: sortField,
                 order: sortOrder,
             }, {
@@ -496,14 +513,22 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                     return;
                 }
 
-                setSearchResults(page);
+                setSearchResults({
+                    searchKey,
+                    rows: page.content,
+                    total: page.page.totalElements,
+                    paginationModel: {page: searchPage, pageSize},
+                    sortModel: sortField != null && sortOrder != null ? [{field: sortField, sort: sortOrder}] : [],
+                });
             })
             .catch((err) => {
                 if (!isActive) {
                     return;
                 }
 
-                setSearchResults(undefined);
+                // Hits of this search stay in the table: only another page, page size or order of them could not
+                // be loaded. Hits of another search do not answer this one, so the table shows the folder again.
+                setSearchResults((loaded) => (loaded?.searchKey === searchKey ? loaded : undefined));
                 setSearchLoadError(true);
                 dispatch(showApiErrorSnackbar(err, 'Bei der Suche ist ein Fehler aufgetreten.'));
             })
@@ -522,9 +547,11 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         dispatch,
         filterMimeTypes,
         filterVisibility,
-        paginationModel.page,
-        paginationModel.pageSize,
+        pageSize,
         providerId,
+        searchKey,
+        searchPage,
+        searchRetryCount,
         sortField,
         sortOrder,
         trimmedSearch,
@@ -535,11 +562,25 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
     // paging and sorting them is the server's part.
     const tableMode = searchHits != null ? 'server' : 'client';
+    // The hits that stayed in the table although the request after them failed.
+    const keptHits = searchLoadError ? searchHits : undefined;
 
-    // The DataGrid keeps a page, a row count and a sorting mode of its own. When rows arrive together with another
-    // mode, it still handles them in its previous state: a folder shown after a search was left unsorted or opened
-    // on its last page. A table of its own for the folder and for the hits starts without such a state.
-    const tableKey = tableMode;
+    // What the table states about its rows. For a folder that is its own page, page size and order. For hits it is
+    // what the search is asked for, so that the table follows a click at once. If that request fails, the hits
+    // loaded before stay, and the table states their page, page size and order again.
+    const requestedHitsPaginationModel = useMemo<GridPaginationModel>(() => {
+        return {page: searchPage, pageSize};
+    }, [pageSize, searchPage]);
+    const tablePaginationModel = searchHits == null
+        ? paginationModel
+        : keptHits?.paginationModel ?? requestedHitsPaginationModel;
+    const tableSortModel = keptHits?.sortModel ?? sortModel;
+
+    // The DataGrid keeps a page, a row count and a sorting mode of its own. When rows arrive together with other
+    // props, it still handles them in its previous state: a folder shown after a search was left unsorted or opened
+    // on its last page, and going back to the order of kept hits sent the search again. A table of its own for the
+    // folder, for the hits and for kept hits starts without such a state.
+    const tableKey = keptHits != null ? 'kept-hits' : tableMode;
 
     // The widths the user dragged columns to. A table that replaces another one starts with them, so that the
     // columns keep their widths when the table changes between the folder and the hits.
@@ -549,15 +590,33 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     }, [columnDimensions]);
 
     const rows = useMemo(() => {
-        return searchHits?.content ?? filteredItems;
+        return searchHits?.rows ?? filteredItems;
     }, [searchHits, filteredItems]);
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
-    const searchResultCount = searchHits?.page.totalElements ?? rows.length;
 
     const showFirstPage = (): void => {
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+        setSearchPage(0);
+    };
+
+    const retrySearch = (): void => {
+        setSearchRetryCount((count) => count + 1);
+    };
+
+    /** Asks the search for the hits the table is to show next: another page, page size or order of them. */
+    const requestHits = (nextPaginationModel: GridPaginationModel, nextSortModel: GridSortModel): void => {
+        setSearchPage(nextPaginationModel.page);
+        setPaginationModel((model) => (
+            model.pageSize === nextPaginationModel.pageSize ? model : {...model, pageSize: nextPaginationModel.pageSize}
+        ));
+        setSortModel(nextSortModel);
+        if (searchLoadError) {
+            // The table states the kept hits, so its next request can be the one that failed. Nothing has changed
+            // for the search then; only a new attempt sends it again.
+            retrySearch();
+        }
     };
 
     const handleSearchChange = (nextSearch: string): void => {
@@ -568,9 +627,24 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         setSearch(nextSearch);
     };
 
+    const handlePaginationModelChange = (nextPaginationModel: GridPaginationModel): void => {
+        if (searchHits == null) {
+            setPaginationModel(nextPaginationModel);
+            return;
+        }
+
+        // The table pages the hits it shows, in their order.
+        requestHits(nextPaginationModel, tableSortModel);
+    };
+
     const handleSortModelChange = (nextSortModel: GridSortModel): void => {
-        setSortModel(nextSortModel);
-        showFirstPage();
+        if (searchHits == null) {
+            setSortModel(nextSortModel);
+            showFirstPage();
+            return;
+        }
+
+        requestHits({...tablePaginationModel, page: 0}, nextSortModel);
     };
 
     const breadcrumbParts = useMemo(() => currentPath
@@ -1255,8 +1329,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                 }}>
                                 {isSearching
                                     ? 'Suche läuft…'
-                                    : hasActiveSearch
-                                        ? `${searchResultCount} Treffer`
+                                    : searchHits != null
+                                        ? `${searchHits.total} Treffer`
                                         : `${folderCount} Ordner, ${fileCount} ${pluralize(fileCount, 'Datei', 'Dateien')}`}
                             </Typography>
                         </Stack>
@@ -1284,6 +1358,15 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                         {searchLoadError && (
                             <Alert
                                 severity="error"
+                                action={(
+                                    <Button
+                                        color="inherit"
+                                        size="small"
+                                        onClick={retrySearch}
+                                    >
+                                        Erneut versuchen
+                                    </Button>
+                                )}
                                 sx={{mb: 1.5}}
                             >
                                 Die Suche konnte nicht ausgeführt werden.
@@ -1304,11 +1387,11 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                             columnHeaderHeight={treeItemHeightPx}
                             pageSizeOptions={PAGE_SIZE_OPTIONS}
                             paginationMode={tableMode}
-                            rowCount={searchHits?.page.totalElements}
-                            paginationModel={paginationModel}
-                            onPaginationModelChange={setPaginationModel}
+                            rowCount={searchHits?.total}
+                            paginationModel={tablePaginationModel}
+                            onPaginationModelChange={handlePaginationModelChange}
                             sortingMode={tableMode}
-                            sortModel={sortModel}
+                            sortModel={tableSortModel}
                             onSortModelChange={handleSortModelChange}
                             onColumnWidthChange={(params) => {
                                 // A column with a width of its own no longer shares the free width of the table.
@@ -1371,7 +1454,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                                 color: "text.secondary"
                                             }}
                                         >
-                                            {hasActiveSearch
+                                            {searchHits != null
                                                 ? 'Keine Treffer für diese Suche.'
                                                 : 'Dieser Ordner ist leer.'}
                                         </Typography>
