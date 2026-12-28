@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
+import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.audit.services.AuditService;
@@ -66,8 +69,11 @@ class AssignmentContextAssigneeResolverServiceTest {
         var tasks = createProcessInstanceTaskRepository();
         var assignments = new ProcessAssignmentService(permissions, users, mock(ProcessInstanceRepository.class),
                 tasks, mock(AuditService.class), mock(ProcessNodeExecutionLoggerFactory.class), mock(UserService.class),
-                mock(AbstractConfigurableTemplateResolver.class), mock(ProcessNodeRepository.class),
-                mock(ProcessNodeDefinitionService.class));
+                mock(AbstractConfigurableTemplateResolver.class),
+                mock(ProcessNodeRepository.class),
+                mock(ProcessNodeDefinitionService.class),
+                mock(ProcessTaskMailService.class),
+                mock(ProcessInstanceMailService.class));
         service = new AssignmentContextAssigneeResolverService(
                 createPotentialAccessRepository(),
                 tasks,

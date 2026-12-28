@@ -16,6 +16,7 @@ import CheckCircle from '@aivot/mui-material-symbols-400-n25-outlined/CheckCircl
 import ArrowForward from '@aivot/mui-material-symbols-400-n25-outlined/ArrowForward';
 import {type DashboardTaskSummary} from '../models/dashboard-overview';
 import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
+import {pluralize} from '../../../utils/humanization-utils';
 import {DashboardPanel} from './dashboard-panel';
 import Balancer from 'react-wrap-balancer';
 import {Chip} from '../../../components/chip/chip';
@@ -44,15 +45,21 @@ export function DashboardTasksPanel({summary, error = false, previewOnly = false
                     </Typography>
                 </Box>
                 {summary != null && summary.total > 0 && (
-                    <Chip
-                        label={`${summary.total} offen`}
-                        size="small"
-                        mode="soft"
-                        sx={{
-                            ml: 'auto',
-                            flexShrink: 0,
-                        }}
-                    />
+                    <Box sx={{ml: 'auto', flexShrink: 0, display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1}}>
+                        {summary.overdue > 0 && (
+                            <Chip
+                                label={`${summary.overdue} ${pluralize(summary.overdue, 'Frist', 'Fristen')} überschritten`}
+                                size="small"
+                                mode="soft"
+                                color="error"
+                            />
+                        )}
+                        <Chip
+                            label={`${summary.total} offen`}
+                            size="small"
+                            mode="soft"
+                        />
+                    </Box>
                 )}
             </Box>
             <Divider/>

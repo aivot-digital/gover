@@ -10,7 +10,7 @@ import {Stack, Typography} from '@mui/material';
 import CreateNewFolderOutlined from '@aivot/mui-material-symbols-400-n25-outlined/CreateNewFolder';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {CellLink} from '../../../components/cell-link/cell-link';
-import {AssetsApiService} from '../assets-api-service';
+import {AssetsApiService, UnaddressableStoragePathError} from '../assets-api-service';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
@@ -273,8 +273,26 @@ export function AssetListPage() {
                         totalPages,
                     },
                 };
+            })
+            .catch((err) => {
+                if (!(err instanceof UnaddressableStoragePathError)) {
+                    throw err;
+                }
+
+                // The list only logs a failed request and keeps its rows. Here they belong to another folder, so
+                // the list is emptied and the reason is shown.
+                dispatch(showErrorSnackbar(err.message));
+                return {
+                    content: [] as VStorageIndexItemWithAssetEntity[],
+                    page: {
+                        size: options.size,
+                        number: options.page,
+                        totalElements: 0,
+                        totalPages: 0,
+                    },
+                };
             });
-    }, [currentFolderPath, parsedStorageProviderId]);
+    }, [currentFolderPath, dispatch, parsedStorageProviderId]);
 
     const columnDefinitions = useCallback((permissions: GenericListPagePermissionState<VStorageIndexItemWithAssetEntity>) => [
         {
@@ -299,6 +317,15 @@ export function AssetListPage() {
             renderCell: (params: any) => {
                 const providerId = params.row.storageProviderId ?? parsedStorageProviderId;
                 const isDirectory = params.row.directory === true;
+                // A file route cannot contain the empty path segment and would open another file.
+                if (!isDirectory && !AssetsApiService.isAddressableStoragePath(params.row.pathFromRoot ?? '/')) {
+                    return (
+                        <CellContentWrapper title="Der Pfad dieser Datei enthält einen Ordner ohne Namen. Prosuna kann die Datei nicht öffnen.">
+                            {String(params.value)}
+                        </CellContentWrapper>
+                    );
+                }
+
                 const targetPath = isDirectory
                     ? (providerId != null
                         ? `/assets/providers/${providerId}?path=${encodeURIComponent(AssetsApiService.normalizeFolderPath(params.row.pathFromRoot ?? '/'))}`
@@ -396,6 +423,12 @@ export function AssetListPage() {
                     }
 
                     try {
+                        const folderPath = AssetsApiService.normalizeFolderPath(item.pathFromRoot);
+                        // Refused before the confirmation, so nobody confirms a deletion that cannot be requested.
+                        if (!AssetsApiService.isAddressableStoragePath(folderPath)) {
+                            throw new UnaddressableStoragePathError(folderPath);
+                        }
+
                         const confirmed = await confirm({
                             isDestructive: true,
                             title: `Ordner ${item.filename} löschen`,
@@ -414,10 +447,7 @@ export function AssetListPage() {
                             return;
                         }
 
-                        await new AssetsApiService(api).deleteFolder(
-                            providerId,
-                            AssetsApiService.normalizeFolderPath(item.pathFromRoot),
-                        );
+                        await new AssetsApiService(api).deleteFolder(providerId, folderPath);
                         dispatch(showSuccessSnackbar('Ordner erfolgreich gelöscht.'));
                         handleListRefresh();
                     } catch (err) {

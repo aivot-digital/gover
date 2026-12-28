@@ -1,6 +1,9 @@
 import {SortOrder} from '../components/generic-list/generic-list-props';
 import {Page} from '../models/dtos/page';
 import {BaseApiService} from './base-api-service';
+import {listAllAsSinglePage} from '../utils/page-utils';
+
+const LIST_ALL_PAGE_SIZE = 999;
 
 export abstract class BaseReadApiService<ListRes, DetailsRes, Id, Filter, SortFields = keyof DetailsRes extends string ? keyof DetailsRes : never> extends BaseApiService {
     protected readonly path: string;
@@ -15,7 +18,7 @@ export abstract class BaseReadApiService<ListRes, DetailsRes, Id, Filter, SortFi
     }
 
     public async listAll(filters?: Partial<Filter>) {
-        return await this.list(0, 999, undefined, undefined, filters);
+        return await listAllAsSinglePage((page) => this.list(page, LIST_ALL_PAGE_SIZE, undefined, undefined, filters));
     }
 
     public async listAllOrdered(
@@ -23,7 +26,7 @@ export abstract class BaseReadApiService<ListRes, DetailsRes, Id, Filter, SortFi
         order?: SortOrder,
         filters?: Partial<Filter>,
     ) {
-        return await this.list(0, 999, sort, order, filters);
+        return await listAllAsSinglePage((page) => this.list(page, LIST_ALL_PAGE_SIZE, sort, order, filters));
     }
 
     public async list(

@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.config.services;
 
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
+import de.aivot.prosuna.backend.config.filters.SystemConfigFilter;
 import de.aivot.prosuna.backend.config.models.SystemConfigDefinition;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
@@ -10,6 +11,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 
 import java.util.List;
@@ -59,6 +61,24 @@ class SystemConfigServiceTest {
         var exception = assertThrows(ResponseException.class, () -> service.getValue("unknown.config"));
 
         assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+    }
+
+    @Test
+    void listShouldReturnStoredValuesForDefinitionsMatchedByAPartOfTheirKey() {
+        var repository = mock(SystemConfigRepository.class);
+        var service = new SystemConfigService(repository, List.of(new BooleanSystemConfigDefinition()));
+        when(repository.findAllById(List.of(BooleanSystemConfigDefinition.KEY)))
+                .thenReturn(List.of(new SystemConfigEntity()
+                        .setKey(BooleanSystemConfigDefinition.KEY)
+                        .setValue("true")
+                        .setPublicConfig(false)));
+
+        var page = service.list(PageRequest.of(0, 10), SystemConfigFilter.create().setKey("BOOL"));
+
+        assertEquals(1, page.getTotalElements());
+        assertEquals(BooleanSystemConfigDefinition.KEY, page.getContent().getFirst().getKey());
+        // Without the stored value, the default "false" of the definition would be returned.
+        assertEquals("true", page.getContent().getFirst().getValue());
     }
 
     @Test
