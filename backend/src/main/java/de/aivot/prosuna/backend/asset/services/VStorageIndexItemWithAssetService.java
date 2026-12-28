@@ -103,14 +103,14 @@ public class VStorageIndexItemWithAssetService implements ReadEntityService<VSto
         }
 
         var mimeTypePath = builder.lower(root.get("mimeType").as(String.class));
-        var predicates = new ArrayList<jakarta.persistence.criteria.Predicate>(contentTypes.size());
+        var predicates = new ArrayList<jakarta.persistence.criteria.Predicate>(contentTypes.size() + 1);
+
+        // The filter narrows down files. A folder has no content type and stays among the hits, as it stays in the
+        // list of a folder: otherwise a folder could be browsed to but not be found.
+        predicates.add(builder.isTrue(root.get("directory").as(Boolean.class)));
 
         for (var contentType : contentTypes) {
             predicates.add(createContentTypeMatchPredicate(builder, mimeTypePath, contentType));
-        }
-
-        if (predicates.size() == 1) {
-            return predicates.get(0);
         }
 
         return builder.or(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
