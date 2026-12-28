@@ -1394,6 +1394,68 @@ describe('AssetExplorer folders the storage no longer has', () => {
         await showsNames(['bericht.txt']);
     });
 
+    describe('when a search states the opened folder as missing', () => {
+        const inside = ['akte-1.txt', 'akte-2.txt', 'akte-3.txt'].map((name) => file(name, '/Alt-Archiv/'));
+        const refusedFile = 'Diese Datei fehlt im Speicher und kann nicht ausgewählt werden.';
+        const explorer = (reloadToken: number, onFileSelect: (item: StorageIndexItem) => void) => (
+            <ThemeProvider theme={theme}>
+                <AssetExplorer
+                    providerId={7}
+                    showTopNavigationBar={true}
+                    reloadToken={reloadToken}
+                    onFileSelect={onFileSelect}
+                    disableMissingFiles={true}
+                />
+            </ThemeProvider>
+        );
+
+        /**
+         * Opens the folder and lets a search state it and the first of its three files as missing. The other two
+         * files are not among the hits, so no answer says anything about them.
+         */
+        async function afterSearchStatedOpenedFolderAsMissing(onFileSelect: (item: StorageIndexItem) => void) {
+            const user = userEvent.setup();
+            serveFolders({'/': [folder('Alt-Archiv')], '/Alt-Archiv/': inside});
+            serveHits([missingFolder, {...inside[0], missing: true}]);
+            const view = render(explorer(0, onFileSelect));
+            await screen.findByRole('grid');
+            await user.click(await findInTable('Alt-Archiv'));
+            await showsNames(['akte-1.txt', 'akte-2.txt', 'akte-3.txt']);
+            searchFor('alt');
+            await showsNames(['Alt-Archiv', 'akte-1.txt']);
+            searchFor('');
+            await showsNames(['akte-1.txt', 'akte-2.txt', 'akte-3.txt']);
+            return {user, view};
+        }
+
+        it('locks every entry of the folder, also those no answer said anything about', async () => {
+            const onFileSelect = vi.fn();
+            const {user} = await afterSearchStatedOpenedFolderAsMissing(onFileSelect);
+
+            // What lies in a folder the storage no longer has is missing as well.
+            expect(within(nameCells()[2]).getByText('Fehlend')).toBeVisible();
+            await user.click(await findInTable('akte-3.txt'));
+            await tableHasSettled();
+            expect(onFileSelect).not.toHaveBeenCalled();
+            expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: refusedFile}),
+            }));
+        });
+
+        it('offers an entry of the folder again once a later list of the server contains it', async () => {
+            const onFileSelect = vi.fn();
+            const {user, view} = await afterSearchStatedOpenedFolderAsMissing(onFileSelect);
+            expect(within(nameCells()[2]).getByText('Fehlend')).toBeVisible();
+
+            // The entries are loaded again, and the list of the server contains the file: the storage has it.
+            view.rerender(explorer(1, onFileSelect));
+            await waitFor(() => expect(within(nameCells()[2]).queryByText('Fehlend')).not.toBeInTheDocument());
+            await user.click(await findInTable('akte-3.txt'));
+
+            expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({pathFromRoot: '/Alt-Archiv/akte-3.txt'}));
+        });
+    });
+
     it('does not let the answer to an earlier request lift the lock of a file', async () => {
         const user = userEvent.setup();
         const onFileSelect = vi.fn();

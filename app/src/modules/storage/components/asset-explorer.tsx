@@ -211,6 +211,17 @@ function getContainingFolderPath(item: StorageIndexItem): string {
     return getFolderPath(isDirectory(item) ? item.pathFromRoot.replace(/\/+$/, '') : item.pathFromRoot);
 }
 
+/** The paths of the folders an entry lies in, from the innermost one up to the one right below the root folder. */
+function getFolderPathsAbove(pathFromRoot: string): string[] {
+    const names = pathFromRoot.split('/').filter((name) => name.length > 0);
+    const folderPaths: string[] = [];
+    for (let depth = names.length - 1; depth >= 1; depth--) {
+        folderPaths.push(`/${names.slice(0, depth).join('/')}/`);
+    }
+
+    return folderPaths;
+}
+
 function matchesMimeTypeFilter(itemMimeType: string, filterMimeType: string): boolean {
     const normalizedFilter = filterMimeType.trim().toLowerCase();
     if (normalizedFilter.length === 0) {
@@ -495,7 +506,18 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     // The number of the request sent last, see `EntryState.asOf`.
     const requestCountRef = useRef(0);
     const isMissing = useCallback((item: StorageIndexItem): boolean => {
-        return entryStates.get(item.pathFromRoot)?.missing ?? item.missing === true;
+        const own = entryStates.get(item.pathFromRoot);
+        // What lies in a folder the storage no longer has is missing as well. A search only states the entries
+        // among its hits, so the others of such a folder would still pass for present. That holds until a later
+        // answer states the entry itself again.
+        for (const folderPath of getFolderPathsAbove(item.pathFromRoot)) {
+            const folder = entryStates.get(folderPath);
+            if (folder?.missing === true && (own == null || folder.asOf > own.asOf)) {
+                return true;
+            }
+        }
+
+        return own?.missing ?? item.missing === true;
     }, [entryStates]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
