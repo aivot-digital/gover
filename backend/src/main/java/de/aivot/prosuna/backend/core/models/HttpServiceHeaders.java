@@ -4,8 +4,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.BiConsumer;
 
 /**
@@ -54,9 +54,10 @@ public class HttpServiceHeaders {
     public static final String APPLICATION_X_WWW_FORM_URLENCODED = "application/x-www-form-urlencoded";
 
     /**
-     * Internal map storing header key-value pairs.
+     * Internal map storing header key-value pairs. Header names are case-insensitive (RFC 9110), so setting a name
+     * again in another case replaces the value instead of sending the header twice.
      */
-    private final Map<String, String> headers = new HashMap<>();
+    private final Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 
     /**
      * Creates a new, empty {@code HttpServiceHeaders} instance.

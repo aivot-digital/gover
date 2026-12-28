@@ -63,4 +63,21 @@ describe('FormTriggerApiService', () => {
         });
         expect(result).toBe(identitySlots);
     });
+
+    it('loads every page of the public form list', async () => {
+        const first = {processSlug: 'a', formSlug: 'a', processVersion: 1, formTitle: 'A', updated: ''};
+        const second = {processSlug: 'b', formSlug: 'b', processVersion: 1, formTitle: 'B', updated: ''};
+        const get = vi
+            .spyOn(BaseApiService.prototype, 'get')
+            .mockResolvedValueOnce({content: [first], page: {size: 999, number: 0, totalElements: 1000, totalPages: 2}})
+            .mockResolvedValueOnce({content: [second], page: {size: 999, number: 1, totalElements: 1000, totalPages: 2}});
+
+        const result = await new FormTriggerApiService().listPublicAll();
+
+        expect(result.content).toEqual([first, second]);
+        expect(get.mock.calls).toEqual([
+            ['/api/public/forms/', {query: {page: 0, size: 999, sort: 'id,ASC'}, skipAuthCheck: true}],
+            ['/api/public/forms/', {query: {page: 1, size: 999, sort: 'id,ASC'}, skipAuthCheck: true}],
+        ]);
+    });
 });

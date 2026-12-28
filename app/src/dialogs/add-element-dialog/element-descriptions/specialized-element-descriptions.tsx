@@ -220,7 +220,7 @@ export const specializedElementDescriptions: Partial<Record<ElementType, ReactNo
             key={ElementType.HtmlTemplateInput}
             usage="Wählen Sie eine HTML-Vorlage aus und passen Sie deren vorgesehene Text- oder Bildbereiche an, zum Beispiel für ein später erzeugtes Dokument."
             settings="Über **„HTML-Vorlage auswählen“** hinterlegen Sie eine HTML-Datei. **„Anpassen“** öffnet die in der Vorlage vorgesehenen bearbeitbaren Bereiche."
-            notes="Die HTML-Datei muss bereitgestellt sein und passende bearbeitbare Bereiche enthalten. Beim Wechsel der Vorlage werden die bisherigen Anpassungen dieses Feldes zurückgesetzt."
+            notes="Die HTML-Datei muss bereitgestellt sein und passende bearbeitbare Bereiche enthalten. Beim Wechsel der Vorlage bleiben Anpassungen für Bereiche erhalten, die die neue Vorlage mit demselben Schlüssel und Typ enthält. Gehen Anpassungen verloren, fragt Prosuna vor dem Wechsel nach."
             technicalDetails={[
                 '- Datentyp: Objekt (`Object`) mit `assetKey` für den Dateischlüssel der Vorlage und `slots` für die zugeordneten Anpassungen.',
                 '- Die Vorlage kennzeichnet Bereiche über `data-slot` und ihren Typ über `data-slot-type`. Unterstützt werden `text`, `richtext` und `image`.',

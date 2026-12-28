@@ -16,6 +16,6 @@
   "author": "",
   "license": "Sustainable Use License (see LICENSE file)",
   "dependencies": {
-    "mjml": "^5.3.0"
+    "mjml": "^5.4.1"
   }
 }

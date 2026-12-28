@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.enums.StorageConnectionFailure;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.filters.StorageProviderFilter;
 import de.aivot.prosuna.backend.storage.models.*;
@@ -30,7 +31,10 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +43,17 @@ import java.util.regex.Pattern;
 @Component
 public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<S3StorageProviderDefinitionV1.Config> {
     private static final String ACCESS_DENIED_ERROR_CODE = "AccessDenied";
+    private static final String PRECONDITION_FAILED_ERROR_CODE = "PreconditionFailed";
+    // S3 answers a request header it does not support with this code.
+    private static final String NOT_IMPLEMENTED_ERROR_CODE = "NotImplemented";
+    private static final String WRITABLE_CHECK_OBJECT_PREFIX = "permissions-check-temp-";
+    private static final String WRITABLE_CHECK_FAILED_MESSAGE = "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.";
+    private static final String CONNECTION_FAILED_MESSAGE = "Die Verbindung zum S3-kompatiblen Speicher konnte nicht hergestellt werden.";
+
+    // The general rule for bucket names: 3 to 63 characters, lowercase letters, digits, dots and hyphens, starting and
+    // ending with a letter or a digit. It only selects the explanation; the S3 client decides whether a name is valid.
+    private static final Pattern BUCKET_NAME_LENGTH_AND_CHARACTERS = Pattern.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]");
+    private static final Pattern IP_ADDRESS_SHAPE = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
 
     private final SecretService secretService;
     private final KnownExtensionsService knownExtensionsService;
@@ -105,6 +120,20 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public void validateConfiguration(@Nonnull StorageProviderEntity provider, Config config) throws ResponseException {
+        // The S3 client rejects such an endpoint or bucket name on every request, so the provider could never be used.
+        var invalidEndpoint = describeInvalidEndpoint(config.endpoint);
+        var invalidBucketName = describeInvalidBucketName(config.bucket);
+        if (invalidEndpoint != null || invalidBucketName != null) {
+            var derivedRuntimeData = new DerivedRuntimeElementData();
+            if (invalidEndpoint != null) {
+                derivedRuntimeData.putError("endpoint", invalidEndpoint);
+            }
+            if (invalidBucketName != null) {
+                derivedRuntimeData.putError("bucket", invalidBucketName);
+            }
+            throw ResponseException.badRequest(invalidEndpoint != null ? invalidEndpoint : invalidBucketName, derivedRuntimeData);
+        }
+
         // Check if another storage provider with this endpoint and bucket exists
         var filter = StorageProviderFilter
                 .create()
@@ -206,7 +235,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public void testConnection(@Nonnull Config config, @Nonnull Boolean mustCheckWritable) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var bucketTestRequest = BucketExistsArgs
                 .builder()
@@ -218,7 +247,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             bucketExists = client
                     .bucketExists(bucketTestRequest);
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Verbindung zum S3-kompatiblen Speicher konnte nicht hergestellt werden.");
+            throw failure(e, CONNECTION_FAILED_MESSAGE);
         }
 
         if (!bucketExists) {
@@ -226,43 +255,173 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         }
 
         if (mustCheckWritable) {
-            String testObjectName = "permissions-check-temp";
-
-            try {
-                // 1. Attempt a 0-byte upload
-                // This is the "PutObject" action
-                client.putObject(
-                        PutObjectArgs.builder()
-                                .bucket(config.bucket)
-                                .object(testObjectName)
-                                .stream(new ByteArrayInputStream(new byte[0]), 0L, -1L)
-                                .build()
-                );
-
-                // 2. Clean up immediately
-                client.removeObject(
-                        RemoveObjectArgs.builder()
-                                .bucket(config.bucket)
-                                .object(testObjectName)
-                                .build()
-                );
-            } catch (ErrorResponseException e) {
-                if (ACCESS_DENIED_ERROR_CODE.equals(e.errorResponse().code())) {
-                    throw new StorageException("Auf den S3-kompatiblen Speicher kann nicht schreibend zugegriffen werden. Bitte überprüfen Sie die Berechtigungen des Access Keys.");
-                } else {
-                    throw new StorageException(e, "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.");
-                }
-            } catch (MinioException e) {
-                throw new StorageException(e, "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.");
-            }
+            checkWritable(client, config.bucket);
         }
+    }
+
+    /**
+     * Proves that Prosuna can create and remove objects by doing both with a test object of its own. The check
+     * requires both rights because Prosuna also removes and moves objects of a writable storage.
+     * <p>
+     * The check never replaces or removes an object it did not create. The test object gets a unique name, which also
+     * keeps concurrent checks apart, and is only created if that name is free. It repeats its name as content, so the
+     * check recognizes its own object where the outcome of the write is unknown.
+     * <p>
+     * A request can end without an answer of the storage, for example when the connection breaks off. Such a
+     * {@link MinioException} is no {@link ErrorResponseException} and leaves open whether the storage carried the
+     * request out.
+     */
+    private void checkWritable(@Nonnull S3Client client, @Nonnull String bucket) throws StorageException {
+        var testObjectName = WRITABLE_CHECK_OBJECT_PREFIX + UUID.randomUUID();
+
+        createWritableCheckObject(client, bucket, testObjectName);
+
+        try {
+            removeWritableCheckObject(client, bucket, testObjectName);
+        } catch (ErrorResponseException e) {
+            if (ACCESS_DENIED_ERROR_CODE.equals(e.errorResponse().code())) {
+                // Writing worked, so the missing right is named instead of reporting the storage as not writable.
+                throw new StorageException(
+                        e,
+                        "Die Testdatei %s wurde angelegt, konnte aber nicht wieder entfernt werden: " +
+                                "Dem Access Key fehlt das Recht, Dateien im Bucket %s zu löschen. " +
+                                "Die Testdatei liegt noch im Bucket. Entfernen Sie sie dort und prüfen Sie die Berechtigungen des Access Keys.",
+                        StringUtils.quote(testObjectName),
+                        StringUtils.quote(bucket)
+                );
+            }
+            throw writableCheckObjectNotRemoved(e, bucket, testObjectName);
+        } catch (MinioException e) {
+            throw writableCheckObjectNotRemoved(e, bucket, testObjectName);
+        }
+    }
+
+    /**
+     * Creates the test object of the writable check. Returns only if the object exists and belongs to this check.
+     */
+    private void createWritableCheckObject(@Nonnull S3Client client,
+                                           @Nonnull String bucket,
+                                           @Nonnull String testObjectName) throws StorageException {
+        try {
+            try {
+                putWritableCheckObject(client, bucket, testObjectName, true);
+            } catch (ErrorResponseException e) {
+                if (!NOT_IMPLEMENTED_ERROR_CODE.equals(e.errorResponse().code())) {
+                    throw e;
+                }
+                // Not every S3-compatible storage can create an object only if its name is free. Such a storage
+                // would never pass the check, so the unique name has to protect existing objects on its own there.
+                putWritableCheckObject(client, bucket, testObjectName, false);
+            }
+        } catch (ErrorResponseException e) {
+            var errorCode = e.errorResponse().code();
+            if (ACCESS_DENIED_ERROR_CODE.equals(errorCode)) {
+                throw new StorageException(
+                        e,
+                        "Im S3-kompatiblen Speicher konnte keine Testdatei angelegt werden: " +
+                                "Dem Access Key fehlt das Recht, Dateien in den Bucket %s zu schreiben. " +
+                                "Prüfen Sie die Berechtigungen des Access Keys.",
+                        StringUtils.quote(bucket)
+                );
+            }
+            if (PRECONDITION_FAILED_ERROR_CODE.equals(errorCode)) {
+                // The HTTP client repeats a request whose answer was lost. The repetition then meets the object the
+                // first attempt created, which the check still has to remove.
+                if (isOwnWritableCheckObject(client, bucket, testObjectName)) {
+                    return;
+                }
+                throw new StorageException(
+                        e,
+                        "Unter dem Namen der Testdatei %s existiert bereits eine Datei im S3-kompatiblen Speicher. " +
+                                "Sie wurde nicht verändert. Führen Sie den Test erneut aus.",
+                        StringUtils.quote(testObjectName)
+                );
+            }
+            throw new StorageException(e, WRITABLE_CHECK_FAILED_MESSAGE);
+        } catch (MinioException e) {
+            // Without an answer of the storage the object may exist nevertheless, for example after a lost connection.
+            if (isOwnWritableCheckObject(client, bucket, testObjectName)) {
+                try {
+                    removeWritableCheckObject(client, bucket, testObjectName);
+                } catch (MinioException removalFailure) {
+                    e.addSuppressed(removalFailure);
+                }
+            }
+            throw failure(e, WRITABLE_CHECK_FAILED_MESSAGE);
+        }
+    }
+
+    private static void putWritableCheckObject(@Nonnull S3Client client,
+                                               @Nonnull String bucket,
+                                               @Nonnull String testObjectName,
+                                               boolean onlyIfNameIsFree) throws MinioException {
+        var content = testObjectName.getBytes(StandardCharsets.UTF_8);
+        var putObjectArgs = PutObjectArgs
+                .builder()
+                .bucket(bucket)
+                .object(testObjectName)
+                .stream(new ByteArrayInputStream(content), (long) content.length, -1L);
+
+        if (onlyIfNameIsFree) {
+            // Lets the storage reject the write instead of replacing an object that already has this name.
+            putObjectArgs.headers(Map.of("If-None-Match", "*"));
+        }
+
+        client.putObject(putObjectArgs.build());
+    }
+
+    private static void removeWritableCheckObject(@Nonnull S3Client client,
+                                                  @Nonnull String bucket,
+                                                  @Nonnull String testObjectName) throws MinioException {
+        client.removeObject(
+                RemoveObjectArgs
+                        .builder()
+                        .bucket(bucket)
+                        .object(testObjectName)
+                        .build()
+        );
+    }
+
+    /**
+     * Tells whether the object under the name of a test object was created by the check with that name. Without
+     * that proof the object counts as someone else's and stays untouched.
+     */
+    private static boolean isOwnWritableCheckObject(@Nonnull S3Client client,
+                                                    @Nonnull String bucket,
+                                                    @Nonnull String testObjectName) {
+        var expectedContent = testObjectName.getBytes(StandardCharsets.UTF_8);
+        var getObjectArgs = GetObjectArgs
+                .builder()
+                .bucket(bucket)
+                .object(testObjectName)
+                .build();
+
+        try (var content = client.getObject(getObjectArgs)) {
+            // Reading one byte more tells a longer object with the same beginning apart.
+            return Arrays.equals(expectedContent, content.readNBytes(expectedContent.length + 1));
+        } catch (MinioException | IOException e) {
+            return false;
+        }
+    }
+
+    @Nonnull
+    private static StorageException writableCheckObjectNotRemoved(@Nonnull MinioException cause,
+                                                                  @Nonnull String bucket,
+                                                                  @Nonnull String testObjectName) {
+        return new StorageException(
+                cause,
+                "Die Testdatei %s wurde angelegt, konnte aber nicht wieder aus dem S3-kompatiblen Speicher entfernt werden. " +
+                        "Prüfen Sie, ob sie noch im Bucket %s liegt, und entfernen Sie sie dort.",
+                StringUtils.quote(testObjectName),
+                StringUtils.quote(bucket)
+        );
     }
 
     @Nonnull
     @Override
     public Optional<StorageFolder> retrieveFolder(@Nonnull Config config, @Nonnull String pathFromRoot, boolean recursive) throws StorageException {
         var normalizedPath = toSuffixWithSlash(toPrefixWithSlash(pathFromRoot));
-        var client = getClient(config);
+        var client = client(config);
 
         var listObjectsArgs = ListObjectsArgs
                 .builder()
@@ -347,6 +506,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     public StorageFolder createFolder(@Nonnull Config config, @Nonnull String pathFromRoot) throws StorageException {
         var normalizedPath = toSuffixWithSlash(toPrefixWithSlash(pathFromRoot));
         if (!"/".equals(normalizedPath)) {
+            var client = client(config);
             var putObjectArgs = PutObjectArgs
                     .builder()
                     .bucket(config.bucket)
@@ -355,9 +515,9 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                     .build();
 
             try {
-                getClient(config).putObject(putObjectArgs);
+                client.putObject(putObjectArgs);
             } catch (MinioException e) {
-                throw new StorageException(e, "Der Ordner konnte nicht im S3-kompatiblen Speicher erstellt werden.");
+                throw failure(e, "Der Ordner konnte nicht im S3-kompatiblen Speicher erstellt werden.");
             }
         }
 
@@ -413,7 +573,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
         var sourcePrefix = normalizedSourcePath.substring(1);
         var targetPrefix = normalizedTargetPath.substring(1);
-        var client = getClient(config);
+        var client = client(config);
 
         var listArgs = ListObjectsArgs
                 .builder()
@@ -449,12 +609,18 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public void deleteFolder(@Nonnull Config config, @Nonnull String path) throws StorageException {
-        var client = getClient(config);
+        var normalizedPath = toSuffixWithSlash(toPrefixWithSlash(path));
+        // The root folder has an empty prefix, which matches every object of the bucket.
+        if ("/".equals(normalizedPath)) {
+            throw new StorageException("Das Stammverzeichnis des S3-kompatiblen Speichers kann nicht gelöscht werden.");
+        }
+
+        var client = client(config);
 
         var listArgs = ListObjectsArgs
                 .builder()
                 .bucket(config.bucket)
-                .prefix(path.substring(1))
+                .prefix(normalizedPath.substring(1))
                 .recursive(true)
                 .build();
 
@@ -465,10 +631,14 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             try {
                 item = object.get();
             } catch (MinioException e) {
-                throw new StorageException(e, "Fehler beim Auflisten der Objekte im S3-kompatiblen Speicher.");
+                throw failure(e, "Fehler beim Auflisten der Objekte im S3-kompatiblen Speicher.");
             }
 
             objectsToDelete.add(new DeleteRequest.Object(item.objectName()));
+        }
+
+        if (objectsToDelete.isEmpty()) {
+            return;
         }
 
         var removeArgs = RemoveObjectsArgs
@@ -477,8 +647,26 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 .objects(objectsToDelete)
                 .build();
 
-        client
-                .removeObjects(removeArgs);
+        // The client removes the objects lazily: the requests are only sent while the result is iterated. The result
+        // contains an entry for every object that could not be removed.
+        String firstFailedObjectName = null;
+        for (var result : client.removeObjects(removeArgs)) {
+            try {
+                var failedObjectName = result.get().objectName();
+                if (firstFailedObjectName == null) {
+                    firstFailedObjectName = failedObjectName;
+                }
+            } catch (MinioException e) {
+                throw failure(e, "Der Ordner konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.");
+            }
+        }
+
+        if (firstFailedObjectName != null) {
+            throw new StorageException(
+                    "Das Objekt %s konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.",
+                    StringUtils.quote(firstFailedObjectName)
+            );
+        }
     }
 
     @Nonnull
@@ -490,6 +678,8 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
         var userMetadata = toUserMetadata(metadata);
 
+        var client = client(config);
+
         var putObjectArgs = PutObjectArgs
                 .builder()
                 .bucket(config.bucket)
@@ -499,12 +689,10 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 .contentType(mimeType)
                 .build();
 
-        var client = getClient(config);
-
         try {
             client.putObject(putObjectArgs);
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Datei konnte nicht im S3-kompatiblen Speicher gespeichert werden.");
+            throw failure(e, "Die Datei konnte nicht im S3-kompatiblen Speicher gespeichert werden.");
         }
 
         return retrieveDocument(config, path).orElseGet(() -> new StorageDocument(
@@ -521,7 +709,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                                                   @Nonnull String pathFromRoot,
                                                   @Nonnull StorageItemMetadata metadata) throws StorageException {
         var userMetadata = toUserMetadata(metadata);
-        var client = getClient(config);
+        var client = client(config);
         var statObjectArgs = StatObjectArgs
                 .builder()
                 .bucket(config.bucket)
@@ -537,7 +725,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             }
             throw new StorageException(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
+            throw failure(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
         }
 
         var copyObjectArgsBuilder = CopyObjectArgs
@@ -566,7 +754,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             }
             throw new StorageException(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
+            throw failure(e, "Die Metadaten der Datei konnten im S3-kompatiblen Speicher nicht aktualisiert werden.");
         }
 
         return retrieveDocument(config, pathFromRoot).orElseGet(() -> new StorageDocument(
@@ -580,7 +768,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     @Nonnull
     @Override
     public Optional<StorageDocument> retrieveDocument(@Nonnull Config config, @Nonnull String path) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var statObjectArgs = StatObjectArgs
                 .builder()
@@ -597,7 +785,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             }
             throw new StorageException(e, "Fehler beim Abrufen der Datei aus dem S3-kompatiblen Speicher.");
         } catch (MinioException e) {
-            throw new StorageException(e, "Fehler beim Abrufen der Datei aus dem S3-kompatiblen Speicher.");
+            throw failure(e, "Fehler beim Abrufen der Datei aus dem S3-kompatiblen Speicher.");
         }
 
         var metadata = fromUserMetadata(response.userMetadata());
@@ -613,7 +801,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     @Nonnull
     @Override
     public InputStream retrieveDocumentContent(@Nonnull Config config, @Nonnull String pathFromRoot) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var getObjectArgs = GetObjectArgs
                 .builder()
@@ -625,7 +813,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         try {
             inputStream = client.getObject(getObjectArgs);
         } catch (MinioException e) {
-            throw new StorageException(e, "Fehler beim Abrufen der Datei aus dem S3-kompatiblen Speicher.");
+            throw failure(e, "Fehler beim Abrufen der Datei aus dem S3-kompatiblen Speicher.");
         }
 
         return inputStream;
@@ -633,7 +821,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public boolean documentExists(@Nonnull Config config, @Nonnull String path) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var statObjectArgs = StatObjectArgs
                 .builder()
@@ -650,7 +838,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             }
             throw new StorageException(e, "Fehler beim Überprüfen der Existenz der Datei im S3-kompatiblen Speicher.");
         } catch (MinioException e) {
-            throw new StorageException(e, "Fehler beim Überprüfen der Existenz der Datei im S3-kompatiblen Speicher.");
+            throw failure(e, "Fehler beim Überprüfen der Existenz der Datei im S3-kompatiblen Speicher.");
         }
     }
 
@@ -674,7 +862,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     public StorageDocument copyDocument(@Nonnull Config config,
                                         @Nonnull String sourcePathFromRoot,
                                         @Nonnull String targetPathFromRoot) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var copyObjectArgs = CopyObjectArgs
                 .builder()
@@ -697,7 +885,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             }
             throw new StorageException(e, "Die Datei konnte nicht im S3-kompatiblen Speicher kopiert werden.");
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Datei konnte nicht im S3-kompatiblen Speicher kopiert werden.");
+            throw failure(e, "Die Datei konnte nicht im S3-kompatiblen Speicher kopiert werden.");
         }
 
         return retrieveDocument(config, targetPathFromRoot).orElseGet(() -> new StorageDocument(
@@ -710,7 +898,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public void deleteDocument(@Nonnull Config config, @Nonnull String path) throws StorageException {
-        var client = getClient(config);
+        var client = client(config);
 
         var removeObjectArgs = RemoveObjectArgs
                 .builder()
@@ -721,11 +909,30 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         try {
             client.removeObject(removeObjectArgs);
         } catch (MinioException e) {
-            throw new StorageException(e, "Die Datei konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.");
+            throw failure(e, "Die Datei konnte nicht aus dem S3-kompatiblen Speicher gelöscht werden.");
         }
     }
 
+    /**
+     * Returns the client for the requests of a provider. A provider that was saved before its configuration was
+     * checked can still carry a bucket name the S3 client rejects; it is reported here, before a request is built.
+     */
+    @Nonnull
+    private S3Client client(@Nonnull Config config) throws StorageException {
+        var invalidBucketName = describeInvalidBucketName(config.bucket);
+        if (invalidBucketName != null) {
+            throw new StorageException(invalidBucketName);
+        }
+
+        return new S3Client(getClient(config));
+    }
+
     MinioClient getClient(@Nonnull Config config) throws StorageException {
+        var invalidEndpoint = describeInvalidEndpoint(config.endpoint);
+        if (invalidEndpoint != null) {
+            throw new StorageException(invalidEndpoint);
+        }
+
         UUID secretUUID;
         try {
             secretUUID = UUID
@@ -750,6 +957,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 .builder()
                 .endpoint(config.endpoint)
                 .credentials(config.accessKey, storageSecretKey)
+                .httpClient(S3Client.newHttpClient())
                 .build();
         // MinIO waits up to 5 minutes by default. The limits apply to each network operation, not to a whole transfer.
         var connectTimeout = TimeUnit.SECONDS.toMillis(httpServiceProperties.getConnectionTimeoutSeconds());
@@ -758,17 +966,108 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         return client;
     }
 
+    /**
+     * Describes a request that failed. A failed connection gets the same message for every operation, with the reason
+     * where it is known. An answer of the storage keeps the message of the operation.
+     */
+    @Nonnull
+    private static StorageException failure(@Nonnull MinioException cause, @Nonnull String format, Object... args) {
+        if (!(cause instanceof S3Client.ConnectionFailedException)) {
+            return new StorageException(cause, format, args);
+        }
+
+        // The technical message of the HTTP client stays in the cause. The message does not name the endpoint either,
+        // because it also reaches staff who cannot see the configuration of the storage provider.
+        var reason = StorageConnectionFailure
+                .of(cause)
+                .map(failure -> switch (failure) {
+                    case Unreachable -> "Der Speicher ist unter dem angegebenen Endpoint nicht erreichbar. Prüfen Sie Adresse und Port.";
+                    case NoAnswerInTime -> "Der Speicher hat nicht rechtzeitig geantwortet.";
+                    case UnknownServerName -> "Der Servername im Endpoint wurde nicht gefunden. Prüfen Sie die Schreibweise.";
+                    case EncryptionFailed -> "Die verschlüsselte Verbindung (HTTPS) konnte nicht aufgebaut werden. " +
+                            "Prüfen Sie, ob der Endpoint HTTPS anbietet und ob der Prosuna-Server sein Zertifikat akzeptiert.";
+                });
+
+        return new StorageException(
+                reason.map(sentence -> CONNECTION_FAILED_MESSAGE + " " + sentence).orElse(CONNECTION_FAILED_MESSAGE),
+                cause
+        );
+    }
+
+    /**
+     * Explains why a bucket name cannot be used, or returns {@code null} for a valid name. The S3 client rejects
+     * invalid names with an English message of its own, so its check decides and this method only explains.
+     */
+    @Nullable
+    static String describeInvalidBucketName(@Nullable String bucket) {
+        if (StringUtils.isNullOrEmpty(bucket)) {
+            return "Geben Sie einen Bucket-Namen an.";
+        }
+
+        try {
+            BucketExistsArgs.builder().bucket(bucket).build();
+            return null;
+        } catch (IllegalArgumentException e) {
+            var invalidName = "Der Bucket-Name %s ist kein gültiger S3-Bucket-Name. ".formatted(StringUtils.quote(bucket));
+            if (BUCKET_NAME_LENGTH_AND_CHARACTERS.matcher(bucket).matches()) {
+                if (bucket.contains("..") || bucket.contains(".-") || bucket.contains("-.")) {
+                    return invalidName + "Zwei Punkte hintereinander und ein Punkt direkt neben einem Bindestrich sind nicht erlaubt.";
+                }
+                if (IP_ADDRESS_SHAPE.matcher(bucket).matches()) {
+                    return invalidName + "Er darf nicht wie eine IP-Adresse aufgebaut sein.";
+                }
+            }
+            return invalidName + "Er muss 3 bis 63 Zeichen lang sein, darf nur Kleinbuchstaben, Ziffern, Punkte und Bindestriche " +
+                    "enthalten und muss mit einem Buchstaben oder einer Ziffer beginnen und enden.";
+        }
+    }
+
+    /**
+     * Explains why an endpoint cannot be used, or returns {@code null} for a valid endpoint. As with the bucket name,
+     * the check of the S3 client decides.
+     */
+    @Nullable
+    static String describeInvalidEndpoint(@Nullable String endpoint) {
+        if (StringUtils.isNullOrEmpty(endpoint)) {
+            return "Geben Sie einen Endpoint an.";
+        }
+
+        try {
+            MinioClient.builder().endpoint(endpoint);
+            return null;
+        } catch (IllegalArgumentException e) {
+            if (isWebAddressWithPath(endpoint)) {
+                return "Der Endpoint %s darf keinen Pfad enthalten. Geben Sie nur die Adresse des Speichers an, zum Beispiel https://s3.example.org."
+                        .formatted(StringUtils.quote(endpoint));
+            }
+            return "Der Endpoint %s ist keine gültige Adresse. Geben Sie die Adresse des Speichers mit http:// oder https:// an, zum Beispiel https://s3.example.org."
+                    .formatted(StringUtils.quote(endpoint));
+        }
+    }
+
+    private static boolean isWebAddressWithPath(@Nonnull String endpoint) {
+        try {
+            var uri = URI.create(endpoint.trim());
+            var isWebAddress = ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null;
+            var path = uri.getPath();
+            return isWebAddress && path != null && !path.isEmpty() && !"/".equals(path);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     @Nonnull
     private Item getListedObject(@Nonnull Result<Item> objectResult) throws StorageException {
         try {
             return objectResult.get();
         } catch (MinioException e) {
-            throw new StorageException(e, "Fehler beim Auflisten der Objekte im S3-kompatiblen Speicher.");
+            throw failure(e, "Fehler beim Auflisten der Objekte im S3-kompatiblen Speicher.");
         }
     }
 
     private void copyFolderObject(@Nonnull Config config,
-                                  @Nonnull MinioClient client,
+                                  @Nonnull S3Client client,
                                   @Nonnull String sourcePrefix,
                                   @Nonnull String targetPrefix,
                                   @Nonnull Item object) throws StorageException {
@@ -792,7 +1091,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
         try {
             client.copyObject(copyArgs);
         } catch (MinioException e) {
-            throw new StorageException(e, "Der Ordner konnte nicht im S3-kompatiblen Speicher kopiert werden.");
+            throw failure(e, "Der Ordner konnte nicht im S3-kompatiblen Speicher kopiert werden.");
         }
     }
 

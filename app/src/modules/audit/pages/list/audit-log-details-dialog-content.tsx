@@ -4,6 +4,9 @@ import {AuditLogEntity} from '../../models/audit-log-entity';
 import {getActorTypeColor, getActorTypeIcon, getActorTypeLabel} from '../../data/actor-type';
 import {getTriggerTypeColor, getTriggerTypeIcon, getTriggerTypeLabel} from '../../data/trigger-type';
 import {formatInstantInApplicationTimeZone} from '../../../../utils/temporal-utils';
+import {copyToClipboardText} from '../../../../utils/copy-to-clipboard';
+import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
+import {showErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 
 interface AuditLogDetailsDialogContentProps {
     row: AuditLogEntity;
@@ -23,13 +26,8 @@ function prettyJson(value: Record<string, unknown> | null | undefined): string {
     return JSON.stringify(value, null, 2);
 }
 
-async function copyToClipboard(value: string): Promise<void> {
-    if (typeof navigator !== 'undefined' && navigator.clipboard != null) {
-        await navigator.clipboard.writeText(value);
-    }
-}
-
 export function AuditLogDetailsDialogContent(props: AuditLogDetailsDialogContentProps): ReactNode {
+    const dispatch = useAppDispatch();
     const actorId = props.row.actorId?.trim() || undefined;
     const actorIsUser = props.row.actorType === 'User';
     const actorLabel = actorIsUser
@@ -40,6 +38,15 @@ export function AuditLogDetailsDialogContent(props: AuditLogDetailsDialogContent
     const diffText = prettyJson(props.row.diff);
     const metadataText = prettyJson(props.row.metadata);
     const fullEntryText = JSON.stringify(props.row, null, 2);
+
+    const copyToClipboard = async (value: string, label: string): Promise<void> => {
+        const success = await copyToClipboardText(value);
+        if (success) {
+            dispatch(showSuccessSnackbar(`${label} in die Zwischenablage kopiert.`));
+        } else {
+            dispatch(showErrorSnackbar(`${label} konnten nicht in die Zwischenablage kopiert werden.`));
+        }
+    };
 
     return (
         <Box sx={{display: 'flex', flexDirection: 'column', gap: 2}}>
@@ -88,7 +95,7 @@ export function AuditLogDetailsDialogContent(props: AuditLogDetailsDialogContent
                         size="small"
                         variant="text"
                         onClick={() => {
-                            copyToClipboard(diffText)
+                            copyToClipboard(diffText, 'Änderungen')
                                 .catch(console.error);
                         }}
                     >
@@ -120,7 +127,7 @@ export function AuditLogDetailsDialogContent(props: AuditLogDetailsDialogContent
                         size="small"
                         variant="text"
                         onClick={() => {
-                            copyToClipboard(metadataText)
+                            copyToClipboard(metadataText, 'Metadaten')
                                 .catch(console.error);
                         }}
                     >

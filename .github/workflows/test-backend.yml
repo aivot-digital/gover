@@ -49,11 +49,13 @@ jobs:
           java-version: 25
           distribution: temurin
           architecture: x64
+          cache: maven
+          cache-dependency-path: backend/pom.xml
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 26.7.0
+          node-version: 26.15.1
           cache: npm
           cache-dependency-path: backend/mails/package-lock.json
 
@@ -72,4 +74,4 @@ jobs:
           PROSUNA_TEST_DB_USERNAME: prosuna
           PROSUNA_TEST_DB_PASSWORD: prosuna
           PROSUNA_TEST_REDIS_URL: redis://localhost:6379/15
-        run: mvn --batch-mode --update-snapshots test
+        run: mvn --batch-mode test

@@ -1,8 +1,9 @@
-import {Box, Skeleton, Stack, Typography} from '@mui/material';
+import {Box, Button, Skeleton, Stack, Typography} from '@mui/material';
 import FamilyHistory from '@aivot/mui-material-symbols-400-n25-outlined/FamilyHistory';
 import Groups from '@aivot/mui-material-symbols-400-n25-outlined/Groups';
 import {useEffect, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
+import {AlertComponent} from '../../../components/alert/alert-component';
 import {GenericPageHeader} from '../../../components/generic-page-header/generic-page-header';
 import {PageWrapper} from '../../../components/page-wrapper/page-wrapper';
 import {stringToPastelColor} from '../../../components/avatar/string-avatar';
@@ -54,6 +55,8 @@ export function OrganizationChart(): React.ReactElement {
     const [rootDepartments, setRootDepartments] = useState<OrganizationChartDepartmentItem[]>();
     const [teams, setTeams] = useState<OrganizationChartTeamItem[]>();
     const [organizationChartView, setOrganizationChartView] = useState<OrganizationChartFlowView>('departments');
+    const [hasLoadFailed, setHasLoadFailed] = useState(false);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const shouldSimulate = searchParams.get(SIMULATE_QUERY_PARAM) === '1';
 
     useEffect(() => {
@@ -78,6 +81,7 @@ export function OrganizationChart(): React.ReactElement {
 
             setRootDepartments(undefined);
             setTeams(undefined);
+            setHasLoadFailed(false);
 
             try {
                 const [
@@ -163,6 +167,7 @@ export function OrganizationChart(): React.ReactElement {
                     return;
                 }
                 dispatch(showApiErrorSnackbar(err, 'Fehler beim Laden des Organigramms'));
+                setHasLoadFailed(true);
             }
         }
 
@@ -176,6 +181,7 @@ export function OrganizationChart(): React.ReactElement {
         canReadTeams,
         canReadUsers,
         dispatch,
+        loadAttempt,
         permissionSet,
         shouldSimulate,
     ]);
@@ -258,7 +264,17 @@ export function OrganizationChart(): React.ReactElement {
                     }}
                 />
                 {
-                    isLoading ? (
+                    hasLoadFailed ? (
+                        <AlertComponent
+                            color="error"
+                            text="Die Daten des Organigramms konnten nicht geladen werden."
+                            sx={{mt: 2}}
+                        >
+                            <Button onClick={() => setLoadAttempt((value) => value + 1)}>
+                                Erneut versuchen
+                            </Button>
+                        </AlertComponent>
+                    ) : isLoading ? (
                         <OrganizationChartLoadingSkeleton />
                     ) : (
                         <OrganizationChartFlow
