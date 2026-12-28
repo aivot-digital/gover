@@ -84,6 +84,26 @@ describe('AssetsApiService', () => {
         expect(get.mock.calls[0][1]?.query).not.toHaveProperty('limit');
     });
 
+    it('lets the caller cancel the search and ends it after the time limit as well', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue({content: [], page: {size: 12, number: 0, totalElements: 0, totalPages: 0}} as never);
+        const timeLimit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeLimit.signal);
+        const first = new AbortController();
+
+        await service.search(42, 'logo', {page: 0, size: 12}, {abort: first.signal});
+        await service.search(42, 'logo', {page: 0, size: 12}, {abort: new AbortController().signal});
+        timeout.mockRestore();
+
+        const [cancelled, timedOut] = get.mock.calls.map((call) => call[1]?.abort);
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([false, false]);
+        first.abort();
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([true, false]);
+        // Without the time limit the table would wait for an answer that never comes.
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        expect(timedOut?.aborted).toBe(true);
+    });
+
     it('passes the sorting of the table on to the search', async () => {
         const service = new AssetsApiService();
         const get = vi.spyOn(service, 'get').mockResolvedValue({content: [], page: {size: 24, number: 0, totalElements: 0, totalPages: 0}} as never);

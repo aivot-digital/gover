@@ -1,6 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {AuthService} from './auth-service';
-import {BaseApiService} from './base-api-service';
+import {BaseApiService, withTimeLimit} from './base-api-service';
 
 describe('BaseApiService writes', () => {
     it('does not send a discarded write when the pending authentication refresh completes', async () => {
@@ -46,6 +46,37 @@ describe('BaseApiService writes', () => {
         await new BaseApiService().putFormData('/api/upload', new FormData());
 
         expect(fetch.mock.calls.map(([, init]) => init?.signal != null)).toEqual([true, false, false]);
+    });
+});
+
+describe('withTimeLimit', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('ends a request its caller can cancel after the time limit of ordinary requests as well', () => {
+        const timeLimit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeLimit.signal);
+        const caller = new AbortController();
+
+        const signal = withTimeLimit(caller.signal);
+
+        expect(timeout).toHaveBeenCalledWith(60_000);
+        expect(signal.aborted).toBe(false);
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        expect(signal.aborted).toBe(true);
+        // The reason tells a time limit from a cancellation, which is reported differently.
+        expect((signal.reason as DOMException).name).toBe('TimeoutError');
+    });
+
+    it('still ends the request when its caller cancels it', () => {
+        const caller = new AbortController();
+        const signal = withTimeLimit(caller.signal);
+
+        caller.abort();
+
+        expect(signal.aborted).toBe(true);
+        expect((signal.reason as DOMException).name).toBe('AbortError');
     });
 });
 

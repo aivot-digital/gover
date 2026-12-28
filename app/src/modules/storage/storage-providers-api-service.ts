@@ -1,6 +1,6 @@
 import type {StorageProviderDefinition} from './entities/storage-provider-definition';
 import {BaseCrudApiService} from '../../services/base-crud-api-service';
-import {type RequestOptions} from '../../services/base-api-service';
+import {type RequestOptions, withTimeLimit} from '../../services/base-api-service';
 import {
     type StorageProviderEntity,
 } from './entities/storage-provider-entity';
@@ -112,7 +112,8 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
         options?: Pick<RequestOptions, 'abort'>,
     ): Promise<Page<StorageIndexItem>> {
         return await this.get<Page<StorageIndexItem>>(`${this.buildPath(storageProviderId)}search/`, {
-            ...options,
+            // The table waits for the answer of a search it can cancel, so that request keeps its time limit.
+            abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
             query: {
                 search: search,
                 page: request.page,

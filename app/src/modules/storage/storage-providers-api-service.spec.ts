@@ -43,14 +43,33 @@ describe('StorageProvidersApiService', () => {
         expect(get.mock.calls[0][0]).toBe('/api/storage-providers/42/folders/');
     });
 
-    it('passes the signal that cancels the search on to the request', async () => {
+    it('lets the caller cancel the search', async () => {
         const service = new StorageProvidersApiService();
         const get = vi.spyOn(service, 'get').mockResolvedValue(emptyPage as never);
         const controller = new AbortController();
 
         await service.search(42, 'logo', {page: 0, size: 12}, {abort: controller.signal});
 
-        expect(get.mock.calls[0][1]?.abort).toBe(controller.signal);
+        const signal = get.mock.calls[0][1]?.abort;
+        expect(signal?.aborted).toBe(false);
+        controller.abort();
+        expect(signal?.aborted).toBe(true);
         expect(get.mock.calls[0][1]?.query).toEqual({search: 'logo', page: 0, size: 12});
+    });
+
+    it('ends a search that can be cancelled after the time limit as well', async () => {
+        const service = new StorageProvidersApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(emptyPage as never);
+        const timeLimit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeLimit.signal);
+
+        await service.search(42, 'logo', {page: 0, size: 12}, {abort: new AbortController().signal});
+        timeout.mockRestore();
+
+        // Without the time limit the table would wait for an answer that never comes.
+        const signal = get.mock.calls[0][1]?.abort;
+        expect(signal?.aborted).toBe(false);
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        expect(signal?.aborted).toBe(true);
     });
 });

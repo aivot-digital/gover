@@ -1,6 +1,6 @@
 import {Asset} from './models/asset';
 import {createApiPath} from '../../utils/url-path-utils';
-import {BaseApiService, RequestOptions} from '../../services/base-api-service';
+import {BaseApiService, RequestOptions, withTimeLimit} from '../../services/base-api-service';
 import {Api} from '../../hooks/use-api';
 import {VStorageIndexItemWithAssetEntity} from '../storage/entities/storage-index-item-entity';
 import {Page} from '../../models/dtos/page';
@@ -274,6 +274,8 @@ export class AssetsApiService extends BaseApiService {
 
         return this.get<Page<VStorageIndexItemWithAssetEntity>>(`/api/assets/${storageProviderId}/search/`, {
             ...options,
+            // The table waits for the answer of a search it can cancel, so that request keeps its time limit.
+            abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
             query: {
                 ...filters,
                 search: search,

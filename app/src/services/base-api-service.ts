@@ -24,6 +24,14 @@ export interface RequestOptions {
 const DEFAULT_TIMEOUT = 1000 * 60; // 1 Minute
 export const API_EVENT_UNREACHABLE = 'api-event-unreachble';
 
+/**
+ * The signal for a request that its caller can cancel and that still ends after the time limit of ordinary requests.
+ * A request with a signal of its own has no time limit: it would wait for an answer that never comes.
+ */
+export function withTimeLimit(abort: AbortSignal): AbortSignal {
+    return AbortSignal.any([abort, AbortSignal.timeout(DEFAULT_TIMEOUT)]);
+}
+
 export class BaseApiService {
     private readonly auth = AuthService;
 
