@@ -857,6 +857,43 @@ describe('AssetExplorer when a folder is opened', () => {
     });
 });
 
+describe('AssetExplorer when its entries are to be loaded again', () => {
+    const explorer = (reloadToken: number) => (
+        <ThemeProvider theme={theme}>
+            <AssetExplorer
+                providerId={7}
+                reloadToken={reloadToken}
+            />
+        </ThemeProvider>
+    );
+
+    it('loads the folder again and shows what lies there now', async () => {
+        const view = render(explorer(0));
+        await screen.findByText('1 Ordner, 2 Dateien');
+        serveFolders({'/': [file('ersatz.txt')]});
+
+        view.rerender(explorer(1));
+
+        expect(await screen.findByText('0 Ordner, 1 Datei')).toBeVisible();
+        await showsNames(['ersatz.txt']);
+        expect(mocks.listFolderContent).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks the search again while a term is entered', async () => {
+        serveHits([file('alt.txt')]);
+        const view = render(explorer(0));
+        await screen.findByRole('grid');
+        searchFor('txt');
+        await showsNames(['alt.txt']);
+        serveHits([file('ersatz.txt')]);
+
+        view.rerender(explorer(1));
+
+        await showsNames(['ersatz.txt']);
+        expect(requests()).toHaveLength(2);
+    });
+});
+
 describe('AssetExplorer folders among the search hits', () => {
     const archive = [file('Bericht.pdf', '/Archiv-2025/'), file('Protokoll.pdf', '/Archiv-2025/')];
 

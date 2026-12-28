@@ -51,6 +51,16 @@ describe('AssetsApiService', () => {
         expect(putFormData.mock.calls[0][2]).toEqual({query: {basedOnUpdated: undefined}});
     });
 
+    it('states the timestamp a privacy change is meant for when the caller gives one', async () => {
+        const service = new AssetsApiService();
+        const putFormData = vi.spyOn(service, 'putFormData').mockResolvedValue(viewItem as never);
+
+        // The file picker publishes a file only in the state the confirmation was given for.
+        await service.updateInStorageProvider('/images/existing.pdf', {...asset, isPrivate: false}, 42, undefined, {basedOnUpdated: UPDATED});
+
+        expect(putFormData.mock.calls[0][2]).toEqual({query: {basedOnUpdated: UPDATED}});
+    });
+
     it('states the loaded timestamp when saving metadata', async () => {
         const service = new AssetsApiService();
         const put = vi.spyOn(service, 'put').mockResolvedValue(viewItem as never);

@@ -68,6 +68,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
     const [providerLoadError, setProviderLoadError] = useState<ProviderLoadError>();
     const [selectedProviderId, setSelectedProviderId] = useState<number>();
     const [isProcessingSelection, setIsProcessingSelection] = useState(false);
+    const [explorerReloadToken, setExplorerReloadToken] = useState(0);
     const [selectionProcessingMessage, setSelectionProcessingMessage] = useState<string>();
     const isProcessingSelectionRef = useRef(false);
     const providerLoadRequestRef = useRef(0);
@@ -272,6 +273,17 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 const providerName = providers.find((provider) => provider.id === item.storageProviderId)?.name
                     ?? 'Unbekannter Speicheranbieter';
 
+                // The question names one file in one state. Only that file may be published by the answer.
+                const confirmedUpdated = resolvedAsset?.updated ?? item.updated;
+                const reportChangedFile = (): void => {
+                    dispatch(showErrorSnackbar(
+                        'Die Datei wurde seit Ihrer Auswahl geändert und wurde nicht veröffentlicht. '
+                        + 'Prüfen Sie die Datei und wählen Sie sie erneut aus.',
+                    ));
+                    // The table shows the file that lies there now.
+                    setExplorerReloadToken((token) => token + 1);
+                };
+
                 const confirmed = await confirm({
                     title: 'Datei öffentlich schalten?',
                     confirmButtonText: 'Öffentlich schalten und auswählen',
@@ -330,6 +342,13 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 }
                 if (!isAllowedProvider(assetToPublish.storageProviderId)) return;
 
+                // While the question was open, another file can have taken the place of the confirmed one or its
+                // content can have changed. It would be published in its stead.
+                if (assetToPublish.key.trim() !== assetKey || assetToPublish.updated !== confirmedUpdated) {
+                    reportChangedFile();
+                    return;
+                }
+
                 try {
                     const updatedAsset = await new AssetsApiService(api).updateInStorageProvider(
                         assetToPublish.storagePathFromRoot,
@@ -338,6 +357,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                             isPrivate: false,
                         },
                         assetToPublish.storageProviderId,
+                        undefined,
+                        // The server checks the state once more, for a change in the last moment.
+                        {basedOnUpdated: confirmedUpdated},
                     );
 
                     if (selectAsset(updatedAsset.key, updatedAsset.storagePathFromRoot, updatedAsset.storageProviderId)) {
@@ -345,6 +367,10 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     }
                     return;
                 } catch (err) {
+                    if (isApiError(err) && err.status === 409) {
+                        reportChangedFile();
+                        return;
+                    }
                     dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht veröffentlicht werden.'));
                     return;
                 }
@@ -569,6 +595,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                                 filterMimeTypes={normalizedMimeTypes}
                                 filterVisibility={explorerVisibility}
                                 disableMissingFiles={true}
+                                reloadToken={explorerReloadToken}
                                 showTopNavigationBar={true}
                                 minGridHeight={460}
                             />

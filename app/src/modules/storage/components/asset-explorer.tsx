@@ -70,6 +70,8 @@ interface StorageExplorerProps {
     showTopNavigationBar?: boolean;
     minGridHeight?: number;
     disableMissingFiles?: boolean;
+    /** Loads the entries shown again whenever it changes, for example after a file turned out to be replaced. */
+    reloadToken?: number;
     sx?: SxProps<Theme>;
 }
 
@@ -322,6 +324,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         showTopNavigationBar = false,
         minGridHeight = 706,
         disableMissingFiles = false,
+        reloadToken,
         sx,
     } = props;
 
@@ -494,7 +497,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         return () => {
             isActive = false;
         };
-    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount]);
+    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reloadToken]);
 
     // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
     // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
@@ -589,6 +592,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         pageSize,
         providerId,
         refreshPermissionSet,
+        reloadToken,
         searchKey,
         searchPage,
         searchRetryCount,

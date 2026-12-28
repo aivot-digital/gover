@@ -36,7 +36,17 @@ export class AssetsApiService extends BaseApiService {
         );
     }
 
-    public async updateInStorageProvider(storagePathFromRoot: string, asset: Asset, storageProviderId: number, file?: File): Promise<Asset> {
+    /**
+     * @param options.basedOnUpdated The state of the file a change without new content is meant for. The server
+     * rejects the change with a conflict when the file has changed since.
+     */
+    public async updateInStorageProvider(
+        storagePathFromRoot: string,
+        asset: Asset,
+        storageProviderId: number,
+        file?: File,
+        options?: {basedOnUpdated?: string},
+    ): Promise<Asset> {
         const formData = new FormData();
         if (file != null) {
             formData.set('file', file);
@@ -58,8 +68,9 @@ export class AssetsApiService extends BaseApiService {
             await this.putFormData<any>(
                 this.buildFileApiPath(storageProviderId, storagePathFromRoot),
                 formData,
-                // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins.
-                {query: {basedOnUpdated: file != null ? asset.updated : undefined}},
+                // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins, unless
+                // the caller states the file it is meant for.
+                {query: {basedOnUpdated: file != null ? asset.updated : options?.basedOnUpdated}},
             ),
         );
     }

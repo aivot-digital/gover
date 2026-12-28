@@ -111,14 +111,14 @@ describe('AssetPickerDialog', () => {
         }));
     });
 
-    it('keeps private files available and publishes them for public selection', async () => {
-        const onSelectAsset = vi.fn();
+    describe('publishing a private file for a public selection', () => {
         const privateAsset = {
             key: 'asset-key',
             storageProviderId: 7,
             storagePathFromRoot: '/branding/logo.png',
             filename: 'logo.png',
             created: '2026-09-11T08:00:00Z',
+            updated: '2026-09-11T08:00:00Z',
             uploaderId: 'user-id',
             contentType: 'image/png',
             isPrivate: true,
@@ -128,61 +128,123 @@ describe('AssetPickerDialog', () => {
             ...privateAsset,
             isPrivate: false,
         };
-        retrieveAssetSpy.mockResolvedValue(privateAsset);
-        updateAssetSpy.mockResolvedValue(publishedAsset);
+        const changedFileMessage = 'Die Datei wurde seit Ihrer Auswahl geändert und wurde nicht veröffentlicht. '
+            + 'Prüfen Sie die Datei und wählen Sie sie erneut aus.';
 
-        render(
-            <AssetPickerDialog
-                title="Logo auswählen"
-                show
-                mimeType="image"
-                visibility={AssetVisibility.Public}
-                onSelectAsset={onSelectAsset}
-                onCancel={vi.fn()}
-            />,
-        );
+        /** Opens the dialog for public images and selects the private file as its row in the table shows it. */
+        async function selectPrivateFile(onSelectAsset = vi.fn()) {
+            render(
+                <AssetPickerDialog
+                    title="Logo auswählen"
+                    show
+                    mimeType="image"
+                    visibility={AssetVisibility.Public}
+                    onSelectAsset={onSelectAsset}
+                    onCancel={vi.fn()}
+                />,
+            );
+            await screen.findByText('Lokale Dokumente & Medien');
+            const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
+                filterVisibility: AssetVisibility;
+                reloadToken: number;
+                onFileSelect: (item: StorageIndexItem) => Promise<void>;
+            };
 
-        await screen.findByText('Lokale Dokumente & Medien');
+            await act(async () => explorerProps.onFileSelect({
+                storageProviderId: 7,
+                storageProviderType: StorageProviderType.Assets,
+                pathFromRoot: privateAsset.storagePathFromRoot,
+                directory: false,
+                filename: privateAsset.filename,
+                mimeType: privateAsset.contentType,
+                sizeInBytes: 1024,
+                missing: false,
+                metadata: {},
+                created: privateAsset.created,
+                updated: privateAsset.updated,
+                assetKey: privateAsset.key,
+                assetUploaderId: privateAsset.uploaderId,
+                assetIsPrivate: true,
+            }));
 
-        expect(screen.getByText('Öffentlicher Zugriff erforderlich')).toBeInTheDocument();
-        const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
-            filterVisibility: AssetVisibility;
-            onFileSelect: (item: StorageIndexItem) => Promise<void>;
-        };
-        expect(explorerProps.filterVisibility).toBe(AssetVisibility.All);
+            return explorerProps;
+        }
 
-        await act(async () => explorerProps.onFileSelect({
-            storageProviderId: 7,
-            storageProviderType: StorageProviderType.Assets,
-            pathFromRoot: privateAsset.storagePathFromRoot,
-            directory: false,
-            filename: privateAsset.filename,
-            mimeType: privateAsset.contentType,
-            sizeInBytes: 1024,
-            missing: false,
-            metadata: {},
-            created: privateAsset.created,
-            updated: privateAsset.created,
-            assetKey: privateAsset.key,
-            assetUploaderId: privateAsset.uploaderId,
-            assetIsPrivate: true,
-        }));
+        const reloadToken = () => (assetExplorerSpy.mock.calls.at(-1)?.[0] as {reloadToken: number}).reloadToken;
 
-        expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
-            title: 'Datei öffentlich schalten?',
-            confirmButtonText: 'Öffentlich schalten und auswählen',
-        }));
-        expect(retrieveAssetSpy).toHaveBeenCalledWith(privateAsset.storagePathFromRoot, 7);
-        expect(updateAssetSpy).toHaveBeenCalledWith(
-            privateAsset.storagePathFromRoot,
-            publishedAsset,
-            7,
-        );
-        expect(onSelectAsset).toHaveBeenCalledWith(
-            publishedAsset.key,
-            publishedAsset.storagePathFromRoot,
-            publishedAsset.storageProviderId,
-        );
+        it('keeps private files available and publishes the confirmed file', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            updateAssetSpy.mockResolvedValue(publishedAsset);
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(screen.getByText('Öffentlicher Zugriff erforderlich')).toBeInTheDocument();
+            expect(explorerProps.filterVisibility).toBe(AssetVisibility.All);
+            expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
+                title: 'Datei öffentlich schalten?',
+                confirmButtonText: 'Öffentlich schalten und auswählen',
+            }));
+            expect(retrieveAssetSpy).toHaveBeenCalledWith(privateAsset.storagePathFromRoot, 7);
+            // The server only publishes the file in the state the confirmation was given for.
+            expect(updateAssetSpy).toHaveBeenCalledWith(
+                privateAsset.storagePathFromRoot,
+                publishedAsset,
+                7,
+                undefined,
+                {basedOnUpdated: privateAsset.updated},
+            );
+            expect(onSelectAsset).toHaveBeenCalledWith(
+                publishedAsset.key,
+                publishedAsset.storagePathFromRoot,
+                publishedAsset.storageProviderId,
+            );
+        });
+
+        it('does not publish another file that took the place of the confirmed one', async () => {
+            const onSelectAsset = vi.fn();
+            // While the question was open, the file was deleted and another one stored under its name.
+            retrieveAssetSpy.mockResolvedValue({...privateAsset, key: 'other-asset-key', updated: '2026-09-11T09:30:00Z'});
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(confirmSpy).toHaveBeenCalledOnce();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedFileMessage}),
+            }));
+            // The table loads its entries again, so that it shows the file that lies there now.
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('does not publish the confirmed file once its content has changed', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({...privateAsset, updated: '2026-09-11T09:30:00Z'});
+
+            await selectPrivateFile(onSelectAsset);
+
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedFileMessage}),
+            }));
+        });
+
+        it('reports a file the server refuses to publish because it changed in the last moment', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            updateAssetSpy.mockRejectedValue({status: 409, message: 'Konflikt', details: {reason: 'lock_version_conflict'}, displayableToUser: true});
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(updateAssetSpy).toHaveBeenCalledOnce();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedFileMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
     });
 
     it('reloads providers and remounts the asset explorer whenever it is reopened', async () => {
