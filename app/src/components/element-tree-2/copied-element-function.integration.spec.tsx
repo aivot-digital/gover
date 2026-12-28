@@ -5,11 +5,13 @@ import {beforeEach, expect, it, vi} from 'vitest';
 import {ConditionSetOperator} from '../../data/condition-set-operator';
 import {ElementDisplayContext} from '../../data/element-type/element-child-options';
 import {ElementType} from '../../data/element-type/element-type';
+import {type AnyFormElement} from '../../models/elements/form/any-form-element';
 import {type TextFieldElement} from '../../models/elements/form/input/text-field-element';
 import {type GroupLayout} from '../../models/elements/form/layout/group-layout';
 import {type NoCodeOperand} from '../../models/functions/no-code-expression';
 import {ElementsApiService} from '../../modules/elements/elements-api-service';
 import {DragAndDropProvider} from '../../providers/drag-and-drop-provider';
+import {flattenElements} from '../../utils/flatten-elements';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {type ElementPanelDraft} from './element-panel-draft';
 import {ElementTree} from './element-tree';
@@ -48,6 +50,12 @@ function field(id: string, overrides: Partial<TextFieldElement> = {}): TextField
     return {...generateElementWithDefaultValues(ElementType.Text), id, label: id, ...overrides};
 }
 
+function list(id: string, ...children: TextFieldElement[]): AnyFormElement {
+    return {...generateElementWithDefaultValues(ElementType.ReplicatingContainer), id, label: id, children} as AnyFormElement;
+}
+
+const visibleIf = (...elementIds: string[]) => ({visibility: {type: 'NoCode', noCode: isEqual(...elementIds)} as TextFieldElement['visibility']});
+
 function openTab(elementId: string, tab: string) {
     act(() => {
         window.history.replaceState({}, '', `/#${elementId}/${tab}`);
@@ -56,7 +64,7 @@ function openTab(elementId: string, tab: string) {
 }
 
 /** The form editor keeps the open edit itself, other hosts leave it to the tree. */
-function renderTree(children: TextFieldElement[], hostKeepsDraft = false) {
+function renderTree(children: AnyFormElement[], hostKeepsDraft = false) {
     const onChange = vi.fn<(tree: GroupLayout) => void>();
 
     function Harness() {
@@ -80,7 +88,7 @@ function renderTree(children: TextFieldElement[], hostKeepsDraft = false) {
     }
 
     render(<DragAndDropProvider><MemoryRouter><Harness/></MemoryRouter></DragAndDropProvider>);
-    return (id: string) => onChange.mock.lastCall?.[0].children.find((child) => child.id === id) as TextFieldElement;
+    return (id: string) => onChange.mock.lastCall && flattenElements(onChange.mock.lastCall[0]).find((child) => child.id === id) as TextFieldElement;
 }
 
 async function copyFunction(elementId: string, tab: string) {
@@ -113,12 +121,12 @@ it('pastes a No-Code function with its self-references into the new element and 
     fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „source“ einfügen', hidden: true}));
     await apply();
 
-    expect(pasted('target').validation).toEqual({
+    expect(pasted('target')?.validation).toEqual({
         type: 'NoCode',
         requirements: 'Eigene Anforderung',
         noCodeList: [{message: 'Werte sind verschieden', noCode: isEqual('target', 'other')}],
     });
-    expect(pasted('source').validation?.noCodeList?.[0].noCode).toEqual(isEqual('source', 'other'));
+    expect(pasted('source')?.validation?.noCodeList?.[0].noCode).toEqual(isEqual('source', 'other'));
 });
 
 it('replaces a legacy rule with a copied Low-Code function, which only fits the same tab', async () => {
@@ -149,5 +157,46 @@ it('replaces a legacy rule with a copied Low-Code function, which only fits the 
     fireEvent.click(await screen.findByRole('button', {name: 'Ersetzen'}));
     await apply();
 
-    expect(pasted('target').visibility).toEqual({type: 'Javascript', javascriptCode: {code}});
+    expect(pasted('target')?.visibility).toEqual({type: 'Javascript', javascriptCode: {code}});
+});
+
+const unavailableError = /^Der No-Code-Ausdruck verwendet Formularelemente, die für dieses Element nicht verfügbar sind/;
+
+it.each<[string, AnyFormElement[]]>([
+    ['from the rows of a list to a field outside', [list('rows', field('flag'), field('source', visibleIf('flag', 'source'))), field('target')]],
+    ['from outside into the rows of a list', [field('flag'), field('source', visibleIf('flag', 'source')), list('rows', field('target'))]],
+    ['between the rows of two lists', [list('rows', field('flag'), field('source', visibleIf('flag', 'source'))), list('otherRows', field('target'))]],
+    ['with an element that no longer exists', [field('source', visibleIf('flag', 'source')), field('target')]],
+])('does not apply a No-Code function pasted %s until its references are available', async (_, children) => {
+    const pasted = renderTree(children, true);
+
+    await copyFunction('source', 'visibility');
+    openTab('target', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „source“ einfügen', hidden: true}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Übernehmen', hidden: true}));
+
+    expect(await screen.findByText(unavailableError)).toBeInTheDocument();
+    expect(screen.getByText('Das ausgewählte Formularelement ist nicht verfügbar.')).toBeInTheDocument();
+    expect(pasted('target')).toBeUndefined();
+});
+
+it('applies a No-Code function pasted within the rows of the same list', async () => {
+    const pasted = renderTree([list('rows', field('flag'), field('source', visibleIf('flag', 'source')), field('target'))]);
+
+    await copyFunction('source', 'visibility');
+    openTab('target', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „source“ einfügen', hidden: true}));
+    await apply();
+
+    expect(pasted('target')?.visibility?.noCode).toEqual(isEqual('flag', 'target'));
+});
+
+it('still applies other edits of an element whose rule already used an unavailable element', async () => {
+    const pasted = renderTree([field('target', visibleIf('deleted', 'target'))]);
+
+    openTab('target', 'properties');
+    fireEvent.change(await screen.findByRole('textbox', {name: /^Titel/}), {target: {value: 'Neuer Titel'}});
+    await apply();
+
+    expect(pasted('target')).toMatchObject({label: 'Neuer Titel', ...visibleIf('deleted', 'target')});
 });

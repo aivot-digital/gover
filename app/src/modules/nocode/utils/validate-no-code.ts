@@ -2,13 +2,15 @@ import {calculationReferencePrefix} from '../components/no-code-calculation-refe
 import {validateNoCodeNodeDataPath} from './no-code-node-data-path';
 import {AnyElement} from '../../../models/elements/any-element';
 import {isAnyInputElement} from '../../../models/elements/form/input/any-input-element';
-import {NoCodeOperand, NoCodeOperandError} from '../../../models/functions/no-code-expression';
+import {NoCodeOperand, NoCodeOperandError, NoCodeStaticValue} from '../../../models/functions/no-code-expression';
 import {findMatchingNoCodeSignature, NoCodeOperatorDetailsDTO, NoCodeParameter, resolveNoCodeSignature} from '../../../models/dtos/no-code-operator-details-dto';
 import {ASSIGNMENT_SELECTION_OPERATOR, getFixedAssignmentType, withAssignmentIdConstraints} from './assignment-selection';
 import {getNoCodeNumberValidationError} from './no-code-number-validation';
 import {ElementWithParents} from '../../../utils/flatten-elements';
 import {isValidProcessDataPath} from '../../../utils/process-data-path';
 import {getFormElementOptions, readsFormElementState} from './no-code-options';
+
+const elementUnavailableError = 'Das ausgewählte Formularelement ist nicht verfügbar.';
 
 /** Check structure and explicitly declared literal constraints; dynamic values remain the evaluator's responsibility. */
 export function validateNoCode(
@@ -33,7 +35,7 @@ export function validateNoCode(
                 else if (!elements.some(({element}) => element.id === operand.elementId)) {
                     error = operand.elementId.startsWith(calculationReferencePrefix)
                         ? 'Wählen Sie eine Berechnung weiter oben aus.'
-                        : 'Das ausgewählte Formularelement ist nicht verfügbar.';
+                        : elementUnavailableError;
                 }
                 break;
             case 'NoCodeExpression': {
@@ -68,7 +70,7 @@ export function validateNoCode(
                     target.value.trim() !== '' && !formElements.some(({value}) => value === target.value)) {
                     subErrors[0] = {
                         ...subErrors[0],
-                        error: 'Das ausgewählte Formularelement ist nicht verfügbar.',
+                        error: elementUnavailableError,
                         isValid: false,
                     };
                 }
@@ -95,6 +97,16 @@ export function validateNoCode(
         subErrors,
         isValid: error == null && subErrors.every((child) => child.isValid),
     };
+}
+
+/** The IDs of selected elements that have no value among the given elements, for example because they are in the rows of another list. */
+export function findUnavailableElementIds(operand: NoCodeOperand | null | undefined, elements: ElementWithParents[]): unknown[] {
+    const collect = ({operand, error, subErrors}: NoCodeOperandError): unknown[] => [
+        ...(error !== elementUnavailableError ? [] : [operand?.type === 'NoCodeReference' ? operand.elementId : (operand as NoCodeStaticValue).value]),
+        ...(subErrors ?? []).flatMap(collect),
+    ];
+    // Missing operators only add errors that are not collected.
+    return collect(validateNoCode(operand, [], elements));
 }
 
 export interface ElementNoCodeFunction {

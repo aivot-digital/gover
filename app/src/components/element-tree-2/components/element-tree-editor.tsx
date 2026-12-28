@@ -1,7 +1,7 @@
 import {useLegacyNoCodeMigration} from '../../../modules/nocode/hooks/use-legacy-no-code-migration';
 import {useApi} from '../../../hooks/use-api';
 import {NoCodeApiService} from '../../../services/no-code-api-service';
-import {elementNoCodeFunctions, validateNoCode} from '../../../modules/nocode/utils/validate-no-code';
+import {type ElementNoCodeFunction, elementNoCodeFunctions, findUnavailableElementIds, validateNoCode} from '../../../modules/nocode/utils/validate-no-code';
 import {noCodeEditorElements} from '../../../modules/nocode/utils/no-code-editor-elements';
 import {Alert, Box, Breadcrumbs, Drawer, Tab, Tabs, Typography} from '@mui/material';
 import React, {useLayoutEffect, useMemo, useRef, useState} from 'react';
@@ -204,22 +204,25 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
         let candidate = current;
         for (;;) {
             const candidateMigrations = panel == null ? migration.migrations : currentTree.current.panel?.legacyMigrations ?? {};
+            const functions = elementNoCodeFunctions(candidate);
+            const elements = noCodeEditorElements(parents);
+            const reject = (invalid: ElementNoCodeFunction, message: string) => {
+                setNoCodeValidationIndex(functions.filter((fn) => fn.section === invalid.section).indexOf(invalid));
+                setNoCodeValidationRequest((current) => current + 1);
+                setNoCodeSaveError(message);
+                navigateToEditorTab(invalid.section);
+                setIsBusy(false);
+            };
             // Incomplete expressions are applied and reported as configuration errors of the element. Only the new version
             // of a legacy rule must be complete, because applying it replaces the legacy rule.
-            const functions = elementNoCodeFunctions(candidate)
-                .filter(({section}) => section !== 'value' && candidateMigrations[section] != null);
-            if (functions.length > 0) {
+            const migrated = functions.filter(({section}) => section !== 'value' && candidateMigrations[section] != null);
+            if (migrated.length > 0) {
                 try {
                     const operators = await new NoCodeApiService(api).getNoCodeOperators();
                     if (generation !== editGeneration.current) return;
-                    const elements = noCodeEditorElements(parents);
-                    const invalid = functions.find(({operand}) => !validateNoCode(operand, operators, elements).isValid);
+                    const invalid = migrated.find(({operand}) => !validateNoCode(operand, operators, elements).isValid);
                     if (invalid != null) {
-                        setNoCodeValidationIndex(functions.filter((fn) => fn.section === invalid.section).indexOf(invalid));
-                        setNoCodeValidationRequest((current) => current + 1);
-                        setNoCodeSaveError('Vervollständigen Sie den No-Code-Ausdruck, bevor Sie das Element übernehmen.');
-                        navigateToEditorTab(invalid.section);
-                        setIsBusy(false);
+                        reject(invalid, 'Vervollständigen Sie den No-Code-Ausdruck, bevor Sie das Element übernehmen.');
                         return;
                     }
                 } catch {
@@ -228,6 +231,19 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                     setIsBusy(false);
                     return;
                 }
+            }
+            // The editor only offers available elements, but a pasted function can bring others, which never have a value here.
+            // Those an applied function already used must not block other edits.
+            const appliedFunctions = elementNoCodeFunctions(panel?.base ?? value);
+            const unavailable = functions.find(({section, operand}) => {
+                const applied = appliedFunctions.filter((fn) => fn.section === section)
+                    .flatMap((fn) => findUnavailableElementIds(fn.operand, elements));
+                return findUnavailableElementIds(operand, elements).some((id) => !applied.includes(id));
+            });
+            if (unavailable != null) {
+                reject(unavailable, 'Der No-Code-Ausdruck verwendet Formularelemente, die für dieses Element nicht verfügbar sind. ' +
+                    'Wählen Sie andere Formularelemente aus, bevor Sie das Element übernehmen.');
+                return;
             }
             // If the calculation fails, keep the references already present on this element.
             const recalculated = await elementApi.recalculateReferencedIds(candidate).catch(() => candidate);
