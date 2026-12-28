@@ -207,6 +207,13 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         setSelectionProcessingMessage(undefined);
     }, []);
 
+    // The table shows the entries it loaded. A file that was removed since still has its row there, until the
+    // entries are loaded again.
+    const reportVanishedFile = useCallback((): void => {
+        dispatch(showErrorSnackbar('Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.'));
+        setExplorerReloadToken((token) => token + 1);
+    }, [dispatch]);
+
     const loadAssetForSelection = useCallback(async (item: StorageIndexItem): Promise<Asset | null> => {
         try {
             const asset = await new AssetsApiService(api).retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId);
@@ -217,10 +224,14 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
             return asset;
         } catch (err) {
+            if (isApiError(err) && err.status === 404) {
+                reportVanishedFile();
+                return null;
+            }
             dispatch(showApiErrorSnackbar(err, 'Die ausgewählte Datei konnte nicht geladen werden.'));
             return null;
         }
-    }, [api, dispatch]);
+    }, [api, dispatch, reportVanishedFile]);
 
     const handleSelectFile = useCallback(async (item: StorageIndexItem) => {
         if (item.directory || isProcessingSelectionRef.current) {
@@ -371,6 +382,11 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         reportChangedFile();
                         return;
                     }
+                    if (isApiError(err) && err.status === 404) {
+                        // The file was removed in the last moment.
+                        reportVanishedFile();
+                        return;
+                    }
                     dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht veröffentlicht werden.'));
                     return;
                 }
@@ -396,6 +412,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         confirm,
         dispatch,
         loadAssetForSelection,
+        reportVanishedFile,
         visibility,
         selectAsset,
         isAllowedProvider,

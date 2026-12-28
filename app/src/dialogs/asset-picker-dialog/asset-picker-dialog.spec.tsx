@@ -47,6 +47,9 @@ vi.mock('../../modules/storage/components/asset-explorer', () => ({
 }));
 
 describe('AssetPickerDialog', () => {
+    const goneFileMessage = 'Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.';
+    const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
+
     beforeEach(() => {
         vi.clearAllMocks();
         confirmSpy.mockResolvedValue(true);
@@ -244,6 +247,103 @@ describe('AssetPickerDialog', () => {
                 payload: expect.objectContaining({message: changedFileMessage}),
             }));
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('loads the entries again when the confirmed file is gone', async () => {
+            const onSelectAsset = vi.fn();
+            // While the question was open, the file was deleted.
+            retrieveAssetSpy.mockRejectedValue(notFound);
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(confirmSpy).toHaveBeenCalledOnce();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: goneFileMessage}),
+            }));
+            // The table still shows the row of the file. It loads its entries again, so that the row is gone.
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('loads the entries again when the confirmed file is gone in the last moment', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            updateAssetSpy.mockRejectedValue(notFound);
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(updateAssetSpy).toHaveBeenCalledOnce();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: goneFileMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+    });
+
+    describe('selecting a file that has to be loaded first', () => {
+        const reloadToken = () => (assetExplorerSpy.mock.calls.at(-1)?.[0] as {reloadToken: number}).reloadToken;
+
+        /** Opens the dialog and selects a file whose row does not state the key the selection needs. */
+        async function selectFileWithoutKey(onSelectAsset = vi.fn()) {
+            render(
+                <AssetPickerDialog
+                    title="Datei auswählen"
+                    show
+                    onSelectAsset={onSelectAsset}
+                    onCancel={vi.fn()}
+                />,
+            );
+            await screen.findByText('Lokale Dokumente & Medien');
+            const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
+                reloadToken: number;
+                onFileSelect: (item: StorageIndexItem) => Promise<void>;
+            };
+
+            await act(async () => explorerProps.onFileSelect({
+                storageProviderId: 7,
+                storageProviderType: StorageProviderType.Assets,
+                pathFromRoot: '/branding/logo.png',
+                directory: false,
+                filename: 'logo.png',
+                mimeType: 'image/png',
+                sizeInBytes: 1024,
+                missing: false,
+                metadata: {},
+                created: '2026-09-11T08:00:00Z',
+                updated: '2026-09-11T08:00:00Z',
+            }));
+
+            return explorerProps;
+        }
+
+        it('loads the entries again when the file is gone', async () => {
+            const onSelectAsset = vi.fn();
+            // The table showed the file, but the storage no longer has it.
+            retrieveAssetSpy.mockRejectedValue(notFound);
+
+            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: goneFileMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('keeps the entries when the file cannot be loaded for another reason', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});
+
+            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: goneFileMessage}),
+            }));
+            // Nothing says that the file is gone, so the table keeps its entries.
+            expect(reloadToken()).toBe(explorerProps.reloadToken);
         });
     });
 
