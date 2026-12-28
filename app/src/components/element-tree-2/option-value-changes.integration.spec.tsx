@@ -31,7 +31,7 @@ const breed = {
     id: 'breed',
     label: 'Rasse',
     destinationKey: 'breed',
-    options: [{label: 'Hund', value: 'hund'}, {label: 'Sonstiges', value: 'sonstiges'}],
+    options: [{label: 'Hund', value: 'hund'}, {label: 'Vogel', value: 'vogel'}, {label: 'Sonstiges', value: 'sonstiges'}],
 } as AnyFormElement;
 const details = {
     ...generateElementWithDefaultValues(ElementType.Text),
@@ -47,6 +47,14 @@ const details = {
     },
 } as AnyFormElement;
 
+const size = {
+    ...generateElementWithDefaultValues(ElementType.Select),
+    id: 'size',
+    label: 'Größe',
+    dependsOnSelectFieldId: 'breed',
+    options: [{label: 'Klein', value: 'klein', group: 'hund'}, {label: 'Unbekannt', value: 'unbekannt', group: 'sonstiges'}],
+} as AnyFormElement;
+
 /** The form editor keeps the open edit itself, other hosts leave it to the tree. A saving host shows edits later. */
 function renderTree({hostKeepsDraft = false, saving = false} = {}) {
     const onChange = vi.fn<(tree: GroupLayout) => void>();
@@ -55,7 +63,7 @@ function renderTree({hostKeepsDraft = false, saving = false} = {}) {
         const [tree, setTree] = useState<GroupLayout>({
             ...generateElementWithDefaultValues(ElementType.GroupLayout),
             id: 'group',
-            children: [breed, details],
+            children: [breed, details, size],
         });
         const [panelDraft, setPanelDraft] = useState<ElementPanelDraft | null>(null);
         return <ElementTree
@@ -90,42 +98,52 @@ async function applyOptions(text: string) {
 const appliedState = (tree: GroupLayout | undefined) => ({
     options: (tree?.children[0] as {options?: {value: string}[]}).options?.map(({value}) => value),
     rule: (tree?.children[1].visibility?.noCode as {operands: {value?: string}[]}).operands[1].value,
+    groups: (tree?.children[2] as {options?: {group: string}[]}).options?.map(({group}) => group),
 });
 
 it.each([
     ['in the form editor', {hostKeepsDraft: true}],
     ['in other editors', {}],
     ['while the host is still saving the edit', {saving: true}],
-])('adapts No-Code of other elements to a changed option value %s', async (_, host) => {
+])('adapts No-Code and group values of other elements to a changed option value %s', async (_, host) => {
     const onChange = renderTree(host);
 
-    await applyOptions('Hund|hund\nSonstiges|sonstige');
-    const dialog = await screen.findByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'});
+    await applyOptions('Hund|hund\nVogel|vogel\nSonstiges|sonstige');
+    const dialog = await screen.findByRole('dialog', {name: 'Verwendungen der Optionswerte anpassen?'});
     expect(within(dialog).getAllByRole('listitem').map(({textContent}) => textContent)).toEqual([
         'Rasse: „sonstiges“ wird zu „sonstige“',
-        'Angabe',
+        'Angabe (No-Code-Ausdrücke)',
+        'Größe (Gruppenwerte)',
     ]);
-    fireEvent.click(within(dialog).getByRole('button', {name: 'Ausdrücke anpassen'}));
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Verwendungen anpassen'}));
 
-    await waitFor(() => expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'sonstige'], rule: 'sonstige'}));
+    await waitFor(() => expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({
+        options: ['hund', 'vogel', 'sonstige'],
+        rule: 'sonstige',
+        groups: ['hund', 'sonstige'],
+    }));
 });
 
-it('keeps the No-Code when the adjustment is declined', async () => {
+it('keeps No-Code and group values when the adjustment is declined', async () => {
     const onChange = renderTree();
 
-    await applyOptions('Hund|hund\nSonstiges|sonstige');
+    await applyOptions('Hund|hund\nVogel|vogel\nSonstiges|sonstige');
     fireEvent.click(await screen.findByRole('button', {name: 'Nicht anpassen'}));
 
-    await waitFor(() => expect(screen.queryByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'})).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', {name: 'Verwendungen der Optionswerte anpassen?'})).not.toBeInTheDocument());
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'sonstige'], rule: 'sonstiges'});
+    expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({
+        options: ['hund', 'vogel', 'sonstige'],
+        rule: 'sonstiges',
+        groups: ['hund', 'sonstiges'],
+    });
 });
 
-it('does not ask when no expression uses the changed value', async () => {
+it('does not ask when no element uses the changed value', async () => {
     const onChange = renderTree();
 
-    await applyOptions('Hund|hunde\nSonstiges|sonstiges');
+    await applyOptions('Hund|hund\nVogel|voegel\nSonstiges|sonstiges');
 
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
-    expect(screen.queryByText('No-Code-Ausdrücke anpassen?')).not.toBeInTheDocument();
+    expect(screen.queryByText('Verwendungen der Optionswerte anpassen?')).not.toBeInTheDocument();
 });

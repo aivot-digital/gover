@@ -156,7 +156,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     const latest = useRef({value, onChange});
     useLayoutEffect(() => { latest.current = {value, onChange}; }, [value, onChange]);
 
-    /** Applies edited elements. No-Code compares with option values, so changed values would silently stop it from matching. */
+    /** Applies edited elements. No-Code and dependent selects compare with option values, so changed values would silently stop matching. */
     const applyEdit = async (updated: T) => {
         onChange(updated);
 
@@ -165,8 +165,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
         if (affected.length === 0) return;
 
         const confirmed = await showConfirm({
-            title: 'No-Code-Ausdrücke anpassen?',
-            confirmButtonText: 'Ausdrücke anpassen',
+            title: 'Verwendungen der Optionswerte anpassen?',
+            confirmButtonText: 'Verwendungen anpassen',
             cancelButtonText: 'Nicht anpassen',
             children: (
                 <>
@@ -178,12 +178,19 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             </li>
                         )))}
                     </ul>
-                    <Typography>Die bisherigen Werte stehen noch in No-Code-Ausdrücken dieser Formularelemente:</Typography>
+                    <Typography>Diese Formularelemente verwenden noch die bisherigen Werte:</Typography>
                     <ul>
-                        {affected.map((element) => <li key={element.id}>{generateComponentTitle(element)}</li>)}
+                        {affected.map(({element, inNoCode, inGroupValues}) => (
+                            <li key={element.id}>
+                                {generateComponentTitle(element)} ({[
+                                    ...(inNoCode ? ['No-Code-Ausdrücke'] : []),
+                                    ...(inGroupValues ? ['Gruppenwerte'] : []),
+                                ].join(', ')})
+                            </li>
+                        ))}
                     </ul>
                     <Typography>
-                        Passen Sie die Ausdrücke an, damit sie sich weiterhin auf dieselben Optionen beziehen.
+                        Passen Sie die Verwendungen an, damit sie sich weiterhin auf dieselben Optionen beziehen.
                         Low-Code-Skripte werden nicht angepasst.
                     </Typography>
                 </>

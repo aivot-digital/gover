@@ -34,7 +34,7 @@
 * **Payment:** Let GiroCheckout connections start payments on a payment page („Bezahlseite“), where payers choose between several payment methods, or with a single payment method („Bezahlart“) as before. The settings use the GiroCheckout 2.0 terms „Kundennummer“, „Bezahlart-ID“ and „Bezahlseiten-ID“; saved connections keep their values and use „Bezahlart“.
 * **Payment:** Stop naming the payment service provider in the payment notes shown to participants, e.g. „ePayBL“, which payers do not know as the operator of the payment.
 * **App:** Let staff save the settings of payment, communication and storage providers and data objects when a required field keeps its preselected value.
-* **App:** Offer to adapt No-Code expressions when the value of an option they use is changed in the same form, UI definition or preset. Low-Code scripts are not adapted.
+* **App:** Offer to adapt No-Code expressions and the group values of dependent select fields when the value of an option they use is changed in the same form, UI definition or preset. Low-Code scripts are not adapted.
 * **Payment:** Limit tax rates of payment positions to two decimal places. A published process version that still contains a tax rate with more decimal places fails when the payment is created until a corrected process version is published.
 
 ## [4.6.3](https://github.com/aivot-digital/gover/compare/v4.6.2...v4.6.3) (2026-11-20)

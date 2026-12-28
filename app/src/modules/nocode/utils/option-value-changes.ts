@@ -1,4 +1,6 @@
+import {ElementType} from '../../../data/element-type/element-type';
 import {type AnyElement} from '../../../models/elements/any-element';
+import {OptionsSourceType} from '../../../models/elements/form/input/options-source-type';
 import {type NoCodeParameterOption} from '../../../models/dtos/no-code-operator-details-dto';
 import {isNoCodeExpression, isNoCodeReference, isNoCodeStaticValue} from '../../../models/functions/no-code-expression';
 import {type ConditionSet} from '../../../models/functions/conditions/condition-set';
@@ -15,8 +17,10 @@ export function findOptionValueChanges(before: AnyElement, after: AnyElement): O
     for (const element of flattenElements(after)) {
         const previous = previousElements.get(element.id);
         if (previous == null || previous === element) continue;
-        const changes = matchOptions(getReferencedElementOptions(previous, new Map()), getReferencedElementOptions(element, new Map()))
-            .filter(([from, to]) => from.value !== to.value && from.value !== '' && to.value !== '');
+        const pairs = matchOptions(getReferencedElementOptions(previous, new Map()), getReferencedElementOptions(element, new Map()));
+        // After correcting a duplicate, the other option still has the value and its usages remain valid.
+        const isKept = (value: string) => pairs.some(([from, to]) => from.value === value && to.value === value);
+        const changes = pairs.filter(([from, to]) => from.value !== '' && to.value !== '' && !isKept(from.value));
         if (changes.length > 0) result.set(element.id, new Map(changes.map(([from, to]) => [from.value, to.value])));
     }
     return result;
@@ -66,15 +70,44 @@ function groupByPrecedingOption(options: NoCodeParameterOption[], findMatched: (
     return groups;
 }
 
+/** An element that still used the old values. */
+export interface OptionValueUsage {
+    element: AnyElement;
+    inNoCode: boolean;
+    inGroupValues: boolean;
+}
+
 /**
- * A fixed value belongs to an option if it stands next to a reference to its element.
+ * Replaces the values in No-Code and in the group values of dependent selects.
+ * A fixed value in No-Code belongs to an option if it stands next to a reference to its element.
  * shortcut: parameter types are ignored, so a list position "1" also counts as the option value "1". Check the operator
  * signatures as the suggestions of the editor do if that causes wrong offers.
  */
-export function replaceOptionValues<T extends AnyElement>(root: T, changes: OptionValueChanges): {tree: T; affected: AnyElement[]} {
+export function replaceOptionValues<T extends AnyElement>(root: T, changes: OptionValueChanges): {tree: T; affected: OptionValueUsage[]} {
     const tree = structuredClone(root);
-    const affected = flattenElements(tree).filter((element) => replaceInExpressions({...element, children: undefined}, changes));
+    const affected = flattenElements(tree)
+        .map((element) => ({
+            element,
+            inNoCode: replaceInExpressions({...element, children: undefined}, changes),
+            inGroupValues: replaceInGroupValues(element, changes),
+        }))
+        .filter(({inNoCode, inGroupValues}) => inNoCode || inGroupValues);
     return {tree, affected};
+}
+
+/** Changes the group values in place and returns whether one was replaced. Those of a code list are not part of the element. */
+function replaceInGroupValues(element: AnyElement, changes: OptionValueChanges): boolean {
+    if (element.type !== ElementType.Select || (element.optionsSource ?? OptionsSourceType.Manual) !== OptionsSourceType.Manual) return false;
+    const newValues = changes.get(element.dependsOnSelectFieldId ?? '');
+    let replaced = false;
+    for (const option of element.options ?? []) {
+        if (typeof option === 'string') continue;
+        const group = newValues?.get(option.group ?? '');
+        if (group == null) continue;
+        option.group = group;
+        replaced = true;
+    }
+    return replaced;
 }
 
 /** Changes the expressions in place and returns whether a value was replaced. */

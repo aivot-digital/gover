@@ -46,6 +46,7 @@ describe('findOptionValueChanges', () => {
         ['a deleted and an added option', ['A|a', 'B|b', 'C|c'], ['B|b', 'C|c', 'D|d'], {}],
         ['an ambiguous replacement', ['A|a', 'B|b', 'C|c'], ['D|d', 'C|c'], {}],
         ['unchanged options with the same label', ['A|1', 'A|2'], ['A|1', 'A|2'], {}],
+        ['a corrected duplicate value', ['A|a', 'B|a'], ['A|a', 'B|b'], {}],
         ['an emptied value', ['A|a'], ['A|'], {}],
     ])('detects %s', (_, before, after, expected) => {
         const changes = findOptionValueChanges(select(before), select(after));
@@ -80,7 +81,7 @@ describe('replaceOptionValues', () => {
             visibility: {type: 'NoCode', noCode},
         } as AnyFormElement;
         const {tree, affected} = replaceOptionValues(element, changes);
-        return {noCode: tree.visibility?.noCode, affected: affected.map(({id}) => id)};
+        return {noCode: tree.visibility?.noCode, affected: affected.map(({element: {id}}) => id)};
     }
 
     it.each<[string, NoCodeOperand, NoCodeOperand]>([
@@ -136,7 +137,38 @@ describe('replaceOptionValues', () => {
 
         const expected = expression(reference('breed'), fixed('sonstige'));
         expect(tree.children[0]).toMatchObject({validation: {noCodeList: [{noCode: expected}]}, value: {noCode: expected}});
-        expect(affected.map(({id}) => id)).toEqual(['field']);
+        expect(affected.map(({element}) => element.id)).toEqual(['field']);
         expect(group).toEqual(original);
+    });
+
+    describe('in group values', () => {
+        /** Options are written as "label|value|group". */
+        const dependent = (options: string[], overrides: Partial<SelectFieldElement> = {}) => ({
+            ...generateElementWithDefaultValues(ElementType.Select),
+            id: 'dependent',
+            dependsOnSelectFieldId: 'breed',
+            options: options.map((option) => {
+                const [label, value, group] = option.split('|');
+                return {label, value, group};
+            }),
+            ...overrides,
+        } as SelectFieldElement);
+
+        it('replaces the changed values of the controlling select', () => {
+            const {tree, affected} = replaceOptionValues(dependent(['A|sonstiges|sonstiges', 'B|b|1', 'C|c|', 'D|d|hund']), changes);
+
+            expect(tree).toEqual(dependent(['A|sonstiges|sonstige', 'B|b|2', 'C|c|', 'D|d|hund']));
+            expect(affected).toEqual([{element: tree, inNoCode: false, inGroupValues: true}]);
+        });
+
+        it.each<[string, Partial<SelectFieldElement>]>([
+            ['of a select that depends on another element', {dependsOnSelectFieldId: 'other'}],
+            ['of a select without a controlling select', {dependsOnSelectFieldId: undefined}],
+            ['that a code list replaces', {optionsSource: OptionsSourceType.CodeList}],
+        ])('keeps values %s', (_, overrides) => {
+            const element = dependent(['A|a|sonstiges'], overrides);
+
+            expect(replaceOptionValues(element, changes)).toEqual({tree: element, affected: []});
+        });
     });
 });
