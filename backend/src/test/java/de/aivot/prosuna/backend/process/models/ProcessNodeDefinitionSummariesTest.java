@@ -766,14 +766,17 @@ class ProcessNodeDefinitionSummariesTest {
     void fitConnectNamesAttachmentsWhoseContentDoesNotFitTheExtension() throws Exception {
         task.getNodeData().put(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS, List.of(
                 Map.of("filename", "nachweis.pdf", "contentMatchesExtension", true),
-                Map.of("filename", "foto.png", "contentMatchesExtension", false),
+                Map.of("key", "foto-key", "filename", "foto, neu.png", "contentMatchesExtension", false),
+                Map.of("key", "plan-key", "filename", "plan.pdf", "contentMatchesExtension", false),
                 // Imported before the check existed.
                 Map.of("filename", "alt.pdf")
         ));
 
         var summary = summary(instantiate(FitConnectTriggerNodeV1.class), new FitConnectTriggerConfigV1());
 
-        assertTrue(summary.endsWith("\n\nAnlagen, deren Inhalt nicht zur Dateiendung passt\n:   foto\\.png"), summary);
+        assertTrue(summary.endsWith("\n\nAnlagen, deren Inhalt nicht zur Dateiendung passt"
+                + "\n:   - [foto, neu\\.png](/api/process-instance-attachments/foto-key/file/?download=false)"
+                + "\n    - [plan\\.pdf](/api/process-instance-attachments/plan-key/file/?download=false)"), summary);
     }
 
     @Test

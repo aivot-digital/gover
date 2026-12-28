@@ -35,6 +35,7 @@ import org.springframework.http.HttpStatus;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -160,8 +161,15 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         verify(fixture.organisation(), never()).reject(any(ReceivedSubmission.class), anyList());
         @SuppressWarnings("unchecked")
         var attachments = (List<Map<String, Object>>) fixture.savedPayloads().getFirst().get(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS);
-        assertEquals(List.of(true, false, true, true, true),
+        assertEquals(Arrays.asList(true, false, null, null, true),
                 attachments.stream().map(attachment -> attachment.get("contentMatchesExtension")).toList());
+    }
+
+    @Test
+    void failingContentCheckDoesNotStopTheImport() {
+        assertNull(FitConnectTriggerSubmissionImportServiceV1.contentMatchesExtension(10L, "antrag.docx", () -> {
+            throw new IOException("No space left on device");
+        }));
     }
 
     private static Attachment attachment(String fileName, byte[] content) {

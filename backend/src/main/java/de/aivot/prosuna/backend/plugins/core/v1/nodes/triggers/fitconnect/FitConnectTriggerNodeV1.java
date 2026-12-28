@@ -53,7 +53,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.document;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
+import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.timestamp;
 
 @Component
@@ -76,7 +78,7 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
     static final String ATTACHMENT_CONTENT_MATCHES_EXTENSION = "contentMatchesExtension";
     private static final String ATTACHMENTS_OUTPUT_TYPE =
             "Array<{ fitConnectAttachmentId: string | null; key: string; filename: string; originalFilename: string; " +
-                    "description: string | null; mimeType: string | null; purpose: string | null; size: number; contentMatchesExtension: boolean; " +
+                    "description: string | null; mimeType: string | null; purpose: string | null; size: number; contentMatchesExtension: boolean | null; " +
                     "storageProviderId: number; storagePathFromRoot: string; }>";
     private static final String FILES_OUTPUT_TYPE =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
@@ -104,14 +106,14 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
                 .stream()
                 .map(ExecutionSummaryMarkdown::map)
                 .filter(attachment -> Boolean.FALSE.equals(attachment.get(ATTACHMENT_CONTENT_MATCHES_EXTENSION)))
-                .map(attachment -> String.valueOf(attachment.get("filename")))
-                .collect(Collectors.joining(", "));
+                .map(attachment -> "- " + document(attachment.get("key"), attachment.get("filename")))
+                .collect(Collectors.joining("\n"));
         return "Der Vorgang wurde" + summary.at(receivedAt) + " durch eine über FIT-Connect empfangene Einreichung ausgelöst."
                 + detail("Zustellpunkt-ID", submission.get("destinationId"))
                 + detail("Einreichungs-ID", submission.get("submissionId"))
                 + detail("Fall-ID bei FIT-Connect", submission.get("caseId"))
                 + detail("Bei FIT-Connect eingereicht am", timestamp(submission.get("submittedAt")))
-                + detail("Anlagen, deren Inhalt nicht zur Dateiendung passt", wronglyNamedFiles)
+                + section("Anlagen, deren Inhalt nicht zur Dateiendung passt", wronglyNamedFiles)
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
@@ -175,7 +177,7 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
 
                 Der Vorgangsverlauf nennt den Eingang über FIT-Connect und die zugehörigen Kennungen. Der ursprüngliche Einreichungszeitpunkt bei FIT-Connect wird zusätzlich angezeigt, wenn er aus dem FIT-Connect-Fallprotokoll ermittelt werden konnte. Die Zustellpunkt-ID bezeichnet den empfangenden Endpunkt.
 
-                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, zum Beispiel bei einer Textdatei mit der Endung „.pdf“, wird sie trotzdem übernommen. Der Vorgangsverlauf nennt diese Anlagen, und in den Anlageninformationen steht `contentMatchesExtension` auf `false`. Prüfen Sie solche Anlagen, bevor Sie sie weiterverwenden.
+                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, zum Beispiel bei einer Textdatei mit der Endung „.pdf“, wird sie trotzdem übernommen. Der Vorgangsverlauf nennt diese Anlagen, und in den Anlageninformationen steht `contentMatchesExtension` auf `false`. Prüfen Sie solche Anlagen, bevor Sie sie weiterverwenden. Der Wert `null` bedeutet, dass der Inhalt nicht geprüft wurde, zum Beispiel bei leeren Dateien oder bei Formaten, die Prosuna nicht erkennt.
 
                 ### Wie sieht ein Beispiel aus?
 
