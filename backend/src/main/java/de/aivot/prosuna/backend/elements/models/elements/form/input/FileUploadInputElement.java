@@ -110,7 +110,7 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
                 }
 
                 // Stored attachments were checked during the upload, and mappings can reference them without a size.
-                var isSizeRequired = !file.getUri().startsWith(FileUploadMultipartInputService.PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX);
+                var isSizeRequired = FileUploadMultipartInputService.parseAttachmentKey(file.getUri()) == null;
                 if (file.getSize() == null ? isSizeRequired : file.getSize() <= 0) {
                     throw new ValidationException(this, "Dateigröße fehlt oder ist ungültig.");
                 }
