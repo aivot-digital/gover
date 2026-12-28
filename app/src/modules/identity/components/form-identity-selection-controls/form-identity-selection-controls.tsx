@@ -20,6 +20,7 @@ import type {AuthoredElementValues, DerivedRuntimeElementData} from '../../../..
 import {createDerivedRuntimeElementData} from '../../../../models/element-data';
 import {ElementDerivationContext} from '../../../elements/components/element-derivation-context';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
+import {normalizeEmailAddress} from '../../../../utils/email-address-utils';
 import {isApiError} from '../../../../models/api-error';
 import {showApiErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 import {IdentityButton} from '../identity-button/identity-button';
@@ -112,7 +113,10 @@ export const FormIdentitySelectionControls = forwardRef<
 
     const saveEmail = useCallback(async (): Promise<IdentitySlot | null> => {
         const normalizedEmail = emailAddress.trim();
-        if (!emailPattern.test(normalizedEmail)) {
+        // The allowed addresses can include local domains such as *@intranet. Without a confirmation, a missing top-level
+        // domain is more likely a typing error that nobody would notice.
+        const isLocalAddress = slot.requiresEmailConfirmation && normalizeEmailAddress(normalizedEmail, true) != null;
+        if (!emailPattern.test(normalizedEmail) && !isLocalAddress) {
             setEmailError('Geben Sie eine gültige E-Mail-Adresse ein.');
             return null;
         }
@@ -130,7 +134,7 @@ export const FormIdentitySelectionControls = forwardRef<
         } finally {
             setBusy(false);
         }
-    }, [api, dispatch, emailAddress, replaceSlot, slot.id]);
+    }, [api, dispatch, emailAddress, replaceSlot, slot.id, slot.requiresEmailConfirmation]);
 
     const handleEmailSave = useCallback(async (): Promise<boolean> => {
         return (await saveEmail())?.isReady ?? false;

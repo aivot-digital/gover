@@ -147,6 +147,25 @@ describe('FormIdentitySelectionControls', () => {
         })));
     });
 
+    it.each([
+        {requiresEmailConfirmation: true, isAccepted: true},
+        {requiresEmailConfirmation: false, isAccepted: false},
+    ])('accepts a local domain only if the address is confirmed ($requiresEmailConfirmation)', async ({requiresEmailConfirmation, isAccepted}) => {
+        const identitySlot = slot({requiresEmailConfirmation});
+        const {identityApi} = renderControls(identitySlot, {setEmailIdentity: vi.fn().mockResolvedValue(identitySlot)});
+        const user = userEvent.setup();
+
+        await user.type(screen.getByRole('textbox', {name: /E-Mail-Adresse/}), 'person@intranet');
+        await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+
+        if (isAccepted) {
+            expect(identityApi.setEmailIdentity).toHaveBeenCalledWith('applicant', 'person@intranet');
+        } else {
+            expect(screen.getByText('Geben Sie eine gültige E-Mail-Adresse ein.')).toBeInTheDocument();
+            expect(identityApi.setEmailIdentity).not.toHaveBeenCalled();
+        }
+    });
+
     it('focuses the code field after the address is saved, but not while the address is corrected', async () => {
         const initialSlot = slot({requiresEmailConfirmation: true});
         const setEmailIdentity = vi.fn((_id: string, emailAddress: string) => Promise.resolve(
