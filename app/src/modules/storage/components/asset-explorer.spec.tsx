@@ -163,6 +163,8 @@ function dragColumnEdge(label: string, distance: number) {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    // Answers a test queued for single requests and did not use must not reach the next test.
+    mocks.search.mockReset();
     vi.stubGlobal('ResizeObserver', class {
         observe(): void {}
 
@@ -316,6 +318,37 @@ describe('AssetExplorer search paging', () => {
         expect(requests().slice(2)).toEqual([{term: 'neu', page: 0, size: 12}]);
     });
 
+    it('searches once after a pause in typing instead of for every letter', async () => {
+        serveHits(numbered(37));
+        await renderExplorer();
+
+        for (const typed of ['t', 'tr', 'tre', 'tref', 'treffer']) {
+            fireEvent.change(searchField(), {target: {value: typed}});
+        }
+
+        expect(requests()).toEqual([]);
+        expect(await screen.findByText('37 Treffer')).toBeVisible();
+        expect(requests()).toEqual([{term: 'treffer', page: 0, size: 12}]);
+    });
+
+    it('cancels the request for a term that was replaced', async () => {
+        const signal = (request: number) => (mocks.search.mock.calls[request][3] as {abort: AbortSignal}).abort;
+        mocks.search
+            .mockReturnValueOnce(Promise.withResolvers<Page<StorageIndexItem>>().promise)
+            .mockResolvedValueOnce(pageOf([file('neu.txt')], 0, 1));
+        await renderExplorer();
+        searchFor('alt');
+        await waitFor(() => expect(mocks.search).toHaveBeenCalledTimes(1));
+        expect(signal(0).aborted).toBe(false);
+
+        searchFor('neu');
+        await showsNames(['neu.txt']);
+
+        // Nobody waits for the answer to the first term any more.
+        expect(signal(0).aborted).toBe(true);
+        expect(signal(1).aborted).toBe(false);
+    });
+
     it('ignores the late answer of an outdated request', async () => {
         const outdated = Promise.withResolvers<Page<StorageIndexItem>>();
         mocks.search
@@ -382,7 +415,7 @@ describe('AssetExplorer search paging', () => {
         await screen.findByText('13–24 von 37');
 
         for (const call of mocks.search.mock.calls) {
-            expect(call[3]).toEqual({query: {contentType: ['image/'], isPublic: true}});
+            expect(call[3]).toMatchObject({query: {contentType: ['image/'], isPublic: true}});
         }
     });
 

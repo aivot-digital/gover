@@ -1,5 +1,6 @@
 import type {StorageProviderDefinition} from './entities/storage-provider-definition';
 import {BaseCrudApiService} from '../../services/base-crud-api-service';
+import {type RequestOptions} from '../../services/base-api-service';
 import {
     type StorageProviderEntity,
 } from './entities/storage-provider-entity';
@@ -93,8 +94,14 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
         return await this.post<any, { success: boolean; error?: string }>(`${this.buildPath(id)}test/?writable=${writable}`, {});
     }
 
-    public async search(storageProviderId: number, search: string, request: StorageSearchRequest): Promise<Page<StorageIndexItem>> {
+    public async search(
+        storageProviderId: number,
+        search: string,
+        request: StorageSearchRequest,
+        options?: Pick<RequestOptions, 'abort'>,
+    ): Promise<Page<StorageIndexItem>> {
         return await this.get<Page<StorageIndexItem>>(`${this.buildPath(storageProviderId)}search/`, {
+            ...options,
             query: {
                 search: search,
                 page: request.page,

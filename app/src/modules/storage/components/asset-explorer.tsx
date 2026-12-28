@@ -511,6 +511,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         }
 
         let isActive = true;
+        const abortController = new AbortController();
         setIsSearching(true);
         setSearchLoadError(false);
 
@@ -522,6 +523,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                 sort: sortField,
                 order: sortOrder,
             }, {
+                abort: abortController.signal,
                 query: {
                     contentType: filterMimeTypes,
                     isPublic: filterVisibility === AssetVisibility.Public
@@ -563,6 +565,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
 
         return () => {
             isActive = false;
+            // The answer to an outdated request is not shown, so the server does not have to give it.
+            abortController.abort();
         };
     }, [
         dispatch,

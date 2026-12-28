@@ -13,7 +13,6 @@ import {
     Divider,
     Grid,
     IconButton,
-    InputAdornment,
     List,
     ListItemButton,
     ListItemIcon,
@@ -21,7 +20,6 @@ import {
     Paper,
     Stack,
     type SxProps,
-    TextField,
     type Theme,
     Tooltip,
     Typography,
@@ -41,8 +39,6 @@ import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Fol
 import DownloadOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Download';
 import HomeOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Home';
 import ArrowUpwardOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ArrowUpward';
-import SearchOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Search';
-import ClearOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Close';
 import ChevronRightOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ChevronRight';
 import ExpandMoreOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/KeyboardArrowDown';
 import InfoOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Info';
@@ -55,6 +51,7 @@ import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../.
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {type StorageProviderEntity} from '../entities/storage-provider-entity';
 import {humanizeFileSize} from '../../../utils/humanization-utils';
+import {SearchInput} from '../../../components/search-input/search-input';
 import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../../utils/temporal-utils';
 
 interface StorageExplorerProps {
@@ -451,6 +448,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
         // Answers can arrive in another order than the requests. Only the answer to the latest request is shown.
         let isActive = true;
+        const abortController = new AbortController();
         setIsSearching(true);
         setSearchLoadError(false);
 
@@ -461,6 +459,8 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                 size: pageSize,
                 sort: sortField,
                 order: sortOrder,
+            }, {
+                abort: abortController.signal,
             })
             .then((page) => {
                 if (!isActive) {
@@ -496,6 +496,8 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
         return () => {
             isActive = false;
+            // The answer to an outdated request is not shown, so the server does not have to give it.
+            abortController.abort();
         };
     }, [
         dispatch,
@@ -1248,40 +1250,15 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                 alignItems: "center",
                                 mb: 1.5
                             }}>
-                            <TextField
-                                size="small"
+                            <SearchInput
+                                label="Dateien oder Ordner suchen"
+                                hideLabel={true}
                                 placeholder="Dateien oder Ordner suchen"
                                 value={search}
-                                onChange={(event) => {
-                                    handleSearchChange(event.target.value);
-                                }}
+                                onChange={handleSearchChange}
+                                debounce={300}
+                                size="small"
                                 sx={{minWidth: 240, flexGrow: 1}}
-                                slotProps={{
-                                    input: {
-                                        startAdornment: (
-                                            <InputAdornment position="start">
-                                                <SearchOutlinedIcon fontSize="small"/>
-                                            </InputAdornment>
-                                        ),
-                                        endAdornment: search.trim().length > 0 ? (
-                                            <InputAdornment position="end">
-                                                <Tooltip
-                                                    title="Suche leeren"
-                                                    arrow={true}
-                                                >
-                                                    <IconButton
-                                                        size="small"
-                                                        onClick={() => {
-                                                            handleSearchChange('');
-                                                        }}
-                                                    >
-                                                        <ClearOutlinedIcon fontSize="small"/>
-                                                    </IconButton>
-                                                </Tooltip>
-                                            </InputAdornment>
-                                        ) : undefined,
-                                    }
-                                }}
                             />
                             <Typography
                                 variant="body2"

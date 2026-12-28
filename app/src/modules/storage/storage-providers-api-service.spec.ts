@@ -23,4 +23,15 @@ describe('StorageProvidersApiService', () => {
 
         expect(get.mock.calls[0][1]).toEqual({query: {search: 'logo', page: 0, size: 24, sort: 'filename,asc'}});
     });
+
+    it('passes the signal that cancels the search on to the request', async () => {
+        const service = new StorageProvidersApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(emptyPage as never);
+        const controller = new AbortController();
+
+        await service.search(42, 'logo', {page: 0, size: 12}, {abort: controller.signal});
+
+        expect(get.mock.calls[0][1]?.abort).toBe(controller.signal);
+        expect(get.mock.calls[0][1]?.query).toEqual({search: 'logo', page: 0, size: 12});
+    });
 });
