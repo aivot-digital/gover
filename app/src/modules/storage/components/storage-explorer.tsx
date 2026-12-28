@@ -74,6 +74,13 @@ interface StorageExplorerProps {
     sx?: SxProps<Theme>;
 }
 
+/** The entries of a folder, together with the folder they were loaded for. */
+interface LoadedFolder {
+    /** The folder they belong to: the storage provider and the path. */
+    folderKey: string;
+    items: StorageIndexItem[];
+}
+
 /** The search hits the table shows, together with what they were loaded for. */
 interface SearchHits {
     /** The search they answer: the storage provider and the term. */
@@ -86,6 +93,7 @@ interface SearchHits {
 }
 
 const ROOT_PATH = '/';
+const NO_ITEMS: StorageIndexItem[] = [];
 const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
 const INITIAL_PAGINATION_MODEL: GridPaginationModel = {page: 0, pageSize: 12};
 
@@ -252,7 +260,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
     const [provider, setProvider] = useState<StorageProviderEntity>();
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
-    const [currentFolder, setCurrentFolder] = useState<StorageIndexItem[]>([]);
+    const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
     const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
@@ -262,6 +270,8 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     const [searchPage, setSearchPage] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [isSearching, setIsSearching] = useState(false);
+    const [folderLoadError, setFolderLoadError] = useState(false);
+    const [folderReloadCount, setFolderReloadCount] = useState(0);
     const [searchLoadError, setSearchLoadError] = useState(false);
     const [searchRetryCount, setSearchRetryCount] = useState(0);
     const [isDownloading, setIsDownloading] = useState(false);
@@ -345,30 +355,57 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             });
     }, [initialPath, providerId]);
 
+    const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath)]);
+
     useEffect(() => {
-        setIsLoading(true);
         const normalizedPath = normalizeDirectoryPath(currentPath);
+        // Answers can arrive in another order than the requests. Only the answer to the latest request is taken.
+        let isActive = true;
+        setIsLoading(true);
+        setFolderLoadError(false);
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
-                setCurrentFolder(items);
+                if (!isActive) {
+                    return;
+                }
+
+                setLoadedFolder({folderKey, items});
                 setFolderCache((prev) => ({
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
             })
             .catch((err) => {
+                if (!isActive) {
+                    return;
+                }
+
+                setLoadedFolder(undefined);
+                setFolderLoadError(true);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
-                setIsLoading(false);
+                if (isActive) {
+                    setIsLoading(false);
+                }
             });
-    }, [currentPath, fetchFolderItems]);
+
+        return () => {
+            isActive = false;
+        };
+    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount]);
+
+    // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
+    // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
+    // would be taken for those of the opened one, and a folder could be selected for what it does not contain.
+    const isFolderShown = loadedFolder?.folderKey === folderKey;
+    const folderItems = isFolderShown ? loadedFolder.items : NO_ITEMS;
 
     const filteredItems = useMemo(() => {
         const normalizedFilter = filterMimeTypes?.map((mimeType) => mimeType.toLowerCase()) ?? [];
 
-        return currentFolder.filter((item) => {
+        return folderItems.filter((item) => {
             if (isDirectory(item)) {
                 return true;
             }
@@ -387,7 +424,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
             return true;
         });
-    }, [currentFolder, filterItem, filterMimeTypes]);
+    }, [filterItem, filterMimeTypes, folderItems]);
 
     const trimmedSearch = search.trim();
     const hasActiveSearch = trimmedSearch.length > 0;
@@ -1069,7 +1106,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             onClick={() => {
                                 onFolderSelect(currentPath);
                             }}
-                            disabled={isLoading}
+                            disabled={isLoading || !isFolderShown}
                             sx={{
                                 ml: 'auto',
                             }}
@@ -1227,9 +1264,31 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                 }}>
                                 {searchHits != null
                                     ? `${searchHits.total} Treffer`
-                                    : `${folderCount} Ordner, ${fileCount} Dateien`}
+                                    : isFolderShown
+                                        ? `${folderCount} Ordner, ${fileCount} Dateien`
+                                        : isLoading ? 'Ordner wird geladen…' : ''}
                             </Typography>
                         </Stack>
+
+                        {folderLoadError && (
+                            <Alert
+                                severity="error"
+                                action={(
+                                    <Button
+                                        color="inherit"
+                                        size="small"
+                                        onClick={() => {
+                                            setFolderReloadCount((count) => count + 1);
+                                        }}
+                                    >
+                                        Erneut versuchen
+                                    </Button>
+                                )}
+                                sx={{mb: 1.5}}
+                            >
+                                Der Ordner konnte nicht geladen werden.
+                            </Alert>
+                        )}
 
                         {searchLoadError && (
                             <Alert
@@ -1307,7 +1366,8 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             }}
                             sx={dataGridSx}
                             slots={{
-                                noRowsOverlay: () => (
+                                // A folder that is not loaded is not known to be empty.
+                                noRowsOverlay: () => (searchHits == null && !isFolderShown ? null : (
                                     <Stack
                                         spacing={1}
                                         sx={{
@@ -1325,7 +1385,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                             Dieser Ordner ist leer oder es gibt keine Treffer.
                                         </Typography>
                                     </Stack>
-                                ),
+                                )),
                             }}
                         />
                     </Box>

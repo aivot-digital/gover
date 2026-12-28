@@ -71,6 +71,13 @@ interface StorageExplorerProps {
     sx?: SxProps<Theme>;
 }
 
+/** The entries of a folder, together with the folder they were loaded for. */
+interface LoadedFolder {
+    /** The folder they belong to: the storage provider, the path and the selection criteria. */
+    folderKey: string;
+    items: StorageIndexItem[];
+}
+
 /** The search hits the table shows, together with what they were loaded for. */
 interface SearchHits {
     /** The search they answer: the storage provider, the term and the selection criteria. */
@@ -83,6 +90,7 @@ interface SearchHits {
 }
 
 const ROOT_PATH = '/';
+const NO_ITEMS: StorageIndexItem[] = [];
 const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
 const INITIAL_PAGINATION_MODEL: GridPaginationModel = {page: 0, pageSize: 12};
 
@@ -314,7 +322,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
 
     const [provider, setProvider] = useState<AssetStorageProvider>();
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
-    const [currentFolder, setCurrentFolder] = useState<StorageIndexItem[]>([]);
+    const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
     const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
@@ -433,6 +441,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         };
     }, [dispatch, providerId, providerReloadCount]);
 
+    const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath), filterMimeTypes, filterVisibility]);
+
     useEffect(() => {
         setIsLoading(true);
         setFolderLoadError(false);
@@ -445,7 +455,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                     return;
                 }
 
-                setCurrentFolder(items);
+                setLoadedFolder({folderKey, items});
                 setFolderCache((prev) => ({
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
@@ -456,7 +466,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                     return;
                 }
 
-                setCurrentFolder([]);
+                setLoadedFolder(undefined);
                 setFolderLoadError(true);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.'));
             })
@@ -469,9 +479,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         return () => {
             isActive = false;
         };
-    }, [currentPath, fetchFolderItems, folderReloadCount]);
+    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount]);
 
-    const filteredItems = currentFolder;
+    // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
+    // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
+    // would be taken for those of the opened one.
+    const isFolderShown = loadedFolder?.folderKey === folderKey;
+    const filteredItems = isFolderShown ? loadedFolder.items : NO_ITEMS;
 
     const trimmedSearch = search.trim();
     const hasActiveSearch = trimmedSearch.length > 0;
@@ -1331,7 +1345,9 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                     ? 'Suche läuft…'
                                     : searchHits != null
                                         ? `${searchHits.total} Treffer`
-                                        : `${folderCount} Ordner, ${fileCount} ${pluralize(fileCount, 'Datei', 'Dateien')}`}
+                                        : isFolderShown
+                                            ? `${folderCount} Ordner, ${fileCount} ${pluralize(fileCount, 'Datei', 'Dateien')}`
+                                            : isLoading ? 'Ordner wird geladen…' : ''}
                             </Typography>
                         </Stack>
 
@@ -1439,7 +1455,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                             }}
                             sx={dataGridSx}
                             slots={{
-                                noRowsOverlay: () => (
+                                // A folder that is not loaded is not known to be empty.
+                                noRowsOverlay: () => (searchHits == null && !isFolderShown ? null : (
                                     <Stack
                                         spacing={1}
                                         sx={{
@@ -1459,7 +1476,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                                                 : 'Dieser Ordner ist leer.'}
                                         </Typography>
                                     </Stack>
-                                ),
+                                )),
                             }}
                         />
                     </Box>

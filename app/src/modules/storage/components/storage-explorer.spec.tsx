@@ -544,6 +544,126 @@ describe('StorageExplorer when a search request fails', () => {
     });
 });
 
+describe('StorageExplorer when a folder is opened', () => {
+    const rootFolder = [folder('Archiv'), file('urlaub-01.txt'), file('urlaub-02.txt')];
+    const archive = [file('rechnung-01.txt', '/Archiv/'), file('rechnung-02.txt', '/Archiv/')];
+    const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));
+    const folderError = () => screen.getByRole('alert');
+    const offline = () => Promise.reject<StorageIndexItem[]>(new Error('offline'));
+    const loaded = () => Promise.resolve(archive);
+
+    beforeEach(() => {
+        // The explorer logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    /**
+     * Answers the root folder at once and every request for the folder "Archiv" the given way. Opening a folder asks
+     * for it twice, once for the table and once for the folder tree.
+     */
+    function serveArchive(answer: () => Promise<StorageIndexItem[]>) {
+        mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? rootFolder : await answer();
+        });
+    }
+
+    it('shows no entries of the previous folder while the opened folder is loading', async () => {
+        const user = userEvent.setup();
+        const answer = Promise.withResolvers<StorageIndexItem[]>();
+        serveArchive(() => answer.promise);
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 2 Dateien');
+
+        await user.click(within(table()).getByText('Archiv'));
+
+        // The path above the table already names the opened folder, so the rows of the previous one are gone.
+        expect(pathBar().getByRole('button', {name: 'Archiv'})).toBeVisible();
+        expect(names()).toEqual([]);
+        expect(screen.getByText('Ordner wird geladen…')).toBeVisible();
+
+        await act(async () => answer.resolve(archive));
+
+        expect(await screen.findByText('0 Ordner, 2 Dateien')).toBeVisible();
+        await showsNames(['rechnung-01.txt', 'rechnung-02.txt']);
+    });
+
+    it('reports a folder that cannot be loaded and shows no entries of the previous folder', async () => {
+        const user = userEvent.setup();
+        serveArchive(offline);
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 2 Dateien');
+
+        await user.click(within(table()).getByText('Archiv'));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Der Ordner konnte nicht geladen werden.');
+        expect(pathBar().getByRole('button', {name: 'Archiv'})).toBeVisible();
+        expect(names()).toEqual([]);
+        // Nothing is known about the folder, so the table states neither a number of entries nor that it is empty.
+        expect(screen.queryByText(/Ordner, \\d+ Dateien/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Ordner ist leer/)).not.toBeInTheDocument();
+    });
+
+    it('loads the folder again on request', async () => {
+        const user = userEvent.setup();
+        serveArchive(offline);
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 2 Dateien');
+        await user.click(within(table()).getByText('Archiv'));
+        await screen.findByRole('alert');
+        serveArchive(loaded);
+
+        await user.click(within(folderError()).getByRole('button', {name: 'Erneut versuchen'}));
+
+        expect(await screen.findByText('0 Ordner, 2 Dateien')).toBeVisible();
+        await showsNames(['rechnung-01.txt', 'rechnung-02.txt']);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('ignores the late answer for a folder that was left again', async () => {
+        const user = userEvent.setup();
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        serveArchive(() => late.promise);
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 2 Dateien');
+        await user.click(within(table()).getByText('Archiv'));
+        await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+        await screen.findByText('1 Ordner, 2 Dateien');
+
+        await act(async () => late.resolve(archive));
+        await tableHasSettled();
+
+        expect(names()).toEqual(['Archiv', 'urlaub-01.txt', 'urlaub-02.txt']);
+        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+    });
+
+    it('offers a folder for selection only once it is loaded', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = vi.fn();
+        serveArchive(offline);
+        await renderExplorer({onFolderSelect, folderSelectLabel: 'Diesen Ordner auswählen', disableFileDialog: true});
+        await screen.findByText('1 Ordner, 2 Dateien');
+        const select = () => screen.getByRole('button', {name: 'Diesen Ordner auswählen'});
+        expect(select()).toBeEnabled();
+
+        // The folder could not be loaded: the table cannot show what would be selected.
+        await user.click(within(table()).getByText('Archiv'));
+        await screen.findByRole('alert');
+        expect(select()).toBeDisabled();
+
+        // While it is loaded again the selection stays closed.
+        const answer = Promise.withResolvers<StorageIndexItem[]>();
+        serveArchive(() => answer.promise);
+        await user.click(within(folderError()).getByRole('button', {name: 'Erneut versuchen'}));
+        expect(select()).toBeDisabled();
+
+        await act(async () => answer.resolve(archive));
+        await screen.findByText('0 Ordner, 2 Dateien');
+        await user.click(select());
+
+        expect(onFolderSelect).toHaveBeenCalledExactlyOnceWith('/Archiv/');
+    });
+});
+
 describe('StorageExplorer folders among the search hits', () => {
     const archive = [file('Bericht.pdf', '/Archiv-2025/'), file('Protokoll.pdf', '/Archiv-2025/')];
 
