@@ -242,7 +242,21 @@ function useSyncedColumnHeight(
     return height;
 }
 
+/**
+ * The file explorer of a storage provider. Everything it holds belongs to one provider: the opened folder, the
+ * folder tree, the search term and the answers that are still on their way. Another provider therefore gets an
+ * explorer of its own, so that nothing of the previous one is shown or asked for again.
+ */
 export function StorageExplorer(props: StorageExplorerProps): ReactNode {
+    return (
+        <StorageExplorerOfProvider
+            key={props.providerId}
+            {...props}
+        />
+    );
+}
+
+function StorageExplorerOfProvider(props: StorageExplorerProps): ReactNode {
     const {
         providerId,
         filterMimeTypes,
@@ -268,13 +282,6 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
-    // A search term belongs to the storage provider it was entered for. It is discarded here, while rendering, as
-    // soon as the provider changes: an effect would only run after the term was sent to the new provider as well.
-    const [searchedProviderId, setSearchedProviderId] = useState(providerId);
-    if (searchedProviderId !== providerId) {
-        setSearchedProviderId(providerId);
-        setSearch('');
-    }
     const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
     const [sortModel, setSortModel] = useState<GridSortModel>([]);
     // The page of hits the search is asked for. The page of the pagination model belongs to the folder, so paging

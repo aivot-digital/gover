@@ -474,6 +474,76 @@ describe('AssetExplorer search paging', () => {
     });
 });
 
+describe('AssetExplorer when the storage provider changes', () => {
+    const explorer = (providerId: number) => (
+        <ThemeProvider theme={theme}>
+            <AssetExplorer providerId={providerId}/>
+        </ThemeProvider>
+    );
+    const folderRequests = (providerId: number) => mocks.listFolderContent.mock.calls
+        .filter((call) => call[0] === providerId)
+        .map((call) => call[1] as string);
+
+    it('does not send a term that is still being typed to the other provider', async () => {
+        serveHits(numbered(37));
+        const view = render(explorer(7));
+        await screen.findByText('1 Ordner, 2 Dateien');
+        // The field waits for a pause in typing. The provider changes before that pause is over.
+        fireEvent.change(searchField(), {target: {value: 'treffer'}});
+
+        view.rerender(explorer(8));
+        await screen.findByText('1 Ordner, 2 Dateien');
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+        });
+
+        expect(mocks.search).not.toHaveBeenCalled();
+        expect(searchField()).toHaveValue('');
+    });
+
+    it('asks the other provider for its root folder only, not for the folder opened before', async () => {
+        const user = userEvent.setup();
+        mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? [folder('Archiv'), file('eins.txt')] : [file('bericht.txt', '/Archiv/')];
+        });
+        const view = render(explorer(7));
+        await screen.findByText('1 Ordner, 1 Datei');
+        await user.click(await findInTable('Archiv'));
+        await screen.findByText('0 Ordner, 1 Datei');
+
+        view.rerender(explorer(8));
+        await screen.findByText('1 Ordner, 1 Datei');
+        await tableHasSettled();
+
+        expect(folderRequests(8)).toEqual(['/']);
+    });
+
+    it('does not offer subfolders of the previous provider in the folder tree of the other one', async () => {
+        const user = userEvent.setup();
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        // Both providers have a folder "Archiv". Only the one of the first provider has a subfolder, and the answer
+        // that lists it arrives after the provider has changed.
+        mocks.listFolderContent.mockImplementation(async (providerId: number, path: string) => {
+            if (path === '/') {
+                return [folder('Archiv')];
+            }
+            return providerId === 7 ? await late.promise : [file('bericht.txt', '/Archiv/')];
+        });
+        const view = render(explorer(7));
+        await screen.findByText('1 Ordner, 0 Dateien');
+        await user.click(screen.getByRole('button', {name: 'Unterordner laden'}));
+
+        view.rerender(explorer(8));
+        await screen.findByText('1 Ordner, 0 Dateien');
+        await act(async () => late.resolve([folder('Nur-im-ersten', '/Archiv/')]));
+        await user.click(screen.getByRole('button', {name: 'Unterordner laden'}));
+        await tableHasSettled();
+
+        expect(screen.queryByText('Nur-im-ersten')).not.toBeInTheDocument();
+        expect(folderRequests(8)).toEqual(['/', '/Archiv/']);
+    });
+});
+
 describe('AssetExplorer when a search request fails', () => {
     const firstPage = numbered(12).map((item) => item.filename);
     const secondPage = numbered(37).slice(12, 24).map((item) => item.filename);
