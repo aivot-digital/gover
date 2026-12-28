@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.dataObject.services;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntity;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntityId;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectSchemaEntity;
+import de.aivot.prosuna.backend.dataObject.filters.DataObjectItemFilter;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
@@ -140,6 +141,10 @@ public class DataObjectItemService implements EntityService<DataObjectItemEntity
     public Page<DataObjectItemEntity> performList(@Nonnull Pageable pageable,
                                                   @Nullable Specification<DataObjectItemEntity> specification,
                                                   @Nullable Filter<DataObjectItemEntity> filter) throws ResponseException {
+        if (filter instanceof DataObjectItemFilter dataObjectItemFilter) {
+            dataObjectItemFilter.validate();
+        }
+
         return dataObjectItemRepository
                 .findAll(specification, pageable);
     }

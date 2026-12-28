@@ -108,7 +108,8 @@ npx playwright test --project desktop --grep "<test title>"
 ```
 
 The [frontend workflow](../../.github/workflows/test-frontend.yml) runs the integration suite in parallel
-with the other frontend checks. Both jobs must pass for `Run frontend checks` to succeed.
+with the Vitest shards, type and editor checks, and asset tests. All jobs must pass for
+`Run frontend checks` to succeed.
 CI uses one worker and retries a failure once for diagnosis.
 A flaky result still fails the job. Download the `playwright-integration` artifact within seven days
 of a failed test run. Extract it and open the HTML report with `npx playwright show-report <directory>`

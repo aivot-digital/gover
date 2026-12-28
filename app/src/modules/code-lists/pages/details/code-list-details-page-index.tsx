@@ -65,7 +65,9 @@ const CodeListSchema = yup.object({
     sourceRef: yup.string().nonNullable('Bitte geben Sie einen Text ein.').typeError('Bitte geben Sie einen Text ein.')
         .when('sourceType', {
             is: (sourceType: CodeListSourceType) => isCodeListSyncable(sourceType),
-            then: (schema) => schema.trim().required('Die Quellenreferenz ist ein Pflichtfeld.'),
+            then: (schema) => schema.trim()
+                .max(96, 'Die Quellenreferenz darf maximal 96 Zeichen lang sein.')
+                .required('Die Quellenreferenz ist ein Pflichtfeld.'),
             otherwise: (schema) => schema,
         }),
     // Row checks are reported for the whole table, because the form manager shows errors per field.

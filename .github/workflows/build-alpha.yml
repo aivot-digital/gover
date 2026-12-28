@@ -43,6 +43,10 @@ jobs:
 
   testBackend:
     name: Test Backend
+    # Scope cancellation to checks that actually run. Metadata-only edits must leave active checks alone.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-backend
+      cancel-in-progress: true
     # Run if the pr is not a draft and the trigger is a normal trigger (open/sync/reopen) OR if it's an 'edited' event where the base branch changed
     if: github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base)
     needs:
@@ -55,6 +59,9 @@ jobs:
 
   testFrontend:
     name: Test Frontend
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-frontend
+      cancel-in-progress: true
     # Run if the pr is not a draft and the trigger is a normal trigger (open/sync/reopen) OR if it's an 'edited' event where the base branch changed
     if: github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base)
     needs:
@@ -67,6 +74,9 @@ jobs:
 
   generateSbom:
     name: SBOM
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-sbom
+      cancel-in-progress: true
     # Run if the pr is not a draft and the trigger is a normal trigger (open/sync/reopen) OR if it's an 'edited' event where the base branch changed
     if: github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base)
     needs:
@@ -83,6 +93,10 @@ jobs:
 
   genrateLibrary:
     name: Java Library
+    # Serialize publishing for the same PR without interrupting an upload in progress.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-library
+      cancel-in-progress: false
     # Run if the pr is not a draft and the trigger is a normal trigger (open/sync/reopen) OR if it's an 'edited' event where the base branch changed
     if: github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base)
     needs:
@@ -100,6 +114,9 @@ jobs:
 
   generateImage:
     name: Container Image
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-image
+      cancel-in-progress: false
     # Run if the pr is not a draft and the build version is valid (not 0.0.0) and the trigger is a normal trigger (open/sync/reopen) OR if it's an 'edited' event where the base branch changed
     if: github.event.pull_request.draft == false && needs.prepareBuildVars.outputs.build_version != '0.0.0' && (github.event.action != 'edited' || github.event.changes.base)
     needs:

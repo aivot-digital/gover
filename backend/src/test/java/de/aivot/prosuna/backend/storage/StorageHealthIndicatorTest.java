@@ -9,8 +9,8 @@ import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
-import de.aivot.prosuna.backend.storage.services.StorageProviderConfigurationService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
+import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -24,10 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class StorageHealthIndicatorTest {
@@ -38,7 +40,7 @@ class StorageHealthIndicatorTest {
     private StorageProviderDefinitionService storageProviderDefinitionService;
 
     @Mock
-    private StorageProviderConfigurationService storageProviderConfigurationService;
+    private StorageProviderService storageProviderService;
 
     @Mock
     private SystemConfigService systemConfigService;
@@ -60,7 +62,7 @@ class StorageHealthIndicatorTest {
         indicator = new StorageHealthIndicator(
                 storageProviderRepository,
                 storageProviderDefinitionService,
-                storageProviderConfigurationService,
+                storageProviderService,
                 systemConfigService
         );
     }
@@ -91,11 +93,24 @@ class StorageHealthIndicatorTest {
     void health_IsDownWithUnreachableDefaultAttachmentStorage() throws Exception {
         when(storageProviderRepository.findAll()).thenReturn(List.of(createProvider(2, "Lokale Vorgangsdokumente")));
         when(systemConfigService.getValue(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)).thenReturn("2");
-        doThrow(new StorageException("Nicht erreichbar")).when(definition).testConnection(any(), eq(false));
+        doThrow(new StorageException("Nicht erreichbar")).when(storageProviderService).testConnectionWithoutChanges(any(), any());
 
         var health = indicator.health();
 
         assertEquals(Status.DOWN, health.getStatus());
+    }
+
+    @Test
+    void health_TestsProvidersWithoutChangingTheirStorage() throws Exception {
+        var provider = createProvider(2, "Lokale Vorgangsdokumente");
+        when(storageProviderRepository.findAll()).thenReturn(List.of(provider));
+        when(systemConfigService.getValue(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)).thenReturn("2");
+
+        indicator.health();
+
+        // The health check runs unattended, so it must never start a test that writes to the storage.
+        verify(storageProviderService).testConnectionWithoutChanges(provider, definition);
+        verify(storageProviderService, never()).testConnection(any(), any(), anyBoolean());
     }
 
     @Test
@@ -113,7 +128,7 @@ class StorageHealthIndicatorTest {
     void health_IsUnknownWithUnreachableOtherStorageWithoutDefaultAttachmentStorage() throws Exception {
         when(storageProviderRepository.findAll()).thenReturn(List.of(createProvider(3, "Externer Speicher")));
         when(systemConfigService.getValue(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)).thenReturn(null);
-        doThrow(new StorageException("Nicht erreichbar")).when(definition).testConnection(any(), eq(false));
+        doThrow(new StorageException("Nicht erreichbar")).when(storageProviderService).testConnectionWithoutChanges(any(), any());
 
         var health = indicator.health();
 

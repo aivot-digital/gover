@@ -176,13 +176,35 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
     @Override
     public void testConnection(@Nonnull Config config, @Nonnull Boolean mustCheckWritable) throws StorageException {
         var rootPathReal = config.getRealRootPath();
-        if (!Files.exists(rootPathReal) || !Files.isDirectory(rootPathReal) || !Files.isWritable(rootPathReal)) {
+        var quotedRootPath = StringUtils.quote(rootPathReal.toString());
+        if (!Files.isDirectory(rootPathReal)) {
             throw new StorageException(
                     "Die Verbindung zum lokalen Dateisystem konnte nicht hergestellt werden. " +
-                            "Das Stammverzeichnis %s existiert nicht oder ist nicht beschreibbar.",
-                    StringUtils.quote(rootPathReal.toString())
+                            "Das Stammverzeichnis %s existiert nicht oder ist kein Verzeichnis.",
+                    quotedRootPath
             );
         }
+        if (!Files.isReadable(rootPathReal)) {
+            throw new StorageException(
+                    "Die Verbindung zum lokalen Dateisystem konnte nicht hergestellt werden. " +
+                            "Das Stammverzeichnis %s ist nicht lesbar.",
+                    quotedRootPath
+            );
+        }
+        // A directory that can only be read is a valid storage for a read-only provider, so the plain connection
+        // test must not require write access.
+        if (mustCheckWritable && !Files.isWritable(rootPathReal)) {
+            throw new StorageException(
+                    "Das Stammverzeichnis %s des lokalen Dateisystems ist nicht beschreibbar.",
+                    quotedRootPath
+            );
+        }
+    }
+
+    @Override
+    public boolean writableCheckLeavesStorageUnchanged() {
+        // The check asks the file system for the permission and creates no file.
+        return true;
     }
 
     /**
