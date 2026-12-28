@@ -368,3 +368,24 @@ You can trigger them via:
 
 The `--platform` flag overrides the mapping of the missing `ubuntu-24.04` image to a custom image that is compatible with the workflow.
 The `--eventpath` flag specifies the event payload to use for the workflow run.
+
+### 6.3 Reproducing individual CI checks
+
+From `app/`, run `npm ci` and then `npm test` for the whole Vitest suite. To reproduce a single CI shard,
+run `npm test -- --shard=1/2` or `npm test -- --shard=2/2`. The two shards run in parallel with the
+[asset checks](FRONTEND_ASSETS.md#verification-and-diagnosis) and the job that runs `npm run typecheck`
+and `npm run test:editor-drafts:browser`. The latter uses headless Chrome with a temporary profile.
+Set `CHROME_BIN` if Chrome is outside its default location. No application server is needed.
+
+For the backend, compile the mail templates as described in section 2.3. To include PostgreSQL tests,
+use a PostgreSQL 18 server where the test user can create databases. Each test database is dropped
+after use. With the development database running, you can run the full suite from `backend/`.
+
+```bash
+PROSUNA_TEST_DB_URL=jdbc:postgresql://localhost:5432/prosuna \
+PROSUNA_TEST_DB_USERNAME=prosuna \
+PROSUNA_TEST_DB_PASSWORD=prosuna \
+mvn --batch-mode test
+```
+
+Without `PROSUNA_TEST_DB_URL`, local runs skip PostgreSQL tests. CI requires the database.
