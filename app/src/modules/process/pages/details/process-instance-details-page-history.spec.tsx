@@ -1,3 +1,4 @@
+import * as staffEvents from '../../../staff-events/hooks/use-staff-event';
 import {ProcessHistoryEventScope} from '../../enums/process-history-event-scope';
 import {type ProcessInstanceHistoryTasks} from '../../models/process-instance-history-tasks';
 import {type ProcessInstanceHistoryEvent} from '../../entities/process-instance-event-entity';
@@ -156,6 +157,7 @@ async function renderHistory(
     };
 
     const eventChannel = createGenericDetailsPageEventChannel();
+    const refresh = vi.fn();
     const renderContent = (details: ProcessInstanceDetails) => (
         <MemoryRouter initialEntries={[initialUrl]}>
             <ThemeProvider theme={BaseTheme}>
@@ -165,7 +167,7 @@ async function renderHistory(
                     setAdditionalData: vi.fn(),
                     isBusy: false,
                     setIsBusy: vi.fn(),
-                    refresh: vi.fn(),
+                    refresh,
                     subscribeEvent: eventChannel.subscribeEvent,
                     isEditable: false,
                 }}>
@@ -181,7 +183,7 @@ async function renderHistory(
         await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
     }
     return {
-        ...rendered, eventChannel,
+        ...rendered, eventChannel, refresh,
         rerenderInstance: (updates: Partial<ProcessInstanceDetails['instance']>) => rendered.rerender(
             renderContent({...item, instance: {...item.instance, ...updates}}),
         ),
@@ -1143,6 +1145,20 @@ describe('Process instance history preview', () => {
         await act(async () => eventChannel.emitEvent('refresh'));
         expect(notice()).toHaveTextContent('Aufgabe fehlgeschlagen');
         expect(document.body).not.toHaveTextContent('Aktueller Schritt');
+    });
+
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the page while a displayed task is executing and stops once it has ended', async () => {
+        const recheck = vi.spyOn(staffEvents, 'useStaffRecheck');
+        const executing = task(1, 1, ProcessTaskStatus.Executing);
+        const {eventChannel, refresh} = await renderHistory([node(1, 'Text mit KI erstellen')], [], [executing]);
+        expect(recheck.mock.lastCall?.[0].enabled).toBe(true);
+        recheck.mock.lastCall?.[0].onRecheck();
+        expect(refresh).toHaveBeenCalledExactlyOnceWith({background: true});
+
+        vi.mocked(ProcessInstanceTaskApiService.prototype.getHistory).mockResolvedValueOnce(history([{...executing, status: ProcessTaskStatus.Failed}]));
+        await act(async () => eventChannel.emitEvent('refresh'));
+        await waitFor(() => expect(recheck.mock.lastCall?.[0].enabled).toBe(false));
     });
 
     it('expands and collapses tasks together and individually while upcoming entries stay static', async () => {

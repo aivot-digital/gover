@@ -26,6 +26,7 @@ import KeyboardArrowDown from '@aivot/mui-material-symbols-400-n25-outlined/Keyb
 import Schedule from '@aivot/mui-material-symbols-400-n25-outlined/Schedule';
 import {Accordion, AccordionDetails, AccordionSummary} from '../../../../components/accordion/accordion';
 import {ProcessExecutionSummary} from '../../components/process-execution-summary';
+import {useStaffRecheck} from '../../../staff-events/hooks/use-staff-event';
 import {useGenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
 import {useGenericDetailsPageEvent} from '../../../../components/generic-details-page/use-generic-details-page-event';
 import {Permission} from '../../../../data/permissions/permission';
@@ -207,6 +208,13 @@ function InstanceHistory(props: InstanceHistoryProps) {
 
     useGenericDetailsPageEvent('refresh', () => {
         setRefreshCounter(counter => counter + 1);
+    });
+
+    // Losing the backend that runs the task can also lose the event about its end.
+    const {refresh} = useGenericDetailsPageContext<ProcessInstanceDetails, undefined>();
+    useStaffRecheck({
+        enabled: result?.tasks.some(task => task.status === ProcessTaskStatus.Executing) ?? false,
+        onRecheck: () => refresh({background: true}),
     });
 
     useEffect(() => {
