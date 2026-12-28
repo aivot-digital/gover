@@ -1,5 +1,5 @@
-import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Box, Typography} from '@mui/material';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Box, type Theme, Typography} from '@mui/material';
 import {isFormLayoutElement} from '../../models/elements/form-layout-element';
 import {AnyElement} from '../../models/elements/any-element';
 import {AnyElementWithChildren, isAnyElementWithChildren} from '../../models/elements/any-element-with-children';
@@ -23,7 +23,7 @@ import {useElementEditorNavigation} from '../../hooks/use-element-editor-navigat
 import {IdentityConfigElementSlotWithProviders} from '../../models/elements/form/input/identity-config-element';
 import {ElementType} from '../../data/element-type/element-type';
 import {isSectionElementType} from '../../models/elements/steps/step-element';
-import {applyPanelDraftToTree, type ElementPanelDraft} from './element-panel-draft';
+import {applyPanelDraftToTree, type ElementPanelDraft, updatePanelDescendants} from './element-panel-draft';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
@@ -153,18 +153,22 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     const scrollContainerRef = useRef<HTMLDivElement>(undefined);
     const lastHandledHighlightSignalRef = useRef<number | undefined>(undefined);
 
-    const latest = useRef({value, onChange});
-    useLayoutEffect(() => { latest.current = {value, onChange}; }, [value, onChange]);
+    // Whether the next edit also adapts the No-Code that uses its changed option values.
+    const adaptNoCode = useRef(false);
 
-    /** Applies edited elements. No-Code compares with option values, so changed values would silently stop it from matching. */
-    const applyEdit = async (updated: T) => {
-        onChange(updated);
-
+    /**
+     * No-Code compares with option values, so changed values would silently stop it from matching. The editor asks before
+     * it applies an edit, so that hosts which save every change immediately save the edit and the adapted No-Code at once.
+     */
+    const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme) => {
+        adaptNoCode.current = false;
+        const updated = base.id === value.id ? updatedElement : updatePanelDescendants(value, new Map([[base.id, updatedElement]]));
         const changes = findOptionValueChanges(value, updated);
         const {affected} = replaceOptionValues(updated, changes);
         if (affected.length === 0) return;
 
-        const confirmed = await showConfirm({
+        adaptNoCode.current = await showConfirm({
+            theme,
             title: 'No-Code-Ausdrücke anpassen?',
             confirmButtonText: 'Ausdrücke anpassen',
             cancelButtonText: 'Nicht anpassen',
@@ -189,11 +193,12 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                 </>
             ),
         });
-        if (!confirmed) return;
+    };
 
-        // The tree can have changed since, but a host that is still saving the edit does not show it yet.
-        const current = latest.current.value === value ? updated : latest.current.value;
-        latest.current.onChange(replaceOptionValues(current, changes).tree);
+    const applyEdit = (updated: T) => {
+        const edited = adaptNoCode.current ? replaceOptionValues(updated, findOptionValueChanges(value, updated)).tree : updated;
+        adaptNoCode.current = false;
+        onChange(edited);
     };
 
     const handleScrollToElement = useCallback((elementPath: string) => {
@@ -587,9 +592,10 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                                     dispatch(showErrorSnackbar(result.error));
                                     return false;
                                 }
-                                void applyEdit(result.tree);
+                                applyEdit(result.tree);
                                 return true;
                             },
+                            confirmOptionValueChanges,
                             editable: editable,
                             parentModalZIndex: parentModalZIndex,
                             scrollToElement: handleScrollToElement,
@@ -614,7 +620,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             parents={[value]}
                             value={children}
                             onChange={(changedChildren) => {
-                                void applyEdit({
+                                applyEdit({
                                     ...value,
                                     children: changedChildren,
                                 } as T);
@@ -630,7 +636,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             parents={[]}
                             value={value}
                             onChange={(updatedValue) => {
-                                void applyEdit(updatedValue);
+                                applyEdit(updatedValue);
                                 closeElementEditor();
                             }}
                             onCancel={closeElementEditor}

@@ -67,6 +67,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
         panelDraft,
         onPanelDraftChange,
         applyPanelDraft,
+        confirmOptionValueChanges,
     } = useElementTreeContext();
 
     const {
@@ -95,8 +96,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
     const automaticDataKey = panel?.automaticDataKey ?? localAutomaticKey;
     const [dataKeyValidationRequested, setDataKeyValidationRequested] = useState(false);
     const editGeneration = useRef(0);
-    const currentTree = useRef({panel, applyPanelDraft});
-    useLayoutEffect(() => { currentTree.current = {panel, applyPanelDraft}; }, [panel, applyPanelDraft]);
+    const currentTree = useRef({panel, applyPanelDraft, onChange});
+    useLayoutEffect(() => { currentTree.current = {panel, applyPanelDraft, onChange}; }, [panel, applyPanelDraft, onChange]);
 
     const hasSummaryAsParent = useMemo(() => {
         return parents.some(p => p.type === ElementType.SummaryLayout);
@@ -183,7 +184,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
     };
 
     const handleSave = async (): Promise<void> => {
-        if (isBusy || !editable) return;
+        // The closing drawer can still receive a key press.
+        if (isBusy || !editable || !open) return;
         const current = migration.current;
         setDataKeyValidationRequested(true);
         if (displayContext !== ElementDisplayContext.DataObjectSchema && isAnyInputElement(current) &&
@@ -232,6 +234,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
             // If the calculation fails, keep the references already present on this element.
             const recalculated = await elementApi.recalculateReferencedIds(candidate).catch(() => candidate);
             if (generation !== editGeneration.current) return;
+            await confirmOptionValueChanges?.(value, candidate, drawerTheme);
+            if (generation !== editGeneration.current) return;
             const latest = currentTree.current;
             if (panel != null && latest.panel != null && !editorValuesEqual(candidate, latest.panel.mine)) {
                 // A form save rebased the open edit while its references were being calculated.
@@ -249,7 +253,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                 onPanelDraftChange?.(null);
                 onCancel();
             } else {
-                onChange(recalculated);
+                latest.onChange(recalculated);
                 if (panel != null) onPanelDraftChange?.(null);
             }
             setDataKeyUnlocked(false);
