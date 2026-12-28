@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import dev.fitko.fitconnect.rest.model.event.Event;
 import dev.fitko.fitconnect.rest.model.event.problems.Problem;
+import dev.fitko.fitconnect.rest.model.event.problems.attachment.InvalidAttachmentContent;
 import dev.fitko.fitconnect.rest.model.event.problems.data.DataJsonSyntaxViolation;
 import dev.fitko.fitconnect.rest.model.event.problems.metadata.UnsupportedDataSchema;
 import dev.fitko.fitconnect.rest.model.submission.SubmissionForPickup;
@@ -17,10 +18,13 @@ import dev.fitko.fitconnect.sdk.api.Attachment;
 import dev.fitko.fitconnect.sdk.api.ReceivedSubmission;
 import dev.fitko.fitconnect.sdk.api.event.CaseEvent;
 import dev.fitko.fitconnect.sdk.clients.Organisation;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
@@ -101,6 +105,7 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
                 );
             }
 
+            validateAttachments(organisation, receivedSubmission);
             var attachmentImport = importAttachments(instance, node, receivedSubmission);
             var nodeData = createNodeData(
                     reference,
@@ -187,6 +192,39 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
                     List.of(new DataJsonSyntaxViolation(resolveExceptionMessage(e))),
                     "Die Fachdaten der FIT-Connect-Einreichung enthalten kein gültiges JSON.",
                     e
+            );
+        }
+    }
+
+    /**
+     * Checks the content only. The upload lists of the installation describe browser uploads, and rejecting a submission
+     * at FIT-Connect is final, so formats without a content rule are still imported.
+     */
+    private void validateAttachments(@Nonnull Organisation organisation,
+                                     @Nonnull ReceivedSubmission submission) throws ResponseException, TerminalSubmissionException, IOException {
+        if (submission.getAttachments() == null) {
+            return;
+        }
+
+        var problems = new ArrayList<Problem>();
+        var fileNames = new ArrayList<String>();
+        for (var attachment : submission.getAttachments()) {
+            // Importing shortens long names, which can cut off a part of the extension.
+            var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(attachment.getFileName())).orElse("");
+            var content = attachment.getDataAsBytes();
+            if (content.length > 0 && !FileFormatUtils.matchesContent(extension, new ByteArrayResource(content))) {
+                problems.add(new InvalidAttachmentContent(attachment.getAttachmentId()));
+                fileNames.add(StringUtils.quote(normalizeFileName(attachment.getFileName(), attachment.getAttachmentId())));
+            }
+        }
+
+        if (!problems.isEmpty()) {
+            throw rejectSubmission(
+                    organisation,
+                    submission,
+                    problems,
+                    "Der Inhalt dieser Anlagen der FIT-Connect-Einreichung passt nicht zur Dateiendung: %s.".formatted(String.join(", ", fileNames)),
+                    null
             );
         }
     }

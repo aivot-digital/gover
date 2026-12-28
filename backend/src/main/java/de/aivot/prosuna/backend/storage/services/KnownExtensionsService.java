@@ -76,6 +76,7 @@ public class KnownExtensionsService {
         return knownExtensions;
     }
 
+    // The first matching ending wins, so the list has "fodt" before "odt".
     public Optional<String> determineMimeType(String filename) {
         String lowerFilename = filename.toLowerCase();
         for (KnownFileExtension knownExtension : knownExtensions) {

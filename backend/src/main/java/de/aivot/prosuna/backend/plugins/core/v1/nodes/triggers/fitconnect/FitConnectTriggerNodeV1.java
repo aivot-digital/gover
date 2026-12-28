@@ -158,7 +158,7 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
 
                 FIT-Connect benachrichtigt Prosuna über neue Einreichungen. Prosuna prüft die Benachrichtigung, reserviert einen Vorgang und ruft die Einreichung ab. Die Fachdaten, Metadaten und Anhänge werden entschlüsselt und durch die vorhandene FIT-Connect-Empfangsprüfung geprüft.
 
-                Prosuna speichert die Daten und Anlagen lokal und bestätigt anschließend die Annahme bei FIT-Connect. Danach wird der Vorgang über „Einreichung empfangen“ fortgesetzt. Bereits angenommene oder zurückgewiesene Einreichungen werden bei weiteren Benachrichtigungen nicht erneut importiert.
+                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, weist Prosuna die Einreichung bei FIT-Connect zurück, zum Beispiel bei einer Textdatei mit der Endung „.pdf“. Andernfalls speichert Prosuna die Daten und Anlagen lokal und bestätigt anschließend die Annahme bei FIT-Connect. Danach wird der Vorgang über „Einreichung empfangen“ fortgesetzt. Bereits angenommene oder zurückgewiesene Einreichungen werden bei weiteren Benachrichtigungen nicht erneut importiert.
 
                 ### Welches Ergebnis steht danach bereit?
 
