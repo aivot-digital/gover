@@ -50,6 +50,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.map;
@@ -72,9 +73,10 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
             "{ destinationId: string; submissionId: string; caseId: string; submittedAt: string | null; " +
                     "service: { identifier: string | null; name: string | null; }; region: string | null; " +
                     "dataMimeType: string | null; dataSchemaUri: string | null; }";
+    static final String ATTACHMENT_CONTENT_MATCHES_EXTENSION = "contentMatchesExtension";
     private static final String ATTACHMENTS_OUTPUT_TYPE =
             "Array<{ fitConnectAttachmentId: string | null; key: string; filename: string; originalFilename: string; " +
-                    "description: string | null; mimeType: string | null; purpose: string | null; size: number; " +
+                    "description: string | null; mimeType: string | null; purpose: string | null; size: number; contentMatchesExtension: boolean; " +
                     "storageProviderId: number; storagePathFromRoot: string; }>";
     private static final String FILES_OUTPUT_TYPE =
             "Array<{ name: string; originalFileName: string; uri: string; size: number; }>";
@@ -98,11 +100,18 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
         var started = summary.data(INITIAL_DATA_KEY_STARTED);
         var receivedAt = timestamp(started).isEmpty() ? context.thisProcessInstance().getStarted() : started;
         var submission = map(summary.data(INITIAL_DATA_KEY_SUBMISSION));
+        var wronglyNamedFiles = ExecutionSummaryMarkdown.list(summary.data(INITIAL_DATA_KEY_ATTACHMENTS))
+                .stream()
+                .map(ExecutionSummaryMarkdown::map)
+                .filter(attachment -> Boolean.FALSE.equals(attachment.get(ATTACHMENT_CONTENT_MATCHES_EXTENSION)))
+                .map(attachment -> String.valueOf(attachment.get("filename")))
+                .collect(Collectors.joining(", "));
         return "Der Vorgang wurde" + summary.at(receivedAt) + " durch eine über FIT-Connect empfangene Einreichung ausgelöst."
                 + detail("Zustellpunkt-ID", submission.get("destinationId"))
                 + detail("Einreichungs-ID", submission.get("submissionId"))
                 + detail("Fall-ID bei FIT-Connect", submission.get("caseId"))
                 + detail("Bei FIT-Connect eingereicht am", timestamp(submission.get("submittedAt")))
+                + detail("Anlagen, deren Inhalt nicht zur Dateiendung passt", wronglyNamedFiles)
                 + detail("Kurzbeschreibung", context.thisNode().getDescription());
     }
 
@@ -158,13 +167,15 @@ public class FitConnectTriggerNodeV1 implements ProcessNodeDefinition<FitConnect
 
                 FIT-Connect benachrichtigt Prosuna über neue Einreichungen. Prosuna prüft die Benachrichtigung, reserviert einen Vorgang und ruft die Einreichung ab. Die Fachdaten, Metadaten und Anhänge werden entschlüsselt und durch die vorhandene FIT-Connect-Empfangsprüfung geprüft.
 
-                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, weist Prosuna die Einreichung bei FIT-Connect zurück, zum Beispiel bei einer Textdatei mit der Endung „.pdf“. Andernfalls speichert Prosuna die Daten und Anlagen lokal und bestätigt anschließend die Annahme bei FIT-Connect. Danach wird der Vorgang über „Einreichung empfangen“ fortgesetzt. Bereits angenommene oder zurückgewiesene Einreichungen werden bei weiteren Benachrichtigungen nicht erneut importiert.
+                Prosuna speichert die Daten und Anlagen lokal und bestätigt anschließend die Annahme bei FIT-Connect. Danach wird der Vorgang über „Einreichung empfangen“ fortgesetzt. Bereits angenommene oder zurückgewiesene Einreichungen werden bei weiteren Benachrichtigungen nicht erneut importiert.
 
                 ### Welches Ergebnis steht danach bereit?
 
                 In den Elementdaten stehen die JSON-Fachdaten, Einreichungsdetails, FIT-Connect-Metadaten, Anlagen, Dateiverweise und der Zeitpunkt der Benachrichtigung bereit. Bei aktivierter Übernahme stehen die Eigenschaften des Fachdatenobjekts zusätzlich in den Vorgangsdaten. Andernfalls bleiben die Vorgangsdaten leer.
 
                 Der Vorgangsverlauf nennt den Eingang über FIT-Connect und die zugehörigen Kennungen. Der ursprüngliche Einreichungszeitpunkt bei FIT-Connect wird zusätzlich angezeigt, wenn er aus dem FIT-Connect-Fallprotokoll ermittelt werden konnte. Die Zustellpunkt-ID bezeichnet den empfangenden Endpunkt.
+
+                Passt der Inhalt einer Anlage nicht zu ihrer Dateiendung, zum Beispiel bei einer Textdatei mit der Endung „.pdf“, wird sie trotzdem übernommen. Der Vorgangsverlauf nennt diese Anlagen, und in den Anlageninformationen steht `contentMatchesExtension` auf `false`. Prüfen Sie solche Anlagen, bevor Sie sie weiterverwenden.
 
                 ### Wie sieht ein Beispiel aus?
 

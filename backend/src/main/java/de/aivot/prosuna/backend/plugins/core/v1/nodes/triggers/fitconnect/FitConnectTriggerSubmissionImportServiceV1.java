@@ -10,7 +10,6 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import dev.fitko.fitconnect.rest.model.event.Event;
 import dev.fitko.fitconnect.rest.model.event.problems.Problem;
-import dev.fitko.fitconnect.rest.model.event.problems.attachment.InvalidAttachmentContent;
 import dev.fitko.fitconnect.rest.model.event.problems.data.DataJsonSyntaxViolation;
 import dev.fitko.fitconnect.rest.model.event.problems.metadata.UnsupportedDataSchema;
 import dev.fitko.fitconnect.rest.model.submission.SubmissionForPickup;
@@ -105,7 +104,6 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
                 );
             }
 
-            validateAttachments(organisation, receivedSubmission);
             var attachmentImport = importAttachments(instance, node, receivedSubmission);
             var nodeData = createNodeData(
                     reference,
@@ -192,39 +190,6 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
                     List.of(new DataJsonSyntaxViolation(resolveExceptionMessage(e))),
                     "Die Fachdaten der FIT-Connect-Einreichung enthalten kein gültiges JSON.",
                     e
-            );
-        }
-    }
-
-    /**
-     * Checks the content only. The upload lists of the installation describe browser uploads, and rejecting a submission
-     * at FIT-Connect is final, so formats without a content rule are still imported.
-     */
-    private void validateAttachments(@Nonnull Organisation organisation,
-                                     @Nonnull ReceivedSubmission submission) throws ResponseException, TerminalSubmissionException, IOException {
-        if (submission.getAttachments() == null) {
-            return;
-        }
-
-        var problems = new ArrayList<Problem>();
-        var fileNames = new ArrayList<String>();
-        for (var attachment : submission.getAttachments()) {
-            // Importing shortens long names, which can cut off a part of the extension.
-            var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(attachment.getFileName())).orElse("");
-            var content = attachment.getDataAsBytes();
-            if (content.length > 0 && !FileFormatUtils.matchesContent(extension, new ByteArrayResource(content))) {
-                problems.add(new InvalidAttachmentContent(attachment.getAttachmentId()));
-                fileNames.add(StringUtils.quote(normalizeFileName(attachment.getFileName(), attachment.getAttachmentId())));
-            }
-        }
-
-        if (!problems.isEmpty()) {
-            throw rejectSubmission(
-                    organisation,
-                    submission,
-                    problems,
-                    "Der Inhalt dieser Anlagen der FIT-Connect-Einreichung passt nicht zur Dateiendung: %s.".formatted(String.join(", ", fileNames)),
-                    null
             );
         }
     }
@@ -321,6 +286,11 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
             item.put("mimeType", fitConnectAttachment.getMimeType());
             item.put("purpose", fitConnectAttachment.getPurpose() == null ? null : fitConnectAttachment.getPurpose().value());
             item.put("size", content.length);
+            // Rejecting a submission at FIT-Connect is final, so a wrongly named file is only noted. The stored name can
+            // be shortened, so the extension comes from the original one.
+            var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(fitConnectAttachment.getFileName())).orElse("");
+            item.put(FitConnectTriggerNodeV1.ATTACHMENT_CONTENT_MATCHES_EXTENSION,
+                    content.length == 0 || FileFormatUtils.matchesContent(extension, new ByteArrayResource(content)));
             item.put("storageProviderId", processAttachment.getStorageProviderId());
             item.put("storagePathFromRoot", processAttachment.getStoragePathFromRoot());
             attachmentData.add(item);

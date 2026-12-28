@@ -12,7 +12,6 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import dev.fitko.fitconnect.core.validation.api.Severity;
 import dev.fitko.fitconnect.rest.model.event.Event;
 import de.aivot.prosuna.backend.utils.OfficeFileFixture;
-import dev.fitko.fitconnect.rest.model.event.problems.attachment.InvalidAttachmentContent;
 import dev.fitko.fitconnect.rest.model.event.problems.data.DataJsonSyntaxViolation;
 import dev.fitko.fitconnect.rest.model.metadata.ContentStructure;
 import dev.fitko.fitconnect.rest.model.metadata.data.Data;
@@ -144,59 +143,29 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
     }
 
     @Test
-    void attachmentWithOtherContentIsRejectedBeforeAnyAttachmentIsStored() throws Exception {
+    void wronglyNamedAttachmentsAreImportedAndNoted() throws Exception {
         var fixture = createFixture("{}");
-        var invalidId = UUID.fromString("bd75e803-2c76-4c2e-9841-29b2e70e945f");
-        fixture.receivedAttachments().add(Attachment.builder()
-                .fromBytes("%PDF-proof".getBytes(StandardCharsets.UTF_8))
-                .mimeType("application/pdf")
-                .fileName("proof.pdf")
-                .build());
-        fixture.receivedAttachments().add(Attachment.builder()
-                .fromBytes("proof".getBytes(StandardCharsets.UTF_8))
-                .mimeType("application/pdf")
-                .fileName("fake.pdf ")
-                .withCustomId(invalidId)
-                .build());
-
-        var exception = assertThrows(
-                ResponseException.class,
-                () -> fixture.service().importSubmission(null, fixture.node(), fixture.config(), reference(), STARTED_AT)
-        );
-
-        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
-        assertTrue(exception.getTitle().contains("fake.pdf"));
-        assertFalse(exception.getTitle().contains("proof.pdf"));
-        verify(fixture.organisation()).reject(fixture.receivedSubmission(), List.of(new InvalidAttachmentContent(invalidId)));
-        verify(fixture.organisation(), never()).accept(any(ReceivedSubmission.class));
-        verify(fixture.attachmentService(), never()).create(any(ProcessInstanceAttachmentEntity.class));
-        assertEquals(List.of(ProcessInstanceStatus.Failed), fixture.savedStatuses());
-        assertNotNull(fixture.savedInboundReferences().getFirst());
-    }
-
-    @Test
-    void attachmentsThatCannotBeCheckedAreImported() throws Exception {
-        var fixture = createFixture("{}");
-        fixture.receivedAttachments().add(Attachment.builder()
-                .fromBytes(new byte[0])
-                .mimeType("application/pdf")
-                .fileName("leer.pdf")
-                .build());
+        var pdf = "%PDF-proof".getBytes(StandardCharsets.UTF_8);
+        var text = "proof".getBytes(StandardCharsets.UTF_8);
+        fixture.receivedAttachments().add(attachment("proof.pdf", pdf));
+        fixture.receivedAttachments().add(attachment("fake.pdf ", text));
+        fixture.receivedAttachments().add(attachment("leer.pdf", new byte[0]));
+        fixture.receivedAttachments().add(attachment("fachdaten.xml", text));
         // The stored name is cut to 255 characters and ends in ".doc".
-        fixture.receivedAttachments().add(Attachment.builder()
-                .fromBytes(OfficeFileFixture.of("docx"))
-                .mimeType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                .fileName("a".repeat(251) + ".docx")
-                .build());
-        fixture.receivedAttachments().add(Attachment.builder()
-                .fromBytes("<xml/>".getBytes(StandardCharsets.UTF_8))
-                .mimeType("application/xml")
-                .fileName("fachdaten.xml")
-                .build());
+        fixture.receivedAttachments().add(attachment("a".repeat(251) + ".docx", OfficeFileFixture.of("docx")));
 
         fixture.service().importSubmission(null, fixture.node(), fixture.config(), reference(), STARTED_AT);
 
         verify(fixture.organisation()).accept(fixture.receivedSubmission());
+        verify(fixture.organisation(), never()).reject(any(ReceivedSubmission.class), anyList());
+        @SuppressWarnings("unchecked")
+        var attachments = (List<Map<String, Object>>) fixture.savedPayloads().getFirst().get(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS);
+        assertEquals(List.of(true, false, true, true, true),
+                attachments.stream().map(attachment -> attachment.get("contentMatchesExtension")).toList());
+    }
+
+    private static Attachment attachment(String fileName, byte[] content) {
+        return Attachment.builder().fromBytes(content).mimeType("application/octet-stream").fileName(fileName).build();
     }
 
     @Test

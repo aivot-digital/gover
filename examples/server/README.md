@@ -136,8 +136,9 @@ TXT and Markdown files does not prove the format, so these uploads are rejected 
 Formats that you add yourself are only checked against the two lists. Browsers often report
 `application/octet-stream` for them, so they may need this entry.
 
-FIT-Connect submissions and files in "Dateien und Medien" are not limited by these lists. Their
-content must still match the extension of a default format.
+Files in "Dateien und Medien" and FIT-Connect submissions are not limited by these lists. In
+"Dateien und Medien", the content must still match the extension of a default format. FIT-Connect
+attachments that do not match are imported and named in the process history.
 
 ### Optional CSP reporting
 
