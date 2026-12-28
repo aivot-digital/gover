@@ -303,7 +303,7 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
      * Rejecting a submission at FIT-Connect is final, so a wrongly named file is only noted and a failing check must not
      * stop the import.
      *
-     * @return null if the content was not checked
+     * @return null if the content neither proves nor contradicts the extension, or if the check failed
      */
     @Nullable
     static Boolean contentMatchesExtension(@Nonnull Long processInstanceId,
@@ -311,12 +311,12 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
                                            @Nonnull InputStreamSource content) {
         // The stored name can be shortened, so the extension comes from the original one.
         var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(originalFileName)).orElse("");
-        if (FileFormatUtils.getContentTypes(extension).isEmpty()) {
-            return null;
-        }
         try {
-            return FileFormatUtils.matchesContent(extension, content);
-        } catch (IOException e) {
+            if (!FileFormatUtils.matchesContent(extension, content)) {
+                return false;
+            }
+            return FileFormatUtils.hasSignature(extension) ? true : null;
+        } catch (IOException | RuntimeException e) {
             logger
                     .atWarn()
                     .setMessage("Failed to check the content of a FIT-Connect attachment")

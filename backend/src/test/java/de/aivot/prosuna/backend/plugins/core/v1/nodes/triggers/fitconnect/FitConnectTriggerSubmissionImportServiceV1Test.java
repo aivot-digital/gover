@@ -152,6 +152,8 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         fixture.receivedAttachments().add(attachment("fake.pdf ", text));
         fixture.receivedAttachments().add(attachment("leer.pdf", new byte[0]));
         fixture.receivedAttachments().add(attachment("fachdaten.xml", text));
+        fixture.receivedAttachments().add(attachment("liste.csv", text));
+        fixture.receivedAttachments().add(attachment("scan.csv", pdf));
         // The stored name is cut to 255 characters and ends in ".doc".
         fixture.receivedAttachments().add(attachment("a".repeat(251) + ".docx", OfficeFileFixture.of("docx")));
 
@@ -161,7 +163,7 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         verify(fixture.organisation(), never()).reject(any(ReceivedSubmission.class), anyList());
         @SuppressWarnings("unchecked")
         var attachments = (List<Map<String, Object>>) fixture.savedPayloads().getFirst().get(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS);
-        assertEquals(Arrays.asList(true, false, null, null, true),
+        assertEquals(Arrays.asList(true, false, null, null, null, false, true),
                 attachments.stream().map(attachment -> attachment.get("contentMatchesExtension")).toList());
     }
 
@@ -169,6 +171,9 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
     void failingContentCheckDoesNotStopTheImport() {
         assertNull(FitConnectTriggerSubmissionImportServiceV1.contentMatchesExtension(10L, "antrag.docx", () -> {
             throw new IOException("No space left on device");
+        }));
+        assertNull(FitConnectTriggerSubmissionImportServiceV1.contentMatchesExtension(10L, "antrag.docx", () -> {
+            throw new IllegalStateException("Unexpected content");
         }));
     }
 
