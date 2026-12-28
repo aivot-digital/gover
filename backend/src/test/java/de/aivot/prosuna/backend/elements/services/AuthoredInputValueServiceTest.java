@@ -222,7 +222,11 @@ class AuthoredInputValueServiceTest {
         var ambiguous = inputs(bob);
         assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, ambiguous, prefilled));
         assertEquals(prefilledIds, rowIds(ambiguous));
+        // Bob was removed, and someone who looks the same was added.
+        var withoutValues = service.toPrefilledValues(list, Map.of("list", List.of(Map.of(), Map.of())));
+        assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, added), withoutValues));
         list.setSortable(true);
+        assertEquals(List.of(), AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, bob), withoutValues));
         assertEquals(unmatched, AuthoredInputValueService.adoptPrefilledRowIds(list, inputs(ada, bob), prefilled));
 
         // Only one row of the process data is left for the row, wherever it is now.

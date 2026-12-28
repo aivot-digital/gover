@@ -216,7 +216,8 @@ public class AuthoredInputValueService {
         var openPrefilledRows = prefilledRows.stream().filter(row -> !matches.containsValue(row)).toList();
         // The order of a single row is certain, also if the list can be sorted.
         if (!openRows.isEmpty() && (openRows.size() != openPrefilledRows.size() || openRows.size() > 1 && Boolean.TRUE.equals(list.getSortable()))) {
-            if (!Objects.equals(ComparableElementValue.of(rows), ComparableElementValue.of(prefilledRows))) {
+            // Someone can replace a row with a new one that looks the same.
+            if (!addedRows.isEmpty() || !Objects.equals(ComparableElementValue.of(rows), ComparableElementValue.of(prefilledRows))) {
                 unmatchedLists.add(new UnmatchedList(surroundingRows, list.getId()));
             }
             inputs.put(list.getId(), prefilledValues.get(list.getId()));
