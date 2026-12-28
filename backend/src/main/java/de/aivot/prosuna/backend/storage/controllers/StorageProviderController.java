@@ -11,10 +11,8 @@ import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.filters.StorageProviderFilter;
-import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.permissions.StoragePermissionProvider;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
-import de.aivot.prosuna.backend.storage.services.StorageProviderConfigurationService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
@@ -56,7 +54,6 @@ public class StorageProviderController {
     private final StorageIndexItemRepository storageIndexItemRepository;
     private final StorageService storageService;
     private final StorageProviderDefinitionService storageProviderDefinitionService;
-    private final StorageProviderConfigurationService storageProviderConfigurationService;
 
     @Autowired
     public StorageProviderController(AuditService auditService,
@@ -65,8 +62,7 @@ public class StorageProviderController {
                                      PermissionService permissionService,
                                      StorageIndexItemRepository storageIndexItemRepository,
                                      StorageService storageService,
-                                     StorageProviderDefinitionService storageProviderDefinitionService,
-                                     StorageProviderConfigurationService storageProviderConfigurationService) {
+                                     StorageProviderDefinitionService storageProviderDefinitionService) {
         this.auditService = auditService.createScopedAuditService(StorageProviderController.class, "Speicheranbieter");
         this.userService = userService;
         this.storageProviderService = storageProviderService;
@@ -74,7 +70,6 @@ public class StorageProviderController {
         this.storageIndexItemRepository = storageIndexItemRepository;
         this.storageService = storageService;
         this.storageProviderDefinitionService = storageProviderDefinitionService;
-        this.storageProviderConfigurationService = storageProviderConfigurationService;
     }
 
     @GetMapping("")
@@ -319,7 +314,9 @@ public class StorageProviderController {
     @PostMapping("{id}/test/")
     @Operation(
             summary = "Test Storage Provider",
-            description = "Manually test the connection to a storage provider. Uses the same logic as the health check. " +
+            description = "Manually test the connection to a storage provider and, if `writable` is set, whether its storage can be written to. " +
+                    "Depending on the storage provider, the writable check creates and removes a test file. " +
+                    "A read-only storage provider is never written to: requesting the writable check for it is rejected with a bad request. " +
                     "Requires the system-level permission `" + StoragePermissionProvider.STORAGE_PROVIDER_UPDATE + "`."
     )
     public Map<String, Object> testStorageProvider(
@@ -345,29 +342,18 @@ public class StorageProviderController {
         }
 
         try {
-            testConnection(provider, def, writable);
+            storageProviderService.testConnection(provider, def, writable);
             return Map.of(
                     "success", true
             );
+        } catch (ResponseException e) {
+            // The request itself was refused, which is not the result of a test of the storage.
+            throw e;
         } catch (Exception e) {
             return Map.of(
                     "success", false,
                     "error", e.getMessage()
             );
         }
-    }
-
-    private <T> void testConnection(StorageProviderEntity provider, StorageProviderDefinition<T> definition, boolean writable) throws StorageException {
-        T config;
-
-        try {
-            config = storageProviderConfigurationService
-                    .mapToConfig(provider, definition);
-        } catch (ResponseException e) {
-            throw new StorageException(e, "Fehler beim Konvertieren der Speicheranbieter-Konfiguration.");
-        }
-
-        // Test write only if requested, because this may include the writing of test files (S3) and we do not want to always write unnecessary files
-        definition.testConnection(config, writable);
     }
 }

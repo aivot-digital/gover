@@ -2,10 +2,14 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {AuthService} from '../services/auth-service';
 import {beginExplicitEditorDraftLogout, stopEditorDraftForLogout} from '../services/editor-draft-login';
 import {useLogout} from './use-logout';
+import {registerUnsavedChanges} from './unsaved-changes-registry';
+
+const confirm = vi.hoisted(() => vi.fn());
 
 vi.mock('../services/editor-draft-login', () => ({
     beginExplicitEditorDraftLogout: vi.fn(), stopEditorDraftForLogout: vi.fn(),
 }));
+vi.mock('../providers/confirm-provider', () => ({useConfirm: () => confirm}));
 
 describe('explicit staff logout', () => {
     const location = {origin: 'https://staff.example', href: ''};
@@ -17,6 +21,7 @@ describe('explicit staff logout', () => {
         vi.spyOn(AuthService, 'logout').mockImplementation(() => {});
         vi.mocked(stopEditorDraftForLogout).mockResolvedValue();
         vi.mocked(beginExplicitEditorDraftLogout).mockResolvedValue();
+        confirm.mockReset();
     });
     afterEach(() => {
         vi.restoreAllMocks();
@@ -40,6 +45,48 @@ describe('explicit staff logout', () => {
             await expect(logout).rejects.toThrow('Offline');
         }
         expect(beginExplicitEditorDraftLogout).toHaveBeenCalledOnce();
+        expect(AuthService.logout).toHaveBeenCalledOnce();
+        expect(location.href).toBe('https://staff.example/staff?logout=true');
+    });
+
+    it('does not ask when no page holds unsaved changes', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, {status: 204})));
+        await useLogout()();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(location.href).toBe('https://staff.example/staff?logout=true');
+    });
+
+    it('stays signed in when the person keeps their unsaved changes', async () => {
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        confirm.mockResolvedValue(false);
+        const unregister = registerUnsavedChanges();
+        try {
+            await useLogout()();
+        } finally {
+            unregister();
+        }
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'Ungespeicherte Änderungen',
+            confirmButtonText: 'Änderungen verwerfen und abmelden',
+            confirmButtonColor: 'error',
+        }));
+        expect(fetch).not.toHaveBeenCalled();
+        expect(stopEditorDraftForLogout).not.toHaveBeenCalled();
+        expect(AuthService.logout).not.toHaveBeenCalled();
+        expect(location.href).toBe('/staff/editor');
+    });
+
+    it('signs out after the person confirmed discarding their unsaved changes', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, {status: 204})));
+        confirm.mockResolvedValue(true);
+        const unregister = registerUnsavedChanges();
+        try {
+            await useLogout()();
+        } finally {
+            unregister();
+        }
+        expect(confirm).toHaveBeenCalledOnce();
         expect(AuthService.logout).toHaveBeenCalledOnce();
         expect(location.href).toBe('https://staff.example/staff?logout=true');
     });

@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -356,6 +357,39 @@ class StorageServiceTest {
                 .setMaxFileSizeInBytes(0L)
                 .setMetadataAttributes(List.of())
                 .setConfiguration(TestData.authored());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/", "''", "//", "\\"})
+    void deleteFolderRefusesTheRootBeforeProviderAndIndexAreTouched(String rootPath) throws Exception {
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+
+        var exception = assertThrows(ResponseException.class, () -> storageService.deleteFolder(1, rootPath));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals(
+                "Das Stammverzeichnis des Speicheranbieters „Test Provider“ (ID 1) kann nicht gelöscht werden. Löschen Sie die enthaltenen Ordner und Dateien einzeln.",
+                exception.getTitle()
+        );
+        verify(storageProviderDefinition, never()).deleteFolder(any(), any());
+        verifyNoInteractions(storageIndexItemRepository);
+    }
+
+    @Test
+    void deleteFolderRemovesAFolderBelowTheRootFromProviderAndIndex() throws Exception {
+        var provider = createWritableProvider();
+        var config = new Object();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(config);
+
+        storageService.deleteFolder(1, "/folder/");
+
+        verify(storageProviderDefinition).deleteFolder(config, "/folder/");
+        verify(storageIndexItemRepository).deleteFolderTree(1, "/folder/");
     }
 
     @Test

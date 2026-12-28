@@ -26,6 +26,7 @@ import {PhoneNumberFieldComponent} from '../../../../components/phone-number-fie
 import {PhoneNumberFieldComponentProps} from '../../../../components/phone-number-field/phone-number-field-component-props';
 import {DepartmentEntity} from '../../entities/department-entity';
 import {DepartmentApiService} from '../../services/department-api-service';
+import {getManagedProcessesSolutionText} from '../../utils/department-deletion-constraint';
 import {getDepartmentTypeLabel, getMaxDepartmentDepth} from '../../utils/department-utils';
 import {ProcessDefinitionApiService} from '../../../process/services/process-definition-api-service';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
@@ -272,6 +273,7 @@ export function DepartmentsDetailsPageIndex() {
     const [showConstraintDialog, setShowConstraintDialog] = useState(false);
     const [confirmDeleteAction, setConfirmDeleteAction] = useState<(() => void) | undefined>(undefined);
     const [relatedApplications, setRelatedApplications] = useState<ConstraintLinkProps[] | undefined>(undefined);
+    const [managedProcessCounts, setManagedProcessCounts] = useState({visible: 0, hidden: 0});
     const [availableThemes, setAvailableThemes] = useState<ThemeResponseDTO[]>();
     const themeOptions = useMemo(() => sortThemesByName(availableThemes ?? []).map(theme => ({
         label: theme.name,
@@ -452,13 +454,19 @@ export function DepartmentsDetailsPageIndex() {
         setIsBusy(true);
         try {
             const processesApi = new ProcessDefinitionApiService();
-            const managedProcesses = await processesApi.listAll({
-                departmentId: department.id,
-            });
+            // The list only contains the processes the account may read. The deletion check also counts the others,
+            // because every managed process keeps the department from being deleted.
+            const [managedProcesses, deletionCheck] = await Promise.all([
+                processesApi.listAll({
+                    departmentId: department.id,
+                }),
+                apiService.retrieveDeletionCheck(department.id),
+            ]);
 
             const uniqueProcesses = managedProcesses.content;
+            const hiddenProcessCount = Math.max(0, deletionCheck.managedProcessCount - uniqueProcesses.length);
 
-            if (uniqueProcesses.length > 0) {
+            if (uniqueProcesses.length > 0 || hiddenProcessCount > 0) {
                 const maxVisibleLinks = 5;
                 let processedLinks = uniqueProcesses.slice(0, maxVisibleLinks).map(process => ({
                     label: process.internalTitle,
@@ -473,6 +481,7 @@ export function DepartmentsDetailsPageIndex() {
                 }
 
                 setRelatedApplications(processedLinks);
+                setManagedProcessCounts({visible: uniqueProcesses.length, hidden: hiddenProcessCount});
                 setShowConstraintDialog(true);
             } else {
                 setConfirmDeleteAction(() => confirmDelete);
@@ -497,7 +506,8 @@ export function DepartmentsDetailsPageIndex() {
                 });
                 dispatch(showSuccessSnackbar('Die Organisationseinheit wurde erfolgreich gelöscht.'));
             })
-            .catch(() => dispatch(showErrorSnackbar('Die Organisationseinheit konnte nicht gelöscht werden.')))
+            // The server can still refuse, for example when a process was assigned in the meantime; show its reason.
+            .catch((err) => dispatch(showApiErrorSnackbar(err, 'Die Organisationseinheit konnte nicht gelöscht werden.')))
             .finally(() => setIsBusy(false));
     };
 
@@ -1097,7 +1107,7 @@ export function DepartmentsDetailsPageIndex() {
                 open={showConstraintDialog}
                 onClose={() => setShowConstraintDialog(false)}
                 message="Diese Organisationseinheit kann (noch) nicht gelöscht werden, da sie noch Prozesse verwaltet."
-                solutionText="Bitte übertragen Sie die Prozesse an eine andere Organisationseinheit und versuchen Sie es erneut:"
+                solutionText={getManagedProcessesSolutionText(managedProcessCounts.visible, managedProcessCounts.hidden)}
                 links={relatedApplications}
             />
 

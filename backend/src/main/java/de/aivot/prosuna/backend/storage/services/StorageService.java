@@ -279,6 +279,17 @@ public class StorageService {
                     );
         }
 
+        // Deleting the root folder would remove every file of the storage and its whole index. Refused here for
+        // all provider definitions, because not every definition protects its root itself.
+        if ("/".equals(normalizedPath)) {
+            throw ResponseException
+                    .badRequest(
+                            "Das Stammverzeichnis des Speicheranbieters %s (ID %d) kann nicht gelöscht werden. Löschen Sie die enthaltenen Ordner und Dateien einzeln.",
+                            StringUtils.quote(provider.getName()),
+                            provider.getId()
+                    );
+        }
+
         try {
             definition.deleteFolder(config, normalizedPath);
         } catch (StorageException e) {

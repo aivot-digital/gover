@@ -2,10 +2,13 @@ package de.aivot.prosuna.backend.storage.controllers;
 
 import de.aivot.prosuna.backend.audit.services.AuditLogService;
 import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.permissions.StoragePermissionProvider;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
-import de.aivot.prosuna.backend.storage.services.StorageProviderConfigurationService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
@@ -15,13 +18,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class StorageProviderControllerTest {
@@ -47,9 +63,6 @@ class StorageProviderControllerTest {
     private StorageProviderDefinitionService storageProviderDefinitionService;
 
     @Mock
-    private StorageProviderConfigurationService storageProviderConfigurationService;
-
-    @Mock
     private HttpServletRequest request;
 
     private StorageProviderController controller;
@@ -66,8 +79,7 @@ class StorageProviderControllerTest {
                 permissionService,
                 storageIndexItemRepository,
                 storageService,
-                storageProviderDefinitionService,
-                storageProviderConfigurationService
+                storageProviderDefinitionService
         );
         jwt = new Jwt(
                 "token-value",
@@ -132,5 +144,106 @@ class StorageProviderControllerTest {
 
         verify(storageIndexItemRepository)
                 .listAllInFolder(42, "/", false);
+    }
+
+    @Test
+    void testStorageProviderRequiresTheUpdatePermissionBeforeAnythingIsTested() throws Exception {
+        doThrow(ResponseException.forbidden())
+                .when(permissionService)
+                .requireSystemPermission(jwt, StoragePermissionProvider.STORAGE_PROVIDER_UPDATE);
+
+        var exception = assertThrows(ResponseException.class, () -> controller.testStorageProvider(jwt, 42, false));
+
+        assertEquals(HttpStatus.FORBIDDEN, exception.getStatus());
+        verifyNoInteractions(storageProviderService, storageProviderDefinitionService);
+    }
+
+    @Test
+    void testStorageProviderChecksTheUpdatePermissionForTheWritableCheckAsWell() throws Exception {
+        var provider = provider();
+        var definition = definitionOf(provider);
+
+        controller.testStorageProvider(jwt, 42, true);
+
+        var order = inOrder(permissionService, storageProviderService);
+        order.verify(permissionService).requireSystemPermission(jwt, StoragePermissionProvider.STORAGE_PROVIDER_UPDATE);
+        order.verify(storageProviderService).testConnection(provider, definition, true);
+    }
+
+    @Test
+    void testStorageProviderReportsASuccessfulTest() throws Exception {
+        var provider = provider();
+        var definition = definitionOf(provider);
+
+        var result = controller.testStorageProvider(jwt, 42, false);
+
+        assertEquals(Map.of("success", true), result);
+        verify(storageProviderService).testConnection(provider, definition, false);
+    }
+
+    @Test
+    void testStorageProviderReportsAFailedTestWithItsReason() throws Exception {
+        var provider = provider();
+        var definition = definitionOf(provider);
+        doThrow(new StorageException("Der angegebene Bucket existiert nicht."))
+                .when(storageProviderService)
+                .testConnection(provider, definition, true);
+
+        var result = controller.testStorageProvider(jwt, 42, true);
+
+        assertEquals(Map.of("success", false, "error", "Der angegebene Bucket existiert nicht."), result);
+    }
+
+    @Test
+    void testStorageProviderRejectsARequestTheServiceRefuses() throws Exception {
+        var provider = provider().setReadOnlyStorage(true);
+        var definition = definitionOf(provider);
+        // A refused request is not the result of a test: it must not be reported as a storage that failed its test.
+        var refusal = ResponseException.badRequest("Der Speicheranbieter ist schreibgeschützt.");
+        doThrow(refusal).when(storageProviderService).testConnection(provider, definition, true);
+
+        var exception = assertThrows(ResponseException.class, () -> controller.testStorageProvider(jwt, 42, true));
+
+        assertSame(refusal, exception);
+    }
+
+    @Test
+    void testStorageProviderReportsAMissingProviderDefinition() throws Exception {
+        var provider = provider();
+        when(storageProviderService.retrieve(42)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("de.aivot.core.s3_storage", 1)).thenReturn(Optional.empty());
+
+        var result = controller.testStorageProvider(jwt, 42, true);
+
+        assertEquals(false, result.get("success"));
+        verify(storageProviderService, never()).testConnection(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void testStorageProviderReportsAnUnknownProviderAsNotFound() {
+        when(storageProviderService.retrieve(42)).thenReturn(Optional.empty());
+
+        var exception = assertThrows(ResponseException.class, () -> controller.testStorageProvider(jwt, 42, false));
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+    }
+
+    private static StorageProviderEntity provider() {
+        return new StorageProviderEntity()
+                .setId(42)
+                .setName("Ablage")
+                .setStorageProviderDefinitionKey("de.aivot.core.s3_storage")
+                .setStorageProviderDefinitionVersion(1)
+                .setReadOnlyStorage(false);
+    }
+
+    /** Registers the provider and returns the definition the controller resolves for it. */
+    private StorageProviderDefinition<?> definitionOf(StorageProviderEntity provider) {
+        var definition = mock(StorageProviderDefinition.class);
+        when(storageProviderService.retrieve(42)).thenReturn(Optional.of(provider));
+        doReturn(Optional.of(definition))
+                .when(storageProviderDefinitionService)
+                .retrieveProviderDefinition("de.aivot.core.s3_storage", 1);
+        return definition;
     }
 }

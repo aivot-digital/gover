@@ -269,6 +269,45 @@ class SystemRoleServiceTest {
     }
 
     @Test
+    void createShouldRejectANameThatIsAlreadyUsed() {
+        var repository = mock(SystemRoleRepository.class);
+        when(repository.existsByName("Prüfung")).thenReturn(true);
+        var service = createService(repository, mock(SystemConfigService.class), mock(UserRepository.class));
+        var entity = new SystemRoleEntity()
+                .setName("Prüfung")
+                .setPermissions(List.of());
+
+        var exception = assertThrows(ResponseException.class, () -> service.create(entity));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals("Es gibt bereits eine Systemrolle mit diesem Namen. Bitte wählen Sie einen anderen Namen.", exception.getTitle());
+        verify(repository, never()).save(entity);
+    }
+
+    @Test
+    void updateShouldRejectTheNameOfAnotherRoleButKeepItsOwn() throws ResponseException {
+        var repository = mock(SystemRoleRepository.class);
+        var service = createService(repository, mock(SystemConfigService.class), mock(UserRepository.class));
+        var existingEntity = new SystemRoleEntity()
+                .setId(4)
+                .setName("Prüfung")
+                .setPermissions(List.of());
+        when(repository.save(existingEntity)).thenReturn(existingEntity);
+
+        // The role's own name is not a duplicate.
+        when(repository.existsByNameAndIdNot("Prüfung", 4)).thenReturn(false);
+        service.performUpdate(4, new SystemRoleEntity().setName("Prüfung").setPermissions(List.of()), existingEntity);
+        verify(repository).save(existingEntity);
+
+        when(repository.existsByNameAndIdNot("Verwaltung", 4)).thenReturn(true);
+        var exception = assertThrows(ResponseException.class, () -> service.performUpdate(
+                4, new SystemRoleEntity().setName("Verwaltung").setPermissions(List.of()), existingEntity));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals("Prüfung", existingEntity.getName());
+    }
+
+    @Test
     void updateShouldAllowExistingPermissionsThatAreNoLongerKnown() throws ResponseException {
         var repository = mock(SystemRoleRepository.class);
         var service = createService(repository, mock(SystemConfigService.class), mock(UserRepository.class));

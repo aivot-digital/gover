@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
-import {AssetsApiService} from './assets-api-service';
+import {AssetsApiService, UnaddressableStoragePathError} from './assets-api-service';
+import {isApiError} from '../../models/api-error';
 import {type Asset} from './models/asset';
 
 const UPDATED = '2030-05-01T12:00:00.000123Z';
@@ -111,5 +112,93 @@ describe('AssetsApiService', () => {
         await service.search(42, 'logo', {page: 0, size: 24, sort: 'updated', order: 'desc'});
 
         expect(get.mock.calls[0][1]).toEqual({query: {search: 'logo', page: 0, size: 24, sort: 'updated,desc'}});
+    });
+});
+
+describe('AssetsApiService with a folder without a name in the path', () => {
+    const message = (path: string) =>
+        `Der Pfad „${path}“ enthält einen Ordner ohne Namen. Prosuna kann auf Ordner und Dateien unter diesem Pfad nicht zugreifen. Korrigieren Sie den Pfad direkt im Speicher.`;
+
+    function serviceWithoutRequests() {
+        const service = new AssetsApiService();
+        const fetch = vi.spyOn(service, 'fetch').mockRejectedValue(new Error('No request expected'));
+        return {service, fetch};
+    }
+
+    it('refuses to list, create or delete the folder instead of addressing its parent', async () => {
+        const {service, fetch} = serviceWithoutRequests();
+
+        await expect(service.listFolderContent(42, '/backup//')).rejects.toThrow(message('/backup//'));
+        await expect(service.createFolder(42, '/backup//neu')).rejects.toThrow(message('/backup//neu/'));
+        await expect(service.deleteFolder(42, '/backup//')).rejects.toThrow(message('/backup//'));
+        await expect(service.deleteFolder(42, '//')).rejects.toThrow(message('//'));
+
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses to read, change, delete or download a file below it instead of another file', async () => {
+        const {service, fetch} = serviceWithoutRequests();
+        const path = '/backup//export.csv';
+        const file = new File(['x'], 'export.csv');
+
+        await expect(service.retrieveInStorageProvider(path, 42)).rejects.toThrow(message(path));
+        await expect(service.upload(file, 42, path)).rejects.toThrow(message(path));
+        await expect(service.updateInStorageProvider(path, asset, 42, file)).rejects.toThrow(message(path));
+        await expect(service.updateMetadataInStorageProvider(path, {}, 42)).rejects.toThrow(message(path));
+        await expect(service.destroyInStorageProvider(path, 42)).rejects.toThrow(message(path));
+        await expect(service.downloadContentInStorageProvider(path, 42)).rejects.toThrow(message(path));
+
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses to move or copy from or to such a path', async () => {
+        const {service, fetch} = serviceWithoutRequests();
+
+        await expect(service.moveInStorageProvider(42, '/backup//export.csv', '/ziel/export.csv')).rejects.toThrow(message('/backup//export.csv'));
+        await expect(service.moveInStorageProvider(42, '/quelle/export.csv', '/backup//export.csv')).rejects.toThrow(message('/backup//export.csv'));
+        await expect(service.copyInStorageProvider(42, '/backup//export.csv', '/ziel/export.csv')).rejects.toThrow(message('/backup//export.csv'));
+        await expect(service.copyInStorageProvider(42, '/quelle/export.csv', '/backup//export.csv')).rejects.toThrow(message('/backup//export.csv'));
+
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('is an error the shared handling of API errors shows to the person', async () => {
+        const {service} = serviceWithoutRequests();
+
+        const error = await service.deleteFolder(42, '/backup//').catch((reason: unknown) => reason);
+
+        expect(error).toBeInstanceOf(UnaddressableStoragePathError);
+        expect(isApiError(error) && error.displayableToUser).toBe(true);
+    });
+
+    it('still addresses the root, a named folder and a file below it', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue([] as never);
+        const remove = vi.spyOn(service, 'delete').mockResolvedValue(undefined);
+
+        await service.listFolderContent(42);
+        await service.listFolderContent(42, '/backup/2030 Export/');
+        await service.deleteFolder(42, 'backup');
+        await service.destroyInStorageProvider('/backup/export.csv', 42);
+
+        expect(get.mock.calls.map(call => call[0])).toEqual([
+            '/api/assets/42/folders/',
+            '/api/assets/42/folders/backup/2030%20Export/',
+        ]);
+        expect(remove.mock.calls.map(call => call[0])).toEqual([
+            '/api/assets/42/folders/backup/',
+            '/api/assets/42/files/backup/export.csv',
+        ]);
+    });
+
+    it.each([
+        ['/', true],
+        ['/backup/', true],
+        ['backup/export.csv', true],
+        ['/backup//', false],
+        ['/backup//export.csv', false],
+        ['//backup/', false],
+    ])('tells whether %s can be addressed', (path, addressable) => {
+        expect(AssetsApiService.isAddressableStoragePath(path)).toBe(addressable);
     });
 });

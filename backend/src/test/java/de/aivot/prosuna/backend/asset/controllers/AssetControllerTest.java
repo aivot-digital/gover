@@ -47,12 +47,14 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -134,22 +136,25 @@ class AssetControllerTest {
     }
 
     @Test
-    void deleteFolder_DeletesRootFolderWithoutDirectAssetDeletion() throws Exception {
+    void deleteFolder_DoesNotAuditARefusedRootFolderDeletion() throws Exception {
         var execUser = new UserEntity()
                 .setId("user-1")
                 .setFullName("Jane Doe");
         var storageProvider = new StorageProviderEntity()
                 .setId(42)
                 .setType(StorageProviderType.Assets);
+        var refusal = ResponseException.badRequest("Das Stammverzeichnis kann nicht gelöscht werden.");
 
         when(userService.fromJWT(jwt)).thenReturn(Optional.of(execUser));
         when(storageProviderService.retrieve(42)).thenReturn(Optional.of(storageProvider));
         when(request.getRequestURL()).thenReturn(new StringBuffer("http://localhost/api/assets/42/folders/"));
+        doThrow(refusal).when(storageService).deleteFolder(42, "/");
 
-        assetController.deleteFolder(jwt, 42, request);
+        var exception = assertThrows(ResponseException.class, () -> assetController.deleteFolder(jwt, 42, request));
 
-        verify(storageService).deleteFolder(42, "/");
-        verifyNoInteractions(assetRepository);
+        assertSame(refusal, exception);
+        verify(permissionService).requireSystemPermission("user-1", AssetPermissionProvider.ASSET_DELETE);
+        verifyNoInteractions(assetRepository, auditLogService);
     }
 
     @Test

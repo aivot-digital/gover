@@ -1,26 +1,17 @@
 package de.aivot.prosuna.backend.process.entities;
 
+import de.aivot.prosuna.backend.PostgresTestDatabase;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-
-import java.sql.DriverManager;
-import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // H2 checks NO ACTION references row by row during cascades. Verify PostgreSQL's statement-level
-// behavior against an explicitly supplied database, using only temporary tables and a rolled-back transaction.
-@EnabledIfEnvironmentVariable(named = "PROSUNA_TEST_POSTGRES_URL", matches = "jdbc:postgresql:.*")
+// behavior using temporary tables and a rolled-back transaction.
 class ProcessTaskRestartPostgresTest {
     @Test
     void deletingAnInstanceRemovesAllAttemptsAndTheirEvents() throws Exception {
-        var properties = new Properties();
-        for (var key : new String[]{"user", "password"}) {
-            var value = System.getenv("PROSUNA_TEST_POSTGRES_" + key.toUpperCase(java.util.Locale.ROOT));
-            if (value != null) properties.setProperty(key, value);
-        }
-        try (var connection = DriverManager.getConnection(System.getenv("PROSUNA_TEST_POSTGRES_URL"), properties)) {
+        try (var database = PostgresTestDatabase.create(); var connection = database.connect()) {
             connection.setAutoCommit(false);
             try (var statement = connection.createStatement()) {
                 statement.execute("set local search_path = pg_temp");
