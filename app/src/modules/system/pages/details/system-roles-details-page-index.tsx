@@ -10,7 +10,7 @@ import SaveOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Save'
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
 import {useFormManager} from '../../../../hooks/use-form-manager';
 import {useChangeBlocker} from '../../../../hooks/use-change-blocker';
-import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar, showLockConflictSnackbar} from '../../../../slices/snackbar-slice';
+import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 import {ConfirmDialog} from '../../../../dialogs/confirm-dialog/confirm-dialog';
 import {AlertComponent} from '../../../../components/alert/alert-component';
 import * as yup from 'yup';
@@ -31,7 +31,7 @@ import {Permission} from '../../../../data/permissions/permission';
 import {formatMissingPermissionTooltip} from '../../../permissions/utils/permission-utils';
 import {useHasSystemPermission, useRefreshPermissionSet} from '../../../permissions/hooks/use-permissions';
 import {DisabledTooltip} from '../../../../components/disabled-tooltip/disabled-tooltip';
-import {isApiError, isLockVersionConflictError} from '../../../../models/api-error';
+import {isApiError} from '../../../../models/api-error';
 
 export const SystemRoleSchema = yup.object({
     name: yup.string().typeError('Bitte geben Sie einen Text ein.')
@@ -334,8 +334,7 @@ export function SystemRolesDetailsPageIndex(): ReactNode {
                     }, 0);
                 })
                 .catch((err) => {
-                    console.error(err);
-                    dispatch(showErrorSnackbar('Die Systemrolle konnte nicht gespeichert werden.'));
+                    dispatch(showApiErrorSnackbar(err, 'Die Systemrolle konnte nicht gespeichert werden.'));
                 })
                 .finally(() => {
                     setIsBusy(false);
@@ -354,8 +353,7 @@ export function SystemRolesDetailsPageIndex(): ReactNode {
                 dispatch(showSuccessSnackbar('Änderungen an der Systemrolle erfolgreich gespeichert.'));
             })
             .catch((err) => {
-                console.error(err);
-                dispatch(isLockVersionConflictError(err) ? showLockConflictSnackbar(err.message) : showErrorSnackbar('Die Systemrolle konnte nicht gespeichert werden.'));
+                dispatch(showApiErrorSnackbar(err, 'Die Systemrolle konnte nicht gespeichert werden.'));
             })
             .finally(() => {
                 setIsBusy(false);

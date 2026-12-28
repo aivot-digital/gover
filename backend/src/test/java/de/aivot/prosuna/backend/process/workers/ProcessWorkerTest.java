@@ -166,6 +166,8 @@ class ProcessWorkerTest {
         assertEquals(ProcessNodeExecutionLogLevel.Error, event.getValue().getLevel());
         assertTrue(event.getValue().getHistoryRelevant());
         assertEquals("Versand der Einladung fehlgeschlagen", event.getValue().getTitle());
+        assertEquals("recipient", event.getValue().getConcernedIdentityId());
+        assertEquals("recipient", event.getValue().getConcernedIdentityTitle());
         assertEquals(Map.of("reason", "DeliveryFailed", "failedDeliveryAttempts", 3), event.getValue().getDetails());
         assertFalse(event.getValue().getMessage().contains("current-link"));
     }

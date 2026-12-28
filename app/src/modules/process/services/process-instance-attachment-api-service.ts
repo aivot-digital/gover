@@ -5,7 +5,6 @@ interface ProcessInstanceAttachmentFilter {
     processInstanceId: number;
     processInstanceTaskId: number;
     fileName: string;
-    mimeType: string;
     uploadedByUserId: string;
     /** Lists the retained earlier versions instead of the current attachments. */
     replaced: boolean;

@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.dataObject.dtos.DataObjectItemResponseDTO;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntity;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntityId;
 import de.aivot.prosuna.backend.dataObject.entities.DataObjectSchemaEntity;
+import de.aivot.prosuna.backend.dataObject.filters.DataObjectItemFilter;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -68,6 +69,22 @@ class DataObjectItemServiceTest {
         when(schemas.findById("contacts")).thenReturn(Optional.of(new DataObjectSchemaEntity()
                 .setKey("contacts").setIdGen(DataObjectItemService.ID_GEN_CUSTOM).setSchema(group)));
         when(items.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @Test
+    void listRejectsAFieldFilterThatWouldNotRestrictTheList() {
+        var filter = new DataObjectItemFilter()
+                .setSchemaKey("standorte")
+                .setDataFields(List.of(new DataObjectItemFilter.DataObjectFilterField()
+                        .setPath("ort")
+                        .setOperator("equals")
+                        .setValue("Musterstadt")));
+
+        var exception = assertThrows(ResponseException.class, () -> service.list(filter));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        // Without the rejection, the unknown operator would be skipped and all items of the schema returned.
+        verifyNoInteractions(items);
     }
 
     @Test

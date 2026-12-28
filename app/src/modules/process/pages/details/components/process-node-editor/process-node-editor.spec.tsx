@@ -252,8 +252,12 @@ describe('ProcessNodeEditor metadata loading', () => {
             undefined,
         ));
         const dispatcherProps = () => vi.mocked(ViewDispatcherComponent).mock.lastCall![0];
-        const rows = getLiteralElementValue<ReplicatingContainerElementValues>(dispatcherProps().authoredElementValues, 'variables')!;
-        expect(rows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
+        // The layout is rendered before the draft check makes the editor editable, and only then do rows get their IDs.
+        const rows = await waitFor(() => {
+            const currentRows = getLiteralElementValue<ReplicatingContainerElementValues>(dispatcherProps().authoredElementValues, 'variables')!;
+            expect(currentRows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
+            return currentRows;
+        });
         const derivedRows = rows.map(({id}) => ({id, values: {targetType: 'any'}}));
         await waitFor(() => expect(dispatcherProps().derivedData.effectiveValues.variables).toEqual(derivedRows));
 

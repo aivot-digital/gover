@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -141,6 +142,25 @@ class ProcessInstanceMailServiceTest {
 
         verify(mailService).sendMailToUser(eq(theme), eq("daniel"), eq("[Prosuna] In Vertretung: Zuweisung zum Vorgang aufgehoben"),
                 eq(MailTemplate.ProcessInstanceUnassigned), any());
+    }
+
+    @Test
+    void doesNotNotifyThePersonWhoAssignedTheInstanceToThemselves() throws Exception {
+        var deputy = new UserEntity().setId("daniel").setFullName("Daniel Müller");
+        when(deputies.findActiveDeputies(java.util.Set.of("recipient"))).thenReturn(Map.of("recipient", List.of(deputy)));
+
+        service.sendAssigned(recipient, recipient, instance, false);
+
+        verify(mailService, never()).sendMailToUser(eq(theme), eq("recipient"), any(), any(), any());
+        verify(mailService).sendMailToUser(eq(theme), eq("daniel"), eq("[Prosuna] In Vertretung: Vorgang zugewiesen"),
+                eq(MailTemplate.ProcessInstanceAssigned), any());
+    }
+
+    @Test
+    void doesNotNotifyThePersonWhoRemovedTheirOwnAssignment() throws Exception {
+        service.sendUnassigned(recipient, recipient, instance, false);
+
+        verify(mailService, never()).sendMailToUser(any(), eq("recipient"), any(), any(), any());
     }
 
     @SuppressWarnings("unchecked")

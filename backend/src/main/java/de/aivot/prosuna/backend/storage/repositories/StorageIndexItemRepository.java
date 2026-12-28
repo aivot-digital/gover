@@ -82,16 +82,15 @@ public interface StorageIndexItemRepository extends JpaRepository<StorageIndexIt
                          @Param("sourcePath") String sourcePath,
                          @Param("targetPath") String targetPath);
 
+    // The prefix is compared literally. A LIKE pattern would read the underscores and percent signs of a folder
+    // name as wildcards and also remove the items of other folders, such as "/a-b/" for "/a_b/".
     @Modifying
     @Transactional
     @Query(
             value = """
                     DELETE FROM storage_index_items
                     WHERE storage_provider_id = :storageProviderId
-                      AND (
-                          path_from_root = CAST(:folderPath AS text)
-                          OR path_from_root LIKE (CAST(:folderPath AS text) || '%')
-                      )
+                      AND LEFT(path_from_root, LENGTH(CAST(:folderPath AS text))) = CAST(:folderPath AS text)
                     """,
             nativeQuery = true
     )

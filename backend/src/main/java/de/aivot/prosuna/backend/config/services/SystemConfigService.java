@@ -59,8 +59,10 @@ public class SystemConfigService {
                 ))
                 .toList();
 
+        // The stored values are read for the matched definitions. The filter itself compares the key exactly, while
+        // definitions also match by a part of their key and would then fall back to their default values.
         Map<String, SystemConfigEntity> entities = configRepository
-                .findAll(filter.build())
+                .findAllById(allDefinitions.stream().map(SystemConfigDefinition::getKey).toList())
                 .stream()
                 .collect(Collectors.toMap(SystemConfigEntity::getKey, entity -> entity));
 

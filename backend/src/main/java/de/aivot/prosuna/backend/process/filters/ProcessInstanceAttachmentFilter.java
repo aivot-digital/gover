@@ -14,7 +14,6 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
     private Long processInstanceTaskId;
     private String fileName;
     private String group;
-    private String mimeType;
     private String uploadedByUserId;
     /** Lists the retained earlier versions of attachments instead of the current attachments. */
     private Boolean replaced;
@@ -33,7 +32,6 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
                 .withEquals("processInstanceTaskId", processInstanceTaskId)
                 .withContains("fileName", fileName)
                 .withEquals("group", group)
-                .withEquals("mimeType", mimeType)
                 .withEquals("uploadedByUserId", uploadedByUserId);
 
         // Attachments removed from an upload field are deleted when their task ends, unless they are retained.
@@ -84,15 +82,6 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
 
     public ProcessInstanceAttachmentFilter setGroup(String group) {
         this.group = group;
-        return this;
-    }
-
-    public String getMimeType() {
-        return mimeType;
-    }
-
-    public ProcessInstanceAttachmentFilter setMimeType(String mimeType) {
-        this.mimeType = mimeType;
         return this;
     }
 

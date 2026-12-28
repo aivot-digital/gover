@@ -22,6 +22,12 @@ export function createSearchItemLink(searchItem: SearchItemResponseDto): string 
                 ? '/'
                 : AssetsApiService.normalizeFolderPath(storagePath.slice(0, lastSlashIndex));
 
+            // A file route cannot contain an empty path segment and would open another file. The file list explains
+            // for the unchanged folder path why it cannot be opened.
+            if (!AssetsApiService.isAddressableStoragePath(storagePath)) {
+                return `/assets/providers/${idHead}?path=${encodeURIComponent(storagePath.slice(0, lastSlashIndex + 1))}`;
+            }
+
             return `/assets/providers/${idHead}/files/${encodedStoragePath}?path=${encodeURIComponent(parentFolder)}`;
         case 'departments':
             return `/departments/${id}`;

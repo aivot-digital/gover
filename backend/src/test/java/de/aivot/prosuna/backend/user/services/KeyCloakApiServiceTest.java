@@ -19,6 +19,8 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 class KeyCloakApiServiceTest {
@@ -139,6 +142,48 @@ class KeyCloakApiServiceTest {
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatus());
         assertEquals("Das Konto konnte beim Identitätsanbieter nicht gelöscht werden.", exception.getTitle());
+    }
+
+    @Test
+    void listUsers_RequestsFurtherPagesUntilOneIsNotFull() throws Exception {
+        mockAccessToken();
+        var usersBaseUrl = "https://keycloak.example.com/admin/realms/staff/users";
+        var pageSize = KeyCloakApiService.USER_LIST_PAGE_SIZE;
+        when(httpService.get(eq(URI.create(usersBaseUrl + "?first=0&max=" + pageSize)), any()))
+                .thenReturn(new HttpResponseImpl<>(200, usersJson(0, pageSize)));
+        when(httpService.get(eq(URI.create(usersBaseUrl + "?first=" + pageSize + "&max=" + pageSize)), any()))
+                .thenReturn(new HttpResponseImpl<>(200, usersJson(pageSize, 2)));
+
+        var previousMapper = JsonMapperTestUtils.installMapper();
+        try {
+            var users = service.listUsers();
+
+            assertEquals(pageSize + 2, users.size());
+            assertEquals(pageSize + 2, users.stream().map(KeycloakUser::getId).distinct().count());
+            verify(httpService, times(2)).get(any(URI.class), any());
+        } finally {
+            JsonMapperTestUtils.restoreMapper(previousMapper);
+        }
+    }
+
+    @Test
+    void listUsers_StopsAfterAPageThatIsNotFull() throws Exception {
+        mockAccessToken();
+        when(httpService.get(any(URI.class), any())).thenReturn(new HttpResponseImpl<>(200, usersJson(0, 3)));
+
+        var previousMapper = JsonMapperTestUtils.installMapper();
+        try {
+            assertEquals(3, service.listUsers().size());
+            verify(httpService).get(any(URI.class), any());
+        } finally {
+            JsonMapperTestUtils.restoreMapper(previousMapper);
+        }
+    }
+
+    private static String usersJson(int firstIndex, int count) {
+        return IntStream.range(firstIndex, firstIndex + count)
+                .mapToObj(index -> "{\"id\":\"user-" + index + "\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     private void mockAccessToken() throws Exception {
