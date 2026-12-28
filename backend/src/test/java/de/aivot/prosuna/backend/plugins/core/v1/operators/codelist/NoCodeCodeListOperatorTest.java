@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -100,6 +102,49 @@ class NoCodeCodeListOperatorTest {
     }
 
     @Test
+    void shouldDistinguishEmptyCellsFromFalseAndEmptyCollections() throws Exception {
+        for (var emptyValue : List.of(false, List.of(), Map.of())) {
+            assertEquals(false, evaluate(Mode.CONTAINS_VALUE, "districts", "name", emptyValue));
+        }
+
+        setRows(List.of("Mitte", ""), List.of(" ", "01"), List.of("false", "02"));
+        assertEquals(true, evaluate(Mode.CONTAINS_VALUE, "districts", "name", false));
+        assertEquals(false, evaluate(Mode.CONTAINS_KEY, "districts", false));
+        assertNull(evaluate(Mode.ROW, "districts", false));
+        assertNull(evaluate(Mode.CELL, "districts", false, "name"));
+    }
+
+    @Test
+    void shouldPreferTheKeyWithTheTextOfTheNumber() throws Exception {
+        setRows(List.of("Nord", "01"), List.of("Mitte", "1"), List.of("Ost", "2.0"), List.of("West", "2.00"));
+
+        for (var one : List.of(1, 1L, 1.0, BigDecimal.ONE, new BigDecimal("1.00"))) {
+            assertEquals("Mitte", evaluate(Mode.CELL, "districts", one, "name"));
+            assertEquals(Map.of("code", "1", "name", "Mitte"), evaluate(Mode.ROW, "districts", one));
+        }
+        assertEquals("West", evaluate(Mode.CELL, "districts", new BigDecimal("2.00"), "name"));
+        assertEquals("Nord", evaluate(Mode.CELL, "districts", "01", "name"));
+    }
+
+    @Test
+    void shouldNotReadARowForANumberThatFitsSeveralKeys() throws Exception {
+        setRows(List.of("Nord", "01"), List.of("Mitte", "001"), List.of("Ost", "02"));
+
+        assertNull(evaluate(Mode.CELL, "districts", 1, "name"));
+        assertNull(evaluate(Mode.ROW, "districts", 1));
+        assertEquals("Ost", evaluate(Mode.CELL, "districts", 2, "name"));
+        assertEquals(true, evaluate(Mode.CONTAINS_KEY, "districts", 1));
+    }
+
+    @Test
+    void shouldNotExpandHugeNumbersInKeys() throws Exception {
+        setRows(List.of("Nord", "1e999999999"), List.of("Mitte", "10e999999998"));
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
+                assertNull(evaluate(Mode.CELL, "districts", new BigDecimal("1e999999999"), "name")));
+    }
+
+    @Test
     void shouldRejectUnknownCodeListsAndColumns() {
         for (var mode : Mode.values()) {
             var args = mode == Mode.ALL_COLUMNS ? new Object[]{"unknown"}
@@ -146,6 +191,13 @@ class NoCodeCodeListOperatorTest {
         }
         // Duplicate component keys prevent the application from starting.
         assertNotEquals(new CodeListJavascriptV1(null, null).getKey(), provider.getKey());
+    }
+
+    @SafeVarargs
+    private void setRows(List<String>... rows) throws ResponseException {
+        when(codeListService.listAllItems(codeList)).thenReturn(Arrays.stream(rows)
+                .map(columns -> new CodeListItemEntity().setColumns(columns))
+                .toList());
     }
 
     private Object evaluate(Mode mode, Object... args) throws NoCodeException {

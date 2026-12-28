@@ -12,10 +12,12 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeOperator;
 import de.aivot.prosuna.backend.nocode.models.NoCodeParameter;
 import de.aivot.prosuna.backend.nocode.models.NoCodeResult;
 import de.aivot.prosuna.backend.nocode.models.NoCodeSignatur;
+import de.aivot.prosuna.backend.utils.NumberUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,7 +86,8 @@ public class NoCodeCodeListOperator extends NoCodeOperator {
         var columnInput = "- **Spaltenschlüssel:** Der Spaltenschlüssel aus den Spalten der Codeliste, nicht der Anzeigename.\n";
         var keyInput = "- **Schlüssel-Wert:** Der Wert, der in der Schlüsselspalte gesucht wird.\n";
         var keyNotes = "Welche Spalte die Schlüsselspalte ist, legen Sie in der Codeliste fest. ";
-        var valueNotes = "Groß- und Kleinschreibung werden unterschieden, Leerzeichen am Anfang und Ende nicht beachtet. Text wird genau verglichen, `1` und `01` sind also verschieden. Eine Zahl, etwa aus einem Zahlenfeld, wird nach ihrem Zahlenwert verglichen. Zu einem fehlenden oder leeren Wert wird kein Eintrag gefunden.";
+        var valueNotes = "Groß- und Kleinschreibung werden unterschieden, Leerzeichen am Anfang und Ende nicht beachtet. Text wird genau verglichen, `1` und `01` sind also verschieden. Eine Zahl, etwa aus einem Zahlenfeld, wird nach ihrem Zahlenwert verglichen. Ein fehlender oder leerer Wert wird nicht gefunden, und leere Zellen passen zu keinem Wert.";
+        var rowNotes = " Passen mehrere Schlüssel zu einer Zahl, etwa `1` und `01` zur Zahl 1, gilt nur der Schlüssel mit genau diesem Text, hier `1`. Gibt es ihn nicht, etwa bei `01` und `001`, erhalten Sie keinen Wert.";
         return """
                 # Wofür verwenden Sie diese Funktion?
 
@@ -157,8 +160,9 @@ public class NoCodeCodeListOperator extends NoCodeOperator {
                 switch (mode) {
                     case ALL_COLUMNS -> "Alle Werte sind Texte. Spalten ohne zugeordnete Quellspalte sind nicht enthalten.";
                     case ONE_COLUMN -> "Alle Werte sind Texte. Leere und mehrfach vorkommende Werte bleiben erhalten.";
-                    case ROW -> "Alle Werte sind Texte. Mit **„Objekteigenschaft lesen“** lesen Sie einzelne Werte des Eintrags. " + keyNotes + valueNotes;
-                    case CELL, CONTAINS_KEY -> keyNotes + valueNotes;
+                    case ROW -> "Alle Werte sind Texte. Mit **„Objekteigenschaft lesen“** lesen Sie einzelne Werte des Eintrags. " + keyNotes + valueNotes + rowNotes;
+                    case CELL -> keyNotes + valueNotes + rowNotes;
+                    case CONTAINS_KEY -> keyNotes + valueNotes;
                     case CONTAINS_VALUE -> valueNotes;
                 }
         );
@@ -243,17 +247,17 @@ public class NoCodeCodeListOperator extends NoCodeOperator {
                 var index = requireColumnIndex(codeList, args[1]);
                 yield listItems(codeList).stream().map(item -> cellAt(item, index)).toList();
             }
-            case ROW -> findItem(codeList, requireKeyColumnIndex(codeList), args[1])
+            case ROW -> findRow(codeList, args[1])
                     .map(item -> toRow(codeList, item))
                     .orElse(null);
             case CELL -> {
                 var index = requireColumnIndex(codeList, args[2]);
-                yield findItem(codeList, requireKeyColumnIndex(codeList), args[1])
+                yield findRow(codeList, args[1])
                         .map(item -> cellAt(item, index))
                         .orElse(null);
             }
-            case CONTAINS_KEY -> findItem(codeList, requireKeyColumnIndex(codeList), args[1]).isPresent();
-            case CONTAINS_VALUE -> findItem(codeList, requireColumnIndex(codeList, args[1]), args[2]).isPresent();
+            case CONTAINS_KEY -> !findItems(codeList, requireKeyColumnIndex(codeList), args[1]).isEmpty();
+            case CONTAINS_VALUE -> !findItems(codeList, requireColumnIndex(codeList, args[1]), args[2]).isEmpty();
         });
     }
 
@@ -286,18 +290,47 @@ public class NoCodeCodeListOperator extends NoCodeOperator {
         }
     }
 
-    /** Finds the first row with the value in the column. A missing or empty value does not match empty cells. */
+    /**
+     * Finds the row with the key value. A number can equal several keys, such as "1" and "01". Then only the key with
+     * exactly the text of the number identifies the row.
+     */
     @Nonnull
-    private Optional<CodeListItemEntity> findItem(@Nonnull CodeListEntity codeList, int index, @Nullable Object value) throws NoCodeException {
+    private Optional<CodeListItemEntity> findRow(@Nonnull CodeListEntity codeList, @Nullable Object value) throws NoCodeException {
+        var index = requireKeyColumnIndex(codeList);
+        var items = findItems(codeList, index, value);
+        if (items.size() > 1) {
+            for (var text : toExactTexts(value)) {
+                var exactItem = items.stream().filter(item -> text.equals(cellAt(item, index))).findFirst();
+                if (exactItem.isPresent()) {
+                    return exactItem;
+                }
+            }
+            return Optional.empty();
+        }
+        return items.stream().findFirst();
+    }
+
+    @Nonnull
+    private List<String> toExactTexts(@Nullable Object value) {
+        var text = castToString(value).trim();
+        // Number fields keep their configured decimal places, so 1.00 is also the key "1".
+        return parseNumber(value) instanceof BigDecimal number && !NumberUtils.exceedsDigitLimit(number)
+                ? List.of(text, number.stripTrailingZeros().toPlainString())
+                : List.of(text);
+    }
+
+    /** Finds all rows with the value in the column. Missing and empty values match nothing, and nothing matches empty cells. */
+    @Nonnull
+    private List<CodeListItemEntity> findItems(@Nonnull CodeListEntity codeList, int index, @Nullable Object value) throws NoCodeException {
         var searched = value instanceof String text ? text.trim() : value;
         if (searched == null || "".equals(searched)) {
-            return Optional.empty();
+            return List.of();
         }
 
         return listItems(codeList)
                 .stream()
-                .filter(item -> isEqualToReference(searched, cellAt(item, index)))
-                .findFirst();
+                .filter(item -> !cellAt(item, index).isBlank() && isEqualToReference(searched, cellAt(item, index)))
+                .toList();
     }
 
     @Nonnull
