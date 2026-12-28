@@ -80,6 +80,97 @@ describe('withTimeLimit', () => {
     });
 });
 
+describe('BaseApiService requests that wait for the renewal of the session', () => {
+    /** A session that has to be renewed before the next request, and a renewal that is never answered. */
+    function pendingRenewal() {
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(false);
+        return vi.spyOn(AuthService, 'refresh').mockReturnValue(new Promise<void>(() => undefined));
+    }
+
+    it('ends a request with a time limit once the limit is over, although the renewal is not answered', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        pendingRenewal();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+        const timeLimit = new AbortController();
+
+        const search = new BaseApiService().get('/api/test', {abort: timeLimit.signal});
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+
+        // It ends like a request whose answer did not arrive in time, so that its caller can offer another attempt.
+        await expect(search).rejects.toMatchObject({status: 504, details: {reason: 'timeout'}});
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('ends a request its caller cancels while the renewal is not answered', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        pendingRenewal();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+        const controller = new AbortController();
+
+        const request = new BaseApiService().get('/api/test', {abort: controller.signal});
+        controller.abort();
+
+        await expect(request).rejects.toBe(controller.signal.reason);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not start a renewal for a request that is cancelled already', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const renewal = pendingRenewal();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+        const controller = new AbortController();
+        controller.abort();
+
+        await expect(new BaseApiService().get('/api/test', {abort: controller.signal})).rejects.toBe(controller.signal.reason);
+
+        expect(renewal).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('sends a request with a signal once the renewal is answered', async () => {
+        const renewal = Promise.withResolvers<void>();
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(false);
+        vi.spyOn(AuthService, 'refresh').mockReturnValue(renewal.promise);
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({hits: 3}));
+        const controller = new AbortController();
+
+        const request = new BaseApiService().get('/api/test', {abort: controller.signal});
+        expect(fetch).not.toHaveBeenCalled();
+        renewal.resolve();
+
+        await expect(request).resolves.toEqual({hits: 3});
+        expect(fetch.mock.calls.map(([, init]) => init?.signal)).toEqual([controller.signal]);
+    });
+
+    it('still sends the request after a renewal that failed', async () => {
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(false);
+        vi.spyOn(AuthService, 'refresh').mockRejectedValue(new Error('The renewal failed.'));
+        // Every request gets an answer of its own; the content of an answer can only be read once.
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({hits: 3}));
+
+        // What a failed renewal means for the request is told by the answer to the request.
+        await expect(new BaseApiService().get('/api/test', {abort: new AbortController().signal})).resolves.toEqual({hits: 3});
+        await expect(new BaseApiService().get('/api/test')).resolves.toEqual({hits: 3});
+
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a request without a signal wait for the renewal', async () => {
+        const renewal = Promise.withResolvers<void>();
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(false);
+        vi.spyOn(AuthService, 'refresh').mockReturnValue(renewal.promise);
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({hits: 3}));
+
+        const request = new BaseApiService().get('/api/test');
+        await Promise.resolve();
+        expect(fetch).not.toHaveBeenCalled();
+        renewal.resolve();
+
+        await expect(request).resolves.toEqual({hits: 3});
+        expect(fetch).toHaveBeenCalledOnce();
+    });
+});
+
 describe('BaseApiService uploads', () => {
     afterEach(() => {
         AppConfig.maxUploadTotalSizeInBytes = -1;

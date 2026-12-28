@@ -32,6 +32,28 @@ export function withTimeLimit(abort: AbortSignal): AbortSignal {
     return AbortSignal.any([abort, AbortSignal.timeout(DEFAULT_TIMEOUT)]);
 }
 
+/**
+ * Waits until the promise has settled, however it ends, or until the signal fires, whichever comes first. Without a
+ * signal it waits for the promise alone.
+ */
+function settledOrAborted(promise: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+    const settled = promise.then(() => undefined, () => undefined);
+    if (signal == null) {
+        return settled;
+    }
+
+    return new Promise<void>((resolve) => {
+        const stopWaiting = (): void => {
+            resolve();
+        };
+        signal.addEventListener('abort', stopWaiting, {once: true});
+        void settled.then(() => {
+            signal.removeEventListener('abort', stopWaiting);
+            resolve();
+        });
+    });
+}
+
 export class BaseApiService {
     private readonly auth = AuthService;
 
@@ -122,10 +144,11 @@ export class BaseApiService {
         }
 
         if (!options?.skipAuthCheck && (!this.auth.isAccessTokenValid() || (this.requiresCsrfProtection(method) && this.auth.getCsrfToken() == null))) {
-            try {
-                await this.auth.refresh();
-            } catch (error) {
-                // Ignore refresh errors
+            // The renewal of the session has no time limit. A request that brings a signal does not wait for it any
+            // longer than for its own answer: once the signal fires it ends, as it would after having been sent. A
+            // renewal that failed is ignored here; the answer to the request tells what that means.
+            if (options?.abort?.aborted !== true) {
+                await settledOrAborted(this.auth.refresh(), options?.abort);
             }
         }
 
@@ -140,6 +163,8 @@ export class BaseApiService {
         options?.abortBeforeSend?.throwIfAborted();
         let response: Response;
         try {
+            // A request whose signal fired while it waited for the renewal is not sent any more.
+            options?.abort?.throwIfAborted();
             response = await fetch(this.combineUrl(path, options), {
                 method: method,
                 headers: this.combineHeaders(defaultHeaders, options),
