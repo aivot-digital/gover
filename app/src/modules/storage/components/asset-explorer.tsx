@@ -126,8 +126,15 @@ function isNonPublicAsset(item: StorageIndexItem): boolean {
     return !isDirectory(item) && item.assetIsPrivate === true;
 }
 
-function getDisabledFileReason(item: StorageIndexItem, disableMissingFiles: boolean): string | undefined {
-    if (!isDirectory(item) && disableMissingFiles && item.missing) {
+/** Why an entry of the table cannot be used, if it cannot. */
+function getDisabledEntryReason(item: StorageIndexItem, disableMissingFiles: boolean): string | undefined {
+    if (isDirectory(item)) {
+        // The list of a folder the storage no longer has is empty. Opened, it would look like an existing folder
+        // without entries.
+        return item.missing ? 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.' : undefined;
+    }
+
+    if (disableMissingFiles && item.missing) {
         return 'Diese Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     }
 
@@ -757,7 +764,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                 const itemIsDirectory = isDirectory(item);
                 const containingFolderPath = getContainingFolderPath(item);
                 const itemIsNonPublicAsset = isNonPublicAsset(item);
-                const disabledReason = getDisabledFileReason(item, disableMissingFiles);
+                const disabledReason = getDisabledEntryReason(item, disableMissingFiles);
 
                 return (
                     <Stack
@@ -1492,7 +1499,7 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                                     rowClasses.push('asset-explorer-row--non-public');
                                 }
 
-                                if (getDisabledFileReason(params.row, disableMissingFiles) != null) {
+                                if (getDisabledEntryReason(params.row, disableMissingFiles) != null) {
                                     rowClasses.push('asset-explorer-row--disabled');
                                 }
 
@@ -1501,17 +1508,17 @@ function AssetExplorerOfProvider(props: StorageExplorerProps): ReactNode {
                             onRowClick={(params) => {
                                 const item = params.row;
 
+                                const disabledReason = getDisabledEntryReason(item, disableMissingFiles);
+                                if (disabledReason != null) {
+                                    dispatch(showErrorSnackbar(disabledReason));
+                                    return;
+                                }
+
                                 if (isDirectory(item)) {
                                     navigateToFolder(item.pathFromRoot);
                                     const pathFromRoot = normalizeDirectoryPath(item.pathFromRoot);
                                     setExpandedPaths((prev) => (prev.includes(pathFromRoot) ? prev : [...prev, pathFromRoot]));
                                     loadTreeChildren(item.pathFromRoot);
-                                    return;
-                                }
-
-                                const disabledReason = getDisabledFileReason(item, disableMissingFiles);
-                                if (disabledReason != null) {
-                                    dispatch(showErrorSnackbar(disabledReason));
                                     return;
                                 }
 

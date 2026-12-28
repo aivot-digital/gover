@@ -1048,6 +1048,47 @@ describe('AssetExplorer folders among the search hits', () => {
     });
 });
 
+describe('AssetExplorer folders the storage no longer has', () => {
+    const missingFolder: StorageIndexItem = {...folder('Alt-Archiv'), missing: true};
+    const refusal = 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.';
+
+    it('marks such a folder among the hits and does not open it', async () => {
+        const user = userEvent.setup();
+        serveHits([missingFolder, file('alt.txt')]);
+        await renderExplorer();
+        searchFor('alt');
+        await showsNames(['Alt-Archiv', 'alt.txt']);
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+
+        await user.click(await findInTable('Alt-Archiv'));
+        await tableHasSettled();
+
+        expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: refusal}),
+        }));
+        // Opened, the folder would look like an existing folder without entries. The search and its hits stay.
+        expect(searchField()).toHaveValue('alt');
+        expect(names()).toEqual(['Alt-Archiv', 'alt.txt']);
+        expect(mocks.listFolderContent.mock.calls.map((call) => call[1])).toEqual(['/']);
+    });
+
+    it('still opens a folder the storage has', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Bilder')], '/Bilder/': [file('logo.png', '/Bilder/')]});
+        serveHits([folder('Bilder')]);
+        await renderExplorer();
+        searchFor('bilder');
+        await showsNames(['Bilder']);
+
+        await user.click(await findInTable('Bilder'));
+
+        await showsNames(['logo.png']);
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: refusal}),
+        }));
+    });
+});
+
 describe('AssetExplorer hits of the same name', () => {
     it('states below the name of every hit the folder it lies in', async () => {
         // Only the folder tells the three files apart. The last hit is a folder; it states where it lies, too.
