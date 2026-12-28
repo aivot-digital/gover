@@ -40,6 +40,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -355,15 +356,29 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, slow.runs.get());
     }
 
-    @Test
-    void failureDuringALockFailsTheInstanceAfterUnlocking() throws Exception {
-        slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
+    /** Staff decide after unlocking whether to run the task again, so they need the advice of the element. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failureDuringALockStaysVisibleAndFailsTheInstanceAfterUnlocking(boolean whileStoringTheResult) throws Exception {
+        var message = "Der Dienst hat nicht geantwortet. Eine Wiederholung kann zusätzliche Kosten verursachen.";
+        if (whileStoringTheResult) {
+            message = "Für den Ausgangsport „Weiter“ des Prozesselements „Element“ fehlt eine Verbindung. Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.";
+            when(edges.findByFromNodeIdAndViaPort(any(), any())).thenReturn(Optional.empty());
+        } else {
+            slow.failure = new ProcessNodeExecutionExceptionTimeout(message);
+        }
         var id = startSlowCall();
         intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
 
         finishCalls();
         assertEquals(ProcessInstanceStatus.Locked, instanceStatus(id));
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        // The history shows the latest error of a failed task and lists its history-relevant events below.
+        assertEquals(message, sql.queryForObject("""
+                select message from process_instance_events
+                where process_instance_id = ? and process_instance_task_id is not null and level = ? order by timestamp desc, id desc limit 1
+                """, String.class, id, ProcessNodeExecutionLogLevel.Error.ordinal()));
+        assertEquals(List.of("Vorgang gesperrt", "Verarbeitungsschritt fehlgeschlagen"), historyTitles(id));
 
         intervene(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked);
         assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
@@ -805,7 +820,7 @@ class ProcessExecutionPostgresTest {
     }
 
     private List<String> historyTitles(long instanceId) {
-        return sql.queryForList("select title from process_instance_events where process_instance_id = ? and is_history_relevant", String.class, instanceId);
+        return sql.queryForList("select title from process_instance_events where process_instance_id = ? and is_history_relevant order by id", String.class, instanceId);
     }
 
     /** Reports a failure after a commit, as a connection does that breaks before the acknowledgement, or runs a callback. */

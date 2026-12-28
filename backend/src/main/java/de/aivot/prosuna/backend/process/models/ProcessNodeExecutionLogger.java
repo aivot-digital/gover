@@ -133,11 +133,14 @@ public class ProcessNodeExecutionLogger {
                 .setTimestamp(Instant.now()));
     }
 
-    /** This event must commit together with the task failure to prevent an automatic retry on unlock. */
+    /**
+     * This event must commit together with the task failure to prevent an automatic retry on unlock. The latest error of
+     * a task is shown as its reason, so for a task this is only a warning: its actual failure is recorded separately.
+     */
     public void recordFailureWhileLocked() {
         repository.save(new ProcessInstanceEventEntity().setProcessInstanceId(processInstanceId)
                 .setProcessInstanceTaskId(processInstanceTaskId).setEventType(ProcessInstanceEventType.ExecutionFailedWhileLocked)
-                .setLevel(ProcessNodeExecutionLogLevel.Error).setAudit(true).setHistoryRelevant(true)
+                .setLevel(processInstanceTaskId == null ? ProcessNodeExecutionLogLevel.Error : ProcessNodeExecutionLogLevel.Warn).setAudit(true).setHistoryRelevant(true)
                 .setTitle("Verarbeitungsschritt fehlgeschlagen")
                 .setMessage("Ein vor der Sperre begonnener Verarbeitungsschritt ist fehlgeschlagen. " +
                         "Nach dem Entsperren muss der Vorgang manuell neu gestartet werden.")
