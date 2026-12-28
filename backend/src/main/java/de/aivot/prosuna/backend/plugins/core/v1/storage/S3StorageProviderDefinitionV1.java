@@ -609,12 +609,18 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Override
     public void deleteFolder(@Nonnull Config config, @Nonnull String path) throws StorageException {
+        var normalizedPath = toSuffixWithSlash(toPrefixWithSlash(path));
+        // The root folder has an empty prefix, which matches every object of the bucket.
+        if ("/".equals(normalizedPath)) {
+            throw new StorageException("Das Stammverzeichnis des S3-kompatiblen Speichers kann nicht gelöscht werden.");
+        }
+
         var client = client(config);
 
         var listArgs = ListObjectsArgs
                 .builder()
                 .bucket(config.bucket)
-                .prefix(path.substring(1))
+                .prefix(normalizedPath.substring(1))
                 .recursive(true)
                 .build();
 

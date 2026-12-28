@@ -1050,6 +1050,34 @@ class S3StorageProviderDefinitionV1Test {
         verify(client, never()).removeObjects(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/", ""})
+    void deleteFolderRefusesTheRootWithoutTouchingTheBucket(String rootPath) {
+        var client = mock(MinioClient.class);
+
+        var exception = assertThrows(
+                StorageException.class,
+                () -> new ClientOnlyS3StorageProviderDefinitionV1(client).deleteFolder(createConfig(), rootPath)
+        );
+
+        assertEquals("Das Stammverzeichnis des S3-kompatiblen Speichers kann nicht gelöscht werden.", exception.getMessage());
+        verifyNoInteractions(client);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/folder/", "/folder", "folder"})
+    void deleteFolderListsOnlyTheObjectsBelowTheFolder(String folderPath) throws Exception {
+        var client = mock(MinioClient.class);
+        Iterable<Result<Item>> listedObjects = List.of();
+        when(client.listObjects(any(ListObjectsArgs.class))).thenReturn(listedObjects);
+
+        new ClientOnlyS3StorageProviderDefinitionV1(client).deleteFolder(createConfig(), folderPath);
+
+        var listing = ArgumentCaptor.forClass(ListObjectsArgs.class);
+        verify(client).listObjects(listing.capture());
+        assertEquals("folder/", listing.getValue().prefix());
+    }
+
     private static S3StorageProviderDefinitionV1.Config createConfig() {
         var config = new S3StorageProviderDefinitionV1.Config();
         config.bucket = "bucket";
