@@ -8,6 +8,7 @@ import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -41,7 +43,24 @@ public class IdentityEmailConfirmationService {
 
     private static final String CODE_KEY_PREFIX = "identity:email-code:";
     private static final String CODE_FIELD = "code";
-    private static final String ATTEMPTS_FIELD = "attempts";
+    /**
+     * Compares a code, counts a failed attempt and removes a used or exhausted code. Redis runs scripts atomically, so
+     * only one of several parallel requests can redeem a code and none can exceed the limit of attempts.
+     */
+    private static final RedisScript<Boolean> REDEEM_CODE_SCRIPT = RedisScript.of("""
+            local code = redis.call('HGET', KEYS[1], 'code')
+            if not code then
+                return false
+            end
+            if code == ARGV[1] then
+                redis.call('DEL', KEYS[1])
+                return true
+            end
+            if redis.call('HINCRBY', KEYS[1], 'failedAttempts', 1) >= tonumber(ARGV[2]) then
+                redis.call('DEL', KEYS[1])
+            end
+            return false
+            """, Boolean.class);
     private static final String REQUEST_LIMIT_KEY_PREFIX = "identity:email-code-requests:";
 
     private final SecureRandom random = new SecureRandom();
@@ -91,21 +110,12 @@ public class IdentityEmailConfirmationService {
 
     /** Checks a code. It can be used once and becomes invalid after too many failed attempts. */
     public boolean redeemCode(@Nonnull String identityCacheId, @Nonnull String code) {
-        var key = CODE_KEY_PREFIX + identityCacheId;
-        // Count the attempt before comparing, so parallel requests cannot exceed the limit.
-        var attempts = redis.opsForHash().increment(key, ATTEMPTS_FIELD, 1);
-        var expectedCode = redis.opsForHash().get(key, CODE_FIELD);
-
-        if (expectedCode == null || attempts > MAX_ATTEMPTS_PER_CODE) {
-            redis.delete(key);
-            return false;
-        }
-        if (!expectedCode.equals(code.trim())) {
-            return false;
-        }
-
-        // Only one of several parallel requests with the correct code deletes it.
-        return Boolean.TRUE.equals(redis.delete(key));
+        return Boolean.TRUE.equals(redis.execute(
+                REDEEM_CODE_SCRIPT,
+                List.of(CODE_KEY_PREFIX + identityCacheId),
+                code.trim(),
+                String.valueOf(MAX_ATTEMPTS_PER_CODE)
+        ));
     }
 
     /** One client usually has a whole /64 block of IPv6 addresses and could use a new one for every request. */

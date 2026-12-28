@@ -19,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 
 import java.util.HashMap;
@@ -32,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
@@ -45,7 +46,10 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Covers the confirmation of an email identity from the entered address to the ready identity slot. */
+/**
+ * Covers the confirmation of an email identity from the entered address to the ready identity slot.
+ * {@link IdentityEmailConfirmationRedisTest} covers the redemption of a code in Redis.
+ */
 class IdentityEmailConfirmationServiceTest {
     private static final int NODE_ID = 23;
     private static final String IDENTITY_ID = "applicant";
@@ -118,31 +122,6 @@ class IdentityEmailConfirmationServiceTest {
                 .getIdentityDataMap(confirmed.identitySessionId(), NODE_ID).get(IDENTITY_ID).emailAddress());
         // The code can be used only once.
         assertRejected(slot, confirmed.identitySessionId(), code);
-    }
-
-    @Test
-    void codeBecomesInvalidAfterFiveFailedAttempts() throws Exception {
-        var slot = confirmedSlot();
-        var sessionId = enter(slot, null, "max@partner.de").identitySessionId();
-        var code = sentCode("max@partner.de");
-
-        for (var attempt = 0; attempt < 5; attempt++) {
-            assertRejected(slot, sessionId, otherCode(code));
-        }
-
-        assertRejected(slot, sessionId, code);
-        assertRejected(slot, sessionId, code);
-    }
-
-    @Test
-    void expiredCodeIsRejectedWithoutLeavingAnAttemptCounterBehind() throws Exception {
-        var slot = confirmedSlot();
-        var sessionId = enter(slot, null, "max@partner.de").identitySessionId();
-        var code = sentCode("max@partner.de");
-        redisHashes.clear();
-
-        assertRejected(slot, sessionId, code);
-        assertTrue(redisHashes.isEmpty());
     }
 
     @Test
@@ -236,18 +215,6 @@ class IdentityEmailConfirmationServiceTest {
     }
 
     @Test
-    void codeRedeemedByAParallelRequestIsRejected() throws Exception {
-        var slot = confirmedSlot();
-        var sessionId = enter(slot, null, "max@partner.de").identitySessionId();
-        var code = sentCode("max@partner.de");
-        // The other request deleted the code after this one read it.
-        when(redis.delete(anyString())).thenReturn(false);
-
-        assertRejected(slot, sessionId, code);
-        assertTrue(identityService.getIdentityDataMap(sessionId, NODE_ID).isEmpty());
-    }
-
-    @Test
     void failedMailDoesNotShowInTheAnswer() throws Exception {
         doThrow(new IllegalStateException("SMTP unavailable"))
                 .when(mailService).sendMail(any(), any(), any(), any(), any(), any(), any(), any());
@@ -308,13 +275,12 @@ class IdentityEmailConfirmationServiceTest {
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(template.opsForHash()).thenReturn(hashes);
         when(template.opsForValue()).thenReturn(values);
-        when(template.delete(anyString())).thenAnswer(call -> redisHashes.remove(call.<String>getArgument(0)) != null);
+        // IdentityEmailConfirmationRedisTest covers the script itself, including the limit of attempts.
+        when(template.execute(any(RedisScript.class), anyList(), any(), any())).thenAnswer(call -> {
+            var key = call.<List<String>>getArgument(1).getFirst();
+            return redisHashes.getOrDefault(key, Map.of()).containsValue(call.getArgument(2)) && redisHashes.remove(key) != null;
+        });
         when(values.increment(anyString())).thenAnswer(call -> redisCounters.merge(call.getArgument(0), 1L, Long::sum));
-        when(hashes.get(anyString(), any())).thenAnswer(call ->
-                redisHashes.getOrDefault(call.<String>getArgument(0), Map.of()).get(call.getArgument(1)));
-        when(hashes.increment(anyString(), any(), anyLong())).thenAnswer(call -> redisHashes
-                .computeIfAbsent(call.getArgument(0), ignored -> new HashMap<>())
-                .merge(call.getArgument(1), call.getArgument(2), (a, b) -> (Long) a + (Long) b));
         doAnswer(call -> redisHashes
                 .computeIfAbsent(call.getArgument(0), ignored -> new HashMap<>())
                 .put(call.getArgument(1), call.getArgument(2))).when(hashes).put(anyString(), any(), any());
