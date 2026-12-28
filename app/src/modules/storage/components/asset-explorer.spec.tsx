@@ -355,6 +355,30 @@ describe('AssetExplorer search paging', () => {
         expect(signal(1).aborted).toBe(false);
     });
 
+    it('shows no hits of the previous term while another term is being searched', async () => {
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('alt');
+        await screen.findByText('1–12 von 37');
+        const answer = Promise.withResolvers<Page<StorageIndexItem>>();
+        mocks.search.mockReturnValueOnce(answer.promise);
+
+        searchFor('neu');
+        await tableHasSettled();
+
+        // Paging on in the previous hits would lead straight to the second page of the new search.
+        expect(names()).toEqual([]);
+        expect(nextPage()).toBeDisabled();
+        expect(screen.queryByText('1–12 von 37')).not.toBeInTheDocument();
+        expect(screen.queryByText('37 Treffer')).not.toBeInTheDocument();
+
+        await act(async () => answer.resolve(pageOf(numbered(20, 'neu').slice(0, 12), 0, 20)));
+
+        expect(await screen.findByText('1–12 von 20')).toBeVisible();
+        await showsNames(numbered(20, 'neu').slice(0, 12).map((item) => item.filename));
+        expect(requests().slice(1)).toEqual([{term: 'neu', page: 0, size: 12}]);
+    });
+
     it('ignores the late answer of an outdated request', async () => {
         const outdated = Promise.withResolvers<Page<StorageIndexItem>>();
         mocks.search

@@ -533,8 +533,10 @@ function StorageExplorerOfProvider(props: StorageExplorerProps): ReactNode {
         trimmedSearch,
     ]);
 
-    // Once the search field is empty the folder is shown at once; the hits are only discarded a moment later.
-    const searchHits = hasActiveSearch ? searchResults : undefined;
+    // Hits answer one search. They are no longer shown once another term is entered, also while the first page of
+    // the new search is still on its way: paging on in them would lead past the first hits of the new search. Once
+    // the search field is empty the folder is shown at once; the hits are only discarded a moment later.
+    const searchHits = hasActiveSearch && searchResults?.searchKey === searchKey ? searchResults : undefined;
     // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
     // paging and sorting them is the server's part. The table belongs to the search as long as a term is entered,
     // also before the first hits arrive and after a search that failed: entries of the folder below a search term
