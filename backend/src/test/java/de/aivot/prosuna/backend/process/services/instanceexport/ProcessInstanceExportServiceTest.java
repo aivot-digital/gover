@@ -543,6 +543,24 @@ class ProcessInstanceExportServiceTest {
         assertTrue(body.getValue().contains("Ergebnis unbekannt") && body.getValue().contains("Vorheriger Ausführungsversuch"));
     }
 
+    /** A termination can keep a requested restart from ever creating the task that would show these events. */
+    @Test
+    void keepsNoticesOfARestartWithoutAReplacementInTheHistoryPdf() throws Exception {
+        when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(first, current, task(2, 2).setStatus(ProcessTaskStatus.Restarted)));
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(1, 2L, "Früherer Fehler"),
+                event(2, 2L, "Ergebnis unbekannt").setDetails(Map.of("executionNotice", true)),
+                event(3, 1L, "Eigener Hinweis").setDetails(Map.of("executionNotice", true)))));
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        var html = body.getValue();
+        assertTrue(html.contains("Ereignisse des Vorgangs") && html.contains("Ergebnis unbekannt"));
+        assertTrue(html.contains("Vorheriger Ausführungsversuch · Aufgabe #2"));
+        assertFalse(html.contains("Früherer Fehler"));
+        assertEquals(2, html.split("Eigener Hinweis", -1).length);
+    }
+
     @ParameterizedTest
     @CsvSource({"Executing, false", "Failed, false", "Aborted, false", "Completed, true"})
     void reportsRemovedDataOnlyForTasksWithAnOutcome(ProcessTaskStatus status, boolean available) throws Exception {

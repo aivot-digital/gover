@@ -218,6 +218,9 @@ describe('Process instance history preview', () => {
                 ? event.details.manualIntervention === true
                 : options.scope === ProcessHistoryEventScope.InstanceErrors
                     ? event.processInstanceTaskId == null && event.level === ProcessNodeExecutionLogLevel.Error && event.details.manualIntervention !== true
+                    : options.scope === ProcessHistoryEventScope.ExecutionNotices
+                    ? event.details.executionNotice === true && historyTasks.every(task => task.restartForTaskId !== event.processInstanceTaskId) &&
+                      historyTasks.some(task => task.id === event.processInstanceTaskId && task.status === ProcessTaskStatus.Restarted)
                     : event.processInstanceTaskId === options.taskId ||
                       (ancestors.has(event.processInstanceTaskId!) && (event.details.manualIntervention === true || event.details.executionNotice === true)));
             return page(content);
@@ -250,7 +253,7 @@ describe('Process instance history preview', () => {
             expect(screen.queryByRole('status', {name: 'Verlauf wird geladen'})).not.toBeInTheDocument();
             await userEvent.click(screen.getByRole('button', {name: 'Erneut versuchen'}));
             expect(await screen.findByRole('heading', {name: 'Verlauf des Vorgangs'})).toBeVisible();
-            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(3);
+            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(4);
         });
 
         it('keeps stored task results available when the model providers cannot be loaded', async () => {
@@ -292,7 +295,7 @@ describe('Process instance history preview', () => {
             expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledWith(17, {
                 scope: ProcessHistoryEventScope.Task, taskId: 21, size: 20, sortOrder: 'DESC',
             });
-            expect(vi.mocked(ProcessInstanceEventApiService.prototype.listHistory).mock.calls.filter(([, options]) => options.scope !== ProcessHistoryEventScope.Task)).toHaveLength(2);
+            expect(vi.mocked(ProcessInstanceEventApiService.prototype.listHistory).mock.calls.filter(([, options]) => options.scope !== ProcessHistoryEventScope.Task)).toHaveLength(3);
         });
 
         it.each(['1021', 'active', 'current', 'failed', 'latest'])('opens the server-resolved page for %s and keeps it on refresh', async target => {
@@ -995,6 +998,29 @@ describe('Process instance history preview', () => {
             expect(dialog).not.toHaveTextContent('Zweite Anfrage');
         });
 
+        it('keeps the notice and the request of a restarted attempt that has no replacement yet', async () => {
+            const restarted = {...task(42, 1, ProcessTaskStatus.Restarted), nodeData: {request: 'Erste Anfrage'}};
+            vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockResolvedValue(restarted);
+            historyEvents.mockResolvedValue(page([
+                {...historyEvent(), id: 7, processInstanceTaskId: 42, processNodeName: 'Text mit KI erstellen', title: 'Ergebnis unbekannt', details: {executionNotice: true}},
+            ]));
+            const {eventChannel} = await renderHistory([node(1, 'Text mit KI erstellen')], [], [restarted]);
+            expect(screen.getByText('Derzeit sind keine Aufgaben im Verlauf sichtbar.')).toBeVisible();
+            const section = within(await screen.findByRole('region', {name: 'Hinweise zu früheren Ausführungsversuchen'}));
+            expect(section.getByRole('alert')).toHaveTextContent('Ergebnis unbekannt');
+            expect(section.getByText('Text mit KI erstellen · Aufgabe #42')).toBeVisible();
+            await userEvent.click(section.getByRole('button', {name: 'Elementdaten dieses Versuchs anzeigen'}));
+            const dialog = await screen.findByRole('dialog', {name: 'Elementdaten'});
+            expect(dialog).toHaveTextContent('Text mit KI erstellen · Aufgabe #42');
+            expect(dialog).toHaveTextContent('Erste Anfrage');
+
+            // The new attempt shows the notice itself.
+            vi.mocked(ProcessInstanceTaskApiService.prototype.getHistory).mockResolvedValue(
+                history([restarted, {...task(43, 1, ProcessTaskStatus.Executing), restartForTaskId: 42}]));
+            await act(async () => eventChannel.emitEvent('refresh'));
+            await waitFor(() => expect(screen.queryByText('Hinweise zu früheren Ausführungsversuchen')).not.toBeInTheDocument());
+        });
+
         it('omits restarted attempts and their details while keeping other tasks in consecutive order', async () => {
             const user = userEvent.setup();
             historyEvents.mockResolvedValue(page([{
@@ -1231,7 +1257,7 @@ describe('Process instance history preview', () => {
             expect(callback).toBeTypeOf('function');
             act(() => { if (typeof callback === 'function') callback(); });
             expect(metadata.getByText('Zwei Minuten')).toBeVisible();
-            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(3);
+            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(4);
         });
 
         it.each([ProcessTaskStatus.Completed, ProcessTaskStatus.Failed, ProcessTaskStatus.Aborted, ProcessTaskStatus.DeadlineExceeded])(
@@ -1349,7 +1375,7 @@ describe('Process instance history preview', () => {
             expect(screen.getByRole('region', {name: /^1\. Prüfung:/})).toBe(region);
             expect(within(region).getByText('Aktualisierte Zusammenfassung')).toBeVisible();
             expect(within(region).queryByText('Bisherige Zusammenfassung')).not.toBeInTheDocument();
-            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(6);
+            expect(ProcessInstanceEventApiService.prototype.listHistory).toHaveBeenCalledTimes(8);
             expect(ProcessDefinitionEdgeApiService.prototype.listAll).toHaveBeenCalledTimes(2);
         });
 

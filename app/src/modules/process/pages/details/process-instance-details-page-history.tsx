@@ -190,14 +190,16 @@ function InstanceHistory(props: InstanceHistoryProps) {
 
     const [eventTarget, setEventTarget] = useState<{taskId: number | null} | null>(null);
     const [dataTarget, setDataTarget] = useState<{
-        taskId: number;
+        /** The displayed task. A replaced attempt has none if its restart has not created a new task. */
+        taskId?: number;
         kind: ProcessInstanceTaskDataKind;
         replacedAttempt?: ProcessInstanceTaskEntity;
+        nodeName?: string | null;
     } | null>(null);
-    const showReplacedAttempt = async (taskId: number, attemptId: number) => {
+    const showReplacedAttempt = async (attemptId: number, displayed: {taskId: number} | {nodeName?: string | null}) => {
         try {
             const replacedAttempt = await new ProcessInstanceTaskApiService().retrieve(attemptId);
-            setDataTarget({taskId, kind: 'element-data', replacedAttempt});
+            setDataTarget({...displayed, kind: 'element-data', replacedAttempt});
         } catch (error) {
             dispatch(showApiErrorSnackbar(error, 'Die Elementdaten des vorherigen Ausführungsversuchs konnten nicht geladen werden.'));
         }
@@ -303,6 +305,9 @@ function InstanceHistory(props: InstanceHistoryProps) {
     }
 
     const dataTask = result.tasks.find(task => task.id === dataTarget?.taskId);
+    const shownDataTask = dataTarget?.replacedAttempt ?? dataTask;
+    const dataTaskName = dataTask == null ? dataTarget?.nodeName
+        : `${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}`;
 
     return (
         <Stack spacing={3}>
@@ -357,6 +362,9 @@ function InstanceHistory(props: InstanceHistoryProps) {
                 <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.PaymentWarnings} refreshCounter={refreshCounter}/>
             )}
 
+            <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.ExecutionNotices} refreshCounter={refreshCounter}
+                                        onShowAttempt={event => { if (event.processInstanceTaskId != null) void showReplacedAttempt(event.processInstanceTaskId, {nodeName: event.processNodeName}); }}/>
+
             {result.tasks.length === 0 ? (
                 <Box sx={{border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 3, textAlign: 'center'}}>
                     <Typography color="text.secondary">
@@ -381,7 +389,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             onRestarted={() => setRefreshCounter(counter => counter + 1)}
                             onShowEvents={() => setEventTarget({taskId: task.id})}
                             onShowData={(kind) => setDataTarget({taskId: task.id, kind})}
-                            onShowReplacedAttempt={(attemptId) => showReplacedAttempt(task.id, attemptId)}
+                            onShowReplacedAttempt={(attemptId) => showReplacedAttempt(attemptId, {taskId: task.id})}
                             expanded={expandedTaskIds.has(task.id)}
                             onExpandedChange={(expanded) => setExpandedTaskIds(previous => {
                                 const next = new Set(previous);
@@ -459,11 +467,11 @@ function InstanceHistory(props: InstanceHistoryProps) {
                     onClose={() => setEventTarget(null)}
                 />
             )}
-            {dataTarget != null && dataTask != null && (
+            {dataTarget != null && shownDataTask != null && (
                 <ProcessInstanceTaskDataDialog
-                    task={dataTarget.replacedAttempt ?? dataTask}
-                    taskLabel={`${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}${dataTarget.replacedAttempt == null ? '' : ` · Aufgabe #${dataTarget.replacedAttempt.id}`}`}
-                    previousProcessData={dataTask.previousProcessData}
+                    task={shownDataTask}
+                    taskLabel={[dataTaskName, dataTarget.replacedAttempt != null && `Aufgabe #${dataTarget.replacedAttempt.id}`].filter(Boolean).join(' · ')}
+                    previousProcessData={dataTask?.previousProcessData ?? null}
                     kind={dataTarget.kind}
                     onClose={() => setDataTarget(null)}
                 />

@@ -636,6 +636,26 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(other, "belege").size());
     }
 
+    @Test
+    void terminationBeforeARestartKeepsTheNoticeAndTheRequestAvailable() throws Exception {
+        var id = startSlowCall();
+        sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", id);
+        otherBackend().checkExecutions();
+        var interrupted = sql.queryForObject("select id from process_instance_tasks where process_instance_id = ?", Long.class, id);
+        restarts.rerunFailedTask(id, interrupted, new UserEntity().setId(userId), () -> {});
+        var restart = sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id);
+        intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+        consumer.consume(restart);
+
+        assertEquals(1, slow.runs.get());
+        assertEquals(List.of(ProcessTaskStatus.Restarted), taskStatuses(id));
+        var notices = eventLog.getHistoryEvents(id, ProcessHistoryEventScope.ExecutionNotices, null, PageRequest.of(0, 20)).getContent();
+        assertEquals(List.of("Ergebnis unbekannt"), notices.stream().map(ProcessInstanceEventLogDTO.Entry::title).toList());
+        assertEquals(interrupted, notices.getFirst().processInstanceTaskId());
+        assertEquals("{\"request\": \"Anfrage\"}", sql.queryForObject("select node_data::text from process_instance_tasks where id = ?", String.class, interrupted));
+        finishCalls();
+    }
+
     /** A data object that a script changes without a transaction stays changed, and the next attempt changes it again. */
     @Test
     void scriptsOutsideTheTransactionReadDataObjectsButDoNotChangeThem() throws Exception {

@@ -126,6 +126,10 @@ public class ProcessInstanceEventLogService {
                         .setConcernedIdentityTitle(concernedIdentityTitle)
                         .build());
         if (historyScope != null) {
+            // Earlier attempts of such a task are not shown anywhere else either.
+            var hiddenTaskIds = historyScope != ProcessHistoryEventScope.ExecutionNotices ? Set.<Long>of()
+                    : taskRepository.findRestartedWithoutReplacement(processInstanceId).stream()
+                    .flatMap(hidden -> resolveTaskIds(hidden, true).stream()).collect(Collectors.toSet());
             specification = specification.and((root, query, builder) -> {
                 var manual = builder.and(builder.isNotNull(root.get("triggeringUserId")), builder.isTrue(root.get("isAudit")),
                         hasMarker(root, builder, ProcessHistoryInterventions.DETAILS_KEY));
@@ -140,6 +144,8 @@ public class ProcessInstanceEventLogService {
                     case PaymentWarnings -> builder.equal(root.get("eventType"), ProcessInstanceEventType.PaymentReviewRequired);
                     case InstanceErrors -> builder.and(builder.isNull(root.get("processInstanceTaskId")),
                             builder.equal(root.get("level"), ProcessNodeExecutionLogLevel.Error), builder.not(manual));
+                    case ExecutionNotices -> builder.and(hasMarker(root, builder, ProcessHistoryExecutionNotices.DETAILS_KEY),
+                            root.get("processInstanceTaskId").in(hiddenTaskIds));
                 };
             });
         }

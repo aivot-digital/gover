@@ -58,6 +58,17 @@ public interface ProcessInstanceTaskRepository extends JpaRepository<ProcessInst
 
     boolean existsByProcessInstanceId(Long processInstanceId);
 
+    /** The history hides restarted tasks, so no task represents these while their restart is pending or never happens. */
+    @Nonnull
+    @Query("""
+            select task from ProcessInstanceTaskEntity task
+            where task.processInstanceId = :instanceId
+              and task.status = de.aivot.prosuna.backend.process.enums.ProcessTaskStatus.Restarted
+              and not exists (select 1 from ProcessInstanceTaskEntity replacement
+                              where replacement.processInstanceId = :instanceId and replacement.restartForTaskId = task.id)
+            """)
+    List<ProcessInstanceTaskEntity> findRestartedWithoutReplacement(@Nonnull @Param("instanceId") Long instanceId);
+
     @Nonnull
     @Query("""
             select new de.aivot.prosuna.backend.process.projections.ProcessTaskRestartProjection(

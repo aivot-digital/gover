@@ -241,6 +241,25 @@ public class ProcessInstanceRestartHistoryTest {
         assertTrue(service.getHistoryEvents(12L, ProcessHistoryEventScope.ManualInterventions, null, page).isEmpty());
     }
 
+    /** A restarted task is hidden at once, but its replacement may start later or never, e.g. after a termination. */
+    @Test
+    void executionNoticesWithoutAReplacementStayVisibleForTheInstance() throws Exception {
+        sql("update process_instance_tasks set status = 5 where id in (1,2,3,7)");
+        sql("update process_instance_tasks set status = 5 where id = 5");
+        sql("update process_instance_events set details = '{\"executionNotice\":true}' where id in (11,14,15,17)");
+        var page = PageRequest.of(0, 20, Sort.by("timestamp"));
+
+        var hidden = service.getHistoryEvents(12L, ProcessHistoryEventScope.ExecutionNotices, null, page);
+        assertEquals(List.of(11L, 17L), hidden.map(ProcessInstanceEventLogDTO.Entry::id).getContent());
+        assertEquals(List.of(1L, 7L), hidden.map(ProcessInstanceEventLogDTO.Entry::processInstanceTaskId).getContent());
+        assertThrows(ResponseException.class, () -> service.getHistoryEvents(12L, ProcessHistoryEventScope.ExecutionNotices, 7L, page));
+
+        sql("insert into process_instance_tasks (id, process_instance_id, process_node_id, restart_for_task_id, status) values (8, 12, 56, 7, 11)");
+        assertTrue(service.getHistoryEvents(12L, ProcessHistoryEventScope.ExecutionNotices, null, page).isEmpty());
+        assertEquals(List.of(11L, 17L), service.getHistoryEvents(12L, ProcessHistoryEventScope.Task, 8L, page)
+                .map(ProcessInstanceEventLogDTO.Entry::id).getContent());
+    }
+
     @Test
     void keepsRecentEventsAccessibleBeyondTheFormer999Limit() throws Exception {
         sql("delete from process_instance_events");
