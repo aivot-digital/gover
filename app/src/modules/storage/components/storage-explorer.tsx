@@ -50,6 +50,11 @@ import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {isApiError} from '../../../models/api-error';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
 import {type ContentWithdrawal, getContentWithdrawal, WithdrawnContentNotice} from './explorer-content-withdrawal';
+import {
+    areSameTablePreferences,
+    DEFAULT_EXPLORER_TABLE_PREFERENCES,
+    type ExplorerTablePreferences,
+} from './explorer-table-preferences';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {type StorageProviderEntity} from '../entities/storage-provider-entity';
@@ -101,7 +106,6 @@ interface SearchHits {
 const ROOT_PATH = '/';
 const NO_ITEMS: StorageIndexItem[] = [];
 const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
-const INITIAL_PAGINATION_MODEL: GridPaginationModel = {page: 0, pageSize: 12};
 
 function normalizeDirectoryPath(path: string): string {
     if (path.trim().length === 0 || path === ROOT_PATH) {
@@ -264,6 +268,12 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     const handleContentWithdrawn = useCallback((withdrawal: ContentWithdrawal): void => {
         setWithdrawn({providerId, withdrawal});
     }, [providerId]);
+    // What the person set at the table is kept here, outside the explorer of a provider, so that the next one starts
+    // with it, see `ExplorerTablePreferences`. Its content is not kept: the folder, the page and the search term.
+    const [tablePreferences, setTablePreferences] = useState(DEFAULT_EXPLORER_TABLE_PREFERENCES);
+    const handleTablePreferencesChange = useCallback((preferences: ExplorerTablePreferences): void => {
+        setTablePreferences((kept) => (areSameTablePreferences(kept, preferences) ? kept : preferences));
+    }, []);
 
     // The notice belongs to the provider it was given for.
     if (withdrawn?.providerId === providerId) {
@@ -283,18 +293,25 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             key={providerId}
             {...props}
             onContentWithdrawn={handleContentWithdrawn}
+            initialTablePreferences={tablePreferences}
+            onTablePreferencesChange={handleTablePreferencesChange}
         />
     );
 }
 
 interface StorageExplorerOfProviderProps extends StorageExplorerProps {
     onContentWithdrawn: (withdrawal: ContentWithdrawal) => void;
+    /** The settings the table starts with. Later values of this are not taken over: the table has its own by then. */
+    initialTablePreferences: ExplorerTablePreferences;
+    onTablePreferencesChange: (preferences: ExplorerTablePreferences) => void;
 }
 
 function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): ReactNode {
     const {
         providerId,
         onContentWithdrawn,
+        initialTablePreferences,
+        onTablePreferencesChange,
         filterMimeTypes,
         filterItem,
         loadFolderItems,
@@ -347,8 +364,10 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
-    const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
-    const [sortModel, setSortModel] = useState<GridSortModel>([]);
+    const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(() => {
+        return {page: 0, pageSize: initialTablePreferences.pageSize};
+    });
+    const [sortModel, setSortModel] = useState<GridSortModel>(initialTablePreferences.sortModel);
     // The page of hits the search is asked for. The page of the pagination model belongs to the folder, so paging
     // through a folder never asks the search.
     const [searchPage, setSearchPage] = useState(0);
@@ -674,7 +693,13 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
     // The widths the user dragged columns to. A table that replaces another one starts with them, so that the
     // columns keep their widths when the table changes between the folder and the hits.
-    const [columnDimensions, setColumnDimensions] = useState<Record<string, GridColumnDimensions>>({});
+    const [columnDimensions, setColumnDimensions] = useState<Record<string, GridColumnDimensions>>(
+        initialTablePreferences.columnDimensions,
+    );
+    // Hands on what the person set at the table, so that it is still there after this table is gone.
+    useEffect(() => {
+        onTablePreferencesChange({pageSize, sortModel, columnDimensions});
+    }, [columnDimensions, onTablePreferencesChange, pageSize, sortModel]);
     const tableInitialState = useMemo<GridInitialState>(() => {
         return {columns: {dimensions: columnDimensions}};
     }, [columnDimensions]);

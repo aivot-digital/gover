@@ -559,6 +559,48 @@ describe('AssetExplorer when the storage provider changes', () => {
         expect(searchField()).toHaveValue('');
     });
 
+    it('keeps the rows per page, the order and the column widths set at the table for the other provider', async () => {
+        const user = userEvent.setup();
+        // Both providers have more files than a page of twelve rows holds.
+        mocks.listFolderContent.mockImplementation(async (providerId: number) => numbered(30, providerId === 8 ? 'andere' : 'alte'));
+        const view = render(explorer(7));
+        await screen.findByText('1–12 von 30');
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+        await screen.findByText('1–24 von 30');
+        await user.click(columnHeader('Name'));
+        await waitFor(() => expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'ascending'));
+        dragColumnEdge('Typ', 233);
+        await waitFor(() => expect(columnHeader('Typ')).toHaveStyle({width: '233px'}));
+
+        view.rerender(explorer(8));
+        await findInTable('andere-01.txt');
+        await tableHasSettled();
+
+        // These settings belong to the person at the table, not to the storage provider whose content it shows.
+        expect(screen.getByText('1–24 von 30')).toBeVisible();
+        expect(rowsPerPage()).toHaveTextContent('24');
+        expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'ascending');
+        expect(columnHeader('Typ')).toHaveStyle({width: '233px'});
+    });
+
+    it('still starts on the first page and without a search term for the other provider', async () => {
+        const user = userEvent.setup();
+        mocks.listFolderContent.mockImplementation(async (providerId: number) => numbered(30, providerId === 8 ? 'andere' : 'alte'));
+        const view = render(explorer(7));
+        await screen.findByText('1–12 von 30');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 30');
+
+        view.rerender(explorer(8));
+        await findInTable('andere-01.txt');
+        await tableHasSettled();
+
+        // The page and the search term belong to the content of a provider, which is not carried over.
+        expect(screen.getByText('1–12 von 30')).toBeVisible();
+        expect(searchField()).toHaveValue('');
+    });
+
     it('asks the other provider for its root folder only, not for the folder opened before', async () => {
         const user = userEvent.setup();
         mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => {
@@ -926,6 +968,25 @@ describe('AssetExplorer when the server withdraws the content of the storage pro
         expect(searchField()).toHaveValue('');
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(mocks.listFolderContent.mock.calls.length).toBeGreaterThan(folderRequests);
+    });
+
+    it('keeps the rows per page set at the table for the explorer started anew', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+        await screen.findByText('1–24 von 37');
+        mocks.search.mockRejectedValueOnce(refused);
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+
+        await user.click(startAnew());
+        await screen.findByRole('grid');
+
+        expect(rowsPerPage()).toHaveTextContent('24');
     });
 
     it('shows the notice again when the server still refuses the access', async () => {
