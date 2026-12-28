@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Box, Typography} from '@mui/material';
 import {isFormLayoutElement} from '../../models/elements/form-layout-element';
 import {AnyElement} from '../../models/elements/any-element';
@@ -16,7 +16,7 @@ import {generateComponentTitle} from '../../utils/generate-component-title';
 import {SearchInput} from '../search-input/search-input';
 import ArrowDownwardIcon from '@aivot/mui-material-symbols-400-n25-outlined/ArrowDownward';
 import ArrowUpwardIcon from '@aivot/mui-material-symbols-400-n25-outlined/ArrowUpward';
-import {flattenElementsWithParents} from '../../utils/flatten-elements';
+import {flattenElements, flattenElementsWithParents} from '../../utils/flatten-elements';
 import SearchOff from '@aivot/mui-material-symbols-400-n25-outlined/SearchOff';
 import {ElementTreeEditor} from './components/element-tree-editor';
 import {useElementEditorNavigation} from '../../hooks/use-element-editor-navigation';
@@ -29,6 +29,8 @@ import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
+import {findOptionValueChanges, replaceOptionValues} from '../../modules/nocode/utils/option-value-changes';
+import {useConfirm} from '../../providers/confirm-provider';
 
 export interface ElementTreeProps<T extends AnyElement> {
     value: T;
@@ -60,6 +62,7 @@ interface ElementTreeSearchResult {
 
 export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     const dispatch = useAppDispatch();
+    const showConfirm = useConfirm();
     const {
         value,
         onChange,
@@ -149,6 +152,49 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
 
     const scrollContainerRef = useRef<HTMLDivElement>(undefined);
     const lastHandledHighlightSignalRef = useRef<number | undefined>(undefined);
+
+    const latest = useRef({value, onChange});
+    useLayoutEffect(() => { latest.current = {value, onChange}; }, [value, onChange]);
+
+    /** Applies edited elements. No-Code compares with option values, so changed values would silently stop it from matching. */
+    const applyEdit = async (updated: T) => {
+        onChange(updated);
+
+        const changes = findOptionValueChanges(value, updated);
+        const {affected} = replaceOptionValues(updated, changes);
+        if (affected.length === 0) return;
+
+        const confirmed = await showConfirm({
+            title: 'No-Code-Ausdrücke anpassen?',
+            confirmButtonText: 'Ausdrücke anpassen',
+            cancelButtonText: 'Nicht anpassen',
+            children: (
+                <>
+                    <Typography>Sie haben Werte von Optionen geändert:</Typography>
+                    <ul>
+                        {flattenElements(updated).flatMap((element) => [...changes.get(element.id) ?? []].map(([from, to]) => (
+                            <li key={`${element.id}-${from}`}>
+                                {generateComponentTitle(element)}: „{from}“ wird zu „{to}“
+                            </li>
+                        )))}
+                    </ul>
+                    <Typography>Die bisherigen Werte stehen noch in No-Code-Ausdrücken dieser Formularelemente:</Typography>
+                    <ul>
+                        {affected.map((element) => <li key={element.id}>{generateComponentTitle(element)}</li>)}
+                    </ul>
+                    <Typography>
+                        Passen Sie die Ausdrücke an, damit sie sich weiterhin auf dieselben Optionen beziehen.
+                        Low-Code-Skripte werden nicht angepasst.
+                    </Typography>
+                </>
+            ),
+        });
+        if (!confirmed) return;
+
+        // The tree can have changed since, but a host that is still saving the edit does not show it yet.
+        const current = latest.current.value === value ? updated : latest.current.value;
+        latest.current.onChange(replaceOptionValues(current, changes).tree);
+    };
 
     const handleScrollToElement = useCallback((elementPath: string) => {
         if (scrollContainerRef.current == null) {
@@ -541,7 +587,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                                     dispatch(showErrorSnackbar(result.error));
                                     return false;
                                 }
-                                onChange(result.tree);
+                                void applyEdit(result.tree);
                                 return true;
                             },
                             editable: editable,
@@ -568,7 +614,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             parents={[value]}
                             value={children}
                             onChange={(changedChildren) => {
-                                onChange({
+                                void applyEdit({
                                     ...value,
                                     children: changedChildren,
                                 } as T);
@@ -584,7 +630,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             parents={[]}
                             value={value}
                             onChange={(updatedValue) => {
-                                onChange(updatedValue);
+                                void applyEdit(updatedValue);
                                 closeElementEditor();
                             }}
                             onCancel={closeElementEditor}
