@@ -1,6 +1,5 @@
 import {createOptionFilter} from '../select-field/option-search';
 import {
-    Alert,
     Autocomplete,
     Box,
     Button,
@@ -33,7 +32,6 @@ import {
 import {StorageProvidersApiService} from '../../modules/storage/storage-providers-api-service';
 import {type StorageProviderEntity} from '../../modules/storage/entities/storage-provider-entity';
 import {StorageExplorer} from '../../modules/storage/components/storage-explorer';
-import {quoteString} from '../../utils/string-utils';
 import {
     FormField,
     FormFieldGroup,
@@ -114,6 +112,17 @@ function isReadAsTemplate(path: string): boolean {
     return path.includes('#') || path.includes('%') || containsTemplateTag(path);
 }
 
+/**
+ * Why a folder cannot be taken over by a click, if it cannot. A typed path may use "#" and template tags on
+ * purpose. A folder selected by a click is meant as it is, which a path that is read as a template cannot express.
+ */
+function getFolderSelectDisabledReason(path: string): string | undefined {
+    return isReadAsTemplate(path)
+        ? 'Dieser Ordner kann nicht ausgewählt werden, weil sein Pfad „#“, „%“ oder einen Vorlagenausdruck enthält. '
+        + 'Prosuna würde den Pfad anders lesen, als er geschrieben ist.'
+        : undefined;
+}
+
 function normalizeAllowedTypes(types: StorageProviderType[] | null | undefined): StorageProviderType[] {
     return types ?? StorageProviderTypes;
 }
@@ -151,8 +160,6 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
     const [isLoadingProviders, setIsLoadingProviders] = useState(false);
     const [loadError, setLoadError] = useState<string>();
     const [isDialogOpen, setIsDialogOpen] = useState(false);
-    // The folder that was selected in the dialog and not taken over, see `isReadAsTemplate`.
-    const [refusedFolderPath, setRefusedFolderPath] = useState<string>();
     const loadTokenRef = useRef(0);
 
     useEffect(() => {
@@ -275,21 +282,14 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
         });
     };
 
-    const openDialog = (): void => {
-        setRefusedFolderPath(undefined);
-        setIsDialogOpen(true);
-    };
-
     const handleFolderSelect = (path: string): void => {
         if (value?.storageProviderId == null) {
             return;
         }
 
         const folderPath = normalizeDirectoryPath(path) ?? ROOT_PATH;
-        if (isReadAsTemplate(folderPath)) {
-            // A typed path may use "#" and template tags on purpose. A folder selected by a click is meant as it
-            // is, which such a path cannot express.
-            setRefusedFolderPath(folderPath);
+        if (getFolderSelectDisabledReason(folderPath) != null) {
+            // The explorer does not offer such a folder and states the reason there.
             return;
         }
 
@@ -468,7 +468,7 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
                                                                 aria-haspopup="dialog"
                                                                 aria-expanded={isDialogOpen}
                                                                 disabled={!canBrowse}
-                                                                onClick={openDialog}
+                                                                onClick={() => setIsDialogOpen(true)}
                                                             >
                                                                 <SelectionIcon fontSize="small"/>
                                                             </IconButton>
@@ -510,24 +510,13 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
                     </DialogTitle>
 
                     <DialogContent dividers>
-                        {refusedFolderPath != null && (
-                            <Alert
-                                severity="error"
-                                sx={{mb: 2}}
-                            >
-                                Der Ordner {quoteString(refusedFolderPath)} kann nicht als Zielordner übernommen werden.
-                                Sein Pfad enthält „#“, „%“ oder einen Vorlagenausdruck. Diese Zeichen haben im Pfad
-                                eines Zielordners eine eigene Bedeutung, sodass die Dateien nicht in diesem Ordner
-                                gespeichert würden. Wählen Sie einen anderen Ordner aus.
-                            </Alert>
-                        )}
-
                         {value?.storageProviderId != null && (
                             <StorageExplorer
                                 providerId={value.storageProviderId}
                                 initialPath={explorerPath}
                                 onFolderSelect={handleFolderSelect}
                                 folderSelectLabel="Diesen Ordner auswählen"
+                                getFolderSelectDisabledReason={getFolderSelectDisabledReason}
                                 disableFileDialog
                                 showTopNavigationBar
                                 minGridHeight={480}

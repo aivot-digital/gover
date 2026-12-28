@@ -55,6 +55,7 @@ import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {type StorageProviderEntity} from '../entities/storage-provider-entity';
 import {humanizeFileSize} from '../../../utils/humanization-utils';
 import {SearchInput} from '../../../components/search-input/search-input';
+import {DisabledTooltip} from '../../../components/disabled-tooltip/disabled-tooltip';
 import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../../utils/temporal-utils';
 
 interface StorageExplorerProps {
@@ -65,6 +66,11 @@ interface StorageExplorerProps {
     initialPath?: string | null;
     onFolderSelect?: (path: string) => void;
     folderSelectLabel?: string;
+    /**
+     * Why the folder with this path cannot be selected, if it cannot. While such a folder is opened, the button that
+     * selects it is disabled and states the reason.
+     */
+    getFolderSelectDisabledReason?: (path: string) => string | undefined;
     onFileSelect?: (item: StorageIndexItem) => void;
     disableFileDialog?: boolean;
     allowFileDownload?: boolean;
@@ -295,6 +301,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         initialPath,
         onFolderSelect,
         folderSelectLabel,
+        getFolderSelectDisabledReason,
         onFileSelect,
         disableFileDialog = false,
         allowFileDownload = false,
@@ -467,6 +474,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     // would be taken for those of the opened one, and a folder could be selected for what it does not contain.
     const isFolderShown = loadedFolder?.folderKey === folderKey;
     const folderItems = isFolderShown ? loadedFolder.items : NO_ITEMS;
+    // The reason belongs to the opened folder: it is stated while that folder is shown and gone once it is left.
+    const folderSelectDisabledReason = getFolderSelectDisabledReason?.(currentPath);
 
     const filteredItems = useMemo(() => {
         const normalizedFilter = filterMimeTypes?.map((mimeType) => mimeType.toLowerCase()) ?? [];
@@ -1209,20 +1218,24 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                     </Stack>
 
                     {onFolderSelect != null && (
-                        <Button
-                            variant="contained"
-                            size="small"
-                            startIcon={<FolderOutlinedIcon/>}
-                            onClick={() => {
-                                onFolderSelect(currentPath);
-                            }}
-                            disabled={isLoading || !isFolderShown}
-                            sx={{
-                                ml: 'auto',
-                            }}
+                        <DisabledTooltip
+                            title={folderSelectDisabledReason}
+                            disabled={folderSelectDisabledReason != null}
+                            // The wrapper takes the place of the button in the row, and the button fills it.
+                            wrapperSx={{ml: 'auto', display: 'flex'}}
                         >
-                            {folderSelectLabel ?? 'Ordner auswählen'}
-                        </Button>
+                            <Button
+                                variant="contained"
+                                size="small"
+                                startIcon={<FolderOutlinedIcon/>}
+                                onClick={() => {
+                                    onFolderSelect(currentPath);
+                                }}
+                                disabled={isLoading || !isFolderShown || folderSelectDisabledReason != null}
+                            >
+                                {folderSelectLabel ?? 'Ordner auswählen'}
+                            </Button>
+                        </DisabledTooltip>
                     )}
                 </Stack>
             )}

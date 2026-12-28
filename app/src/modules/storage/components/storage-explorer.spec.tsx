@@ -1044,6 +1044,65 @@ describe('StorageExplorer when a folder is opened', () => {
     });
 });
 
+describe('StorageExplorer folders the host does not take', () => {
+    const reason = 'Dieser Ordner kann nicht ausgewählt werden.';
+    const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));
+    const select = () => screen.getByRole('button', {name: 'Diesen Ordner auswählen'});
+
+    /** Renders the explorer for a host that takes every folder but those with "#" in their path. */
+    async function renderForHost() {
+        const onFolderSelect = vi.fn();
+        serveFolders({
+            '/': [folder('Archiv#2026'), folder('Archiv')],
+            '/Archiv#2026/': [file('bericht.txt', '/Archiv#2026/')],
+            '/Archiv/': [],
+        });
+        await renderExplorer({
+            onFolderSelect,
+            folderSelectLabel: 'Diesen Ordner auswählen',
+            disableFileDialog: true,
+            getFolderSelectDisabledReason: (path) => (path.includes('#') ? reason : undefined),
+        });
+        await screen.findByText('2 Ordner, 0 Dateien');
+        return onFolderSelect;
+    }
+
+    it('does not offer such a folder for selection and states the reason at the button', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = await renderForHost();
+        expect(select()).toBeEnabled();
+
+        await user.click(within(table()).getByText('Archiv#2026'));
+        await screen.findByText('0 Ordner, 1 Dateien');
+
+        expect(select()).toBeDisabled();
+        await user.hover(select().parentElement!);
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(reason);
+        expect(onFolderSelect).not.toHaveBeenCalled();
+    });
+
+    it('offers the selection again once another folder is opened', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = await renderForHost();
+        await user.click(within(table()).getByText('Archiv#2026'));
+        await screen.findByText('0 Ordner, 1 Dateien');
+        expect(select()).toBeDisabled();
+
+        await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+        await screen.findByText('2 Ordner, 0 Dateien');
+        await user.click(within(table()).getByText('Archiv'));
+        await screen.findByText('0 Ordner, 0 Dateien');
+
+        // The reason belongs to the folder it was given for. Nothing of it stays once that folder is left.
+        expect(select()).toBeEnabled();
+        await user.hover(select().parentElement!);
+        await tableHasSettled();
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+        await user.click(select());
+        expect(onFolderSelect).toHaveBeenCalledExactlyOnceWith('/Archiv/');
+    });
+});
+
 describe('StorageExplorer folders among the search hits', () => {
     const archive = [file('Bericht.pdf', '/Archiv-2025/'), file('Protokoll.pdf', '/Archiv-2025/')];
 
