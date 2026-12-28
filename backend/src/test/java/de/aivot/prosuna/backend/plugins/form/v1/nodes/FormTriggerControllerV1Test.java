@@ -14,6 +14,9 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConf
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SummaryStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
@@ -132,8 +135,27 @@ class FormTriggerControllerV1Test {
     }
 
     @Test
-    void retrieveShouldObfuscateStepChildrenWhileRequiredIdentityIsMissing() throws Exception {
-        var fixture = createFixture(formLayoutWithGenericStep());
+    void retrieveShouldOnlyReturnFormTitlesWhileRequiredIdentityIsMissing() throws Exception {
+        var introductionStep = new IntroductionStepElement()
+                .setTeaserText("Protected teaser")
+                .setPrivacyText("Protected privacy text")
+                .setChildren(List.of(new HeadlineContentElement().setContent("Protected introduction element")));
+        var submitStep = new SubmitStepElement()
+                .setTextPreSubmit("Protected text before submission")
+                .setTextPostSubmit("Protected text after submission")
+                .setDocumentsToReceive(List.of("Protected document"));
+        var layout = new FormLayoutElement()
+                .setPublicTitle("Example form")
+                .setTabTitle("Example tab")
+                .setOfflineSubmissionText("Protected offline text")
+                .setChildren(List.of(
+                        introductionStep,
+                        new GenericStepElement().setTitle("Protected step title"),
+                        new SummaryStepElement(),
+                        submitStep
+                ));
+        layout.setId("form-layout");
+        var fixture = createFixture(layout);
         when(fixture.identitySlotService().resolveSlots(isNull(), eq("identity-session"), eq(500)))
                 .thenReturn(List.of(requiredIdentitySlot(false, null, false, List.of())));
 
@@ -145,8 +167,12 @@ class FormTriggerControllerV1Test {
                 "identity-session"
         );
 
-        var step = (GenericStepElement) result.layoutElement().getChildren().getFirst();
-        assertTrue(step.getChildren().isEmpty());
+        assertEquals("form-layout", result.layoutElement().getId());
+        assertEquals("Example form", result.layoutElement().getPublicTitle());
+        assertEquals("Example tab", result.layoutElement().getTabTitle());
+        assertTrue(result.layoutElement().getChildren().isEmpty());
+        assertEquals(1, result.identitySlots().size());
+        assertFalse(JsonMapperTestUtils.createMapper().writeValueAsString(result).contains("Protected"));
     }
 
     @Test
@@ -248,8 +274,7 @@ class FormTriggerControllerV1Test {
 
         var retrieved = fixture.controller().retrieve(
                 null, fixture.processSlug(), fixture.formSlug(), null, "identity-session");
-        var step = (GenericStepElement) retrieved.layoutElement().getChildren().getFirst();
-        assertEquals(isHidden, step.getChildren().isEmpty());
+        assertEquals(isHidden, retrieved.layoutElement().getChildren().isEmpty());
 
         Executable derive = () -> fixture.controller().derive(
                 null, fixture.processSlug(), fixture.formSlug(), null, "identity-session",

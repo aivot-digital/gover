@@ -16,7 +16,6 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -193,23 +192,17 @@ public class FormTriggerControllerV1 {
         var config = getConfigurationDetails(node, provider, execUser);
         var identitySlots = getIdentitySlots(node, identitySessionId, config);
 
-        var shouldObfuscateSteps = identitySlots
-                .stream()
-                .anyMatch(IdentitySlotResponseDTO::hidesFormContent);
-
         var formLayout = config
                 .configuration()
                 .formLayout;
+        if (hidesFormContent(identitySlots)) {
+            formLayout = withoutFormContent(formLayout);
+        }
 
-        ElementStreamUtils.applyAction(formLayout, (element) -> {
-            element.removeInternalInformation();
-            if (shouldObfuscateSteps && element instanceof GenericStepElement stepElement) {
-                stepElement.setChildren(List.of());
-            }
-        });
+        ElementStreamUtils.applyAction(formLayout, BaseElement::removeInternalInformation);
 
         // Only return what the customer form needs. The node configuration in particular contains the unfiltered form
-        // layout, including the steps hidden above until the required identity is present, function code and internal
+        // layout, including the content hidden above until the required identity is present, function code and internal
         // notes of the process.
         return new RetrieveResponse(
                 formLayout,
@@ -373,13 +366,31 @@ public class FormTriggerControllerV1 {
         );
     }
 
+    private static boolean hidesFormContent(@Nonnull List<IdentitySlotResponseDTO> identitySlots) {
+        return identitySlots.stream().anyMatch(IdentitySlotResponseDTO::hidesFormContent);
+    }
+
+    /**
+     * Keeps only the public metadata of a form. A new layout is created instead of clearing the configured one, so
+     * content that forms or their sections gain later stays hidden as well.
+     */
+    @Nonnull
+    private static FormLayoutElement withoutFormContent(@Nonnull FormLayoutElement formLayout) {
+        var publicLayout = new FormLayoutElement()
+                .setPublicTitle(formLayout.getPublicTitle())
+                .setTabTitle(formLayout.getTabTitle())
+                .setShowOnFormIndexPage(formLayout.getShowOnFormIndexPage());
+        publicLayout.setId(formLayout.getId());
+        return publicLayout;
+    }
+
     /** The answers of the derivation and cost calculation also reveal content of the steps hidden by {@link #retrieve}. */
     private void requireVisibleFormContent(
             @Nonnull ProcessNodeEntity node,
             @Nullable String identitySessionId,
             @Nonnull ProcessNodeService.ProcessConfigurationDetails<FormTriggerConfigV1> config
     ) throws ResponseException {
-        if (getIdentitySlots(node, identitySessionId, config).stream().anyMatch(IdentitySlotResponseDTO::hidesFormContent)) {
+        if (hidesFormContent(getIdentitySlots(node, identitySessionId, config))) {
             // An identity session also ends while the form is being filled in.
             throw ResponseException.badRequest("Für dieses Formular fehlt eine verpflichtende Identität. Laden Sie die Seite neu und geben Sie die Identität an.");
         }
