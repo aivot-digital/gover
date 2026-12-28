@@ -374,7 +374,7 @@ describe('StorageExplorer when a search request fails', () => {
         return user;
     }
 
-    it('reports a failed search and shows the folder', async () => {
+    it('reports a failed search and shows no entries of the folder below the search term', async () => {
         failNextSearch();
         await renderExplorer();
         await findInTable('eins.txt');
@@ -385,8 +385,30 @@ describe('StorageExplorer when a search request fails', () => {
         expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
             payload: expect.objectContaining({message: 'Bei der Suche ist ein Fehler aufgetreten.'}),
         }));
-        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
-        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+        await tableHasSettled();
+        // The entries of the folder would be taken for hits. Nothing is known about the hits, so nothing is stated.
+        expect(names()).toEqual([]);
+        expect(searchField()).toHaveValue('treffer');
+        expect(screen.queryByText(/Treffer/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Ordner, \d+ Datei/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Ordner ist leer|Keine Treffer/)).not.toBeInTheDocument();
+    });
+
+    it('shows no entries of the folder while the first search is running', async () => {
+        const answer = Promise.withResolvers<Page<StorageIndexItem>>();
+        mocks.search.mockReturnValueOnce(answer.promise);
+        await renderExplorer();
+        await findInTable('eins.txt');
+
+        searchFor('treffer');
+
+        expect(await screen.findByText('Suche läuft…')).toBeVisible();
+        expect(names()).toEqual([]);
+
+        await act(async () => answer.resolve(pageOf([file('treffer.txt')], 0, 1)));
+
+        expect(await screen.findByText('1 Treffer')).toBeVisible();
+        await showsNames(['treffer.txt']);
     });
 
     it('searches again on request after a failed search', async () => {
@@ -405,23 +427,7 @@ describe('StorageExplorer when a search request fails', () => {
         expect(requestedPages()).toEqual([0, 0]);
     });
 
-    it('does not search again when the folder is paged after a failed search', async () => {
-        const user = userEvent.setup();
-        serveFolders({'/': numbered(15, 'datei')});
-        failNextSearch();
-        await renderExplorer();
-        searchFor('treffer');
-        await screen.findByRole('alert');
-
-        await user.click(nextPage());
-        await screen.findByText('13–15 von 15');
-        await tableHasSettled();
-
-        expect(requests()).toHaveLength(1);
-        expect(searchError()).toBeVisible();
-    });
-
-    it('removes the message when the search is cleared', async () => {
+    it('shows the folder again and removes the message when the search is cleared', async () => {
         failNextSearch();
         await renderExplorer();
         searchFor('treffer');
@@ -430,6 +436,9 @@ describe('StorageExplorer when a search request fails', () => {
         searchFor('');
 
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
+        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+        expect(requests()).toHaveLength(1);
     });
 
     it('keeps the hits and their page when the next page cannot be loaded', async () => {
@@ -537,9 +546,9 @@ describe('StorageExplorer when a search request fails', () => {
         await screen.findByRole('alert');
         await tableHasSettled();
 
-        // The hits answered the previous term, so the table shows the folder again.
-        expect(names()).toEqual(['Bilder', 'eins.txt', 'zwei.txt']);
-        expect(screen.getByText('1 Ordner, 2 Dateien')).toBeVisible();
+        // The hits answered the previous term and the folder answers no search, so the table shows neither.
+        expect(names()).toEqual([]);
+        expect(screen.queryByText(/Treffer/)).not.toBeInTheDocument();
         expect(requests().map((request) => `${request.term}:${request.page}`)).toEqual(['treffer:0', 'anderes:0']);
     });
 });
@@ -675,7 +684,7 @@ describe('StorageExplorer folders among the search hits', () => {
         searchFor('2025');
         await screen.findByText('4 Treffer');
 
-        await user.click(within(table()).getByText('Archiv-2025'));
+        await user.click(await findInTable('Archiv-2025'));
 
         expect(await screen.findByText('0 Ordner, 2 Dateien')).toBeVisible();
         expect(searchField()).toHaveValue('');
@@ -698,7 +707,7 @@ describe('StorageExplorer folders among the search hits', () => {
         await user.click(nextPage());
         await screen.findByText('25–36 von 40');
 
-        await user.click(within(table()).getByText('Zweite-Seite'));
+        await user.click(await findInTable('Zweite-Seite'));
         await screen.findByText('0 Ordner, 15 Dateien');
         await tableHasSettled();
 
@@ -715,7 +724,7 @@ describe('StorageExplorer folders among the search hits', () => {
         searchFor('archiv');
         await screen.findByText('3 Treffer');
 
-        await user.click(within(table()).getByText('Archiv-2025'));
+        await user.click(await findInTable('Archiv-2025'));
         await screen.findByText('0 Ordner, 2 Dateien');
         await user.click(screen.getByRole('button', {name: 'Diesen Ordner auswählen'}));
 

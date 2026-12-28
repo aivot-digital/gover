@@ -505,8 +505,10 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     // Once the search field is empty the folder is shown at once; the hits are only discarded a moment later.
     const searchHits = hasActiveSearch ? searchResults : undefined;
     // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
-    // paging and sorting them is the server's part.
-    const tableMode = searchHits != null ? 'server' : 'client';
+    // paging and sorting them is the server's part. The table belongs to the search as long as a term is entered,
+    // also before the first hits arrive and after a search that failed: entries of the folder below a search term
+    // would be taken for hits.
+    const tableMode = hasActiveSearch ? 'server' : 'client';
     // The hits that stayed in the table although the request after them failed.
     const keptHits = searchLoadError ? searchHits : undefined;
 
@@ -516,9 +518,9 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     const requestedHitsPaginationModel = useMemo<GridPaginationModel>(() => {
         return {page: searchPage, pageSize};
     }, [pageSize, searchPage]);
-    const tablePaginationModel = searchHits == null
-        ? paginationModel
-        : keptHits?.paginationModel ?? requestedHitsPaginationModel;
+    const tablePaginationModel = hasActiveSearch
+        ? keptHits?.paginationModel ?? requestedHitsPaginationModel
+        : paginationModel;
     const tableSortModel = keptHits?.sortModel ?? sortModel;
 
     // The DataGrid keeps a page, a row count and a sorting mode of its own. When rows arrive together with other
@@ -534,12 +536,21 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         return {columns: {dimensions: columnDimensions}};
     }, [columnDimensions]);
 
-    const rows = useMemo(() => {
-        return searchHits?.rows ?? filteredItems;
-    }, [searchHits, filteredItems]);
+    const rows = hasActiveSearch ? searchHits?.rows ?? NO_ITEMS : filteredItems;
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
+
+    // What the table states about its rows and about having none. It only states what is known: hits once a search
+    // was answered, entries once the folder is loaded.
+    const tableSummary = hasActiveSearch
+        ? searchHits != null ? `${searchHits.total} Treffer` : isSearching ? 'Suche läuft…' : ''
+        : isFolderShown
+            ? `${folderCount} Ordner, ${fileCount} Dateien`
+            : isLoading ? 'Ordner wird geladen…' : '';
+    const emptyTableText = (hasActiveSearch ? searchHits != null : isFolderShown)
+        ? 'Dieser Ordner ist leer oder es gibt keine Treffer.'
+        : undefined;
 
     const showFirstPage = (): void => {
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
@@ -573,7 +584,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     };
 
     const handlePaginationModelChange = (nextPaginationModel: GridPaginationModel): void => {
-        if (searchHits == null) {
+        if (!hasActiveSearch) {
             setPaginationModel(nextPaginationModel);
             return;
         }
@@ -583,7 +594,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     };
 
     const handleSortModelChange = (nextSortModel: GridSortModel): void => {
-        if (searchHits == null) {
+        if (!hasActiveSearch) {
             setSortModel(nextSortModel);
             showFirstPage();
             return;
@@ -1262,11 +1273,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                     whiteSpace: 'nowrap',
                                     pl: 1
                                 }}>
-                                {searchHits != null
-                                    ? `${searchHits.total} Treffer`
-                                    : isFolderShown
-                                        ? `${folderCount} Ordner, ${fileCount} Dateien`
-                                        : isLoading ? 'Ordner wird geladen…' : ''}
+                                {tableSummary}
                             </Typography>
                         </Stack>
 
@@ -1322,7 +1329,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             columnHeaderHeight={treeItemHeightPx}
                             pageSizeOptions={PAGE_SIZE_OPTIONS}
                             paginationMode={tableMode}
-                            rowCount={searchHits?.total}
+                            rowCount={hasActiveSearch ? searchHits?.total ?? 0 : undefined}
                             paginationModel={tablePaginationModel}
                             onPaginationModelChange={handlePaginationModelChange}
                             sortingMode={tableMode}
@@ -1366,8 +1373,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             }}
                             sx={dataGridSx}
                             slots={{
-                                // A folder that is not loaded is not known to be empty.
-                                noRowsOverlay: () => (searchHits == null && !isFolderShown ? null : (
+                                noRowsOverlay: () => (emptyTableText == null ? null : (
                                     <Stack
                                         spacing={1}
                                         sx={{
@@ -1382,7 +1388,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                                 color: "text.secondary"
                                             }}
                                         >
-                                            Dieser Ordner ist leer oder es gibt keine Treffer.
+                                            {emptyTableText}
                                         </Typography>
                                     </Stack>
                                 )),
