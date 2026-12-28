@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config.ResultField;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
@@ -57,6 +58,16 @@ class AiProcessDataTransformationActionNodeV1Test {
         assertEquals("json_schema", body.at("/response_format/type").asString());
         assertEquals("none", body.path("reasoning_effort").asString());
         assertEquals("none", f.verifySnapshot(result.getNodeData(), body).at("/parameters/reasoningEffort").asString());
+    }
+
+    @Test
+    void sendsNothingIfTheTaskHasEnded() throws Exception {
+        f.reply("{\"betrag\":15}");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, (nodeData, call) -> {
+            throw ended;
+        }))));
+        verify(f.http, never()).sendAsync(any(), any());
     }
 
     @Test

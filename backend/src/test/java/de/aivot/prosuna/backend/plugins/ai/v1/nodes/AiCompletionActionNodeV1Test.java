@@ -83,15 +83,17 @@ class AiCompletionActionNodeV1Test {
     void recordsTheRequestBeforeSendingItAndSendsNothingIfTheTaskHasEnded() throws Exception {
         f.reply("OK");
         var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
-        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, nodeData -> {
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, (nodeData, call) -> {
             throw ended;
         }))));
         verify(f.http, never()).sendAsync(any(), any());
 
         var recorded = new HashMap<String, Object>();
-        var result = node.init(f.context(config, nodeData -> {
-            verify(f.http, never()).sendAsync(any(), any());
+        var result = node.init(f.context(config, (nodeData, call) -> {
             recorded.putAll(nodeData);
+            verify(f.http, never()).sendAsync(any(), any());
+            call.run();
+            verify(f.http).sendAsync(any(), any());
         }));
         assertEquals(Set.of("prompt", "request"), recorded.keySet());
         assertEquals(result.getNodeData().get("prompt"), recorded.get("prompt"));
@@ -106,8 +108,9 @@ class AiCompletionActionNodeV1Test {
         var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
         var terminated = new boolean[1];
         var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), f.node, f.instance, f.task, null,
-                f.data, config, new EffectiveElementValues(), nodeData -> {
+                f.data, config, new EffectiveElementValues(), (nodeData, call) -> {
             if (terminated[0]) throw ended;
+            call.run();
         }, (step, current, total) -> terminated[0] = true);
 
         assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(context)));

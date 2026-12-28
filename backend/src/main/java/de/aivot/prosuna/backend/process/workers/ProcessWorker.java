@@ -50,7 +50,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 
 @Service
@@ -537,8 +539,7 @@ public class ProcessWorker {
             // An earlier attempt to store this failure rolled back together with its log entry.
             outcome.failure().setAlreadyLogged(outcome.failureLogged());
         }
-        if (task.getStatus() != ProcessTaskStatus.Executing || instance.getStatus() == ProcessInstanceStatus.Completed
-                || instance.getStatus() == ProcessInstanceStatus.Aborted) {
+        if (hasEnded(instance, task)) {
             discardOutcome(pending, outcome, task, logger);
             return;
         }
@@ -659,24 +660,52 @@ public class ProcessWorker {
         }
     }
 
-    /** Keeps what an element is about to send. A task that has ended meanwhile must not start its external call. */
-    private void recordNodeData(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> nodeData)
-            throws ProcessNodeExecutionException {
-        Boolean recorded;
+    /**
+     * Stores what an element is about to send and then starts the call. Two transactions are needed: the request must be
+     * traceable before it is sent, and staff may end the task as soon as the first one has committed. The call only
+     * starts the request, so the lock is not held while the element waits for the answer.
+     */
+    private void startExternalCall(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> nodeData,
+                                   @Nonnull Runnable call) throws ProcessNodeExecutionException {
+        whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)));
+        var started = new AtomicBoolean();
         try {
-            recorded = execution.inInstance(instanceId, () -> {
+            whileExecuting(instanceId, taskId, task -> {
+                call.run();
+                started.set(true);
+            });
+        } catch (RuntimeException exception) {
+            if (!started.get()) throw exception;
+            // The request is on its way and this transaction has not changed anything, so its answer is still needed.
+            LOG.warn("Could not finish the transaction that started the external call of task {}", taskId, exception);
+        }
+    }
+
+    /** Runs the action under the instance lock. A task that has ended meanwhile must not start its external call. */
+    private void whileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Consumer<ProcessInstanceTaskEntity> action)
+            throws ProcessNodeExecutionException {
+        Boolean executed;
+        try {
+            executed = execution.inInstance(instanceId, () -> {
+                var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
-                if (task.getStatus() != ProcessTaskStatus.Executing) return false;
-                processInstanceTaskRepository.save(task.setNodeData(nodeData));
+                if (hasEnded(instance, task)) return false;
+                action.accept(task);
                 return true;
             });
         } catch (ResponseException exception) {
-            recorded = false;
+            executed = false;
         }
-        if (!Boolean.TRUE.equals(recorded)) {
+        if (!Boolean.TRUE.equals(executed)) {
             var message = "Die Aufgabe wurde beendet, bevor die externe Anfrage gesendet wurde.";
             throw new ProcessNodeExecutionExceptionTaskConflict(message, message);
         }
+    }
+
+    /** Whether the outcome of an execution can no longer be used. A locked instance still accepts it. */
+    private static boolean hasEnded(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task) {
+        return task.getStatus() != ProcessTaskStatus.Executing || instance.getStatus() == ProcessInstanceStatus.Completed
+                || instance.getStatus() == ProcessInstanceStatus.Aborted;
     }
 
     /** Stores the current step for the open history. Losing it must never affect the execution or its outcome. */
@@ -805,7 +834,9 @@ public class ProcessWorker {
                 processData,
                 configuration.configuration(),
                 configuration.derivedRuntimeElementData().getEffectiveValues(),
-                executing ? nodeData -> recordNodeData(processInstance.getId(), taskEntity.getId(), nodeData) : nodeData -> {},
+                executing
+                        ? (nodeData, call) -> startExternalCall(processInstance.getId(), taskEntity.getId(), nodeData, call)
+                        : (nodeData, call) -> call.run(),
                 executing
                         ? (step, current, total) -> reportStep(processInstance.getId(), taskEntity.getId(), step, current, total)
                         : (step, current, total) -> {}

@@ -13,6 +13,9 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExecutionContextBase {
     /**
@@ -35,7 +38,7 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     private final EffectiveElementValues effectiveConfigurationValuesOfExecutingNode;
 
     @Nonnull
-    private final NodeDataRecorder nodeDataRecorder;
+    private final ExternalCallStarter externalCallStarter;
 
     @Nonnull
     private final StepReporter stepReporter;
@@ -76,7 +79,7 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                 currentProcessExecutionData,
                 configurationOfExecutingNode,
                 effectiveConfigurationValuesOfExecutingNode,
-                nodeData -> {},
+                (nodeData, call) -> call.run(),
                 (step, current, total) -> {}
         );
     }
@@ -89,13 +92,13 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                            @Nonnull ProcessExecutionData currentProcessExecutionData,
                                            @Nonnull NodeConfig configurationOfExecutingNode,
                                            @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode,
-                                           @Nonnull NodeDataRecorder nodeDataRecorder,
+                                           @Nonnull ExternalCallStarter externalCallStarter,
                                            @Nonnull StepReporter stepReporter) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
         this.currentProcessExecutionData = currentProcessExecutionData;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.effectiveConfigurationValuesOfExecutingNode = effectiveConfigurationValuesOfExecutingNode;
-        this.nodeDataRecorder = nodeDataRecorder;
+        this.externalCallStarter = externalCallStarter;
         this.stepReporter = stepReporter;
     }
 
@@ -115,14 +118,21 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     }
 
     /**
-     * Stores element data right before an external call of an element that runs outside a transaction, so the request
-     * stays traceable if the call fails or its outcome is lost. The result replaces this data. Fails if the task has
-     * ended meanwhile, e.g. because staff terminated the instance, so the call is not made in vain.
+     * Starts an external call of an element that runs outside a transaction. The element data is stored first, so the
+     * request stays traceable if the call fails or its outcome is lost. The result replaces this data. The call then
+     * starts under the instance lock, and only if the task has not ended meanwhile. Nothing is sent once staff have
+     * terminated the instance.
      *
-     * <p>Elements that run within the transaction cannot store anything early, so this does nothing for them.
+     * <p>Every call and every repetition of it must go through this method. The call must only start the request, e.g.
+     * with {@code HttpClient.sendAsync}, and leave waiting for the answer to the element.
+     *
+     * <p>Elements that run within the transaction cannot store anything early, so this only starts the call for them.
      */
-    public void recordNodeData(@Nonnull Map<String, Object> nodeData) throws ProcessNodeExecutionException {
-        nodeDataRecorder.record(nodeData);
+    @Nonnull
+    public <T> T startExternalCall(@Nonnull Map<String, Object> nodeData, @Nonnull Supplier<T> call) throws ProcessNodeExecutionException {
+        var started = new AtomicReference<T>();
+        externalCallStarter.start(nodeData, () -> started.set(call.get()));
+        return Objects.requireNonNull(started.get());
     }
 
     /**
@@ -146,7 +156,7 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     }
 
     @FunctionalInterface
-    public interface NodeDataRecorder {
-        void record(@Nonnull Map<String, Object> nodeData) throws ProcessNodeExecutionException;
+    public interface ExternalCallStarter {
+        void start(@Nonnull Map<String, Object> nodeData, @Nonnull Runnable call) throws ProcessNodeExecutionException;
     }
 }

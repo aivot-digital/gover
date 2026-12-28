@@ -115,6 +115,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -383,6 +384,51 @@ class ProcessExecutionPostgresTest {
         assertFalse(slow.entered.tryAcquire());
         assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(terminated));
         assertFalse(historyTitles(terminated).contains("Ergebnis nicht übernommen"));
+    }
+
+    /** Case data must not leave Prosuna once staff have ended the instance, even right after the request was stored. */
+    @ParameterizedTest
+    @ValueSource(strings = {"terminated", "completed", "deleted"})
+    void noCallStartsIfTheTaskEndsRightAfterItsRequestWasStored(String end) throws Exception {
+        var id = instance(slowNodeId);
+        var stored = new AtomicInteger();
+        slow.beforeRecording = () -> commits.afterNextCommit(Thread.currentThread(), () -> {
+            stored.addAndGet(sql.queryForObject("select count(*) from process_instance_tasks where process_instance_id = ? and node_data ->> 'request' = 'Anfrage'", Integer.class, id));
+            switch (end) {
+                case "terminated" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                case "completed" -> sql.update("update process_instances set status = ? where id = ?", ProcessInstanceStatus.Completed.ordinal(), id);
+                default -> sql.update("delete from process_instances where id = ?", id);
+            }
+        });
+
+        slow.answer.countDown();
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(1, stored.get());
+        assertEquals(1, slow.runs.get());
+        assertEquals(0, slow.calls.get());
+        assertEquals(end.equals("deleted") ? List.of() : List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+    }
+
+    /** The lock keeps staff from ending the instance between the last check and the call, but not while it is answered. */
+    @Test
+    void callStartsUnderTheLockAndSurvivesALostAcknowledgement() throws Exception {
+        var id = instance(slowNodeId);
+        var unlocked = new CopyOnWriteArrayList<Boolean>();
+        Runnable probe = () -> unlocked.add(CompletableFuture.supplyAsync(() -> !sql.queryForList(
+                "select id from process_instances where id = ? for update skip locked", id).isEmpty()).join());
+        slow.onCall = probe;
+        slow.beforeRecording = () -> commits.afterNextCommit(Thread.currentThread(),
+                () -> commits.loseAcknowledgements(Thread.currentThread(), 1));
+        deliver(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        probe.run();
+        finishCalls();
+
+        assertEquals(List.of(false, true), unlocked);
+        assertEquals(0, commits.remaining.get());
+        assertEquals(1, slow.calls.get());
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
     }
 
     @Test
@@ -707,11 +753,12 @@ class ProcessExecutionPostgresTest {
         return sql.queryForList("select title from process_instance_events where process_instance_id = ? and is_history_relevant", String.class, instanceId);
     }
 
-    /** Commits, but reports a failure afterwards, as a connection does that breaks before the acknowledgement. */
+    /** Reports a failure after a commit, as a connection does that breaks before the acknowledgement, or runs a callback. */
     private static final class UnacknowledgedCommits implements PlatformTransactionManager {
         private final PlatformTransactionManager delegate;
         private final AtomicInteger remaining = new AtomicInteger();
         private volatile Thread thread;
+        private volatile Runnable afterCommit;
 
         private UnacknowledgedCommits(PlatformTransactionManager delegate) {
             this.delegate = delegate;
@@ -720,6 +767,11 @@ class ProcessExecutionPostgresTest {
         private void loseAcknowledgements(Thread thread, int count) {
             this.thread = thread;
             remaining.set(count);
+        }
+
+        private void afterNextCommit(Thread thread, Runnable callback) {
+            this.thread = thread;
+            afterCommit = callback;
         }
 
         @Nonnull
@@ -731,9 +783,15 @@ class ProcessExecutionPostgresTest {
         @Override
         public void commit(@Nonnull TransactionStatus status) {
             delegate.commit(status);
-            if (Thread.currentThread() == thread && remaining.get() > 0) {
+            if (Thread.currentThread() != thread) return;
+            if (remaining.get() > 0) {
                 remaining.decrementAndGet();
                 throw new TransactionSystemException("Acknowledgement lost");
+            }
+            if (afterCommit != null) {
+                var callback = afterCommit;
+                afterCommit = null;
+                callback.run();
             }
         }
 
@@ -748,9 +806,11 @@ class ProcessExecutionPostgresTest {
         private final String key;
         private final boolean outside;
         private final AtomicInteger runs = new AtomicInteger();
+        private final AtomicInteger calls = new AtomicInteger();
         private final Semaphore entered = new Semaphore(0);
         private final CountDownLatch answer = new CountDownLatch(1);
         private volatile Runnable beforeRecording = () -> {};
+        private volatile Runnable onCall = () -> {};
         private volatile Runnable beforeProcessing = () -> {};
         private volatile Runnable beforeOutcome = () -> {};
         private volatile long lastInstanceId;
@@ -779,7 +839,10 @@ class ProcessExecutionPostgresTest {
             if (outside) {
                 lastInstanceId = context.getThisProcessInstance().getId();
                 beforeRecording.run();
-                context.recordNodeData(Map.of("request", "Anfrage"));
+                context.startExternalCall(Map.of("request", "Anfrage"), () -> {
+                    onCall.run();
+                    return calls.incrementAndGet();
+                });
                 context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
                 entered.release();
                 try {

@@ -68,7 +68,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
      *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
      *     once and remains if the execution is interrupted,</li>
-     *     <li>record what it is about to send with {@link ProcessNodeExecutionInitContext#recordNodeData}.</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}.</li>
      * </ul>
      * An interrupted execution is never repeated automatically, because its external effects are unknown.
      */

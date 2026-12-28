@@ -79,12 +79,12 @@ final class AiNodeTestFixture {
     }
 
     <T> ProcessNodeExecutionInitContext<T> context(T config) {
-        return context(config, nodeData -> {});
+        return context(config, (nodeData, call) -> call.run());
     }
 
-    <T> ProcessNodeExecutionInitContext<T> context(T config, ProcessNodeExecutionInitContext.NodeDataRecorder recorder) {
+    <T> ProcessNodeExecutionInitContext<T> context(T config, ProcessNodeExecutionInitContext.ExternalCallStarter starter) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), node, instance, task, null,
-                data, config, new EffectiveElementValues(), recorder,
+                data, config, new EffectiveElementValues(), starter,
                 (step, current, total) -> steps.add(current == null ? step.name() : step + " " + current + "/" + total));
     }
 
