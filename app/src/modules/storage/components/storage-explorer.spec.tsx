@@ -949,6 +949,31 @@ describe('StorageExplorer when the server withdraws the content of the storage p
         expect(mocks.refreshPermissionSet).not.toHaveBeenCalled();
     });
 
+    it('keeps the notice for a storage provider that is still not found after a new start', async () => {
+        const user = await afterSecondPageAnsweredWith(notFound);
+        // The provider was deleted: it is not found, while the list of its folder is answered without entries.
+        mocks.retrieve.mockRejectedValue(notFound);
+        serveFolders({});
+        const providerRequests = mocks.retrieve.mock.calls.length;
+
+        await user.click(startAnew());
+        await waitFor(() => expect(mocks.retrieve.mock.calls.length).toBeGreaterThan(providerRequests));
+
+        // Without its provider there is no explorer to show. Without the notice nothing would say why.
+        expect(await screen.findByRole('alert')).toHaveTextContent('Dieser Speicheranbieter wurde nicht gefunden.');
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+    });
+
+    it('shows the notice when the storage provider itself may not be read', async () => {
+        mocks.retrieve.mockRejectedValue(refused);
+
+        render(explorer(7));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+        expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
+    });
+
     it('shows the explorer of another storage provider instead of the notice', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));
@@ -965,6 +990,32 @@ describe('StorageExplorer when the server withdraws the content of the storage p
         // The notice belongs to the provider the access was refused for.
         expect(await screen.findByText('1 Ordner, 1 Dateien')).toBeVisible();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+});
+
+describe('StorageExplorer when its storage provider cannot be loaded', () => {
+    beforeEach(() => {
+        // The explorer logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    it('reports that instead of showing nothing and loads the provider again on request', async () => {
+        const user = userEvent.setup();
+        mocks.retrieve.mockRejectedValueOnce(new Error('offline'));
+        render(
+            <ThemeProvider theme={theme}>
+                <StorageExplorer providerId={7}/>
+            </ThemeProvider>,
+        );
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Der Speicheranbieter konnte nicht geladen werden.');
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+
+        await user.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'}));
+
+        expect(await screen.findByText('1 Ordner, 2 Dateien')).toBeVisible();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(mocks.retrieve).toHaveBeenCalledTimes(2);
     });
 });
 

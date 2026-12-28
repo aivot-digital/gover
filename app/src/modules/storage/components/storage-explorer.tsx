@@ -341,6 +341,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     }, []);
 
     const [provider, setProvider] = useState<StorageProviderEntity>();
+    const [providerLoadError, setProviderLoadError] = useState(false);
+    const [providerReloadCount, setProviderReloadCount] = useState(0);
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
@@ -439,16 +441,37 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         setSearch('');
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
         setSearchPage(0);
+    }, [initialPath, providerId]);
+
+    // The explorer is only shown once its provider is known. A provider that cannot be loaded is reported in the
+    // place of the explorer: showing nothing would leave an empty frame without a word about the reason.
+    useEffect(() => {
+        let isActive = true;
+        setProviderLoadError(false);
 
         new StorageProvidersApiService()
             .retrieve(providerId)
             .then((loadedProvider) => {
-                setProvider(loadedProvider);
+                if (isActive) {
+                    setProvider(loadedProvider);
+                }
             })
             .catch((err) => {
+                if (!isActive) {
+                    return;
+                }
+
+                setProviderLoadError(true);
+                // A provider that is not found or may not be read has no content to show either. The list of its
+                // folder does not say so: it is answered without entries for a provider that does not exist.
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Der Speicheranbieter konnte nicht geladen werden.'));
             });
-    }, [initialPath, providerId]);
+
+        return () => {
+            isActive = false;
+        };
+    }, [dispatch, providerId, providerReloadCount, reportWithdrawnContent]);
 
     const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath)]);
 
@@ -1122,6 +1145,28 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     }), [minGridHeight, treeItemHeightPx]);
 
     if (provider == null) {
+        if (providerLoadError) {
+            return (
+                <Alert
+                    severity="error"
+                    action={(
+                        <Button
+                            color="inherit"
+                            size="small"
+                            onClick={() => {
+                                setProviderReloadCount((count) => count + 1);
+                            }}
+                        >
+                            Erneut versuchen
+                        </Button>
+                    )}
+                    sx={sx}
+                >
+                    Der Speicheranbieter konnte nicht geladen werden.
+                </Alert>
+            );
+        }
+
         return null;
     }
 
