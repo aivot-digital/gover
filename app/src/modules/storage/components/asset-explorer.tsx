@@ -147,29 +147,39 @@ function getDisabledEntryReason(item: StorageIndexItem, missing: boolean, disabl
     return undefined;
 }
 
-const NO_PATHS: ReadonlySet<string> = new Set();
+/** What an answer of the server says about an entry, and how recent the request is that it answers. */
+interface EntryState {
+    /** Whether the storage no longer has the entry. */
+    missing: boolean;
+    /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
+    asOf: number;
+}
+
+const NOTHING_KNOWN: ReadonlyMap<string, EntryState> = new Map();
 
 /**
- * Takes over what an answer of the server says about its entries being missing in the storage. A later answer about
- * an entry replaces an earlier one, so an entry the storage has again is no longer taken for a missing one.
+ * Takes over what an answer of the server says about its entries being missing in the storage. Answers can arrive
+ * in another order than their requests were sent. For every entry the answer to the latest request counts: an
+ * answer that was asked for earlier and arrives later does not undo what is known since, while an answer to a later
+ * request replaces it, so an entry the storage has again is no longer taken for a missing one.
  */
-function withAnswerAbout(missingPaths: ReadonlySet<string>, entries: StorageIndexItem[]): ReadonlySet<string> {
-    let next: Set<string> | undefined;
+function withAnswerAbout(
+    known: ReadonlyMap<string, EntryState>,
+    entries: StorageIndexItem[],
+    asOf: number,
+): ReadonlyMap<string, EntryState> {
+    let next: Map<string, EntryState> | undefined;
     for (const entry of entries) {
-        const missing = entry.missing === true;
-        if (missing === missingPaths.has(entry.pathFromRoot)) {
+        const state = (next ?? known).get(entry.pathFromRoot);
+        if (state != null && state.asOf > asOf) {
             continue;
         }
 
-        next ??= new Set(missingPaths);
-        if (missing) {
-            next.add(entry.pathFromRoot);
-        } else {
-            next.delete(entry.pathFromRoot);
-        }
+        next ??= new Map(known);
+        next.set(entry.pathFromRoot, {missing: entry.missing === true, asOf});
     }
 
-    return next ?? missingPaths;
+    return next ?? known;
 }
 
 function formatDateTime(dateString: string): string {
@@ -478,13 +488,15 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
     const [folderCache, setFolderCache] = useState<Record<string, StorageIndexItem[]>>({});
-    // The paths of the entries the latest answers state as missing in the storage. The list of a folder and the
-    // folder tree keep what they loaded, while every search asks anew. An entry a search states as missing can
-    // therefore still stand in such a list as if the storage had it.
-    const [missingPaths, setMissingPaths] = useState<ReadonlySet<string>>(NO_PATHS);
+    // What the answers of the server say about entries being missing in the storage, by the path of the entry. The
+    // list of a folder and the folder tree keep what they loaded, while every search asks anew. An entry a search
+    // states as missing can therefore still stand in such a list as if the storage had it.
+    const [entryStates, setEntryStates] = useState<ReadonlyMap<string, EntryState>>(NOTHING_KNOWN);
+    // The number of the request sent last, see `EntryState.asOf`.
+    const requestCountRef = useRef(0);
     const isMissing = useCallback((item: StorageIndexItem): boolean => {
-        return item.missing === true || missingPaths.has(item.pathFromRoot);
-    }, [missingPaths]);
+        return entryStates.get(item.pathFromRoot)?.missing ?? item.missing === true;
+    }, [entryStates]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
     const [probedPaths, setProbedPaths] = useState<Record<string, boolean>>({});
@@ -526,6 +538,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             [normalizedPath]: true,
         }));
 
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
         void fetchFolderItems(normalizedPath)
             .then((items) => {
                 if (!isOnScreenRef.current) {
@@ -536,7 +550,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
-                setMissingPaths((paths) => withAnswerAbout(paths, items));
+                setEntryStates((known) => withAnswerAbout(known, items, asOf));
             })
             .catch((err) => {
                 if (!isOnScreenRef.current) {
@@ -602,6 +616,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         setFolderLoadError(false);
         const normalizedPath = normalizeDirectoryPath(currentPath);
         let isActive = true;
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
@@ -614,7 +630,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
-                setMissingPaths((paths) => withAnswerAbout(paths, items));
+                setEntryStates((known) => withAnswerAbout(known, items, asOf));
             })
             .catch((err) => {
                 if (!isActive) {
@@ -663,6 +679,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         const abortController = new AbortController();
         setIsSearching(true);
         setSearchLoadError(false);
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
 
         // The search answers page by page. Each page is requested in the size and order the table shows.
         new AssetsApiService()
@@ -692,7 +710,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     paginationModel: {page: searchPage, pageSize},
                     sortModel: sortField != null && sortOrder != null ? [{field: sortField, sort: sortOrder}] : [],
                 });
-                setMissingPaths((paths) => withAnswerAbout(paths, page.content));
+                setEntryStates((known) => withAnswerAbout(known, page.content, asOf));
             })
             .catch((err) => {
                 if (!isActive) {
@@ -790,7 +808,14 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         return {columns: {dimensions: columnDimensions}};
     }, [columnDimensions]);
 
-    const rows = hasActiveSearch ? searchHits?.rows ?? NO_ITEMS : filteredItems;
+    const loadedRows = hasActiveSearch ? searchHits?.rows ?? NO_ITEMS : filteredItems;
+    // The table shows its entries as the answers of the server state them by now, see `isMissing`: an entry of an
+    // older list is shown as missing once a later answer says so. That is applied to the rows, not to the columns:
+    // a table whose columns change loses the column widths that were set by hand.
+    const rows = useMemo(() => loadedRows.map((item) => {
+        const missing = isMissing(item);
+        return missing === (item.missing === true) ? item : {...item, missing};
+    }), [isMissing, loadedRows]);
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
@@ -898,7 +923,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                 const itemIsDirectory = isDirectory(item);
                 const containingFolderPath = getContainingFolderPath(item);
                 const itemIsNonPublicAsset = isNonPublicAsset(item);
-                const itemIsMissing = isMissing(item);
+                // The rows state what is known by now about an entry being missing, see `rows`.
+                const itemIsMissing = item.missing === true;
                 const disabledReason = getDisabledEntryReason(item, itemIsMissing, disableMissingFiles);
 
                 return (
@@ -1007,7 +1033,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             valueGetter: (_, row) => instantToEpochMillis(row.updated),
             valueFormatter: (_, row) => formatDateTime(row.updated),
         },
-    ], [disableMissingFiles, hasActiveSearch, isMissing]);
+    ], [disableMissingFiles, hasActiveSearch]);
 
     const metadataEntries = useMemo(() => {
         if (dialogItem?.metadata == null) {
@@ -1649,7 +1675,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                                     rowClasses.push('asset-explorer-row--non-public');
                                 }
 
-                                if (getDisabledEntryReason(params.row, isMissing(params.row), disableMissingFiles) != null) {
+                                if (getDisabledEntryReason(params.row, params.row.missing === true, disableMissingFiles) != null) {
                                     rowClasses.push('asset-explorer-row--disabled');
                                 }
 
@@ -1658,7 +1684,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                             onRowClick={(params) => {
                                 const item = params.row;
 
-                                const disabledReason = getDisabledEntryReason(item, isMissing(item), disableMissingFiles);
+                                const disabledReason = getDisabledEntryReason(item, item.missing === true, disableMissingFiles);
                                 if (disabledReason != null) {
                                     dispatch(showErrorSnackbar(disabledReason));
                                     return;

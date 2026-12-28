@@ -1394,6 +1394,47 @@ describe('AssetExplorer folders the storage no longer has', () => {
         await showsNames(['bericht.txt']);
     });
 
+    it('does not let the answer to an earlier request lift the lock of a file', async () => {
+        const user = userEvent.setup();
+        const onFileSelect = vi.fn();
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        serveFolders({'/': [file('alt.txt'), file('eins.txt')]});
+        const explorer = (reloadToken: number) => (
+            <ThemeProvider theme={theme}>
+                <AssetExplorer
+                    providerId={7}
+                    showTopNavigationBar={true}
+                    reloadToken={reloadToken}
+                    onFileSelect={onFileSelect}
+                    disableMissingFiles={true}
+                />
+            </ThemeProvider>
+        );
+        const view = render(explorer(0));
+        await screen.findByRole('grid');
+        await showsNames(['alt.txt', 'eins.txt']);
+        // The entries are asked for again. That answer is still on its way when a search is sent after it.
+        mocks.listFolderContent.mockReturnValueOnce(late.promise);
+        view.rerender(explorer(1));
+        await waitFor(() => expect(mocks.listFolderContent).toHaveBeenCalledTimes(2));
+        serveHits([{...file('alt.txt'), missing: true}]);
+        searchFor('alt');
+        await showsNames(['alt.txt']);
+        searchFor('');
+        await showsNames(['alt.txt', 'eins.txt']);
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+
+        // The list that was asked for before the search arrives after it. It still contains the file.
+        await act(async () => late.resolve([file('alt.txt'), file('eins.txt')]));
+        await tableHasSettled();
+
+        // The search was asked later, so what it said about the file still holds.
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+        await user.click(await findInTable('alt.txt'));
+        await tableHasSettled();
+        expect(onFileSelect).not.toHaveBeenCalled();
+    });
+
     it('keeps a file a search stated as missing locked for selection in the list of its folder', async () => {
         const user = userEvent.setup();
         const onFileSelect = vi.fn();
@@ -1477,6 +1518,23 @@ describe('AssetExplorer column widths', () => {
         await screen.findByText('1 Ordner, 2 Dateien');
         await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
 
+        expect(columnHeader('Typ')).toHaveStyle({width: '233px'});
+    });
+
+    it('keeps a width set by hand when an answer states an entry as missing', async () => {
+        serveHits([{...file('treffer.txt'), missing: true}]);
+        await renderExplorer();
+        await findInTable('eins.txt');
+        dragColumnEdge('Typ', 233);
+        await waitFor(() => expect(columnHeader('Typ')).toHaveStyle({width: '233px'}));
+
+        searchFor('treffer');
+        await screen.findByText('1 Treffer');
+        await showsNames(['treffer.txt']);
+        await tableHasSettled();
+
+        // What the answer says about the entry reaches the rows of the table. Its columns stay as they are.
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
         expect(columnHeader('Typ')).toHaveStyle({width: '233px'});
     });
 });
