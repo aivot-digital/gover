@@ -24,7 +24,7 @@ export const TeamSchema = yup.object({
     name: yup.string().typeError('Bitte geben Sie einen Text ein.')
         .trim()
         .min(3, 'Der Name des Teams muss mindestens 3 Zeichen lang sein.')
-        .max(96, 'Der Name des Teams darf maximal 96 Zeichen lang sein.')
+        .max(64, 'Der Name des Teams darf maximal 64 Zeichen lang sein.')
         .required('Der Name des Teams ist ein Pflichtfeld.'),
 }).nonNullable('Die Angaben haben ein ungültiges Format.').typeError('Die Angaben haben ein ungültiges Format.');
 
@@ -192,7 +192,7 @@ export function TeamsDetailsPageIndex() {
                         onChange={handleInputChange('name')}
                         onBlur={handleInputBlur('name')}
                         required
-                        maxCharacters={96}
+                        maxCharacters={64}
                         minCharacters={3}
                         error={errors.name}
                         disabled={!isEditable}

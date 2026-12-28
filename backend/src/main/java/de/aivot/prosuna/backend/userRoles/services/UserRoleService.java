@@ -37,6 +37,11 @@ public class UserRoleService implements EntityService<UserRoleEntity, Integer> {
     public UserRoleEntity create(@Nonnull UserRoleEntity entity) throws ResponseException {
         validateDomainRolePermissionsForCreate(entity.getPermissions());
 
+        // The name is unique in the database. Checking it here gives a clear message instead of a constraint failure.
+        if (repository.existsByName(entity.getName())) {
+            throw duplicateNameException();
+        }
+
         // Force the generation of a new id
         entity.setId(null);
         // Directly save the entity
@@ -61,6 +66,10 @@ public class UserRoleService implements EntityService<UserRoleEntity, Integer> {
     public UserRoleEntity performUpdate(@Nonnull Integer id, @Nonnull UserRoleEntity entity, @Nonnull UserRoleEntity existingEntity) throws ResponseException {
         validateDomainRolePermissionsForUpdate(entity.getPermissions(), existingEntity.getPermissions());
 
+        if (repository.existsByNameAndIdNot(entity.getName(), id)) {
+            throw duplicateNameException();
+        }
+
         // Update fields
         existingEntity.setName(entity.getName());
         existingEntity.setDescription(entity.getDescription());
@@ -70,6 +79,11 @@ public class UserRoleService implements EntityService<UserRoleEntity, Integer> {
 
         // Save updated entity
         return repository.save(existingEntity);
+    }
+
+    @Nonnull
+    private static ResponseException duplicateNameException() {
+        return ResponseException.conflict("Es gibt bereits eine Domänenrolle mit diesem Namen. Bitte wählen Sie einen anderen Namen.");
     }
 
     @Nonnull

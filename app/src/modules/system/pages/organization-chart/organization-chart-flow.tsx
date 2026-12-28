@@ -639,7 +639,7 @@ function OrganizationChartFlowNodeComponent(props: NodeProps<OrganizationChartFl
     );
 }
 
-function OrganizationChartNodeCard(props: {
+export function OrganizationChartNodeCard(props: {
     data: OrganizationChartFlowNodeData;
 }): ReactNode {
     const {
@@ -657,6 +657,12 @@ function OrganizationChartNodeCard(props: {
     const managementLinkTo = isDepartment ? `/departments/${item.id}/members` : `/teams/${item.id}/members`;
     const typeLabel = department != null ? getDepartmentTypeLabel(department.depth) : 'Team';
     const membershipReadPermission = isDepartment ? Permission.DEPARTMENT_MEMBERSHIP_READ : Permission.TEAM_MEMBERSHIP_READ;
+    const detailReadPermission = isDepartment ? Permission.DEPARTMENT_READ : Permission.TEAM_READ;
+    // The members list is a tab of the details page, which also requires the read permission for the unit itself.
+    const canOpenManagement = canReadMemberships && canReadDetails;
+    const managementDisabledTooltip = formatMissingPermissionTooltip(
+        canReadMemberships ? detailReadPermission : membershipReadPermission,
+    );
 
     return (
         <Paper
@@ -757,8 +763,8 @@ function OrganizationChartNodeCard(props: {
                 </Box>
 
                 <DisabledTooltip
-                    disabled={!canReadMemberships}
-                    title={formatMissingPermissionTooltip(membershipReadPermission)}
+                    disabled={!canOpenManagement}
+                    title={managementDisabledTooltip}
                     wrapperSx={{flexShrink: 0}}
                 >
                     <Button
@@ -769,7 +775,7 @@ function OrganizationChartNodeCard(props: {
                         className="nodrag nopan"
                         variant="outlined"
                         size="small"
-                        disabled={!canReadMemberships}
+                        disabled={!canOpenManagement}
                     >
                         Verwalten
                     </Button>

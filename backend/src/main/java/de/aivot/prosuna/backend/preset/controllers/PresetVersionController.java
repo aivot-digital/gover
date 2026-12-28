@@ -5,7 +5,6 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.preset.enums.PresetStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
-import de.aivot.prosuna.backend.preset.entities.PresetEntity;
 import de.aivot.prosuna.backend.preset.entities.PresetVersionEntity;
 import de.aivot.prosuna.backend.preset.entities.PresetVersionEntityId;
 import de.aivot.prosuna.backend.preset.filters.PresetVersionFilter;
@@ -285,7 +284,7 @@ public class PresetVersionController {
 
         versionRepository.delete(presetVersion);
 
-        auditService.create().withUser(user).withAuditAction(AuditAction.Delete, PresetEntity.class, preset.getKey(), "key", Map.of(
+        auditService.create().withUser(user).withAuditAction(AuditAction.Delete, PresetVersionEntity.class, preset.getKey(), "key", Map.of(
                         "key", preset.getKey(),
                         "title", preset.getTitle(),
                         "version", presetVersion.getVersion()
