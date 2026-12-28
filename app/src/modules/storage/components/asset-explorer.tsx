@@ -325,6 +325,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
+    // A search term belongs to the storage provider it was entered for. It is discarded here, while rendering, as
+    // soon as the provider changes: an effect would only run after the term was sent to the new provider as well.
+    const [searchedProviderId, setSearchedProviderId] = useState(providerId);
+    if (searchedProviderId !== providerId) {
+        setSearchedProviderId(providerId);
+        setSearch('');
+    }
     const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(INITIAL_PAGINATION_MODEL);
     const [sortModel, setSortModel] = useState<GridSortModel>([]);
     // The page of hits the search is asked for. The page of the pagination model belongs to the folder, so paging

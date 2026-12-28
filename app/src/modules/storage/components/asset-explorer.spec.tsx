@@ -386,6 +386,27 @@ describe('AssetExplorer search paging', () => {
         }
     });
 
+    it('does not search another storage provider for the term entered for the previous one', async () => {
+        serveHits(numbered(37));
+        const explorer = (providerId: number) => (
+            <ThemeProvider theme={theme}>
+                <AssetExplorer providerId={providerId}/>
+            </ThemeProvider>
+        );
+        const view = render(explorer(7));
+        await screen.findByRole('grid');
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+
+        view.rerender(explorer(8));
+        await screen.findByText('1 Ordner, 2 Dateien');
+        await tableHasSettled();
+
+        expect(searchField()).toHaveValue('');
+        // The search was only sent to the provider the term was entered for.
+        expect(mocks.search.mock.calls.map((call) => call[0])).toEqual([7]);
+    });
+
     it('shows another storage provider from its first page', async () => {
         const user = userEvent.setup();
         const other = numbered(15, 'andere');
