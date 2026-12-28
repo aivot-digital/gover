@@ -43,7 +43,7 @@ public class ChallengeRateLimitFilter implements Filter {
      * @param req The servlet request
      * @return The client IP address
      */
-    public static String extractClientIp(ServletRequest req) {
+    private String extractClientIp(ServletRequest req) {
         if (req instanceof HttpServletRequest httpReq) {
             String xff = httpReq.getHeader("X-Forwarded-For");
             if (xff != null && !xff.isEmpty()) {

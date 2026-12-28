@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.cache.repositories.IdentityCacheRepository;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
 import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityProviderOptionResponseDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
 import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
@@ -66,6 +67,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -300,6 +302,28 @@ class FormTriggerControllerV1Test {
             JsonMapperTestUtils.restoreMapper(previousMapper);
         }
         verify(fixture.processInstanceService(), never()).create(any());
+    }
+
+    @Test
+    void codeRequestLimitIgnoresTheClientAddressClaimedInTheHeader() throws Exception {
+        var fixture = createFixture(baseFormLayout());
+        var slot = new IdentityConfigElementSlot().setId("applicant").setAllowsMail(true).setRequiresMailConfirmation(true);
+        fixture.triggerConfig().identities = List.of(slot);
+        when(fixture.identitySlotService().setEmailIdentity(
+                slot, "applicant", null, 500, "person@example.org", "203.0.113.7"
+        )).thenReturn(new IdentitySlotService.IdentitySlotMutationResult(
+                requiredIdentitySlot(true, true, IdentityType.Email, false, List.of()), "pending-session"));
+        var request = new MockHttpServletRequest();
+        // Tomcat has already resolved the address and only leaves the entries in the header that nobody vouches for.
+        request.setRemoteAddr("203.0.113.7");
+        request.addHeader("X-Forwarded-For", "198.51.100.1");
+        var response = new MockHttpServletResponse();
+
+        fixture.controller().setEmailIdentity(
+                null, fixture.processSlug(), fixture.formSlug(), "applicant", null, null,
+                new EmailIdentityRequestDTO("person@example.org"), request, response);
+
+        assertEquals("pending-session", response.getCookie(IdentityController.IDENTITY_COOKIE_NAME).getValue());
     }
 
     @Test

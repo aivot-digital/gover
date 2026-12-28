@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.process.controllers;
 
-import de.aivot.prosuna.backend.captcha.filters.ChallengeRateLimitFilter;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
@@ -281,7 +280,7 @@ public class CustomerProcessInstanceTaskViewController {
                         identitySessionId,
                         nodeId,
                         request.emailAddress(),
-                        ChallengeRateLimitFilter.extractClientIp(httpRequest)
+                        httpRequest.getRemoteAddr()
                 )
         ));
     }

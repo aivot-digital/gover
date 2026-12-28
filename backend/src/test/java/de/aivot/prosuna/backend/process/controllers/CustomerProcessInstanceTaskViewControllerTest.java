@@ -317,6 +317,8 @@ class CustomerProcessInstanceTaskViewControllerTest {
         )).thenReturn(new IdentitySlotService.IdentitySlotMutationResult(slotResponse, "new-session"));
         var servletRequest = new MockHttpServletRequest();
         servletRequest.setRemoteAddr("203.0.113.7");
+        // Anyone can claim another address in the header.
+        servletRequest.addHeader("X-Forwarded-For", "198.51.100.1");
         var servletResponse = new MockHttpServletResponse();
 
         var result = fixture.controller().setNewIdentityEmail(

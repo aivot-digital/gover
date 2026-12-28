@@ -1,7 +1,6 @@
 package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
 import de.aivot.prosuna.backend.asset.services.AssetService;
-import de.aivot.prosuna.backend.captcha.filters.ChallengeRateLimitFilter;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
@@ -269,7 +268,7 @@ public class FormTriggerControllerV1 {
                 identitySessionId,
                 node.getId(),
                 request.emailAddress(),
-                ChallengeRateLimitFilter.extractClientIp(httpRequest)
+                httpRequest.getRemoteAddr()
         );
         response.addCookie(IdentityCookieUtils.createIdentityCookie(result.identitySessionId()));
         return result.slot();

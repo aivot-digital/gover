@@ -115,6 +115,19 @@ Backend errors are mailed to the addresses in `PROSUNA_REPORT_MAIL`. Set the opt
 Any other value stops the start. The mails contain exception types, stack frames and the
 route template, but no log or exception messages. Look those up in the API log.
 
+### Client addresses behind further proxies
+
+Prosuna limits how many confirmation codes for e-mail identities can be requested from one
+client address. It reads this address from the end of `X-Forwarded-For` and skips proxies
+with private addresses, so entries that a client sends itself are ignored. This stack needs
+no further configuration.
+
+If requests also pass a proxy with a public address, for example an external load balancer,
+set the optional `PROSUNA_TRUSTED_PROXIES` to its addresses as comma-separated CIDR ranges,
+such as `192.0.2.10/32`. Otherwise everyone behind that proxy shares one limit. For a proxy
+in front of Caddy, also set `trusted_proxies` in the Caddyfile, because Caddy otherwise
+replaces the header with the address of that proxy.
+
 ### Optional CSP reporting
 
 Use API and web images that include CSP reporting. Set `PROSUNA_CSP_REPORTING_ENABLED=true`
