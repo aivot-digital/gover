@@ -62,6 +62,64 @@ describe('StoragePathSelectorInputComponent', () => {
         await waitFor(() => expect(screen.queryByTestId('storage-explorer')).not.toBeInTheDocument());
     });
 
+    it.each([
+        ['/Archiv#2026', '/Archiv#2026/'],
+        ['/Rabatt 50%/Belege', '/Rabatt 50%/Belege/'],
+        ['/{{ jahr }}', '/{{ jahr }}/'],
+    ])('refuses the folder %s, whose path would not be used as it is written', async (selectedFolder, shownPath) => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        renderSelector('/exports', onChange);
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+
+        act(() => {
+            storageExplorerState.props?.onFolderSelect?.(selectedFolder);
+        });
+
+        // The path of a storage target is a template: "#" stands for the number of a file, "%" starts an encoded
+        // character. The files would be stored in another folder than the selected one.
+        expect(onChange).not.toHaveBeenCalled();
+        expect(screen.getByRole('alert')).toHaveTextContent(`Der Ordner „${shownPath}“ kann nicht als Zielordner übernommen werden.`);
+        expect(screen.getByTestId('storage-explorer')).toBeInTheDocument();
+    });
+
+    it('takes over another folder after one was refused', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        renderSelector('/exports', onChange);
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+        act(() => {
+            storageExplorerState.props?.onFolderSelect?.('/Archiv#2026');
+        });
+        expect(screen.getByRole('alert')).toBeVisible();
+
+        act(() => {
+            storageExplorerState.props?.onFolderSelect?.('/Archiv');
+        });
+
+        expect(onChange).toHaveBeenCalledExactlyOnceWith({storageProviderId: 77, path: '/Archiv/'});
+        await waitFor(() => expect(screen.queryByTestId('storage-explorer')).not.toBeInTheDocument());
+    });
+
+    it('no longer states a refused folder when the dialog is opened again', async () => {
+        const user = userEvent.setup();
+        renderSelector('/exports', vi.fn());
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+        act(() => {
+            storageExplorerState.props?.onFolderSelect?.('/Archiv#2026');
+        });
+        await user.click(screen.getByRole('button', {name: 'Dialog schließen'}));
+        await waitFor(() => expect(screen.queryByTestId('storage-explorer')).not.toBeInTheDocument());
+
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
     it('should open templated paths at the root', async () => {
         const user = userEvent.setup();
 
