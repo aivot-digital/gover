@@ -147,6 +147,11 @@ public class ProcessNodeExecutionLogger {
                 .setDetails(Map.of()).setTimestamp(Instant.now()));
     }
 
+    /** Whether this task already has an event with this title, e.g. from a commit that was not acknowledged. */
+    public boolean hasLogged(@Nonnull String title) {
+        return repository.existsByProcessInstanceTaskIdAndTitle(processInstanceTaskId, title);
+    }
+
     public void logException(@Nonnull ProcessNodeExecutionException exception) {
         if (exception.isAlreadyLogged()) {
             return;

@@ -577,7 +577,7 @@ public class ProcessWorker {
             execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
-                if (outcome.isStored(task)) return null;
+                if (outcome.isStored(task) || logger.hasLogged(outcome.discardTitle())) return null;
                 if (task.getStatus() == ProcessTaskStatus.Executing) {
                     failExecutionLocked(instance, task, logger);
                 }
@@ -603,6 +603,8 @@ public class ProcessWorker {
 
     private void discardOutcome(@Nonnull PendingExecution<?> pending, @Nonnull ExecutionOutcome<?> outcome,
                                 @Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessNodeExecutionLogger logger) {
+        // The status of an ended task does not show whether an earlier attempt to discard the outcome was committed.
+        if (logger.hasLogged(outcome.discardTitle())) return;
         if (!task.getStatus().isTerminal()) {
             var now = Instant.now();
             processInstanceTaskRepository.save(task.setStatus(ProcessTaskStatus.Aborted).setFinished(now).setUpdated(now));
@@ -622,7 +624,7 @@ public class ProcessWorker {
                 null,
                 null,
                 null,
-                failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet",
+                outcome.discardTitle(),
                 Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true, "taskStatus", task.getStatus().name()),
                 "%s",
                 message
@@ -929,6 +931,11 @@ public class ProcessWorker {
             var applied = appliedStatus.get();
             return applied != null && (task.getStatus() == applied
                     || applied == ProcessTaskStatus.Failed && task.getStatus() == ProcessTaskStatus.Restarted);
+        }
+
+        @Nonnull
+        private String discardTitle() {
+            return failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet";
         }
     }
 

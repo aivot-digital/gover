@@ -384,8 +384,10 @@ class ProcessExecutionPostgresTest {
         assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
     }
 
-    @Test
-    void resultAfterTerminationIsDiscardedAndNoted() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 3})
+    void resultAfterTerminationIsDiscardedAndNotedOnce(int lostAcknowledgements) throws Exception {
+        slow.beforeOutcome = () -> commits.loseAcknowledgements(Thread.currentThread(), lostAcknowledgements);
         var id = startSlowCall();
         intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
 
@@ -394,7 +396,9 @@ class ProcessExecutionPostgresTest {
         assertEquals(ProcessInstanceStatus.Aborted, instanceStatus(id));
         assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
         assertEquals(0, pendingTransitions(id));
-        assertTrue(historyTitles(id).contains("Ergebnis nicht übernommen"));
+        assertEquals(0, commits.remaining.get());
+        assertEquals(List.of("Vorgang manuell beendet", "Ergebnis nicht übernommen"), historyTitles(id));
+        assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", Integer.class, id));
     }
 
     @Test
