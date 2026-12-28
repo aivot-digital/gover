@@ -189,7 +189,8 @@ public class ElementDataTransformService {
         var elementStates = derivedRuntimeData.getElementStates();
         var alignment = new RowAlignment(rootElements, new HashMap<>(), null);
         for (var rootElement : rootElements) {
-            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs)), alignment);
+            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs,
+                    readRuntimeValues(rootElement, elementStates, currentProcessData))), alignment);
         }
         for (var rootElement : rootElements.reversed()) {
             processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
@@ -202,7 +203,7 @@ public class ElementDataTransformService {
      *
      * @param decidingList the list that decides the rows of the same array, although someone changed the rows of this list
      *                     differently. It is {@code null} if the process data would lose data because nothing shows to which
-     *                     of their rows a computed row of this list belongs.
+     *                     of their rows a row of this list belongs.
      */
     public record RowConflict(@Nonnull ReplicatingContainerLayoutElement list,
                               @Nonnull ComputedElementState state,
@@ -218,9 +219,24 @@ public class ElementDataTransformService {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var conflicts = new ArrayList<RowConflict>();
-        alignRows(List.of(RowScope.of(rootElement, effectiveValues, derivedRuntimeData.getElementStates(), processDataCopy, currentValues, List.of())),
+        var elementStates = derivedRuntimeData.getElementStates();
+        alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, List.of(),
+                        readRuntimeValues(rootElement, elementStates, currentProcessData))),
                 new RowAlignment(List.of(rootElement), new HashMap<>(), conflicts));
         return conflicts;
+    }
+
+    /**
+     * What the process data contain for the form with its dynamic structures. These can change the data keys, so the
+     * current values can come from elsewhere.
+     */
+    @Nonnull
+    private EffectiveElementValues readRuntimeValues(@Nonnull BaseElement rootElement,
+                                                     @Nonnull ComputedElementStates elementStates,
+                                                     @Nonnull Map<String, Object> processData) {
+        return ElementStreamUtils.hasDynamicStructure(rootElement)
+                ? buildEffectiveValues(ElementStreamUtils.collectRuntimeInputs(rootElement, elementStates), processData)
+                : new EffectiveElementValues();
     }
 
     /**
@@ -248,6 +264,8 @@ public class ElementDataTransformService {
      * @param payloadPath     the path of the payload in the process data
      * @param currentValues   the values that the rows of the form are based on
      * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
+     * @param runtimeValues   the original values of the payload, read with the dynamic structures of the form if it has any
+     * @param redirected      whether the current values come from another array than the one that the row is written to
      * @param editable        whether people can edit lists in it
      * @param computedBy      the list whose function has computed the row, or {@code null}
      * @param readsRows       whether that function can read the array of the row, and not only rows from elsewhere
@@ -259,6 +277,8 @@ public class ElementDataTransformService {
                             @Nonnull List<String> payloadPath,
                             @Nonnull AuthoredElementValues currentValues,
                             @Nonnull List<BaseFormElement> currentInputs,
+                            @Nonnull Map<String, Object> runtimeValues,
+                            boolean redirected,
                             @Nonnull List<Integer> replicationIndices,
                             boolean editable,
                             @Nullable ReplicatingContainerLayoutElement computedBy,
@@ -269,8 +289,9 @@ public class ElementDataTransformService {
                                    @Nonnull ComputedElementStates elementStates,
                                    @Nonnull Map<String, Object> processData,
                                    @Nonnull AuthoredElementValues currentValues,
-                                   @Nonnull List<BaseFormElement> currentInputs) {
-            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, List.of(), true, null, false);
+                                   @Nonnull List<BaseFormElement> currentInputs,
+                                   @Nonnull Map<String, Object> runtimeValues) {
+            return new RowScope(List.of(rootElement), effectiveValues, elementStates, processData, List.of(), currentValues, currentInputs, runtimeValues, false, List.of(), true, null, false);
         }
     }
 
@@ -282,6 +303,12 @@ public class ElementDataTransformService {
         @Nullable
         private ReplicatingContainerLayoutElement computedBy() {
             return state != null && state.getValueSource() == EffectiveValueSource.Derived ? element : scope.computedBy();
+        }
+
+        /** The original rows of the array to which the list is written, or none if the form has no dynamic structures. */
+        @Nonnull
+        private List<?> runtimeRows() {
+            return scope.runtimeValues().get(element.getId()) instanceof List<?> rows ? rows : List.of();
         }
 
         /** The list with the inputs of its current rows, or {@code null} if they are the same. */
@@ -340,12 +367,10 @@ public class ElementDataTransformService {
         var element = list.element();
         // A list without rows has no value.
         var rows = scope.effectiveValues().get(element.getId()) instanceof List<?> values ? values : List.of();
-        var currentRows = Objects.requireNonNullElse(
-                ReplicatingContainerLayoutElement._formatValue(scope.currentValues().getLiteral(element.getId())),
-                List.<ReplicatingContainerLayoutElementValue>of()
-        );
+        var redirected = isRedirected(list, alignment.rootElements());
+        var currentRows = findCurrentRows(list, redirected);
         var currentElement = list.currentElement();
-        var rowListSegments = findRowListSegments(list);
+        var rowListSegments = redirected ? findWrittenRowListSegments(list) : findRowListSegments(list);
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
         var sharedOrder = rowListSegments.stream()
@@ -363,6 +388,9 @@ public class ElementDataTransformService {
             scope.effectiveValues().put(element.getId(), rows);
         } else if (list.computedBy() == null) {
             currentIndices = findRowIndices(rows, currentRows);
+            if (redirected && alignment.conflicts() != null && list.state() != null && hidesRows(list, currentRows, rowListSegments)) {
+                alignment.conflicts().add(new RowConflict(element, list.state(), null));
+            }
         } else {
             // A computation that does not read the rows cannot move them either, but it can return the IDs of other rows.
             var usePosition = rows.size() == currentRows.size()
@@ -403,6 +431,7 @@ public class ElementDataTransformService {
             // A shared array can have more rows than the values of this container.
             var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
             var currentRowValues = currentRow == null ? null : currentRow.getValues();
+            var runtimeRow = currentIndex >= 0 && currentIndex < list.runtimeRows().size() ? list.runtimeRows().get(currentIndex) : null;
             rowScopes.add(new RowScope(
                     element.getChildren(),
                     rowValues,
@@ -413,6 +442,8 @@ public class ElementDataTransformService {
                             : scope.payloadPath(),
                     currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
                     currentRow == null || currentElement == null ? List.of() : currentElement.getRowChildren(currentRow.getId()),
+                    Objects.requireNonNullElse(resolveReplicatingContainerItemValues(runtimeRow), Map.of()),
+                    redirected,
                     appendReplicationIndex(scope.replicationIndices(), rowIndex),
                     list.editable(),
                     list.computedBy(),
@@ -420,6 +451,94 @@ public class ElementDataTransformService {
             ));
         }
         return rowScopes;
+    }
+
+    /**
+     * Whether a dynamic structure writes the list to an array that has rows already and that the current rows do not come
+     * from. The process data must not lose what these rows contain.
+     */
+    private boolean isRedirected(@Nonnull ScopedList list, @Nonnull List<? extends BaseElement> rootElements) {
+        if (list.runtimeRows().isEmpty() || list.scope().redirected()) {
+            return !list.runtimeRows().isEmpty();
+        }
+
+        var readList = list.scope().currentInputs().isEmpty()
+                ? rootElements.stream()
+                        .filter(LayoutElement.class::isInstance)
+                        .flatMap(rootElement -> ((LayoutElement<?>) rootElement).findChild(list.element().getId(), ReplicatingContainerLayoutElement.class).stream())
+                        .findFirst()
+                        .orElse(null)
+                : list.currentElement();
+        if (readList == null) {
+            // Callers that name the inputs of the current values have read those of other inputs with their dynamic structures.
+            return list.scope().currentInputs().isEmpty();
+        }
+        var writtenSegments = findWrittenRowListSegments(list);
+        return !writtenSegments.isEmpty()
+                && Collections.disjoint(writtenSegments, findRowListSegments(readList, null, null, list.scope().replicationIndices()));
+    }
+
+    /** The arrays to which the rows of the list are written, without those that only its definition addresses. */
+    @Nonnull
+    private Set<List<String>> findWrittenRowListSegments(@Nonnull ScopedList list) {
+        var subStates = list.state() == null ? null : list.state().getSubStates();
+        if (StringUtils.isNotNullOrEmpty(list.element().getDestinationKey()) || subStates == null || subStates.isEmpty()) {
+            return findRowListSegments(list.element(), null, null, list.scope().replicationIndices());
+        }
+
+        var writtenSegments = new LinkedHashSet<List<String>>();
+        subStates.forEach(row -> list.element().getChildren().forEach(child ->
+                collectWildcardListSegments(child, row.getStates(), list.scope().replicationIndices(), writtenSegments)));
+        return writtenSegments;
+    }
+
+    /**
+     * The rows that the form is based on, at the positions of the rows in the array to which the list is written. If a
+     * dynamic structure has changed the array, people can have seen rows from elsewhere. These are matched like computed
+     * rows from other data, and rows of the array that people have not seen have no ID.
+     */
+    @Nonnull
+    private List<ReplicatingContainerLayoutElementValue> findCurrentRows(@Nonnull ScopedList list, boolean redirected) {
+        if (!redirected) {
+            return findShownRows(list);
+        }
+
+        var currentRows = new ArrayList<ReplicatingContainerLayoutElementValue>();
+        for (var row : list.runtimeRows()) {
+            var values = new AuthoredElementValues();
+            Objects.requireNonNullElse(resolveReplicatingContainerItemValues(row), Map.<String, Object>of()).forEach(values::putLiteral);
+            currentRows.add(new ReplicatingContainerLayoutElementValue().setSourceId(resolveReplicatingContainerItemId(row)).setValues(values));
+        }
+        if (list.computedBy() == null) {
+            var shownRows = findShownRows(list);
+            var rowsFromElsewhere = shownRows.stream().map(row -> new ReplicatingContainerLayoutElementValue()
+                    .setId(AuthoredInputValueService.isRandomRowId(row.getSourceId()) ? null : row.getSourceId())
+                    .setValues(row.getValues())).toList();
+            var usePosition = shownRows.size() == currentRows.size() && !haveOtherIds(list, rowsFromElsewhere, currentRows);
+            var indices = usePosition && canKeepPositions(list, rowsFromElsewhere, currentRows)
+                    ? IntStream.range(0, shownRows.size()).boxed().toList()
+                    : findComputedRowIndices(list, rowsFromElsewhere, currentRows, usePosition);
+            IntStream.range(0, shownRows.size()).filter(index -> indices.get(index) >= 0)
+                    .forEach(index -> currentRows.set(indices.get(index), shownRows.get(index)));
+        }
+        return currentRows;
+    }
+
+    @Nonnull
+    private static List<ReplicatingContainerLayoutElementValue> findShownRows(@Nonnull ScopedList list) {
+        return Objects.requireNonNullElse(
+                ReplicatingContainerLayoutElement._formatValue(list.scope().currentValues().getLiteral(list.element().getId())),
+                List.of()
+        );
+    }
+
+    /** Whether the array has a row that people have not seen, with data that the list does not contain either. */
+    private boolean hidesRows(@Nonnull ScopedList list,
+                              @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                              @Nonnull Set<List<String>> rowListSegments) {
+        return rowListSegments.stream().anyMatch(segments -> readPayloadValue(list.scope().payload(), segments, 0) instanceof List<?> items
+                && IntStream.range(0, Math.min(items.size(), currentRows.size())).anyMatch(index -> currentRows.get(index).getId() == null
+                        && items.get(index) instanceof Map<?, ?> item && hasOtherData(list, item, list.runtimeRows().get(index), segments)));
     }
 
     /** The rows of a list in the order that another list for the same array has decided. */

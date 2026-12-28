@@ -230,8 +230,8 @@ public class ElementDerivationService {
         ).forEach(conflict -> {
             if (conflict.state().getError() == null && !options.containsSkipErrors(conflict.list().getId())) {
                 conflict.state().setError(conflict.decidingList() == null
-                        ? "Die berechneten Datensätze lassen sich den vorhandenen Vorgangsdaten nicht eindeutig zuordnen. "
-                                + "Damit keine Angaben verloren gehen, kann die Aufgabe nicht abgeschlossen werden. Die Berechnung muss im Prozess angepasst werden."
+                        ? "Die Datensätze dieser Liste lassen sich den vorhandenen Vorgangsdaten nicht eindeutig zuordnen. "
+                                + "Damit keine Angaben verloren gehen, kann die Aufgabe nicht abgeschlossen werden. Die Liste oder ihre Berechnung muss im Prozess angepasst werden."
                         : "Diese Liste und " + (StringUtils.isNullOrEmpty(conflict.decidingList().getLabel())
                                 ? "eine andere Liste" : "die Liste " + StringUtils.quote(conflict.decidingList().getLabel()))
                                 + " enthalten Angaben zu denselben Datensätzen, wurden aber unterschiedlich geändert. Fügen Sie Datensätze in beiden Listen gleich hinzu "
