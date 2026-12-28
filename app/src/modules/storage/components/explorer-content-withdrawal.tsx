@@ -9,19 +9,20 @@ import {isApiError} from '../../../models/api-error';
  */
 export type ContentWithdrawal = 'access-refused' | 'provider-not-found';
 
+/** Whether the server refused the access: to someone who is not signed in or who lacks the permission. */
+export function isAccessRefused(error: unknown): boolean {
+    return isApiError(error) && (error.status === 401 || error.status === 403);
+}
+
 /** The withdrawal an answer of the server stands for, if it stands for one. */
 export function getContentWithdrawal(error: unknown): ContentWithdrawal | undefined {
-    if (!isApiError(error)) {
-        return undefined;
-    }
-
-    if (error.status === 401 || error.status === 403) {
+    if (isAccessRefused(error)) {
         return 'access-refused';
     }
 
     // The folders and the search of a storage provider answer "not found" for the provider only: a folder that does
     // not exist is answered with an empty list.
-    return error.status === 404 ? 'provider-not-found' : undefined;
+    return isApiError(error) && error.status === 404 ? 'provider-not-found' : undefined;
 }
 
 interface WithdrawnContentNoticeProps {

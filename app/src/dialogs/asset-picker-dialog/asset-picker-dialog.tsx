@@ -20,10 +20,11 @@ import {type StorageIndexItem} from '../../modules/storage/entities/storage-inde
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
 import {type Asset} from '../../modules/assets/models/asset';
 import {AssetExplorer} from '../../modules/storage/components/asset-explorer';
+import {isAccessRefused, WithdrawnContentNotice} from '../../modules/storage/components/explorer-content-withdrawal';
 import {useConfirm} from '../../providers/confirm-provider';
 import {getFileTypeFilterSummary} from '../../utils/file-type-label';
 import {type AssetStorageProvider} from '../../modules/assets/models/asset-storage-provider';
-import {useHasSystemPermission} from '../../modules/permissions/hooks/use-permissions';
+import {useHasSystemPermission, useRefreshPermissionSet} from '../../modules/permissions/hooks/use-permissions';
 import {Permission} from '../../data/permissions/permission';
 import {formatMissingPermissionTooltip} from '../../modules/permissions/utils/permission-utils';
 import {isApiError} from '../../models/api-error';
@@ -63,12 +64,16 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
     const confirm = useConfirm();
     const canReadAssets = useHasSystemPermission(Permission.ASSET_READ);
     const canUpdateAssets = useHasSystemPermission(Permission.ASSET_UPDATE);
+    const refreshPermissionSet = useRefreshPermissionSet();
     const [providers, setProviders] = useState<AssetStorageProvider[]>([]);
     const [isLoadingProviders, setIsLoadingProviders] = useState(false);
     const [providerLoadError, setProviderLoadError] = useState<ProviderLoadError>();
     const [selectedProviderId, setSelectedProviderId] = useState<number>();
     const [isProcessingSelection, setIsProcessingSelection] = useState(false);
     const [explorerReloadToken, setExplorerReloadToken] = useState(0);
+    // The provider for whose file the server refused the access. The picker makes way for a notice then, as it
+    // does itself when a list of its own is refused: the entries it has loaded may not be seen any more either.
+    const [refusedProviderId, setRefusedProviderId] = useState<number>();
     const [selectionProcessingMessage, setSelectionProcessingMessage] = useState<string>();
     const isProcessingSelectionRef = useRef(false);
     const providerLoadRequestRef = useRef(0);
@@ -168,6 +173,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         setIsProcessingSelection(false);
         setSelectionProcessingMessage(undefined);
         isProcessingSelectionRef.current = false;
+        setRefusedProviderId(undefined);
     }, [show]);
 
     const normalizedMimeTypes = useMemo(() => {
@@ -240,10 +246,19 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 reportVanishedFile(reportMissing);
                 return null;
             }
+            if (isAccessRefused(err)) {
+                // Who may not read this file may not see the other entries that were loaded before either. Left in
+                // the table, a public file among them could still be selected: it is taken over as it is listed.
+                setRefusedProviderId(item.storageProviderId);
+                if (isApiError(err) && err.status === 403) {
+                    // The rights known in the browser no longer match those on the server.
+                    refreshPermissionSet().catch(() => undefined);
+                }
+            }
             dispatch(showApiErrorSnackbar(err, 'Die ausgewählte Datei konnte nicht geladen werden.'));
             return null;
         }
-    }, [api, dispatch, lockAndReloadEntries, reportVanishedFile]);
+    }, [api, dispatch, lockAndReloadEntries, refreshPermissionSet, reportVanishedFile]);
 
     const handleSelectFile = useCallback(async (item: StorageIndexItem, reportMissing: () => void) => {
         if (item.directory || isProcessingSelectionRef.current) {
@@ -399,6 +414,11 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         reportVanishedFile(reportMissing);
                         return;
                     }
+                    if (isApiError(err) && err.status === 403) {
+                        // Publishing was refused, reading was not: the entries stay. The rights known in the
+                        // browser said that publishing was allowed, so they are loaded again.
+                        refreshPermissionSet().catch(() => undefined);
+                    }
                     dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht veröffentlicht werden.'));
                     return;
                 }
@@ -424,6 +444,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         confirm,
         dispatch,
         loadAssetForSelection,
+        refreshPermissionSet,
         reportVanishedFile,
         visibility,
         selectAsset,
@@ -618,16 +639,26 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     {!isLoadingProviders && selectedProviderId != null &&
                         (storageProviderId == null || selectedProviderId === storageProviderId) && (
                         <Box sx={{position: 'relative'}}>
-                            <AssetExplorer
-                                providerId={selectedProviderId}
-                                onFileSelect={handleSelectFile}
-                                filterMimeTypes={normalizedMimeTypes}
-                                filterVisibility={explorerVisibility}
-                                disableMissingFiles={true}
-                                reloadToken={explorerReloadToken}
-                                showTopNavigationBar={true}
-                                minGridHeight={460}
-                            />
+                            {/* The notice belongs to the provider the access was refused for. */}
+                            {refusedProviderId === selectedProviderId ? (
+                                <WithdrawnContentNotice
+                                    withdrawal="access-refused"
+                                    onRetry={() => {
+                                        setRefusedProviderId(undefined);
+                                    }}
+                                />
+                            ) : (
+                                <AssetExplorer
+                                    providerId={selectedProviderId}
+                                    onFileSelect={handleSelectFile}
+                                    filterMimeTypes={normalizedMimeTypes}
+                                    filterVisibility={explorerVisibility}
+                                    disableMissingFiles={true}
+                                    reloadToken={explorerReloadToken}
+                                    showTopNavigationBar={true}
+                                    minGridHeight={460}
+                                />
+                            )}
 
                             {isProcessingSelection && (
                                 <Stack

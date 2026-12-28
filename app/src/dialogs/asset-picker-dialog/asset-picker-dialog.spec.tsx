@@ -1,4 +1,4 @@
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {AssetPickerDialog} from './asset-picker-dialog';
 import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
@@ -12,6 +12,7 @@ const {
     listStorageProvidersSpy,
     retrieveAssetSpy,
     updateAssetSpy,
+    refreshPermissionSetSpy,
 } = vi.hoisted(() => ({
     dispatchSpy: vi.fn(),
     assetExplorerSpy: vi.fn(),
@@ -19,6 +20,7 @@ const {
     listStorageProvidersSpy: vi.fn(),
     retrieveAssetSpy: vi.fn(),
     updateAssetSpy: vi.fn(),
+    refreshPermissionSetSpy: vi.fn(),
 }));
 
 vi.mock('../../hooks/use-api', () => {
@@ -31,6 +33,7 @@ vi.mock('../../providers/confirm-provider', () => {
 });
 vi.mock('../../modules/permissions/hooks/use-permissions', () => ({
     useHasSystemPermission: () => true,
+    useRefreshPermissionSet: () => refreshPermissionSetSpy,
 }));
 vi.mock('../../modules/assets/assets-api-service', () => ({
     AssetsApiService: class {
@@ -50,12 +53,15 @@ describe('AssetPickerDialog', () => {
     const goneFileMessage = 'Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.';
     const missingFileMessage = 'Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
+    const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
+    const refusal = 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt. Seine Inhalte werden deshalb nicht mehr angezeigt.';
     /** What the picker is told when its host found out that the storage no longer has the selected file. */
     const reportMissing = vi.fn();
 
     beforeEach(() => {
         vi.clearAllMocks();
         confirmSpy.mockResolvedValue(true);
+        refreshPermissionSetSpy.mockResolvedValue(undefined);
         listStorageProvidersSpy.mockResolvedValue([
             {
                 id: 7,
@@ -252,6 +258,46 @@ describe('AssetPickerDialog', () => {
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
+        it('shows nothing loaded before once the server refuses to read the confirmed file', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockRejectedValue(refused);
+
+            await selectPrivateFile(onSelectAsset);
+
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            // The entries loaded before may not be seen any more. Left in place, another file of them could still
+            // be selected: a public one is taken over without another request.
+            expect(screen.getByRole('alert')).toHaveTextContent(refusal);
+            expect(screen.queryByTestId('asset-explorer')).not.toBeInTheDocument();
+            // The rights known in the browser are outdated, so they are loaded again.
+            expect(refreshPermissionSetSpy).toHaveBeenCalledOnce();
+        });
+
+        it('starts the picker anew on request after the server refused to read a file', async () => {
+            retrieveAssetSpy.mockRejectedValue(refused);
+            await selectPrivateFile();
+
+            fireEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'}));
+
+            expect(await screen.findByTestId('asset-explorer')).toBeInTheDocument();
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        });
+
+        it('keeps the entries when the server only refuses the publication', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            updateAssetSpy.mockRejectedValue(refused);
+
+            await selectPrivateFile(onSelectAsset);
+
+            // Who may not publish a file can still be allowed to read the files.
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(screen.getByTestId('asset-explorer')).toBeInTheDocument();
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(refreshPermissionSetSpy).toHaveBeenCalledOnce();
+        });
+
         it('loads the entries again when the confirmed file is gone', async () => {
             const onSelectAsset = vi.fn();
             // While the question was open, the file was deleted.
@@ -382,6 +428,19 @@ describe('AssetPickerDialog', () => {
             }));
             expect(reportMissing).toHaveBeenCalledOnce();
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('shows nothing loaded before once the server refuses to read the file', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockRejectedValue(refused);
+
+            await selectFileWithoutKey(onSelectAsset);
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(screen.getByRole('alert')).toHaveTextContent(refusal);
+            expect(screen.queryByTestId('asset-explorer')).not.toBeInTheDocument();
+            expect(reportMissing).not.toHaveBeenCalled();
+            expect(refreshPermissionSetSpy).toHaveBeenCalledOnce();
         });
 
         it('keeps the entries when the file cannot be loaded for another reason', async () => {
