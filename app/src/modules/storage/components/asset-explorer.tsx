@@ -50,6 +50,7 @@ import {type StorageIndexItem} from '../entities/storage-index-item-entity';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {isApiError} from '../../../models/api-error';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
+import {DisabledTooltip} from '../../../components/disabled-tooltip/disabled-tooltip';
 import {type ContentWithdrawal, getContentWithdrawal, WithdrawnContentNotice} from './explorer-content-withdrawal';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
@@ -127,19 +128,44 @@ function isNonPublicAsset(item: StorageIndexItem): boolean {
     return !isDirectory(item) && item.assetIsPrivate === true;
 }
 
-/** Why an entry of the table cannot be used, if it cannot. */
-function getDisabledEntryReason(item: StorageIndexItem, disableMissingFiles: boolean): string | undefined {
+/** Why an entry cannot be used, if it cannot. `missing` says whether the storage no longer has the entry. */
+function getDisabledEntryReason(item: StorageIndexItem, missing: boolean, disableMissingFiles: boolean): string | undefined {
     if (isDirectory(item)) {
         // The list of a folder the storage no longer has is empty. Opened, it would look like an existing folder
         // without entries.
-        return item.missing ? 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.' : undefined;
+        return missing ? 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.' : undefined;
     }
 
-    if (disableMissingFiles && item.missing) {
+    if (disableMissingFiles && missing) {
         return 'Diese Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     }
 
     return undefined;
+}
+
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+/**
+ * Takes over what an answer of the server says about its entries being missing in the storage. A later answer about
+ * an entry replaces an earlier one, so an entry the storage has again is no longer taken for a missing one.
+ */
+function withAnswerAbout(missingPaths: ReadonlySet<string>, entries: StorageIndexItem[]): ReadonlySet<string> {
+    let next: Set<string> | undefined;
+    for (const entry of entries) {
+        const missing = entry.missing === true;
+        if (missing === missingPaths.has(entry.pathFromRoot)) {
+            continue;
+        }
+
+        next ??= new Set(missingPaths);
+        if (missing) {
+            next.add(entry.pathFromRoot);
+        } else {
+            next.delete(entry.pathFromRoot);
+        }
+    }
+
+    return next ?? missingPaths;
 }
 
 function formatDateTime(dateString: string): string {
@@ -422,6 +448,13 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
     const [folderCache, setFolderCache] = useState<Record<string, StorageIndexItem[]>>({});
+    // The paths of the entries the latest answers state as missing in the storage. The list of a folder and the
+    // folder tree keep what they loaded, while every search asks anew. An entry a search states as missing can
+    // therefore still stand in such a list as if the storage had it.
+    const [missingPaths, setMissingPaths] = useState<ReadonlySet<string>>(NO_PATHS);
+    const isMissing = useCallback((item: StorageIndexItem): boolean => {
+        return item.missing === true || missingPaths.has(item.pathFromRoot);
+    }, [missingPaths]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
     const [probedPaths, setProbedPaths] = useState<Record<string, boolean>>({});
@@ -469,6 +502,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
+                setMissingPaths((paths) => withAnswerAbout(paths, items));
             })
             .catch((err) => {
                 reportWithdrawnContent(err);
@@ -538,6 +572,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
+                setMissingPaths((paths) => withAnswerAbout(paths, items));
             })
             .catch((err) => {
                 if (!isActive) {
@@ -615,6 +650,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     paginationModel: {page: searchPage, pageSize},
                     sortModel: sortField != null && sortOrder != null ? [{field: sortField, sort: sortOrder}] : [],
                 });
+                setMissingPaths((paths) => withAnswerAbout(paths, page.content));
             })
             .catch((err) => {
                 if (!isActive) {
@@ -814,7 +850,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                 const itemIsDirectory = isDirectory(item);
                 const containingFolderPath = getContainingFolderPath(item);
                 const itemIsNonPublicAsset = isNonPublicAsset(item);
-                const disabledReason = getDisabledEntryReason(item, disableMissingFiles);
+                const itemIsMissing = isMissing(item);
+                const disabledReason = getDisabledEntryReason(item, itemIsMissing, disableMissingFiles);
 
                 return (
                     <Stack
@@ -854,7 +891,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                             )}
                         </Box>
 
-                        {item.missing && (
+                        {itemIsMissing && (
                             <Tooltip
                                 title={disabledReason ?? 'Diese Datei fehlt im Speicher.'}
                                 arrow={true}
@@ -922,7 +959,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             valueGetter: (_, row) => instantToEpochMillis(row.updated),
             valueFormatter: (_, row) => formatDateTime(row.updated),
         },
-    ], [disableMissingFiles, hasActiveSearch]);
+    ], [disableMissingFiles, hasActiveSearch, isMissing]);
 
     const metadataEntries = useMemo(() => {
         if (dialogItem?.metadata == null) {
@@ -1091,52 +1128,67 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
 
         return children.map((folder) => {
             const pathFromRoot = normalizeDirectoryPath(folder.pathFromRoot);
+            const missingReason = getDisabledEntryReason(folder, isMissing(folder), disableMissingFiles);
+
+            const treeEntry = (
+                <ListItemButton
+                    dense={false}
+                    selected={currentPath === pathFromRoot}
+                    onClick={() => {
+                        navigateToFolder(pathFromRoot);
+                    }}
+                    sx={{
+                        pl: 0.75 + depth * 2.1,
+                        pr: 0.5,
+                        py: 0.5,
+                        borderRadius: 1,
+                        minHeight: treeItemHeightPx,
+                    }}
+                    disabled={searchHits != null || missingReason != null}
+                >
+                    {renderExpandButton(pathFromRoot)}
+
+                    <ListItemIcon sx={{minWidth: 26}}>
+                        <FolderOutlinedIcon fontSize="small"/>
+                    </ListItemIcon>
+                    <ListItemText
+                        primary={(
+                            <Typography
+                                variant="body2"
+                                title={folder.filename}
+                                sx={{
+                                    display: 'block',
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    maxWidth: '100%',
+                                }}
+                            >
+                                {folder.filename}
+                            </Typography>
+                        )}
+                    />
+                </ListItemButton>
+            );
 
             return (
                 <Box
                     key={pathFromRoot}
                     sx={{mb: `${treeItemGapPx}px`}}
                 >
-                    <ListItemButton
-                        dense={false}
-                        selected={currentPath === pathFromRoot}
-                        onClick={() => {
-                            navigateToFolder(pathFromRoot);
-                        }}
-                        sx={{
-                            pl: 0.75 + depth * 2.1,
-                            pr: 0.5,
-                            py: 0.5,
-                            borderRadius: 1,
-                            minHeight: treeItemHeightPx,
-                        }}
-                        disabled={searchHits != null}
-                    >
-                        {renderExpandButton(pathFromRoot)}
+                    {/* A disabled entry ignores the pointer, so only such an entry gets a wrapper that states the reason. */}
+                    {missingReason != null ? (
+                        <DisabledTooltip
+                            disabled={true}
+                            title={missingReason}
+                            wrapperSx={{display: 'block'}}
+                        >
+                            {treeEntry}
+                        </DisabledTooltip>
+                    ) : treeEntry}
 
-                        <ListItemIcon sx={{minWidth: 26}}>
-                            <FolderOutlinedIcon fontSize="small"/>
-                        </ListItemIcon>
-                        <ListItemText
-                            primary={(
-                                <Typography
-                                    variant="body2"
-                                    title={folder.filename}
-                                    sx={{
-                                        display: 'block',
-                                        whiteSpace: 'nowrap',
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        maxWidth: '100%',
-                                    }}
-                                >
-                                    {folder.filename}
-                                </Typography>
-                            )}
-                        />
-                    </ListItemButton>
-
-                    {isExpanded(pathFromRoot) && renderTree(pathFromRoot, depth + 1)}
+                    {/* Nothing below a folder the storage no longer has is offered. */}
+                    {missingReason == null && isExpanded(pathFromRoot) && renderTree(pathFromRoot, depth + 1)}
                 </Box>
             );
         });
@@ -1549,7 +1601,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                                     rowClasses.push('asset-explorer-row--non-public');
                                 }
 
-                                if (getDisabledEntryReason(params.row, disableMissingFiles) != null) {
+                                if (getDisabledEntryReason(params.row, isMissing(params.row), disableMissingFiles) != null) {
                                     rowClasses.push('asset-explorer-row--disabled');
                                 }
 
@@ -1558,7 +1610,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                             onRowClick={(params) => {
                                 const item = params.row;
 
-                                const disabledReason = getDisabledEntryReason(item, disableMissingFiles);
+                                const disabledReason = getDisabledEntryReason(item, isMissing(item), disableMissingFiles);
                                 if (disabledReason != null) {
                                     dispatch(showErrorSnackbar(disabledReason));
                                     return;
@@ -1691,7 +1743,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                                     size="small"
                                     variant="outlined"
                                 />
-                                {dialogItem.missing && <Chip
+                                {isMissing(dialogItem) && <Chip
                                     label="Fehlend"
                                     size="small"
                                     color="warning"

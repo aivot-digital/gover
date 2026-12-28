@@ -1229,6 +1229,102 @@ describe('AssetExplorer folders the storage no longer has', () => {
         expect(mocks.listFolderContent.mock.calls.map((call) => call[1])).toEqual(['/']);
     });
 
+    /** Loads the list of the root folder while the storage still has the folder, then lets a search state it as missing. */
+    async function afterSearchStatedFolderAsMissing() {
+        serveHits([missingFolder]);
+        searchFor('alt');
+        await showsNames(['Alt-Archiv']);
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+        searchFor('');
+        await showsNames(['Alt-Archiv', 'eins.txt']);
+    }
+
+    it('keeps a folder a search stated as missing locked in the list of its folder', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Alt-Archiv'), file('eins.txt')]});
+        await renderExplorer();
+        await showsNames(['Alt-Archiv', 'eins.txt']);
+        expect(within(nameCells()[0]).queryByText('Fehlend')).not.toBeInTheDocument();
+
+        await afterSearchStatedFolderAsMissing();
+
+        // The list is older than the answer of the search. What the search said about the folder still holds.
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+        await user.click(await findInTable('Alt-Archiv'));
+        await tableHasSettled();
+        expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: refusal}),
+        }));
+        expect(names()).toEqual(['Alt-Archiv', 'eins.txt']);
+        expect(mocks.listFolderContent.mock.calls.map((call) => call[1])).toEqual(['/']);
+    });
+
+    it('does not open such a folder from the folder tree either', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Alt-Archiv'), file('eins.txt')]});
+        await renderExplorer();
+        await showsNames(['Alt-Archiv', 'eins.txt']);
+        // The entry of the folder tree is the only button named after the folder; the rows of the table are none.
+        const treeEntry = () => screen.getByRole('button', {name: /Alt-Archiv/});
+        expect(treeEntry()).not.toHaveAttribute('aria-disabled', 'true');
+
+        await afterSearchStatedFolderAsMissing();
+
+        expect(treeEntry()).toHaveAttribute('aria-disabled', 'true');
+        await user.hover(treeEntry().parentElement!);
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(refusal);
+        expect(mocks.listFolderContent.mock.calls.map((call) => call[1])).toEqual(['/']);
+    });
+
+    it('opens the folder again once a later list of the server contains it', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Alt-Archiv'), file('eins.txt')], '/Alt-Archiv/': [file('bericht.txt', '/Alt-Archiv/')]});
+        const explorer = (reloadToken: number) => (
+            <ThemeProvider theme={theme}>
+                <AssetExplorer
+                    providerId={7}
+                    showTopNavigationBar={true}
+                    reloadToken={reloadToken}
+                />
+            </ThemeProvider>
+        );
+        const view = render(explorer(0));
+        await screen.findByRole('grid');
+        await showsNames(['Alt-Archiv', 'eins.txt']);
+        await afterSearchStatedFolderAsMissing();
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+
+        // The entries are loaded again, and the list of the server contains the folder: the storage has it.
+        view.rerender(explorer(1));
+        await waitFor(() => expect(mocks.listFolderContent).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(within(nameCells()[0]).queryByText('Fehlend')).not.toBeInTheDocument());
+        await user.click(await findInTable('Alt-Archiv'));
+
+        await showsNames(['bericht.txt']);
+    });
+
+    it('keeps a file a search stated as missing locked for selection in the list of its folder', async () => {
+        const user = userEvent.setup();
+        const onFileSelect = vi.fn();
+        serveFolders({'/': [file('alt.txt'), file('eins.txt')]});
+        serveHits([{...file('alt.txt'), missing: true}]);
+        await renderExplorer({onFileSelect, disableMissingFiles: true});
+        await showsNames(['alt.txt', 'eins.txt']);
+        searchFor('alt');
+        await showsNames(['alt.txt']);
+        searchFor('');
+        await showsNames(['alt.txt', 'eins.txt']);
+
+        await user.click(await findInTable('alt.txt'));
+        await tableHasSettled();
+
+        expect(within(nameCells()[0]).getByText('Fehlend')).toBeVisible();
+        expect(onFileSelect).not.toHaveBeenCalled();
+        expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Diese Datei fehlt im Speicher und kann nicht ausgewählt werden.'}),
+        }));
+    });
+
     it('still opens a folder the storage has', async () => {
         const user = userEvent.setup();
         serveFolders({'/': [folder('Bilder')], '/Bilder/': [file('logo.png', '/Bilder/')]});
