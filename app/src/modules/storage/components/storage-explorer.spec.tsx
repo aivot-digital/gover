@@ -883,6 +883,36 @@ describe('StorageExplorer when the server withdraws the content of the storage p
         expect(screen.queryByRole('grid')).not.toBeInTheDocument();
     });
 
+    it('does not replace the explorer started anew when a request of the previous one is refused late', async () => {
+        const user = userEvent.setup();
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        // The folder tree asks for the subfolders of "Archiv"; the answer is still on its way.
+        mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? rootFolder : await late.promise;
+        });
+        serveHits(numbered(37));
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 1 Dateien');
+        await user.click(screen.getByRole('button', {name: 'Unterordner laden'}));
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        mocks.search.mockRejectedValueOnce(refused);
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+        await user.click(startAnew());
+        await screen.findByText('1 Ordner, 1 Dateien');
+        mocks.dispatch.mockClear();
+
+        // The answer to the request of the previous explorer arrives: a refusal.
+        await act(async () => late.reject(refused));
+        await tableHasSettled();
+
+        // It says nothing about the explorer that was started since, so that one stays and reports nothing.
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(names()).toEqual(['Archiv', 'urlaub-01.txt']);
+        expect(mocks.dispatch).not.toHaveBeenCalled();
+    });
+
     it('shows nothing loaded before once a folder is refused', async () => {
         const user = userEvent.setup();
         refuseArchive();

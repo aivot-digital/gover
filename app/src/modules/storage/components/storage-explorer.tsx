@@ -329,6 +329,17 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         onContentWithdrawn(withdrawal);
     }, [onContentWithdrawn, refreshPermissionSet]);
 
+    // Whether this explorer is still the one on the screen. An answer that arrives after it was replaced, for
+    // example by one started anew, says nothing about its successor: a refusal among such answers must not take
+    // the successor off the screen again.
+    const isOnScreenRef = useRef(false);
+    useEffect(() => {
+        isOnScreenRef.current = true;
+        return () => {
+            isOnScreenRef.current = false;
+        };
+    }, []);
+
     const [provider, setProvider] = useState<StorageProviderEntity>();
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
@@ -390,16 +401,28 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
         void fetchFolderItems(normalizedPath)
             .then((items) => {
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+
                 setFolderCache((prev) => ({
                     ...prev,
                     [normalizedPath]: items.filter((item) => isDirectory(item)),
                 }));
             })
             .catch((err) => {
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+
                 reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+
                 setTreeLoadingPaths((prev) => ({
                     ...prev,
                     [normalizedPath]: false,
