@@ -100,7 +100,7 @@ public class ProcessInstanceEventController {
 
     @GetMapping("history/")
     @Operation(summary = "Retrieve Process Instance History Events",
-            description = "Retrieve a scoped page of history events enriched with staff names. Task scope requires a task ID and includes only manual interventions from previous restart attempts. ManualInterventions, InstanceErrors and PaymentWarnings are paged independently of tasks. PaymentWarnings includes refund notices for replaced attempts. Requires process_instance.read for this instance. Maximum page size: 100.")
+            description = "Retrieve a scoped page of history events enriched with staff names. Task scope requires a task ID. From previous restart attempts it includes only manual interventions and execution notices, i.e. notices on an unknown outcome or on an outcome that arrived after the task had ended. ManualInterventions, InstanceErrors, PaymentWarnings and ExecutionNotices are paged independently of tasks. PaymentWarnings includes refund notices for replaced attempts. ExecutionNotices includes only execution notices of restarted tasks without a replacement and of their previous attempts. Requires process_instance.read for this instance. Maximum page size: 100.")
     public Page<ProcessInstanceEventLogDTO.Entry> getHistoryEvents(
             @Nullable @AuthenticationPrincipal Jwt jwt,
             @Nonnull @RequestParam Long processInstanceId,
