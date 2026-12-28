@@ -48,6 +48,8 @@ import ContentCopyOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outline
 import LockOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Lock';
 import {type StorageIndexItem} from '../entities/storage-index-item-entity';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
+import {isApiError} from '../../../models/api-error';
+import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {humanizeFileSize, pluralize} from '../../../utils/humanization-utils';
@@ -324,6 +326,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     } = props;
 
     const dispatch = useAppDispatch();
+    const refreshPermissionSet = useRefreshPermissionSet();
 
     const [provider, setProvider] = useState<AssetStorageProvider>();
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
@@ -555,9 +558,15 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                 }
 
                 // Hits of this search stay in the table: only another page, page size or order of them could not
-                // be loaded. Hits of another search do not answer this one, so the table shows the folder again.
-                setSearchResults((loaded) => (loaded?.searchKey === searchKey ? loaded : undefined));
+                // be loaded. Hits of another search do not answer this one. A refused access is no passing failure
+                // either: it says that the hits loaded before may not be seen any more, so they do not stay.
+                const accessRefused = isApiError(err) && (err.status === 401 || err.status === 403);
+                setSearchResults((loaded) => (!accessRefused && loaded?.searchKey === searchKey ? loaded : undefined));
                 setSearchLoadError(true);
+                if (isApiError(err) && err.status === 403) {
+                    // The rights known in the browser no longer match those on the server.
+                    refreshPermissionSet().catch(() => undefined);
+                }
                 dispatch(showApiErrorSnackbar(err, 'Bei der Suche ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
@@ -579,6 +588,7 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         filterVisibility,
         pageSize,
         providerId,
+        refreshPermissionSet,
         searchKey,
         searchPage,
         searchRetryCount,
@@ -603,8 +613,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     const requestedHitsPaginationModel = useMemo<GridPaginationModel>(() => {
         return {page: searchPage, pageSize};
     }, [pageSize, searchPage]);
+    // Without hits there is no page to state but the first. The table would correct any other page itself and so
+    // ask the search again, although only a new attempt is to do that.
+    const noHitsPaginationModel = useMemo<GridPaginationModel>(() => {
+        return {page: 0, pageSize};
+    }, [pageSize]);
     const tablePaginationModel = hasActiveSearch
-        ? keptHits?.paginationModel ?? requestedHitsPaginationModel
+        ? keptHits?.paginationModel ?? (searchHits != null ? requestedHitsPaginationModel : noHitsPaginationModel)
         : paginationModel;
     const tableSortModel = keptHits?.sortModel ?? sortModel;
 

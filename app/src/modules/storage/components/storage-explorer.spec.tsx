@@ -15,10 +15,12 @@ const mocks = vi.hoisted(() => ({
     retrieve: vi.fn(),
     getFolder: vi.fn(),
     search: vi.fn(),
+    refreshPermissionSet: vi.fn(),
 }));
 
 vi.mock('../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => mocks.dispatch}));
 vi.mock('simplebar-react', () => ({default: ({children}: {children: ReactNode}) => <div>{children}</div>}));
+vi.mock('../../permissions/hooks/use-permissions', () => ({useRefreshPermissionSet: () => mocks.refreshPermissionSet}));
 vi.mock('../storage-providers-api-service', () => ({
     StorageProvidersApiService: class {
         retrieve = mocks.retrieve;
@@ -165,6 +167,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     // Answers a test queued for single requests and did not use must not reach the next test.
     mocks.search.mockReset();
+    mocks.refreshPermissionSet.mockResolvedValue(undefined);
     vi.stubGlobal('ResizeObserver', class {
         observe(): void {}
 
@@ -550,6 +553,34 @@ describe('StorageExplorer when a search request fails', () => {
         expect(screen.getByText('37 Treffer')).toBeVisible();
         // Nothing asks the search again on its own.
         expect(requestedPages()).toEqual([0, 1]);
+    });
+
+    it('removes the hits when the access to another page of them is refused', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(37));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 37');
+        mocks.search.mockRejectedValueOnce({status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true});
+
+        await user.click(nextPage());
+        await screen.findByRole('alert');
+        await tableHasSettled();
+
+        // Unlike a lost connection, a refusal says that the hits loaded before may not be seen any more.
+        expect(names()).toEqual([]);
+        expect(screen.queryByText('37 Treffer')).not.toBeInTheDocument();
+        expect(searchError()).toHaveTextContent('Die Suche konnte nicht ausgeführt werden.');
+        // The rights known in the browser are outdated, so they are loaded again.
+        expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
+        expect(requestedPages()).toEqual([0, 1]);
+    });
+
+    it('does not load the rights again when a page fails for another reason', async () => {
+        await afterFailedSecondPage();
+        await tableHasSettled();
+
+        expect(mocks.refreshPermissionSet).not.toHaveBeenCalled();
     });
 
     it('loads the page that failed on request', async () => {
