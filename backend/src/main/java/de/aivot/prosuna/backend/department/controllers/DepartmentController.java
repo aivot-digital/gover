@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.audit.enums.AuditAction;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
+import de.aivot.prosuna.backend.department.dtos.DepartmentDeletionCheckResponseDTO;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.filters.DepartmentFilter;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
@@ -30,6 +31,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -228,6 +230,37 @@ public class DepartmentController {
         return savedDepartment;
     }
 
+    @GetMapping("{id}/deletion-check/")
+    @Operation(
+            summary = "Check whether a department can be deleted",
+            description = "Returns what currently keeps a department from being deleted. The number of managed " +
+                    "processes includes processes the requesting account may not read. Requires the permission `" +
+                    DepartmentPermissionProvider.DEPARTMENT_DELETE +
+                    "` for the affected organisation unit or at system level."
+    )
+    public DepartmentDeletionCheckResponseDTO checkDeletion(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @PathVariable Integer id
+    ) throws ResponseException {
+        var user = userService
+                .fromJWT(jwt)
+                .orElseThrow(ResponseException::unauthorized);
+
+        // The count reveals that processes exist which the account may not read. Only accounts that may delete the
+        // department need to know that, so the check requires the same permission as the deletion.
+        permissionService.requireDepartmentPermission(
+                user.getId(),
+                id,
+                DepartmentPermissionProvider.DEPARTMENT_DELETE
+        );
+
+        if (!departmentRepository.existsById(id)) {
+            throw ResponseException.notFound();
+        }
+
+        return new DepartmentDeletionCheckResponseDTO(departmentService.countManagedProcesses(id));
+    }
+
     @DeleteMapping("{id}/")
     @Operation(
             summary = "Delete department",
@@ -253,6 +286,12 @@ public class DepartmentController {
                 .findById(id)
                 .orElseThrow(ResponseException::notFound);
 
+        // The deletion moves the sub-departments to the top level; their state before it is needed for the audit log.
+        var subDepartmentStates = new LinkedHashMap<Integer, Map<String, Object>>();
+        for (var subDepartment : departmentRepository.findAllByParentDepartmentId(id)) {
+            subDepartmentStates.put(subDepartment.getId(), AuditLogPayload.toMap(subDepartment));
+        }
+
         departmentService.delete(id);
 
         auditService.create()
@@ -271,5 +310,31 @@ public class DepartmentController {
                 )
                 .log();
 
+        for (var subDepartmentState : subDepartmentStates.entrySet()) {
+            var subDepartment = departmentRepository
+                    .findById(subDepartmentState.getKey())
+                    .orElse(null);
+            if (subDepartment == null) {
+                continue;
+            }
+
+            auditService.create()
+                    .withUser(user)
+                    .withAuditAction(AuditAction.Update, DepartmentEntity.class,
+                            subDepartment.getId(),
+                            "id",
+                            Map.of(
+                                    "name", subDepartment.getName()
+                            ))
+                    .withDiff(subDepartmentState.getValue(), AuditLogPayload.toMap(subDepartment))
+                    .withMessage(
+                            "Die Organisationseinheit %s mit der ID %s wurde auf die höchste Ebene verschoben, weil die Mitarbeiter:in %s die übergeordnete Organisationseinheit %s gelöscht hat. Bisher geerbte Angaben wurden als eigene Angaben gespeichert.",
+                            StringUtils.quote(subDepartment.getName()),
+                            StringUtils.quote(String.valueOf(subDepartment.getId())),
+                            StringUtils.quote(user.getFullName()),
+                            StringUtils.quote(dep.getName())
+                    )
+                    .log();
+        }
     }
 }

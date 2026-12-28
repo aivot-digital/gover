@@ -291,7 +291,7 @@ export function DataObjectItemDetailsPageIndex() {
                             value={currentDataObjectItem.id}
                             onChange={handleInputChange('id')}
                             disabled={true}
-                            hint="Dient dem Zugriff auf dieses Datenobjekt. Der Schlüssel muss eindeutig sein und darf nur alphanumerische Zeichen und Unterstriche (_) enthalten. Der Schlüssel darf nicht mit einer Zahl beginnen. Der Schlüssel kann nicht geändert werden, nachdem das Datenobjekt erstellt wurde."
+                            hint="Dient dem Zugriff auf dieses Datenobjekt. Der Bezeichner wird beim Anlegen festgelegt und kann danach nicht mehr geändert werden."
                         />
                     </Grid>
 

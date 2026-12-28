@@ -28,6 +28,8 @@ import java.util.*;
 
 @Component
 public class KeyCloakApiService {
+    static final int USER_LIST_PAGE_SIZE = 1000;
+
     private final static Logger logger = LoggerFactory.getLogger(KeyCloakApiService.class);
 
     private final KeycloakConfig keyCloakOIDCConfig;
@@ -116,10 +118,28 @@ public class KeyCloakApiService {
         return createdUser.orElseThrow(() -> ResponseException.internalServerError(lookupFailureMessage));
     }
 
+    /**
+     * Lists all users of the realm. Keycloak returns at most one page per request, so the pages are requested until
+     * one is not full.
+     */
     public Collection<KeycloakUser> listUsers() throws ResponseException {
+        var users = new ArrayList<KeycloakUser>();
+
+        var first = 0;
+        Collection<KeycloakUser> page;
+        do {
+            page = listUsersPage(first);
+            users.addAll(page);
+            first += USER_LIST_PAGE_SIZE;
+        } while (page.size() >= USER_LIST_PAGE_SIZE);
+
+        return users;
+    }
+
+    private Collection<KeycloakUser> listUsersPage(int first) throws ResponseException {
         HttpResponse<String> response;
         try {
-            response = get("/users?max=1000");
+            response = get("/users?first=" + first + "&max=" + USER_LIST_PAGE_SIZE);
         } catch (URISyntaxException | IOException | HttpConnectionException e) {
             throw ResponseException.internalServerError("Die Liste der Mitarbeiter:innen konnte nicht geladen werden.", e);
         }
