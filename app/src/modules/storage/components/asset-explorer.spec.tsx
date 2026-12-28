@@ -244,6 +244,45 @@ describe('AssetExplorer search paging', () => {
         await waitFor(() => expect(names()).toHaveLength(24));
     });
 
+    it('keeps the place in the hits when another page size is chosen', async () => {
+        const user = userEvent.setup();
+        serveHits(numbered(60));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 60');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 60');
+        await user.click(nextPage());
+        await screen.findByText('25–36 von 60');
+
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+
+        // The first hit shown so far is the 25th. With 24 rows a page it is the first one of the second page.
+        expect(await screen.findByText('25–48 von 60')).toBeVisible();
+        expect(requests().at(-1)).toEqual({term: 'treffer', page: 1, size: 24});
+        await showsNames(numbered(60).slice(24, 48).map((item) => item.filename));
+    });
+
+    it('keeps the place in a folder when another page size is chosen', async () => {
+        const user = userEvent.setup();
+        const files = numbered(60, 'datei');
+        serveFolders({'/': files});
+        await renderExplorer();
+        await screen.findByText('1–12 von 60');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 60');
+        await user.click(nextPage());
+        await screen.findByText('25–36 von 60');
+
+        await user.click(rowsPerPage());
+        await user.click(screen.getByRole('option', {name: '24'}));
+        await tableHasSettled();
+
+        expect(screen.getByText('25–48 von 60')).toBeVisible();
+        expect(names()).toEqual(files.slice(24, 48).map((item) => item.filename));
+    });
+
     it('sorts the hits on the server and starts again at the first page', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));

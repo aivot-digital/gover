@@ -583,7 +583,17 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         setSearch(nextSearch);
     };
 
-    const handlePaginationModelChange = (nextPaginationModel: GridPaginationModel): void => {
+    const handlePaginationModelChange = (changedPaginationModel: GridPaginationModel): void => {
+        // For another page size the table keeps the number of the page and so jumps to other rows; rows in between
+        // are skipped. The place is kept instead: the page that holds the row shown first so far.
+        const shown = tablePaginationModel;
+        const nextPaginationModel = changedPaginationModel.pageSize === shown.pageSize
+            ? changedPaginationModel
+            : {
+                page: Math.floor(shown.page * shown.pageSize / changedPaginationModel.pageSize),
+                pageSize: changedPaginationModel.pageSize,
+            };
+
         if (!hasActiveSearch) {
             setPaginationModel(nextPaginationModel);
             return;
