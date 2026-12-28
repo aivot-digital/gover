@@ -1140,6 +1140,64 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void numberedRowsOfAnotherListDoNotHideTheIdsOfTheProcessData() throws Exception {
+        var ada = Map.<String, Object>of("id", 1, "name", "Ada", "age", 33, "pets", List.of(Map.of("id", 1, "name", "Mia", "chip", 1), Map.of("id", 2, "name", "Rex", "chip", 2)));
+        var bob = Map.<String, Object>of("id", 2, "name", "Bob", "age", 41, "pets", List.of());
+        var asBob = "$.members.filter(member => member.id === 1).map(member => ({id: member.id, values: {memberName: 'Bob', petsList: ";
+
+        // Only the rows of the nested list are numbered, however the code of the function writes them.
+        for (var pets : List.of(
+                "member.pets.map((pet, index) => ({id: index + 1, values: {petName: pet.name}}))",
+                "member.pets.map((pet, index) => ({'id': index + 1, petName: pet.name + ''}))",
+                "[...member.pets.map((pet, index) => ({petName: ['(', pet.name].at(1), id: index + 1}))]")) {
+            assertEquals(List.of(Map.of("id", 1, "name", "Bob", "age", 33, "pets", ada.get("pets"))), completeMembersWithPets(asBob + pets + "}}))", List.of(ada, bob)), pets);
+        }
+        for (var functions : List.of(
+                "const toPet = (pet, index) => ({id: index + 1, petName: pet.name}); ",
+                "const toValues = pet => ({petName: pet.name}); const toPet = (pet, index) => ({id: index + 1, values: toValues(pet)}); ",
+                "function toValues(pet) { return {petName: pet.name}; }\nconst toPet = (pet, index) => ({id: index + 1, values: toValues(pet)})\n",
+                "const toPet = (pet, index) => { const values = {petName: pet.name}; return {id: index + 1, values}; }; ")) {
+            assertEquals(List.of(Map.of("id", 1, "name", "Bob", "age", 33, "pets", ada.get("pets"))),
+                    completeMembersWithPets(functions + asBob + "member.pets.map(toPet)}}))", List.of(ada, bob)), functions);
+        }
+
+        // Only the rows of the outer list are numbered.
+        var rexAsMia = List.of(Map.of("id", 1, "name", "Mia", "chip", 1));
+        assertEquals(List.of(Map.of("id", 1, "name", "Ada", "age", 33, "pets", rexAsMia)), completeMembersWithPets(
+                "$.members.filter(member => member.id === 1).map((member, index) => ({id: index + 1, values: {memberName: member.name, "
+                        + "petsList: member.pets.slice(0, 1).map(pet => ({id: pet.id, values: {petName: 'Mia'}}))}}))", List.of(ada, bob)));
+        assertEquals(List.of(Map.of("id", 2, "name", "Bob", "age", 41, "pets", List.of(Map.of("id", 1, "name", "Rex", "chip", 7)))), completeMembersWithPets(
+                "$.members.filter(member => member.id === 2).map((member, index) => ({id: index + 1, values: {memberName: member.name, "
+                        + "petsList: member.pets.slice(0, 1).map(pet => ({id: pet.id, values: {petName: 'Rex'}}))}}))",
+                List.of(ada, Map.of("id", 2, "name", "Bob", "age", 41, "pets", List.of(Map.of("id", 1, "name", "Kim", "chip", 7), Map.of("id", 2, "name", "Rex", "chip", 8))))));
+
+        // Nothing shows which list has the numbers, and the ID contradicts the name.
+        var numbered = "const numbered = (rows, toValues) => rows.map((row, index) => ({id: index + 1, values: toValues(row)})); ";
+        assertThrows(ResponseException.class, () -> completeMembersWithPets(numbered + "const toMember = member => ({memberName: 'Bob', petsList: numbered(member.pets, pet => ({petName: pet.name}))}); "
+                + "$.members.filter(member => member.id === 1).map(member => ({id: member.id, values: toMember(member)}))", List.of(ada, bob)));
+    }
+
+    @Test
+    void computedRowsThatWereNumberedBeforeKeepTheRowsThatTheyShow() throws Exception {
+        var ada = Map.<String, Object>of("id", 1, "name", "Ada", "age", 33, "pets", List.of());
+        var bob = Map.<String, Object>of("id", 2, "name", "Bob", "age", 41, "pets", List.of(Map.of("id", 1, "name", "Rex", "chip", 2)));
+        var numbered = "$.members.filter(member => member.age > 40).map((member, index) => ({...member, id: index + 1})).map(member => ({id: member.id, values: {memberName: member.name";
+
+        assertEquals(List.of(bob), completeMembers(numbered + "}}))", List.of(ada, bob)));
+        // The numbers can come from a function whose name says nothing, or from the rows of the nested list.
+        for (var pets : List.of("({id: pet.id, petName: pet.name})", "({petName: pet.name})", "{ const values = {petName: pet.name}; return {id: index + 1, values}; }")) {
+            assertEquals(List.of(bob), completeMembersWithPets(numbered + ", petsList: member.pets.map((pet, index) => " + pets + ")}}))", List.of(ada, bob)), pets);
+        }
+    }
+
+    private Object completeMembersWithPets(String code, List<?> members) throws Exception {
+        var list = ListRowTestSupport.membersListWithPets();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
+        return complete(list, Map.of("members", members)).getProcessData().get("members");
+    }
+
+    @Test
     void computedRowsBelongToTheIdThatTheComputationReturnsWhateverTheyShow() throws Exception {
         var ada = Map.<String, Object>of("id", 1, "name", "offen", "age", 33);
         var bob = Map.<String, Object>of("id", 2, "name", "erledigt", "age", 41);
