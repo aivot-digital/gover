@@ -29,10 +29,11 @@ import {alpha} from '@mui/material/styles';
 import {
     DataGrid,
     type GridColDef,
+    type GridColumnDimensions,
+    type GridInitialState,
     type GridPaginationModel,
     type GridRenderCellParams,
     type GridSortModel,
-    useGridApiRef,
 } from '@mui/x-data-grid';
 import SimpleBar from 'simplebar-react';
 import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Folder';
@@ -535,14 +536,17 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
     // paging and sorting them is the server's part.
     const tableMode = searchHits != null ? 'server' : 'client';
 
-    const gridApiRef = useGridApiRef();
-    // Workaround for the DataGrid: rows that arrive in the same render as a new sorting mode are still handled in
-    // the previous mode. A folder shown after a search would stay in the order of the server although the header
-    // shows a sorting, and the first page of hits would be sorted in the browser. The effect has to be a passive
-    // one: it runs after the table has taken the new rows, a layout effect would run before.
-    useEffect(() => {
-        gridApiRef.current?.applySorting();
-    }, [gridApiRef, tableMode]);
+    // The DataGrid keeps a page, a row count and a sorting mode of its own. When rows arrive together with another
+    // mode, it still handles them in its previous state: a folder shown after a search was left unsorted or opened
+    // on its last page. A table of its own for the folder and for the hits starts without such a state.
+    const tableKey = tableMode;
+
+    // The widths the user dragged columns to. A table that replaces another one starts with them, so that the
+    // columns keep their widths when the table changes between the folder and the hits.
+    const [columnDimensions, setColumnDimensions] = useState<Record<string, GridColumnDimensions>>({});
+    const tableInitialState = useMemo<GridInitialState>(() => {
+        return {columns: {dimensions: columnDimensions}};
+    }, [columnDimensions]);
 
     const rows = useMemo(() => {
         return searchHits?.content ?? filteredItems;
@@ -1287,7 +1291,8 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                         )}
 
                         <DataGrid
-                            apiRef={gridApiRef}
+                            key={tableKey}
+                            initialState={tableInitialState}
                             rows={rows}
                             columns={columns}
                             getRowId={(row) => row.pathFromRoot}
@@ -1305,6 +1310,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
                             sortingMode={tableMode}
                             sortModel={sortModel}
                             onSortModelChange={handleSortModelChange}
+                            onColumnWidthChange={(params) => {
+                                // A column with a width of its own no longer shares the free width of the table.
+                                setColumnDimensions((dimensions) => ({
+                                    ...dimensions,
+                                    [params.colDef.field]: {width: params.width, flex: 0},
+                                }));
+                            }}
                             getRowClassName={(params) => {
                                 const rowClasses: string[] = [];
 

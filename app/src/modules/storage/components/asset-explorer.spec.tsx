@@ -95,7 +95,7 @@ async function renderExplorer(props: Partial<ComponentProps<typeof AssetExplorer
             />
         </ThemeProvider>,
     );
-    return await screen.findByRole('grid');
+    await screen.findByRole('grid');
 }
 
 const searchField = () => screen.getByRole<HTMLInputElement>('searchbox', {name: 'Dateien oder Ordner suchen'});
@@ -106,20 +106,50 @@ function searchFor(term: string) {
     fireEvent.blur(searchField());
 }
 
+/** The table. It is looked up for every use: the folder and the search hits are shown by a table of their own. */
+const table = () => screen.getByRole('grid');
+
 /** The names in the table, row by row. */
-const names = (grid: HTMLElement) => within(grid)
+const names = () => within(table())
     .getAllByRole('row')
     .slice(1)
     .map((row) => within(row).getAllByRole('gridcell')[0].textContent);
 
 /** Waits until the table shows exactly these names. It renders new rows a moment after the texts around it. */
-const showsNames = (grid: HTMLElement, expected: string[]) => waitFor(() => expect(names(grid)).toEqual(expected));
+const showsNames = (expected: string[]) => waitFor(() => expect(names()).toEqual(expected));
+
+/** Waits for a text in the table. Every attempt looks the table up again, see `table`. */
+const findInTable = (text: string) => waitFor(() => within(table()).getByText(text));
+
+/**
+ * Gives the table the time for what it does a moment after it received new rows, for example correcting its page.
+ * What is asserted after this is the state the table stays in.
+ */
+const tableHasSettled = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+const nextPage = () => screen.getByRole('button', {name: 'Zur nächsten Seite'});
 
 /** A column header. Once the column is sorted, its name also contains the label of the sort icon. */
 const columnHeader = (label: string) => screen.getByRole('columnheader', {name: new RegExp(`^${label}`)});
 
 /** The page size field of the table. The test environment has no layout, in which the table hides the field. */
 const rowsPerPage = () => screen.getByRole('combobox', {name: /Zeilen pro Seite/, hidden: true});
+
+/**
+ * Drags the right edge of a column to the right. The edge has no role and no name, so it is found by its class. The
+ * test environment has no layout, in which the column ends up exactly as wide as the edge was dragged.
+ */
+function dragColumnEdge(label: string, distance: number) {
+    const edge = columnHeader(label).querySelector('.MuiDataGrid-columnSeparator--resizable');
+    if (edge == null) {
+        throw new Error(`The column "${label}" has no edge to drag.`);
+    }
+    fireEvent.mouseDown(edge, {button: 0, clientX: 100});
+    fireEvent.mouseMove(document, {buttons: 1, clientX: 100 + distance});
+    fireEvent.mouseUp(document, {clientX: 100 + distance});
+}
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -144,55 +174,55 @@ beforeEach(() => {
 describe('AssetExplorer search paging', () => {
     it('requests the first page of hits in the page size of the table', async () => {
         serveHits(numbered(37));
-        const grid = await renderExplorer();
+        await renderExplorer();
 
         searchFor('treffer');
 
         expect(await screen.findByText('37 Treffer')).toBeVisible();
         expect(requests()).toEqual([{term: 'treffer', page: 0, size: 12}]);
-        await showsNames(grid, numbered(12).map((item) => item.filename));
+        await showsNames(numbered(12).map((item) => item.filename));
         expect(screen.getByText('1–12 von 37')).toBeVisible();
     });
 
     it('loads the next page from the server when paging on', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));
-        const grid = await renderExplorer();
+        await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
 
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
 
         expect(await screen.findByText('13–24 von 37')).toBeVisible();
         expect(requests()).toEqual([
             {term: 'treffer', page: 0, size: 12},
             {term: 'treffer', page: 1, size: 12},
         ]);
-        await showsNames(grid, numbered(37).slice(12, 24).map((item) => item.filename));
+        await showsNames(numbered(37).slice(12, 24).map((item) => item.filename));
         expect(screen.getByText('37 Treffer')).toBeVisible();
     });
 
     it('reaches the last hit and offers no page behind it', async () => {
         const user = userEvent.setup();
         serveHits(numbered(25));
-        const grid = await renderExplorer();
+        await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 25');
 
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 25');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
 
         expect(await screen.findByText('25–25 von 25')).toBeVisible();
-        await showsNames(grid, ['treffer-25.txt']);
-        expect(screen.getByRole('button', {name: 'Zur nächsten Seite'})).toBeDisabled();
+        await showsNames(['treffer-25.txt']);
+        expect(nextPage()).toBeDisabled();
         expect(requests().map((request) => request.page)).toEqual([0, 1, 2]);
     });
 
     it('requests the rows per page chosen in the table', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));
-        const grid = await renderExplorer();
+        await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
 
@@ -201,7 +231,7 @@ describe('AssetExplorer search paging', () => {
 
         expect(await screen.findByText('1–24 von 37')).toBeVisible();
         expect(requests().at(-1)).toEqual({term: 'treffer', page: 0, size: 24});
-        await waitFor(() => expect(names(grid)).toHaveLength(24));
+        await waitFor(() => expect(names()).toHaveLength(24));
     });
 
     it('sorts the hits on the server and starts again at the first page', async () => {
@@ -210,7 +240,7 @@ describe('AssetExplorer search paging', () => {
         await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 37');
 
         await user.click(columnHeader('Name'));
@@ -227,7 +257,7 @@ describe('AssetExplorer search paging', () => {
         await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 37');
 
         serveHits(numbered(20, 'neu'));
@@ -242,32 +272,54 @@ describe('AssetExplorer search paging', () => {
         mocks.search
             .mockReturnValueOnce(outdated.promise)
             .mockResolvedValueOnce(pageOf([file('neu.txt')], 0, 1));
-        const grid = await renderExplorer();
+        await renderExplorer();
 
         searchFor('alt');
         searchFor('neu');
-        expect(await within(grid).findByText('neu.txt')).toBeVisible();
+        expect(await findInTable('neu.txt')).toBeVisible();
         await act(async () => outdated.resolve(pageOf([file('alt.txt')], 0, 1)));
 
-        await showsNames(grid, ['neu.txt']);
+        await showsNames(['neu.txt']);
     });
 
     it('shows the folder again after the search is cleared', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));
-        const grid = await renderExplorer();
+        await renderExplorer();
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 37');
 
         searchFor('');
 
         expect(await screen.findByText('1 Ordner, 2 Dateien')).toBeVisible();
-        await showsNames(grid, ['Bilder', 'eins.txt', 'zwei.txt']);
+        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
         // The folder is paged in the browser again: the table counts its own rows.
         expect(screen.getByText('1–3 von 3')).toBeVisible();
         expect(requests()).toHaveLength(2);
+    });
+
+    it('shows the folder from its first page after the search is cleared on the third page of hits', async () => {
+        const user = userEvent.setup();
+        // The folder has two pages. The third page of hits lies behind its last page.
+        const files = numbered(15, 'datei');
+        serveFolders({'/': files});
+        serveHits(numbered(60));
+        await renderExplorer();
+        searchFor('treffer');
+        await screen.findByText('1–12 von 60');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 60');
+        await user.click(nextPage());
+        await screen.findByText('25–36 von 60');
+
+        searchFor('');
+        await screen.findByText('0 Ordner, 15 Dateien');
+        await tableHasSettled();
+
+        expect(screen.getByText('1–12 von 15')).toBeVisible();
+        expect(names()).toEqual(files.slice(0, 12).map((item) => item.filename));
     });
 
     it('keeps the selection criteria of the file picker in every page request', async () => {
@@ -277,7 +329,7 @@ describe('AssetExplorer search paging', () => {
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
 
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 37');
 
         for (const call of mocks.search.mock.calls) {
@@ -295,7 +347,7 @@ describe('AssetExplorer search paging', () => {
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
 
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
 
         expect(await screen.findByText('Die Suche konnte nicht ausgeführt werden.')).toBeVisible();
     });
@@ -314,7 +366,7 @@ describe('AssetExplorer search paging', () => {
         await screen.findByRole('grid');
         searchFor('treffer');
         await screen.findByText('1–12 von 37');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
+        await user.click(nextPage());
         await screen.findByText('13–24 von 37');
 
         view.rerender(
@@ -324,7 +376,7 @@ describe('AssetExplorer search paging', () => {
         );
 
         expect(await screen.findByText('1–12 von 15')).toBeVisible();
-        await showsNames(screen.getByRole('grid'), other.slice(0, 12).map((item) => item.filename));
+        await showsNames(other.slice(0, 12).map((item) => item.filename));
     });
 });
 
@@ -335,15 +387,15 @@ describe('AssetExplorer folders among the search hits', () => {
         const user = userEvent.setup();
         serveFolders({'/': [folder('Archiv-2025'), file('Haushalt-2025.pdf')], '/Archiv-2025/': archive});
         serveHits([folder('Archiv-2025'), ...archive, file('Haushalt-2025.pdf')]);
-        const grid = await renderExplorer();
+        await renderExplorer();
         searchFor('2025');
         await screen.findByText('4 Treffer');
 
-        await user.click(within(grid).getByText('Archiv-2025'));
+        await user.click(within(table()).getByText('Archiv-2025'));
 
         expect(await screen.findByText('0 Ordner, 2 Dateien')).toBeVisible();
         expect(searchField()).toHaveValue('');
-        await showsNames(grid, ['Bericht.pdf', 'Protokoll.pdf']);
+        await showsNames(['Bericht.pdf', 'Protokoll.pdf']);
         expect(within(screen.getByRole('navigation', {name: 'Ordnerpfad'})).getByRole('button', {name: 'Archiv-2025'})).toBeVisible();
         expect(requests()).toHaveLength(1);
     });
@@ -351,27 +403,32 @@ describe('AssetExplorer folders among the search hits', () => {
     it('starts on the first page of the opened folder', async () => {
         const user = userEvent.setup();
         const large = numbered(15, 'datei').map((item) => file(item.filename, '/Zweite-Seite/'));
-        serveFolders({'/': [folder('Zweite-Seite')], '/Zweite-Seite/': large});
-        serveHits([...numbered(12), folder('Zweite-Seite'), ...large]);
-        const grid = await renderExplorer();
+        // Both folders have two pages. The folder to open is a hit of the third page, which lies behind their last.
+        serveFolders({'/': [folder('Zweite-Seite'), ...numbered(14, 'ablage')], '/Zweite-Seite/': large});
+        serveHits([...numbered(24), folder('Zweite-Seite'), ...large]);
+        await renderExplorer();
         searchFor('e');
-        await screen.findByText('1–12 von 28');
-        await user.click(screen.getByRole('button', {name: 'Zur nächsten Seite'}));
-        await screen.findByText('13–24 von 28');
+        await screen.findByText('1–12 von 40');
+        await user.click(nextPage());
+        await screen.findByText('13–24 von 40');
+        await user.click(nextPage());
+        await screen.findByText('25–36 von 40');
 
-        await user.click(within(grid).getByText('Zweite-Seite'));
+        await user.click(within(table()).getByText('Zweite-Seite'));
+        await screen.findByText('0 Ordner, 15 Dateien');
+        await tableHasSettled();
 
-        expect(await screen.findByText('1–12 von 15')).toBeVisible();
-        await showsNames(grid, large.slice(0, 12).map((item) => item.filename));
+        expect(screen.getByText('1–12 von 15')).toBeVisible();
+        expect(names()).toEqual(large.slice(0, 12).map((item) => item.filename));
     });
 
     it('leaves the search when a folder of the path bar is opened', async () => {
         const user = userEvent.setup();
         serveFolders({'/': [folder('Archiv-2025'), file('Haushalt-2025.pdf')], '/Archiv-2025/': archive});
         serveHits([file('Haushalt-2025.pdf')]);
-        const grid = await renderExplorer();
-        await user.click(await within(grid).findByText('Archiv-2025'));
-        await within(grid).findByText('Bericht.pdf');
+        await renderExplorer();
+        await user.click(await findInTable('Archiv-2025'));
+        await findInTable('Bericht.pdf');
         searchFor('haushalt');
         await screen.findByText('1 Treffer');
 
@@ -379,7 +436,29 @@ describe('AssetExplorer folders among the search hits', () => {
 
         expect(await screen.findByText('1 Ordner, 1 Datei')).toBeVisible();
         expect(searchField()).toHaveValue('');
-        await showsNames(grid, ['Archiv-2025', 'Haushalt-2025.pdf']);
+        await showsNames(['Archiv-2025', 'Haushalt-2025.pdf']);
+    });
+});
+
+describe('AssetExplorer column widths', () => {
+    it('keeps a width set by hand when the table changes between the folder and the hits', async () => {
+        serveHits([file('treffer.txt')]);
+        await renderExplorer();
+        await findInTable('eins.txt');
+        dragColumnEdge('Typ', 233);
+        await waitFor(() => expect(columnHeader('Typ')).toHaveStyle({width: '233px'}));
+
+        searchFor('treffer');
+        await screen.findByText('1 Treffer');
+        await showsNames(['treffer.txt']);
+
+        expect(columnHeader('Typ')).toHaveStyle({width: '233px'});
+
+        searchFor('');
+        await screen.findByText('1 Ordner, 2 Dateien');
+        await showsNames(['Bilder', 'eins.txt', 'zwei.txt']);
+
+        expect(columnHeader('Typ')).toHaveStyle({width: '233px'});
     });
 });
 
@@ -396,22 +475,22 @@ describe('AssetExplorer sorting by the time of the last change', () => {
     it('orders the files of a folder by time, not by the displayed text', async () => {
         const user = userEvent.setup();
         serveFolders({'/': files});
-        const grid = await renderExplorer();
-        await within(grid).findByText('Briefkopf.docx');
+        await renderExplorer();
+        await findInTable('Briefkopf.docx');
 
         await user.click(columnHeader('Aktualisiert'));
-        await showsNames(grid, oldestFirst);
+        await showsNames(oldestFirst);
 
         await user.click(columnHeader('Aktualisiert'));
-        await showsNames(grid, [...oldestFirst].reverse());
+        await showsNames([...oldestFirst].reverse());
     });
 
     it('still displays the time in the German format of the application time zone', async () => {
         serveFolders({'/': files});
-        const grid = await renderExplorer();
+        await renderExplorer();
 
-        expect(await within(grid).findByText('03.01.2027, 09:15 Uhr')).toBeVisible();
-        expect(within(grid).getByText('15.08.2026, 18:40 Uhr')).toBeVisible();
+        expect(await findInTable('03.01.2027, 09:15 Uhr')).toBeVisible();
+        expect(within(table()).getByText('15.08.2026, 18:40 Uhr')).toBeVisible();
     });
 
     it('asks the server to sort the hits of a search by time', async () => {
@@ -440,17 +519,17 @@ describe('AssetExplorer sorting when the search starts and ends', () => {
         const user = userEvent.setup();
         serveFolders({'/': files});
         serveHits([file('a.txt')]);
-        const grid = await renderExplorer();
-        await showsNames(grid, asListed);
+        await renderExplorer();
+        await showsNames(asListed);
         await user.click(columnHeader('Name'));
-        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+        await showsNames(['a.txt', 'b.txt', 'c.txt']);
         searchFor('a');
         await screen.findByText('1 Treffer');
 
         searchFor('');
 
         expect(await screen.findByText('0 Ordner, 3 Dateien')).toBeVisible();
-        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+        await showsNames(['a.txt', 'b.txt', 'c.txt']);
         // The header still shows the sorting, so the rows have to follow it.
         expect(columnHeader('Name')).toHaveAttribute('aria-sort', 'ascending');
     });
@@ -459,18 +538,18 @@ describe('AssetExplorer sorting when the search starts and ends', () => {
         const user = userEvent.setup();
         serveFolders({'/': files});
         serveHits([file('a.txt')]);
-        const grid = await renderExplorer();
-        await showsNames(grid, asListed);
+        await renderExplorer();
+        await showsNames(asListed);
         await user.click(columnHeader('Aktualisiert'));
         await user.click(columnHeader('Aktualisiert'));
-        await showsNames(grid, ['b.txt', 'c.txt', 'a.txt']);
+        await showsNames(['b.txt', 'c.txt', 'a.txt']);
         searchFor('a');
         await screen.findByText('1 Treffer');
 
         searchFor('');
 
         expect(await screen.findByText('0 Ordner, 3 Dateien')).toBeVisible();
-        await showsNames(grid, ['b.txt', 'c.txt', 'a.txt']);
+        await showsNames(['b.txt', 'c.txt', 'a.txt']);
     });
 
     it('shows the hits in the order of the server when a sorted folder is searched', async () => {
@@ -478,15 +557,15 @@ describe('AssetExplorer sorting when the search starts and ends', () => {
         serveFolders({'/': files});
         // The server decides the order of the hits. Sorted in the browser, "alpha.txt" would come first.
         serveHits([file('zeta.txt'), file('alpha.txt')]);
-        const grid = await renderExplorer();
-        await showsNames(grid, asListed);
+        await renderExplorer();
+        await showsNames(asListed);
         await user.click(columnHeader('Name'));
-        await showsNames(grid, ['a.txt', 'b.txt', 'c.txt']);
+        await showsNames(['a.txt', 'b.txt', 'c.txt']);
 
         searchFor('txt');
 
         expect(await screen.findByText('2 Treffer')).toBeVisible();
-        await showsNames(grid, ['zeta.txt', 'alpha.txt']);
+        await showsNames(['zeta.txt', 'alpha.txt']);
         expect(requests().at(-1)).toEqual({term: 'txt', page: 0, size: 12, sort: 'filename', order: 'asc'});
     });
 });
