@@ -285,14 +285,18 @@ public class StorageProviderController {
 
     @Nonnull
     private static String getNormalizedPath(HttpServletRequest request, boolean isDirectory) throws ResponseException {
-        var pathParts = request
+        var requestUrl = request
                 .getRequestURL()
-                .toString()
-                .split(isDirectory ? "/folders/" : "/files/");
+                .toString();
+
+        // The path starts behind the first marker of the address. Everything after it belongs to the path, also a
+        // folder that has the name of the marker itself.
+        var marker = isDirectory ? "/folders/" : "/files/";
+        var markerIndex = requestUrl.indexOf(marker);
 
         String normalizedPath = "/";
-        if (pathParts.length > 1) {
-            normalizedPath = pathParts[1];
+        if (markerIndex >= 0) {
+            normalizedPath = requestUrl.substring(markerIndex + marker.length());
 
             if (!normalizedPath.startsWith("/")) {
                 normalizedPath = "/" + normalizedPath;
