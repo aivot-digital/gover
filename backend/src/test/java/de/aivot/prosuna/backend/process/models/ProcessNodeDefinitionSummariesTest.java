@@ -387,6 +387,39 @@ class ProcessNodeDefinitionSummariesTest {
     }
 
     @Test
+    void httpSummaryNamesTheRecordedRequestAndWhereTheResultIsWithoutRepeatingContents() throws Exception {
+        var config = new HttpActionNodeV1Config();
+        config.responseConfig = new HttpActionNodeV1Config.ResponseConfig();
+        config.responseConfig.responseBodyType = HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML;
+        task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null, Map.of("endpoint", ExecutionSummaryMarkdown.safeUrl("https://fachsystem.example.org/api"))));
+        task.setNodeData(Map.of(
+                "statusCode", 200,
+                "rawBody", "<antwort>response-secret</antwort>",
+                "headers", Map.of("content-type", List.of("application/xml")),
+                "request", Map.of(
+                        "method", "POST",
+                        "contentType", "multipart/form-data",
+                        "bodySizeBytes", 2048,
+                        "headerNames", List.of("Authorization", "X-API-Key"),
+                        "attachments", List.of(Map.of("fieldName", "file", "fileName", "nachweis.pdf", "sizeBytes", 2000))
+                )
+        ));
+        node.setDescription(null);
+
+        var markdown = summary(instantiate(HttpActionNodeV1.class), config);
+
+        assertEquals("Die HTTP-Schnittstelle wurde am 01.10.2026 um 12:00:00 Uhr aufgerufen."
+                + "\n\nEndpunkt\n:   https://fachsystem\\.example\\.org/api"
+                + "\n\nAnfrage\n:   POST, multipart/form\\-data, 2048 Bytes"
+                + "\n\nGesendete HTTP\\-Header\n:   Authorization, X\\-API\\-Key"
+                + "\n\nGesendete Anlagen\n:   nachweis\\.pdf"
+                + "\n\nHTTP\\-Statuscode\n:   200 (Erfolgreiche HTTP-Antwort)"
+                + "\n\nAntwortformat \\(Content\\-Type\\)\n:   application/xml"
+                + "\n\nVerarbeitetes Ergebnis\n:   Antwortdaten aus XML als JSON\\-Struktur in den Elementdaten", markdown);
+        assertFalse(markdown.contains("secret"));
+    }
+
+    @Test
     void historicalHttpSummaryUsesTheSanitizedConfigurationWhenTheEndpointWasNotSaved() throws Exception {
         var config = new HttpActionNodeV1Config();
         config.url = "https://user:password@legacy.example.test:8443/api?token=secret#secret";

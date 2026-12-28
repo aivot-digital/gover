@@ -1,0 +1,228 @@
+package de.aivot.prosuna.backend.plugins.core.v1.storage;
+
+import io.minio.BucketExistsArgs;
+import io.minio.CopyObjectArgs;
+import io.minio.GetObjectArgs;
+import io.minio.GetObjectResponse;
+import io.minio.Http;
+import io.minio.ListObjectsArgs;
+import io.minio.MinioClient;
+import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
+import io.minio.RemoveObjectsArgs;
+import io.minio.Result;
+import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
+import io.minio.errors.MinioException;
+import io.minio.messages.DeleteResult;
+import io.minio.messages.Item;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
+import okhttp3.OkHttpClient;
+
+import java.io.IOException;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+import java.util.function.Supplier;
+
+/**
+ * The client through which the S3 storage provider sends every request. It reports a connection that failed or broke
+ * off as a {@link ConnectionFailedException}.
+ * <p>
+ * The MinIO client reports the answers of the storage as a {@link MinioException}, but a failed connection as an
+ * unchecked {@link IllegalStateException}. Left as it is, that exception passes every handler of the provider and
+ * reaches users as an internal error with the technical message of the HTTP client. The provider can only send the
+ * requests this client offers, so none of them can leave out the translation.
+ * <p>
+ * The MinIO client also shortens the failure: of a failure with a cause it only keeps the cause. A time limit of the
+ * HTTP client then arrives as a closed socket and an untrusted certificate as a certificate error outside of any
+ * connection. {@link #newHttpClient()} therefore records the failure where the request is sent.
+ */
+final class S3Client {
+    private final MinioClient client;
+
+    S3Client(@Nonnull MinioClient client) {
+        this.client = client;
+    }
+
+    /**
+     * Creates the HTTP client for the MinIO client of a storage provider. It hands a failed connection on in a form
+     * the MinIO client passes through unchanged, so that this client can report the whole failure.
+     */
+    @Nonnull
+    static OkHttpClient newHttpClient() {
+        return Http
+                .newDefaultClient()
+                .newBuilder()
+                .addInterceptor(chain -> {
+                    try {
+                        return chain.proceed(chain.request());
+                    } catch (IOException e) {
+                        throw new FailedExchange(e);
+                    }
+                })
+                .build();
+    }
+
+    boolean bucketExists(@Nonnull BucketExistsArgs args) throws MinioException {
+        return send(() -> client.bucketExists(args));
+    }
+
+    void putObject(@Nonnull PutObjectArgs args) throws MinioException {
+        send(() -> client.putObject(args));
+    }
+
+    void removeObject(@Nonnull RemoveObjectArgs args) throws MinioException {
+        send(() -> {
+            client.removeObject(args);
+            return null;
+        });
+    }
+
+    @Nonnull
+    StatObjectResponse statObject(@Nonnull StatObjectArgs args) throws MinioException {
+        return send(() -> client.statObject(args));
+    }
+
+    void copyObject(@Nonnull CopyObjectArgs args) throws MinioException {
+        send(() -> client.copyObject(args));
+    }
+
+    @Nonnull
+    GetObjectResponse getObject(@Nonnull GetObjectArgs args) throws MinioException {
+        return send(() -> client.getObject(args));
+    }
+
+    /**
+     * Lists objects. The storage is only asked while the entries are read, so a failure of that request is delivered
+     * as the last entry: its {@link Result#get()} throws the failure.
+     */
+    @Nonnull
+    Iterable<Result<Item>> listObjects(@Nonnull ListObjectsArgs args) {
+        return () -> new Entries<>(() -> client.listObjects(args));
+    }
+
+    /**
+     * Removes objects. The storage is only asked while the entries are read, which name the objects that could not
+     * be removed; a failure of that request is delivered as the last entry.
+     */
+    @Nonnull
+    Iterable<Result<DeleteResult.Error>> removeObjects(@Nonnull RemoveObjectsArgs args) {
+        return () -> new Entries<>(() -> client.removeObjects(args));
+    }
+
+    private static <T> T send(@Nonnull Request<T> request) throws MinioException {
+        try {
+            return request.send();
+        } catch (IllegalStateException e) {
+            var connectionFailure = asConnectionFailure(e);
+            if (connectionFailure == null) {
+                throw e;
+            }
+            throw connectionFailure;
+        }
+    }
+
+    /** Returns the failed connection an exception of the MinIO client stands for, or {@code null} if it is none. */
+    @Nullable
+    private static ConnectionFailedException asConnectionFailure(@Nonnull IllegalStateException exception) {
+        if (exception.getCause() instanceof FailedExchange exchange) {
+            return new ConnectionFailedException(exchange.failure);
+        }
+        // The MinIO client can also fail outside the exchange itself, for example while it reads an answer.
+        if (exception.getCause() instanceof IOException connectionFailure) {
+            return new ConnectionFailedException(connectionFailure);
+        }
+        return null;
+    }
+
+    @FunctionalInterface
+    private interface Request<T> {
+        T send() throws MinioException;
+    }
+
+    /**
+     * The entries of a request that is sent while they are read. An iterator cannot fail with a checked exception,
+     * so a failed connection ends the entries with one that carries the failure.
+     */
+    private static final class Entries<T> implements Iterator<Result<T>> {
+        private final Supplier<Iterable<Result<T>>> request;
+        @Nullable
+        private Iterator<Result<T>> entries;
+        @Nullable
+        private ConnectionFailedException pendingFailure;
+        private boolean ended;
+
+        private Entries(@Nonnull Supplier<Iterable<Result<T>>> request) {
+            this.request = request;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (pendingFailure != null) {
+                return true;
+            }
+            if (ended) {
+                return false;
+            }
+            try {
+                if (entries == null) {
+                    entries = request.get().iterator();
+                }
+                return entries.hasNext();
+            } catch (IllegalStateException e) {
+                pendingFailure = asConnectionFailure(e);
+                if (pendingFailure == null) {
+                    throw e;
+                }
+                return true;
+            }
+        }
+
+        @Override
+        public Result<T> next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            if (pendingFailure != null) {
+                return failedWith(pendingFailure);
+            }
+            try {
+                return entries.next();
+            } catch (IllegalStateException e) {
+                var connectionFailure = asConnectionFailure(e);
+                if (connectionFailure == null) {
+                    throw e;
+                }
+                return failedWith(connectionFailure);
+            }
+        }
+
+        @Nonnull
+        private Result<T> failedWith(@Nonnull ConnectionFailedException failure) {
+            pendingFailure = null;
+            ended = true;
+            return new Result<>(failure);
+        }
+    }
+
+    /**
+     * Carries the failure of an exchange through the MinIO client. It has no cause on purpose, because the MinIO
+     * client would otherwise keep the cause instead of this exception.
+     */
+    private static final class FailedExchange extends IOException {
+        private final IOException failure;
+
+        private FailedExchange(@Nonnull IOException failure) {
+            super(failure.getMessage());
+            this.failure = failure;
+        }
+    }
+
+    /** The connection to the storage failed or broke off, so the storage did not answer the request. */
+    static final class ConnectionFailedException extends MinioException {
+        ConnectionFailedException(@Nonnull IOException cause) {
+            super(cause);
+        }
+    }
+}

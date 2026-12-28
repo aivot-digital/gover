@@ -228,10 +228,11 @@ export function UserListPage() {
                         einsehen.
                     </Typography>
                     <Typography sx={{mt: 2}}>
-                        Informationen zu Mitarbeitenden werden von einem Identitätsanbieter (IdP)
-                        bereitgestellt.
-                        Änderungen an den hier angezeigten Daten sind nur über die Verwaltungsoberfläche des
-                        Identitätsanbieters möglich.
+                        Die Konten werden bei einem Identitätsanbieter (IdP) geführt und mit Prosuna abgeglichen.
+                        Mit den erforderlichen Berechtigungen können Sie Konten hier anlegen, bearbeiten und löschen.
+                        Prosuna überträgt diese Änderungen an den Identitätsanbieter.
+                        Stammt ein Konto aus einem dort angebundenen Verzeichnis, hängt es von dessen Einrichtung
+                        ab, ob Änderungen übernommen werden.
                     </Typography>
                 </>
             ),

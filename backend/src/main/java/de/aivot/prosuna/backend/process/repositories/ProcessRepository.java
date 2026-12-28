@@ -71,4 +71,8 @@ public interface ProcessRepository extends JpaRepository<ProcessEntity, Integer>
     boolean existsBySlugAndIdIsNot(@Nonnull String slug, @Nonnull Integer id);
 
     long countByPublishedVersionIsNotNull();
+
+    boolean existsByDepartmentId(@Nonnull Integer departmentId);
+
+    long countByDepartmentId(@Nonnull Integer departmentId);
 }

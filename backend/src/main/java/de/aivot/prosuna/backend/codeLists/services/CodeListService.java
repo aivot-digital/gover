@@ -47,6 +47,8 @@ import java.util.stream.IntStream;
 @Service
 public class CodeListService implements EntityService<CodeListEntity, String> {
     private static final int MAX_COLUMN_KEY_LENGTH = 255;
+    // Matches the length of the column code_lists.source_ref.
+    private static final int MAX_SOURCE_REF_LENGTH = 96;
     // FastCSV 4 exposes the failing record's physical start line only in its exception messages.
     private static final Pattern CSV_ERROR_LINE = Pattern.compile(
             "(?:^Record |[Rr]ecord starting at line |^Exception when reading record that started in line )([1-9][0-9]*)\\b"
@@ -899,6 +901,15 @@ public class CodeListService implements EntityService<CodeListEntity, String> {
 
         if (isSyncable(codeListEntity) && codeListEntity.getSourceRef().isBlank()) {
             throw ResponseException.badRequest("Die Quelle der Codeliste darf nicht leer sein.");
+        }
+
+        // The column holds at most this many characters. Without the check, a longer reference such as a long
+        // XRepository URN fails when it is written to the database.
+        if (codeListEntity.getSourceRef().length() > MAX_SOURCE_REF_LENGTH) {
+            throw ResponseException.badRequest(
+                    "Die Quellenreferenz der Codeliste darf maximal %d Zeichen lang sein.",
+                    MAX_SOURCE_REF_LENGTH
+            );
         }
 
         normalizeColumnMappings(codeListEntity);

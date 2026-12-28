@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {type ElkNode} from 'elkjs/lib/elk.bundled.js';
 import {ElkLoadError} from '../../../../utils/elk-loader';
-import {OrganizationChartFlow} from './organization-chart-flow';
+import {MemoryRouter} from 'react-router-dom';
+import {OrganizationChartFlow, OrganizationChartNodeCard} from './organization-chart-flow';
 import {type OrganizationChartDepartmentItem} from './organization-chart-types';
 
 const {getElk, fitView} = vi.hoisted(() => ({getElk: vi.fn(), fitView: vi.fn()}));
@@ -67,5 +68,35 @@ describe('OrganizationChartFlow loading', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(screen.getByText('Neu')).toBeVisible();
         expect(screen.queryByText('Alt')).not.toBeInTheDocument();
+    });
+});
+
+describe('OrganizationChartNodeCard', () => {
+    function renderCard(permissions: {canReadDetails: boolean; canReadMemberships: boolean}) {
+        render(
+            <MemoryRouter>
+                <OrganizationChartNodeCard
+                    data={{
+                        itemType: 'department',
+                        item: {...department(1, 'Beschaffung'), ...permissions},
+                        height: 200,
+                        canReadUsers: false,
+                        canReadMemberships: permissions.canReadMemberships,
+                    }}
+                />
+            </MemoryRouter>,
+        );
+    }
+
+    it('links to the members when the department and its memberships are readable', () => {
+        renderCard({canReadDetails: true, canReadMemberships: true});
+
+        expect(screen.getByRole('link', {name: 'Verwalten'})).toHaveAttribute('href', '/departments/1/members');
+    });
+
+    it('disables the members link without read access to the department itself', () => {
+        renderCard({canReadDetails: false, canReadMemberships: true});
+
+        expect(screen.getByText('Verwalten')).toHaveAttribute('aria-disabled', 'true');
     });
 });

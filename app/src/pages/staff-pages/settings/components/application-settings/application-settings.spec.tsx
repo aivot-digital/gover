@@ -1,7 +1,8 @@
 import {act, render, screen, waitFor} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import {configureStore} from '@reduxjs/toolkit';
 import {Provider} from 'react-redux';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {Permission} from '../../../../../data/permissions/permission';
 import {SystemConfigKeys} from '../../../../../data/system-config-keys';
 import {type Page} from '../../../../../models/dtos/page';
@@ -12,6 +13,7 @@ import {type SystemRoleEntity} from '../../../../../modules/system/entities/syst
 import {ThemesApiService} from '../../../../../modules/themes/themes-api-service';
 import {type ThemeResponseDTO} from '../../../../../modules/themes/models/theme';
 import {systemConfigReducer} from '../../../../../slices/system-config-slice';
+import {ModuleFlag} from '../../../../../utils/module-flags';
 import {ApplicationSettings} from './application-settings';
 
 const mocks = vi.hoisted(() => ({
@@ -99,6 +101,12 @@ const systemConfigs: SystemConfigResponseDto[] = [
 ];
 
 describe('ApplicationSettings', () => {
+    const initialModuleFlags = AppConfig.moduleFlags;
+
+    afterEach(() => {
+        AppConfig.moduleFlags = initialModuleFlags;
+    });
+
     beforeEach(() => {
         vi.restoreAllMocks();
         mocks.confirm.mockReset();
@@ -191,6 +199,42 @@ describe('ApplicationSettings', () => {
             'aria-disabled',
             'true',
         );
+    });
+
+    it.each([
+        ['Öffentliches Formularverzeichnis vollständig deaktivieren', SystemConfigKeys.provider.listingPage.disableProsunaListingPage],
+        ['Link zum Formularverzeichnis ausblenden', SystemConfigKeys.provider.listingPage.disableListingPageLink],
+    ])('keeps "%s" checked after saving', async (label, key) => {
+        AppConfig.moduleFlags = [ModuleFlag.Form];
+        // The form only submits with the required organization name.
+        vi.mocked(SystemConfigsApiService.prototype.listAll).mockResolvedValue(page([
+            ...systemConfigs,
+            {key: SystemConfigKeys.provider.name, value: 'Bad Musterstadt', publicConfig: true},
+        ]));
+        // The API answers with the typed value of the config definition, a boolean for these checkboxes.
+        const update = vi.spyOn(SystemConfigsApiService.prototype, 'update').mockResolvedValue({
+            key,
+            value: true,
+            publicConfig: true,
+        });
+        const user = userEvent.setup();
+
+        const {store} = renderApplicationSettings();
+
+        const checkbox = await screen.findByRole('checkbox', {name: label});
+        await waitFor(() => {
+            expect(checkbox).toBeEnabled();
+        });
+
+        await user.click(checkbox);
+        await user.click(screen.getByRole('button', {name: 'Speichern'}));
+
+        await waitFor(() => {
+            expect(update).toHaveBeenCalledWith(key, {value: 'true', changeConfirmed: undefined});
+            expect(screen.getByRole('button', {name: 'Speichern'})).toBeDisabled();
+        });
+        expect(screen.getByRole('checkbox', {name: label})).toBeChecked();
+        expect(store.getState().systemConfig[key]).toBe('true');
     });
 });
 

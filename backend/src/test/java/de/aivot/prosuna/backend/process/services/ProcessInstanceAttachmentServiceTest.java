@@ -153,7 +153,11 @@ class ProcessInstanceAttachmentServiceTest {
         var event = eventCaptor.getValue();
 
         // The access key grants customers access to the instance and must not appear in storage paths.
-        verify(storageService).createFolder(5, "/proc-7/42/attachments");
+        // WebDAV only creates a folder inside an existing parent, so every level is requested in order.
+        var folderOrder = inOrder(storageService);
+        folderOrder.verify(storageService).createFolder(5, "/proc-7");
+        folderOrder.verify(storageService).createFolder(5, "/proc-7/42");
+        folderOrder.verify(storageService).createFolder(5, "/proc-7/42/attachments");
         var storedPathCaptor = ArgumentCaptor.forClass(String.class);
         verify(storageService).storeDocument(eq(5), storedPathCaptor.capture(), any(byte[].class), any(StorageItemMetadata.class));
         assertFalse(storedPathCaptor.getValue().contains(processAccessKey.toString()));

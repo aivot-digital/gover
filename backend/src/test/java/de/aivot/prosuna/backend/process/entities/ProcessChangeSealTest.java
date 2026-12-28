@@ -144,8 +144,11 @@ class ProcessChangeSealTest {
         var processId = createProcessWithChanges();
 
         try (var otherSealer = database.connect()) {
-            new ProcessModelSql(otherSealer).execute("select pg_advisory_lock(hashtext('prosuna.process_change_seals'))");
+            var otherSql = new ProcessModelSql(otherSealer);
+            otherSql.execute("select pg_advisory_lock(hashtext('prosuna.process_change_seals'))");
             assertEquals(0, seal());
+            // PostgreSQL may still hold the lock of a closed connection for a moment after close() returns.
+            otherSql.execute("select pg_advisory_unlock(hashtext('prosuna.process_change_seals'))");
         }
 
         assertTrue(seal() >= 5);
