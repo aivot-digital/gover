@@ -20,6 +20,11 @@ export const test = base.extend<{checkPrerequisites: boolean; checkTarget: strin
             info.skip(['PROVIDER_KEY', 'PROVIDER_NAME', 'PARTICIPANT_EMAIL', 'PARTICIPANT_PASSWORD', 'WRONG_EMAIL', 'WRONG_PASSWORD']
                 .some(key => !process.env['E2E_OIDC_' + key]), 'Configure the dedicated identity provider and test accounts.');
         }
+        if (info.tags.includes('@s3')) {
+            info.skip(!process.env.E2E_S3_ACCESS_KEY || !process.env.E2E_S3_SECRET_KEY, 'Configure credentials for the disposable S3 service.');
+            info.skip(info.tags.includes('@s3-admin') && process.env.E2E_S3_ADMIN_ENABLED !== '1',
+                'The storage operator must explicitly approve temporary accounts and policies.');
+        }
         if (info.tags.includes('@identity-admin')) {
             info.skip(['ORIGIN', 'REALM', 'CLIENT_ID', 'CLIENT_SECRET'].some(key => !process.env['E2E_KEYCLOAK_ADMIN_' + key]),
                 'Configure a disposable identity provider with a test service account.');

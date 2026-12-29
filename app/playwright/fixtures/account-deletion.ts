@@ -4,7 +4,7 @@ import {checkStep, press} from '../reporting/scenario';
 import {end, freeTask, literal, manualStart, selection, type AssignmentFixture, type AssignmentRun, type TestAccount} from './assignment';
 
 export async function expectAccount(fixture: AssignmentFixture, account: TestAccount, state: 'active' | 'revoked' | 'deleted') {
-    const current = await fixture.api.get(`/api/users/${account.id}/`);
+    const current = await fixture.api.get<{verified: boolean; fullName: string}>(`/api/users/${account.id}/`);
     const deleted = state === 'deleted';
     const mask = (value: string) => value[0] + '******';
     expect(current).toMatchObject({
@@ -17,6 +17,7 @@ export async function expectAccount(fixture: AssignmentFixture, account: TestAcc
         ...(state !== 'active' ? {systemRoleId: null} : {}),
         ...(deleted ? {verified: false} : {}),
     });
+    return current;
 }
 
 export interface AuditEntry {
@@ -80,8 +81,14 @@ export async function confirmDeletion(page: Page, account: TestAccount, blocker?
         await expect(page).toHaveURL(/\/staff\/users\/?$/);
     } else {
         const body = await response.json();
-        expect(body.message).toContain(`da noch nicht abgeschlossene ${blocker} zugewiesen sind`);
-        await expect.soft(page.getByText(body.message)).toBeVisible({timeout: 5_000});
+        expect(body).toMatchObject({
+            message: `Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene ${blocker} zugewiesen sind.`,
+            details: null,
+        });
+        const notice = page.getByText(body.message, {exact: true});
+        await checkStep(page, `Check that the message explains why unfinished “${blocker}” prevent deletion`, notice, () =>
+            expect.soft(notice).toBeVisible({timeout: 5_000}),
+        );
         expect.soft(pageErrors).toBe(0);
     }
 }

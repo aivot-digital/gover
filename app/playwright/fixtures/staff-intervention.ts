@@ -4,7 +4,7 @@ import {Permission} from '../../src/data/permissions/permission';
 import type {PermissionSet} from '../../src/modules/permissions/models/permission-set';
 import {hasProcessInstancePermission} from '../../src/modules/permissions/utils/permission-utils';
 import {checkStep} from '../reporting/scenario';
-import {pdfPayload, type InterventionRun, type StaffApi} from './intervention';
+import {openCaseDetails, pdfPayload, type InterventionRun, type StaffApi} from './intervention';
 import {cleanupOwned} from './process-resources';
 
 export const actionTitles = {
@@ -51,12 +51,14 @@ export async function csrfHeaders(page: Page) {
     return token ? {'X-CSRF-TOKEN': token} : undefined;
 }
 
-export async function openIntervention(run: InterventionRun, action: Action, page = run.staff) {
+type StaffCase = Pick<InterventionRun, 'staff' | 'api' | 'instanceId'>;
+
+export async function openIntervention(run: StaffCase, action: Action, page = run.staff) {
     return openDecisionDialog(run, actionTitles[action], page);
 }
 
-export async function openDecisionDialog(run: InterventionRun, label: ActionLabel, page = run.staff) {
-    await run.openInstance(page);
+export async function openDecisionDialog(run: StaffCase, label: ActionLabel, page = run.staff) {
+    await openCaseDetails(page, run.instanceId);
     if (page === run.staff) {
         const permissions = await effectivePermissions(run.api, run.instanceId);
         const required = label === actionTitles.InstanceTerminated ? END : LOCK;
@@ -68,12 +70,12 @@ export async function openDecisionDialog(run: InterventionRun, label: ActionLabe
     return dialog;
 }
 
-export async function interveneUi(run: InterventionRun, action: Action, note: string, page = run.staff, uploads: Upload[] = []) {
+export async function interveneUi(run: StaffCase, action: Action, note: string, page = run.staff, uploads: Upload[] = []) {
     const dialog = await openIntervention(run, action, page);
     return submitIntervention(run, action, note, dialog, uploads);
 }
 
-export async function submitIntervention(run: InterventionRun, action: Action, note: string, dialog: Locator, uploads: Upload[] = []) {
+export async function submitIntervention(run: StaffCase, action: Action, note: string, dialog: Locator, uploads: Upload[] = []) {
     const page = dialog.page();
     await dialog.getByRole('textbox', {name: /^Vermerk/}).fill(note);
     if (uploads.length) await dialog.locator('input[type="file"]').setInputFiles(uploads);

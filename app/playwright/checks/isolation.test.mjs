@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {backendControlPath, checkConfig, isolatedTarget, localProxy, validateTags} from '../fixtures/isolation-policy.ts';
+import {backendControlPath, checkConfig, isolatedTarget, localProxy, syncDirectory, validateTags} from '../fixtures/isolation-policy.ts';
 
 const base = 'http://localhost:9595';
 const marker = 'dza_abc123abc123';
@@ -13,13 +13,21 @@ const approvals = {
 
 test('a tag alone cannot enable destructive operations or opt a test into the isolated run', () => {
     const tags = ['@writes', '@requires-auth'];
-    for (const tag of ['@restart', '@database', '@fault-injection', '@external-service', '@identity-admin', '@isolated']) {
+    for (const tag of ['@restart', '@database', '@fault-injection', '@external-service', '@identity-admin', '@s3', '@s3-admin', '@isolated']) {
         assert.throws(() => validateTags([...tags, tag], false));
     }
     assert.throws(() => validateTags(tags, true));
     assert.throws(() => validateTags(['@isolated'], true));
     assert.throws(() => validateTags([...tags, '@smoke'], false));
     validateTags([...tags, '@isolated', '@database'], true);
+});
+
+test('storage administration requires a dedicated S3 service in the isolated suite', () => {
+    const tags = ['@writes', '@requires-auth', '@isolated'];
+    assert.throws(() => validateTags([...tags, '@s3'], true));
+    assert.throws(() => validateTags([...tags, '@external-service', '@s3-admin'], true));
+    validateTags([...tags, '@external-service', '@s3'], true);
+    validateTags([...tags, '@external-service', '@s3', '@s3-admin'], true);
 });
 
 test('the isolated target and both approvals must be explicit, local and exact', () => {
@@ -43,6 +51,20 @@ test('database access requires the matching disposable database and explicit con
         assert.throws(() => isolatedTarget(base, {...env, PROSUNA_E2E_DB_NAME: name}, tags));
     }
     assert.throws(() => isolatedTarget(base, {...env, PROSUNA_E2E_DB_MUTATIONS: '0'}, tags));
+});
+
+test('identity synchronization uses only the private directory of the current run', async t => {
+    const directory = await mkdtemp(join(tmpdir(), `prosuna-${marker}.`));
+    const other = await mkdtemp(join(tmpdir(), `prosuna-${marker}.`));
+    for (const path of [directory, other]) t.after(() => rm(path, {recursive: true, force: true}));
+    const env = {DZA_MARKER: marker, DZA_ISOLATED_DIR: directory, PROSUNA_E2E_SYNC_DIR: directory};
+    assert.equal(syncDirectory(marker, env), await realpath(directory));
+    assert.throws(() => syncDirectory('dza_000000000000', env));
+    assert.throws(() => syncDirectory(marker, {...env, PROSUNA_E2E_SYNC_DIR: other}));
+    assert.throws(() => syncDirectory(marker, {...env, PROSUNA_E2E_SYNC_DIR: undefined}));
+    await rename(directory, join(other, 'original'));
+    await symlink(other, directory);
+    assert.throws(() => syncDirectory(marker, env));
 });
 
 test('only the matching disposable backend can be restarted with its own control script', async t => {

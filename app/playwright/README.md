@@ -164,6 +164,8 @@ from the command line or use headed mode to watch the browser.
 | `@restart` | Stop, crash or restart the disposable test backend. |
 | `@external-service` | A controlled local dependency such as a payment or AI test provider. |
 | `@identity-admin` | Explicit administration of synthetic accounts in a disposable local identity provider. |
+| `@s3` | Access to the disposable local S3 service with `E2E_S3_ACCESS_KEY` and `E2E_S3_SECRET_KEY`. Requires `@external-service`. |
+| `@s3-admin` | Also creates temporary storage users and access policies. Requires `@s3` and separate approval with `E2E_S3_ADMIN_ENABLED=1`. |
 
 For `@requires-oidc` supply `E2E_OIDC_PROVIDER_KEY` and `E2E_OIDC_PROVIDER_NAME`.
 Set `E2E_OIDC_PARTICIPANT_EMAIL`, `E2E_OIDC_PARTICIPANT_PASSWORD`, `E2E_OIDC_WRONG_EMAIL`
@@ -196,6 +198,10 @@ Tags describe the infrastructure and allow filtering within that directory.
 ```sh
 npm run test:e2e:isolated -- --list
 npm run test:e2e:isolated -- --grep @restart --list
+npm run test:e2e:isolated -- storage/ --grep @s3-admin --list
+npm run test:e2e:isolated -- storage/ --grep-invert @s3-admin --list
+npm run test:e2e:isolated -- assignment-mails/ --grep @fault-injection --list
+npm run test:e2e:isolated -- data-history/ --grep-invert @database --list
 npm run test:e2e:isolated -- process-interventions/ --grep @database
 npm run test:e2e:isolated:report
 ```
@@ -222,6 +228,31 @@ and password in the shell. The runner reads these before Playwright loads `.env.
 Only when explicitly provisioning a disposable installation, run for example
 `bash playwright/infrastructure/isolated-run.sh automatic-tasks --grep @restart`.
 Approve database access separately for tests that need it. Never point these settings at shared data.
+
+Use `bash playwright/infrastructure/isolated-run.sh data-history` for case history, output mappings
+and HTTP export checks. This area uses the regular backend, both frontend builds and controlled
+local HTTP responses. Optionally set `PROSUNA_E2E_GOTENBERG_PORT` to the port of a local renderer
+on 127.0.0.1. Use `--grep-invert @database` to exclude the two overwritten snapshot scenarios.
+
+Use `bash playwright/infrastructure/isolated-run.sh user-deletion` for staff account handovers
+and synchronization. The stale directory check uses `@fault-injection` to replay one previously
+captured test entry in a single synchronization. Keep the runner's private directory available
+for the duration of the run. Only use disposable identities.
+
+For `assignment-mails` the runner starts a loopback SMTP relay to the local mail sink. Only the
+disposable backend uses it. The tests interrupt delivery for specific assignments and restore it
+afterwards. Configure `E2E_MAILPIT_URL` for that sink. For `user-sync` the runner adds synthetic entries
+to the paginated staff directory through a local relay. Use a small test realm with fewer than 999
+existing accounts. Both areas use the synchronization launcher, database approval and disposable identities.
+Keep one worker per installation. The relay state belongs to that run's private directory.
+
+Run `storage` and `file-search` with the runner's private storage root. The tests use temporary local
+folders, an in-process WebDAV service or the development S3 service on `http://localhost:9000`.
+Only use dedicated test keys. The runner does not provision S3. For `@s3-admin` check that Docker Compose
+targets the same disposable `s3-object-storage` service and that its `weed shell` is available.
+The tests remove their own buckets, users and policies. After an interrupted run, verify ownership
+before manual cleanup. Keep `E2E_S3_ADMIN_ENABLED` unset for runs without storage administration.
+Use `--grep-invert @s3` to exclude both types of credentialed S3 checks.
 
 The runner supplies the private backend control script, test TLS certificates, temporary storage and
 the appropriate Java launcher for AI worker faults or user synchronization. Compile the AI launcher

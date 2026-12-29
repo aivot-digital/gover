@@ -1,38 +1,16 @@
-import {expect} from '@playwright/test';
-import {existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename, isAbsolute, resolve} from 'node:path';
+import {expect, test} from '@playwright/test';
 import type {AuditEntry} from '../../fixtures/account-deletion';
 import type {AssignmentFixture, TestAccount} from '../../fixtures/assignment';
 import {identityAccount} from '../../fixtures/assignment-identity';
-import {requireIsolated, isolatedQuery as sql} from '../../fixtures/isolation';
+import {isolatedQuery as sql} from '../../fixtures/isolation';
+import {sync} from '../../fixtures/identity-sync';
 
-export async function sync(fixture: AssignmentFixture) {
-    const marker = requireIsolated('@database');
-    const directory = process.env.PROSUNA_E2E_SYNC_DIR;
-    if (
-        !directory ||
-        !isAbsolute(directory) ||
-        directory !== process.env.DZA_ISOLATED_DIR ||
-        process.env.DZA_MARKER !== marker ||
-        !new RegExp(`^prosuna-${marker}\\.[a-zA-Z0-9]{6}$`).test(basename(directory)) ||
-        realpathSync(directory) !== resolve(realpathSync(tmpdir()), basename(directory)) ||
-        !lstatSync(directory).isDirectory()
-    ) {
-        throw new Error('Provide the dedicated sync directory of this disposable installation.');
-    }
-    const result = resolve(directory, 'sync.result');
-    if (lstatSync(result, {throwIfNoEntry: false})) {
-        if (!lstatSync(result).isFile()) throw new Error('Unverified synchronization result.');
-        unlinkSync(result);
-    }
-    writeFileSync(resolve(directory, 'sync.request'), fixture.prefix, {flag: 'wx'});
-    await expect
-        .poll(() => existsSync(result) && lstatSync(result).isFile() && readFileSync(result, 'utf8'), {
-            timeout: 60_000,
-            message: 'The account synchronization must finish',
-        })
-        .toBe('ok');
+export async function prepareVerifiedAccount(fixture: AssignmentFixture, account: TestAccount) {
+    await test.step('Sign in with the test account and synchronize its verified email address', async () => {
+        await account.login();
+        await sync(fixture);
+        expect(await fixture.api.get(`/api/users/${account.id}/`)).toMatchObject({verified: true, email: account.email});
+    });
 }
 
 export const keycloakExists = (account: TestAccount) => identityAccount(account, 'read');

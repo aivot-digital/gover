@@ -10,20 +10,44 @@ A fresh checkout contains the tests, their mapping and the information needed to
 
 ## Current progress
 
-The current mapping covers 400 original variants and 513 distinct checks, including existing regression
+The current mapping covers 649 original variants and 771 distinct checks, including existing regression
 tests. Two export variants share one audit check. Other variants cover several independent outcomes.
 Each of the 18 assignment states has a dialog check, a manual deletion check and a synchronization check.
+All 11 task states also have an isolated handover or rejection scenario.
 The five pre-existing live E2E tests and ten desktop/mobile browser integration checks are outside these totals.
 
 | Area | Originals | Live E2E | Isolated E2E | Vitest | JUnit | Last review | Status and next action |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| `dynamic-assignment` | 95 | 93 | 52 | 1 | — | B | Partially verified. Run editor, permissions and persistence flows. |
-| `data-review` | 78 | 72 | 6 | — | — | B | Blocked. Check node import and the attachment filter. |
-| `automatic-tasks` | 67 | 1 | 66 | — | — | B | Blocked for the worker checks. Verify the short action separately. |
-| `process-interventions` | 86 | 28 | 59 | 3 | 6 | B | Partially verified. Check real decisions, evidence and deadlines. |
-| `process-export` | 36 | 36 | 10 | 3 | 1 | B | Partially verified. Check generated files, redaction and recovery. |
-| `user-deletion` | 38 | 4 | 18 | 18 | 36 | B | Partially verified. Recheck the 17 differences below and run handover and identity flows. |
-| **Total** | **400** | **234** | **211** | **25** | **43** | | |
+| `dynamic-assignment` | 95 | 93 | 52 | 1 | — | D | Partially verified. Run editor, permissions and persistence flows. |
+| `data-review` | 78 | 72 | 6 | — | — | D | Blocked. Check node import and the attachment filter. |
+| `automatic-tasks` | 75 | 1 | 74 | — | — | D | Blocked for the worker checks. Verify the short action and history separately. |
+| `process-interventions` | 86 | 28 | 59 | 3 | 6 | D | Partially verified. Check real decisions, evidence and deadlines. |
+| `process-export` | 36 | 36 | 10 | 3 | 1 | D | Partially verified. Check generated files, history, redaction and recovery. |
+| `user-deletion` | 40 | 4 | 29 | 18 | 36 | D | Partially verified. Recheck the 17 differences below and run handover and identity flows. |
+| `k1-findings` | 239 | 29 | 194 | 12 | 4 | D | Partially verified. All mapped unit checks passed. Use the directory filters below for the browser flows. |
+| **Total** | **649** | **263** | **424** | **37** | **47** | | |
+
+The table groups checks by original area. For isolated runs, select `data-history/` separately.
+It contains 14 checks from `automatic-tasks` and two from `process-export`, leaving 60 and eight
+respectively in the original isolated directories.
+
+The source area `k1-findings` includes K1 and K2 scenarios. It has no matching test directory.
+Use these filters for the 239 variants. Select each directory separately in the indicated suites.
+
+| Directory filter | Live E2E | Isolated E2E | Other checks |
+| --- | ---: | ---: | --- |
+| `organization/` | — | 6 | 5 Vitest for retrying the chart |
+| `department-deletion/` | 12 | 9 | 1 Vitest for a failed deletion check |
+| `data-objects/` | 13 | 3 | |
+| `configuration/` | 4 | 1 | 2 JUnit for system settings |
+| `public-directory/` | — | 5 | |
+| `select-lists/` | — | 6 | |
+| `account-overview/` | — | 5 | 6 Vitest for search and the empty task panel |
+| `notifications/` | — | 11 | 2 JUnit for personal settings |
+| `assignment-mails/` | — | 20 | |
+| `user-sync/` | — | 3 | |
+| `storage/` | — | 41 | |
+| `file-search/` | — | 84 | |
 
 ### Verification history
 
@@ -65,6 +89,36 @@ Oversized evidence now has its own outcome. Use a positive attachment limit belo
 Recheck the anonymous intervention and export requests, ZIP directory entries and cleanup against a
 matching build. `SyncLauncher` compiled. `FaultLauncher` still requires the worker APIs listed below.
 
+**C · 2026-12-29** — Same milestone `b18b3f383`, test branch `5bf2dd6f7` with local test changes.
+Compared all six source suites. Added eight history and two account deletion variants, plus nine
+isolated handover checks for existing task states. Extended the two pending task checks, HTTP history
+comparisons, account verification and deletion messages. Both type checks, 17 QA checks, two mapping
+checks and ten browser integration tests passed. `SyncLauncher` compiled against the local backend classes.
+Discovery found 239 live and 230 isolated checks, including 16 in `data-history/` and 29 in isolated
+`user-deletion/`. No installation was provisioned or exercised. Unit results remain those of B.
+Run both areas on a matching build and revisit the pending worker and account checks.
+
+**D · 2026-12-29** — Merge `6a0032fcc` includes milestone `651000e47` and test revision `5bf2dd6f7`.
+Local test changes combine 400 shared originals, ten additional history and deletion scenarios from C
+and 239 administration, notification and storage variants. The new tests use the shared fixtures and
+separate live and disposable installations. Review the current source, including local edits, before
+attributing any failure to the milestone. No deployed product build was exercised.
+
+Both type checks, the permanent QA checks, both mapping checks and all ten desktop/mobile browser
+integration checks passed. Discovery found 268 live and 424 isolated tests. Both E2E suites await
+execution. The focused run in section 3 used the local product source and included surrounding tests.
+
+| Level | Passed | Failed | Skipped | Mapped results within this run |
+| --- | ---: | ---: | ---: | --- |
+| Vitest | 78 | 3 | 0 | 34 passed, 3 failed |
+| JUnit | 99 | 14 | 0 | 33 passed, 14 failed |
+
+The local unit report includes all 194 results. The 17 differences from A remain in the deletion
+dialog and service. All 16 newly mapped unit checks passed. `SyncLauncher` compiled. `FaultLauncher`
+still lacks `EXECUTION_QUEUE`, `PendingExecution` and `checkExecutions` on this source revision.
+Run history independently of the AI launcher. Recheck assignment permissions, history snapshots and
+the public directory on a matching build. See the observations below before running the new areas.
+
 ## Run a review
 
 ### 1. Identify what changed
@@ -97,7 +151,7 @@ npm run test:integration
 The permanent QA checks cover discovery, titles, tags, isolation and reporting. Run the separate
 mapping check explicitly after every merge. It compares all entries in [coverage.json](migration/coverage.json)
 with discovered Playwright titles, Vitest and JUnit declarations and the corresponding unit report guides.
-It flags a drop below 513 distinct checks. Also review changes to the mapping in Git.
+It flags a drop below 771 distinct checks. Also review changes to the mapping in Git.
 Source inspection can run even when product dependencies prevent compilation.
 Only an executed test provides a product result.
 
@@ -122,9 +176,13 @@ npm test -- src/modules/nocode/hooks/use-assignment-suggestions.spec.tsx \
   src/modules/process/dialogs/process-instance-export-dialog.spec.tsx \
   src/modules/process/pages/details/process-instance-details-page-index.spec.tsx \
   src/modules/users/pages/user/details/user-deletion-status.integration.spec.tsx \
+  src/modules/system/pages/organization-chart.spec.tsx \
+  src/modules/departments/pages/details/departments-details-page-index.spec.tsx \
+  src/shells/staff/components/shell-search-dialog.spec.tsx \
+  src/modules/dashboard/components/dashboard-tasks-panel.spec.tsx \
   --reporter=default --reporter=json --outputFile.json=test-results/qa/$run/vitest.json
 (cd ../backend && mvn --batch-mode \
-  -Dtest=ProcessInstanceLifecycleServiceTest,ProcessInstanceExportServiceTest,UserDeletionStatusTest \
+  -Dtest=ProcessInstanceLifecycleServiceTest,ProcessInstanceExportServiceTest,UserDeletionStatusTest,UserConfigServiceTest,SystemConfigServiceTest \
   -Dsurefire.reportNameSuffix=$run test)
 npm run test:qa:report -- "$run" vitest junit
 ```
@@ -134,7 +192,8 @@ report. The import returns a nonzero exit code for failed or incomplete runs and
 
 ### 4. Run newly available flows and affected regressions
 
-Use the area names in the table as directory filters. Check the selection with `--list` first.
+Use the directory filters in [Current progress](#current-progress). Include `data-history/` for changes to automatic
+tasks or exports. Check the selection with `--list` first.
 The example selects the live and isolated export checks. Narrow the selection to a file or title when
 only part of the area is available. Keep a record of what remains.
 
@@ -142,6 +201,7 @@ only part of the area is available. Keep a record of what remains.
 area=process-export
 E2E_LOCAL_ONLY=0 npm run test:e2e -- "$area/" --list
 npm run test:e2e:isolated -- "$area/" --list
+npm run test:e2e:isolated -- data-history/ --list
 ```
 
 Inspect the requirements in the selected specs. Add `--grep @database` or another requirement tag
@@ -199,6 +259,11 @@ Verify Mailpit and the local identity administrator for tagged flows.
    request exclude a person who can edit tasks but lacks permission to reassign the case.
    A rejected request must preserve the existing assignee.
 
+The milestone in D uses the node's required permissions for assignment options and reassignment.
+Keep the extra reassignment permission specific to the manual case assignment task. Recheck the
+regular task and automatic assignment separately. Verify that tasks awaiting a customer do not
+appear as unassigned staff work.
+
 ### Data review
 
 The milestone lacks `de.aivot.core.data_review`. Check the import in [the review fixture](fixtures/data-review.ts)
@@ -231,6 +296,21 @@ and `checkExecutions` against the merged worker. Use controlled local providers 
 4. A new request includes only attachments from that attempt.
 5. A committed AI response stays consistent with the final task status after connection loss.
 
+### Case data history
+
+Run [data-history](isolated-e2e/data-history/) with the ordinary backend, both built frontends and
+the export tools below. The local HTTP service provides controlled responses without the AI launcher.
+Use `--grep-invert @database` for 14 scenarios, then `--grep @database` with explicit approval for
+the two overwritten snapshots. All 16 original variants passed on `24fad922b` in a separate review.
+Confirm the following on the merged build.
+
+- Compare the initial submission, saved task values, “Datenänderungen anzeigen” and the history
+  package. Check flat and nested fields, individual rows, wildcard copies, an unmapped request,
+  a staff edit, 800 records and a retry after HTTP 503. Check both HTTP exports for redaction.
+- For overwritten snapshots, preserve the stored value on read and export. Compare “Elementdaten”
+  or the initial submission separately. Two genuinely identical responses also show no change.
+  Equal snapshots alone are insufficient evidence of lost data.
+
 ### Process interventions
 
 Keep cancelled and confirmed lock, unlock and termination actions in the browser. Check blank,
@@ -260,9 +340,49 @@ Check all 18 assignment states in `user-deletion-status.integration.spec.tsx` an
 `UserDeletionStatusTest`. Test handover in the live suite. Use [SyncLauncher](infrastructure/SyncLauncher.java)
 and disposable identities for provider-side removal, synchronization and loss of access.
 Revisit the exact differences in the verification history.
+Use `assignment-status.spec.ts` and `pending-response.spec.ts` for all 11 task states. Check the
+assignment after each attempt and deletion after handover. For `delete-account.spec.ts`, verify the
+lock hint, rejection of both transfers and deletion, then unlock and hand over both assignments.
+In `identity-synchronization.spec.ts`, verify that one stale list entry cannot restore access or
+duplicate the audit event. The individual account lookup must still use the real test provider.
 
 1. Rejected deletion must explain which unfinished work blocks the action, including an assignment
    added after the confirmation dialog opened.
+2. A task in `Paused` previously rejected reassignment despite being listed as open. An earlier
+   retest on `90a920ba5` confirmed successful handover with the status preserved. Set this task
+   status only on the disposable database. Keep the case running. A locked case is a separate check.
+
+### Administration, notifications and storage
+
+Use the directory filters above and check [the isolated prerequisites](README.md#isolated-e2e-runs).
+The `k1-findings` identifiers in the mapping identify the original examples. Use behaviour titles
+and requirement tags for Playwright selection.
+
+- Check organization chart permissions, department inheritance and deletion with and without access
+  to managed processes. Run the bulk list and directory checks on a fresh disposable database.
+  Leave “Öffentliches Formularverzeichnis deaktivieren” off. A disabled directory now returns HTTP 404.
+- Verify object deletion, search, saved settings, preset audit events and filters through both the
+  user interface and the API where specified. Keep historical rows and global settings isolated.
+- Run `notifications/` and `account-overview/` with dedicated accounts. Run `assignment-mails/`
+  with Mailpit and the SMTP relay. Use the directory relay for `user-sync/`. Check the operator
+  account after the 999, 1000, 1005 and 2001 account scenarios and after omitting one entry.
+- For `storage/` separate local folders, WebDAV and credentialed S3 checks. List `@s3-admin`
+  separately before requesting access. For `file-search/` confirm the frontend and backend support
+  paged search with sorting. The explorer in D still requests a single result set. Recheck changing
+  permissions, late responses, path names, folder selection and image publication independently.
+
+Earlier observations require a fresh execution on the relevant product build.
+
+1. `K1-28-08` was the only failure in an earlier run of 169 variants. A manual task reassignment
+   succeeded despite mail delivery failing. The event log recorded the error but “Verlauf des Vorgangs”
+   did not show it under the task. Keep both checks. The expanded set of 239 has no joint E2E result yet.
+2. `K1-30-36` checks a different file identifier during confirmation. A separate review of `77a0bea05`
+   reported publication of replacement content when the identifier and modification time stayed
+   unchanged but the size changed. Manually repeat that additional condition with synthetic images before
+   closing the finding. The same review flagged stale folder targets, a stalled publication, ambiguous
+   paths and file names, stale privacy or permission indicators, restoring folders, switching themes
+   and clicks during dismissal. Check these observations separately. They do not all have individual
+   automated cases in the source inventory.
 
 ## Retire the migration material
 

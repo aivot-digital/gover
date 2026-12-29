@@ -3,6 +3,8 @@ import {expect} from '@playwright/test';
 import {test, literal, type Model, type Node} from '../../fixtures/process';
 import {assertNoSecrets, assertPackage} from '../../fixtures/artifacts';
 import {localService} from '../../fixtures/local-service';
+import {closeHistoryDialog, openHistoryDialog} from '../../pages/history';
+import {checkStep} from '../../reporting/scenario';
 
 /** Insert consecutive HTTP steps before any staff task and preserve the original continuation. */
 function addHttpSteps(model: Model, origin: string, marker: string, nested: boolean) {
@@ -72,7 +74,8 @@ for (const nested of [true, false]) {
         });
         exportFixture.deferCleanup(() => service.close());
 
-        const run = await exportFixture.start({uploads: false, model: model => addHttpSteps(model, service.origin, marker, nested)});
+        const run = await test.step(`Map the two HTTP responses to the same ${mapping} fields, first “Fachwert A”, then “Fachwert B”`,
+            () => exportFixture.start({uploads: false, model: model => addHttpSteps(model, service.origin, marker, nested)}));
         expect(received).toEqual([{path: '/first', validAuth: true}, {path: '/second', validAuth: true}, {path: '/text', validAuth: true}]);
         const first = await run.waitForTask('http1', 'Completed');
         const second = await run.waitForTask('http2', 'Completed');
@@ -89,8 +92,11 @@ for (const nested of [true, false]) {
         expect(JSON.stringify(mapped(second.processData)).includes(headerSecret)).toBe(true);
         expect(JSON.stringify(mapped(second.processData)).includes(bodySecret)).toBe(true);
 
-        const exported = assertPackage((await run.download('History')).bytes, 'History', run.caseNumber);
-        assertNoSecrets(exported, [bodySecret, headerSecret, `request-${marker}`]);
+        const exported = await test.step('Download the history package and check that credentials are omitted', async () => {
+            const archive = assertPackage((await run.download('History')).bytes, 'History', run.caseNumber);
+            assertNoSecrets(archive, [bodySecret, headerSecret, `request-${marker}`]);
+            return archive;
+        });
         for (const [task, value] of [[first, 'Fachwert A'], [second, 'Fachwert B']] as const) {
             const step = exported.history.find(item => item.taskId === task.id)!;
             const data = exported.taskData(step);
@@ -110,5 +116,24 @@ for (const nested of [true, false]) {
         const textData = exported.taskData(exported.history.find(step => step.taskId === text.id)!);
         expect(mapped(textData.processData)).toHaveProperty('textResult', 'Fachlicher Freitext – Ö');
         expect(exported.pdfText).toContain('HTTP-Statuscode');
+
+        const page = await run.openHistory();
+        for (const [task, label] of [[first, 'HTTP-Testantwort 1'], [second, 'HTTP-Testantwort 2']] as const) {
+            const dialog = await openHistoryDialog(page, run.instanceId, task.id, label, 'changes');
+            // Adjacent lines and the raw response contain synthetic credentials. Only capture exact value tokens.
+            if (task === first) {
+                const original = dialog.getByText('"Fachwert A"', {exact: true});
+                await checkStep(page, 'Check that the first response still shows “Fachwert A”', original,
+                    () => expect(original).toBeVisible());
+            } else {
+                const removed = dialog.locator('[data-diff-kind="removed"]').getByText('"Fachwert A"', {exact: true});
+                const added = dialog.locator('[data-diff-kind="added"]').getByText('"Fachwert B"', {exact: true});
+                await checkStep(page, 'Check that the second response removes “Fachwert A”', removed,
+                    () => expect(removed).toBeVisible());
+                await checkStep(page, 'Check that the second response adds “Fachwert B”', added,
+                    () => expect(added).toBeVisible());
+            }
+            await closeHistoryDialog(dialog);
+        }
     });
 }

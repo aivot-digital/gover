@@ -12,7 +12,7 @@ for (const suite of suites) {
             const name = `${file}#${title}`;
             assert.doesNotMatch(file, /\/\.local\//, name);
             assert.ok(title.trim(), `Empty test title in ${file}`);
-            assert.doesNotMatch(title, /\b(?:AT|VEI|VE|KL|DZA|DR)-[A-Z]?\d\d[a-z]?\b/, name);
+            assert.doesNotMatch(title, /\b(?:AT|VEI|VE|VH|KL|DZA|DR|K[12])-[A-Z]?\d\d[a-z]?\b/, name);
             assert.ok(!names.has(name), `Duplicate test title in ${name}`);
             names.add(name);
             assert.doesNotThrow(() => validateTags(tags, suite === 'isolated-e2e'), name);

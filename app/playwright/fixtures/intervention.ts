@@ -26,6 +26,12 @@ export interface InterventionFixture {
     deferCleanup: ExportFixture['deferCleanup'];
 }
 
+export async function openCaseDetails(page: Page, instanceId: number) {
+    await page.goto(`/staff/process-instances/${instanceId}`, {waitUntil: 'domcontentloaded'});
+    await expect(page.getByText('Vorgangsstatus', {exact: true})).toBeVisible({timeout: 30_000});
+    return page;
+}
+
 export const test = exportTest.extend<{interventionFixture: InterventionFixture}>({
     interventionFixture: async ({exportFixture}, use) => {
         const fixture: InterventionFixture = {
@@ -36,11 +42,7 @@ export const test = exportTest.extend<{interventionFixture: InterventionFixture}
                 return Object.assign(run, {
                     details: () => run.api.get<ProcessInstanceDetails>(`/api/process-instances/${run.instanceId}/details/`),
                     events: () => run.api.all<InterventionEvent>(`/api/process-instance-events/?processInstanceId=${run.instanceId}`),
-                    async openInstance(page: Page = run.staff) {
-                        await page.goto(`/staff/process-instances/${run.instanceId}`, {waitUntil: 'domcontentloaded'});
-                        await expect(page.getByText('Vorgangsstatus', {exact: true})).toBeVisible({timeout: 30_000});
-                        return page;
-                    },
+                    openInstance: (page: Page = run.staff) => openCaseDetails(page, run.instanceId),
                 });
             },
             async start(options) {

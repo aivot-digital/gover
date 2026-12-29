@@ -8,25 +8,32 @@ import {junitGuide, vitestGuide} from '../reporting/unit-guides.mjs';
 const repo = resolve(import.meta.dirname, '../../..');
 const coverage = JSON.parse(readFileSync(new URL('./coverage.json', import.meta.url), 'utf8'));
 
-test('all 400 original variants retain their mapped checks', () => {
+test('all 649 original variants retain their mapped checks', () => {
     const sources = new Set();
     const mapped = new Set();
     const counts = {};
+    const administration = new Set();
     for (const {area, file, title, targets} of coverage) {
         const name = area + '/' + file + '#' + title;
         assert.ok(file && title?.trim() && Array.isArray(targets) && targets.length, 'Incomplete entry ' + name);
         assert.ok(!sources.has(name), 'Duplicate entry ' + name);
         sources.add(name);
+        if (area === 'k1-findings') {
+            const id = title.split(' ')[0];
+            assert.match(id, /^K[12]-\d\d-\d\d$/);
+            assert.ok(!administration.has(id), 'Duplicate administration variant ' + id);
+            administration.add(id);
+        }
         counts[area] = (counts[area] ?? 0) + 1;
         const keys = targets.map(target => target.level + '/' + target.file + '#' + target.title);
         assert.equal(new Set(keys).size, targets.length, 'Duplicate target in ' + name);
         for (const key of keys) mapped.add(key);
     }
-    assert.deepEqual(counts, {'automatic-tasks': 67, 'data-review': 78, 'dynamic-assignment': 95,
-        'process-export': 36, 'process-interventions': 86, 'user-deletion': 38});
+    assert.deepEqual(counts, {'automatic-tasks': 75, 'data-review': 78, 'dynamic-assignment': 95,
+        'process-export': 36, 'process-interventions': 86, 'user-deletion': 40, 'k1-findings': 239});
     // A merge can drop one reference from a split scenario while leaving every source entry present.
     // Further splits may add checks. One export audit check already serves two variants.
-    assert.ok(mapped.size >= 513, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
+    assert.ok(mapped.size >= 771, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
 });
 
 // Inspect the mapped declarations even when the corresponding product imports cannot load yet.

@@ -42,6 +42,19 @@ export function verifiedBackendControl(): string {
     return backendControlPath(requireIsolated('@restart'), process.env);
 }
 
+// Check the claim and process marker in the same statement that updates the task.
+export function ownedTaskCase(
+    process: {processId: number; slug: string; claimId?: number}, instanceId: number, ...taskIds: number[]
+) {
+    requireIsolated('@database');
+    const ids = [process.processId, process.claimId, instanceId, ...taskIds];
+    if (!ids.every(id => id !== undefined && Number.isSafeInteger(id) && id > 0) || !/^e2e-[a-z0-9-]+$/.test(process.slug)) {
+        throw new Error('Invalid test process, case, session or task.');
+    }
+    return `i.id = ${instanceId} AND i.process_id = ${process.processId} AND i.created_for_test_claim_id = ${process.claimId}
+        AND EXISTS (SELECT 1 FROM processes WHERE id = i.process_id AND slug = '${process.slug}')`;
+}
+
 export function isolatedQuery(query: string) {
     const database = requireIsolated('@database');
     return execFileSync('docker', [

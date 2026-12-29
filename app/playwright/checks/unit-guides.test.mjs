@@ -46,3 +46,16 @@ test('the intervention described for a Surefire invocation follows the enum orde
         }
     }
 });
+
+test('administration guides accept only known tests, sources and failure parameters', () => {
+    const file = 'src/shells/staff/components/shell-search-dialog.spec.tsx';
+    const title = 'clears previous search results after a lost connection and recovers on the next search';
+    assert.ok(vitestGuide(file, title)?.steps.length);
+    assert.equal(vitestGuide('other.spec.tsx', title), undefined);
+    assert.equal(vitestGuide(file, title.replace('a lost connection', 'unreviewed data')), undefined);
+    const owner = 'de.aivot.prosuna.backend.config.services.UserConfigServiceTest';
+    const method = 'unmatchedPartialKeyReturnsAnEmptyPage';
+    assert.ok(junitGuide(owner, method)?.steps.length);
+    assert.equal(junitGuide(owner, method, 1), undefined);
+    assert.equal(junitGuide('other.UserConfigServiceTest', method), undefined);
+});

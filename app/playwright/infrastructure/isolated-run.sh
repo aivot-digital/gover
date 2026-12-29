@@ -6,7 +6,9 @@ umask 077
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 suite=${1:-}
 case "$suite" in
-    automatic-tasks|process-export|user-deletion|dynamic-assignment|process-interventions|data-review) shift ;;
+    automatic-tasks|data-history|process-export|user-deletion|dynamic-assignment|process-interventions|data-review) shift ;;
+    organization|department-deletion|data-objects|configuration|public-directory|select-lists) shift ;;
+    account-overview|notifications|assignment-mails|user-sync|storage|file-search) shift ;;
     *) echo 'Supply one isolated test area. See playwright/README.md.' >&2; exit 2 ;;
 esac
 for variable in E2E_ISOLATED_ORIGIN E2E_WRITE_ORIGIN E2E_BASE_URL; do
@@ -39,12 +41,14 @@ db_created=0
 vhost_created=0
 redis_reserved=0
 proxy_pid=''
+gate_pid=''
 backend_control="$run_dir/backend-control.sh"
 
 cleanup() {
     set +e
     if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null; wait "$proxy_pid" 2>/dev/null; fi
     if [[ -f "$backend_control" ]]; then bash "$backend_control" stop; fi
+    if [[ -n "$gate_pid" ]]; then kill "$gate_pid" 2>/dev/null; wait "$gate_pid" 2>/dev/null; fi
     if [[ "$vhost_created" == 1 ]]; then docker compose -f "$compose" exec -T message-broker rabbitmqctl delete_vhost "$marker"; fi
     if [[ "$db_created" == 1 ]]; then docker compose -f "$compose" exec -T prosuna-database dropdb -U prosuna --if-exists --force "$marker"; fi
     if [[ "$redis_reserved" == 1 ]]; then
@@ -68,22 +72,59 @@ export DZA_MARKER="$marker"
 export DZA_BACKEND_LOG="$report_dir/backend.log"
 export DZA_CLASS_PATH="$repo/backend/target/classes:$(cat "$run_dir/classpath")"
 export DZA_MAIN=de.aivot.prosuna.backend.ProsunaBackendApplication
-if [[ "$suite" == automatic-tasks ]]; then
+if [[ "$suite" == automatic-tasks || "$suite" == data-history ]]; then
     export PROSUNA_E2E_STAFF_BUILD="$repo/app/build/staff"
     export PROSUNA_E2E_CUSTOMER_BUILD="$repo/app/build/customer"
+    export PROSUNA_PROCESS_WORK_DISPATCH_INTERVAL=PT2S
+fi
+if [[ "$suite" == data-history && -n ${PROSUNA_E2E_GOTENBERG_PORT:-} ]]; then
+    if [[ ! "$PROSUNA_E2E_GOTENBERG_PORT" =~ ^[1-9][0-9]{0,4}$ || "$PROSUNA_E2E_GOTENBERG_PORT" -gt 65535 ]]; then
+        echo 'Supply a local renderer port between 1 and 65535.' >&2
+        exit 2
+    fi
+    export PROSUNA_GOTENBERG_HOST=127.0.0.1
+    export PROSUNA_GOTENBERG_PORT="$PROSUNA_E2E_GOTENBERG_PORT"
+fi
+if [[ "$suite" == automatic-tasks ]]; then
     export PROSUNA_E2E_FAULT_DIR="$run_dir"
     export PROSUNA_AI_READ_TIMEOUT_SECONDS=60
-    export PROSUNA_PROCESS_WORK_DISPATCH_INTERVAL=PT2S
     export PROSUNA_E2E_AI_TIMEOUT="$PROSUNA_AI_READ_TIMEOUT_SECONDS"
     javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/FaultLauncher.java"
     export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
     export DZA_MAIN=FaultLauncher
 fi
-if [[ "$suite" == user-deletion ]]; then
+if [[ "$suite" == user-deletion || "$suite" == assignment-mails || "$suite" == user-sync ]]; then
     export PROSUNA_E2E_SYNC_DIR="$run_dir"
     javac -proc:none -cp "$DZA_CLASS_PATH" -d "$run_dir" "$repo/app/playwright/infrastructure/SyncLauncher.java"
     export DZA_CLASS_PATH="$run_dir:$DZA_CLASS_PATH"
     export DZA_MAIN=SyncLauncher
+fi
+
+# Only the selected backend receives the temporary address. A private ready file
+# lets the OS allocate a free loopback port and keeps configuration out of HTTP.
+start_gate() {
+    local kind="$1"
+    node "$repo/app/playwright/infrastructure/isolated-gate.mjs" "$kind" > "$report_dir/$kind.log" 2>&1 &
+    gate_pid=$!
+    for attempt in {1..15}; do
+        if ! kill -0 "$gate_pid" 2>/dev/null; then break; fi
+        if [[ -s "$run_dir/$kind.ready" ]]; then
+            gate_port=$(cat "$run_dir/$kind.ready")
+            [[ "$gate_port" =~ ^[1-9][0-9]{0,4}$ && "$gate_port" -le 65535 ]] && return 0
+        fi
+        sleep 1
+    done
+    echo "The local $kind gate did not start. See the private provisioning log." >&2
+    exit 1
+}
+if [[ "$suite" == assignment-mails ]]; then
+    start_gate smtp
+    export PROSUNA_SMTP_HOST=127.0.0.1
+    export PROSUNA_SMTP_PORT="$gate_port"
+elif [[ "$suite" == user-sync ]]; then
+    start_gate directory
+    keycloak_path=$(node -e 'process.stdout.write(new URL(process.env.PROSUNA_KEYCLOAK_OIDC_HOSTNAME).pathname.replace(/\/$/, ""))')
+    export PROSUNA_KEYCLOAK_OIDC_INTERNAL_HOSTNAME="http://127.0.0.1:$gate_port$keycloak_path"
 fi
 
 if [[ $(docker compose -f "$compose" exec -T cache redis-cli -n "$redis_db" DBSIZE) != 0 ]]; then

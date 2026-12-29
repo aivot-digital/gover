@@ -17,6 +17,10 @@ Follow the repository instructions and [the QA guide](README.md). Run commands f
   the relevant `@database`, `@fault-injection`, `@restart`, `@external-service` or `@identity-admin` tags.
   Check `requireIsolated` in infrastructure helpers. Use `isolatedQuery` and `verifiedBackendControl` for
   direct database access and restarts. Never provision the installation as part of normal test discovery.
+  Tag local S3 access `@external-service` and `@s3`. Add `@s3-admin` when creating temporary users or
+  policies and require the separate operator approval. Use the storage fixtures to limit changes to
+  the test's own resources. Keep relay controls inside the verified private run directory.
+  Register new isolated areas in [the disposable runner](infrastructure/isolated-run.sh).
 - Cover independent component states in colocated Vitest tests and independent service rules in JUnit.
   Preserve end-to-end outcomes that depend on the interaction of multiple components.
 - Give each scenario a unique English behaviour title within its file. Use tags for requirements.
@@ -31,6 +35,10 @@ Follow the repository instructions and [the QA guide](README.md). Run commands f
 - Tag tests that change application data `@writes`. Use [fixtures/team.ts](fixtures/team.ts) as the example
   for checking permissions, tracking a created resource and cleaning it up even when an assertion fails.
   Reserve `@smoke` for short checks that leave application data unchanged.
+- For administration scenarios use [administration.ts](fixtures/administration.ts) and register resource
+  cleanup with `fixture.deferCleanup`. Use [identity-sync.ts](fixtures/identity-sync.ts) for on-demand
+  synchronization and [bulk-data.ts](fixtures/bulk-data.ts) for paginated data on the disposable database.
+  Do not import another scenario's spec or depend on its setup.
 - Reuse existing fixtures and page helpers. Prefer accessible roles, names and labels, retrying assertions and specific
   responses. Avoid fixed sleeps, generated CSS selectors, position-based clicks and dependencies on test order.
 - Keep each test independent. Use relative URLs, synthetic inputs and generated identifiers. Never rely on

@@ -11,18 +11,20 @@ import {
 } from '../../fixtures/assignment';
 import {completeRuntimeTask} from '../../fixtures/complete-task';
 import {isolatedQuery as sql} from '../../fixtures/isolation';
-import {audit, deleteInKeycloak, disableInKeycloak, keycloakExists, sync} from './identity-sync';
+import {checkStep} from '../../reporting/scenario';
+import {sync} from '../../fixtures/identity-sync';
+import {audit, deleteInKeycloak, disableInKeycloak, keycloakExists, prepareVerifiedAccount} from './identity-sync';
 
-type SyncChange = {userId: string; action: string; email?: string; enabled: boolean; deletedInIdp: boolean};
+type SyncChange = {userId: string; action: string; email?: string; enabled: boolean; deletedInIdp: boolean; verified?: boolean};
 
-async function changes(fixture: AssignmentFixture, account: TestAccount) {
+async function syncEntries(fixture: AssignmentFixture, account: TestAccount) {
     return (await audit(fixture, account))
         .filter((entry) => entry.action === 'UserSync')
-        .flatMap((entry) =>
-            (entry.metadata.syncedUsers as SyncChange[]).filter(
-                (change) => change.userId === account.id && ['access_revoked', 'deleted_in_idp'].includes(change.action),
-            ),
-        );
+        .flatMap((entry) => (entry.metadata.syncedUsers as SyncChange[]).filter((change) => change.userId === account.id));
+}
+
+async function changes(fixture: AssignmentFixture, account: TestAccount) {
+    return (await syncEntries(fixture, account)).filter((change) => ['access_revoked', 'deleted_in_idp'].includes(change.action));
 }
 
 async function removeAndSync(fixture: AssignmentFixture, account: TestAccount) {
@@ -69,35 +71,45 @@ test(
     async ({fixture}) => {
         test.setTimeout(600_000);
         const account = await fixture.account('Zuständig');
+        await prepareVerifiedAccount(fixture, account);
         const successor = await fixture.account('Nachfolge');
         const run = await startWork(fixture, account);
         const task = await run.waitForTask('work', 'AwaitingStaff');
-        // The first transition also verifies the production scheduler, including its five-minute delay.
-        await deleteInKeycloak(account);
-        await expect
-            .poll(async () => (await fixture.api.get<{enabled: boolean}>(`/api/users/${account.id}/`)).enabled, {
-                timeout: 360_000,
-                intervals: [1_000, 5_000],
-                message: 'Scheduled account synchronization after provider-side removal',
-            })
-            .toBe(false);
-        await expectAccount(fixture, account, 'revoked');
-        expect(await run.task('work')).toMatchObject({id: task.id, assignedUserId: account.id, status: 'AwaitingStaff'});
+        await test.step('Remove the assignee in Keycloak. Wait up to six minutes for the scheduled synchronization to revoke access', async () => {
+            await deleteInKeycloak(account);
+            await expect
+                .poll(async () => (await fixture.api.get<{enabled: boolean}>(`/api/users/${account.id}/`)).enabled, {
+                    timeout: 360_000,
+                    intervals: [1_000, 5_000],
+                    message: 'Scheduled account synchronization after provider-side removal',
+                })
+                .toBe(false);
+            expect((await expectAccount(fixture, account, 'revoked')).verified).toBe(true);
+            expect(await run.task('work')).toMatchObject({id: task.id, assignedUserId: account.id, status: 'AwaitingStaff'});
+        });
         await fixture.staff.goto('/staff/users');
-        await fixture.staff.getByRole('tab', {name: 'Inaktiv'}).click();
+        const inactive = fixture.staff.getByRole('tab', {name: 'Inaktiv'});
+        await checkStep(fixture.staff, 'Select “Inaktiv” in the staff directory', inactive, () => inactive.click());
         await fixture.staff.getByRole('searchbox', {name: 'Mitarbeiter:in suchen'}).fill(account.fullName);
         const row = fixture.staff.getByRole('row').filter({hasText: account.email});
         await expect(row).toContainText(account.firstName);
         await expect(row).toContainText(account.lastName);
-        await expect(row).toContainText('Inaktiv');
+        const status = row.getByText('Inaktiv', {exact: true});
+        await checkStep(fixture.staff, 'Find the assignee by name and check the “Inaktiv” status', status, () => expect(row).toContainText('Inaktiv'));
         await checkHistory(run, account, `${account.fullName} (inaktiv)`);
-        expect(await run.reassignTask(task.id, successor.id)).toMatchObject({assignedUserId: successor.id});
-        await expectAccount(fixture, account, 'revoked');
-        await sync(fixture);
-        await expectAccount(fixture, account, 'deleted');
-        const masked = await fixture.api.get<{fullName: string}>(`/api/users/${account.id}/`);
-        await checkHistory(run, account, `${masked.fullName} (gelöscht)`);
-        expect((await changes(fixture, account)).map((change) => change.action).sort()).toEqual(['access_revoked', 'deleted_in_idp']);
+        await test.step('Hand over the open task. The inactive email must remain verified until synchronization', async () => {
+            expect(await run.reassignTask(task.id, successor.id)).toMatchObject({assignedUserId: successor.id});
+            expect((await expectAccount(fixture, account, 'revoked')).verified).toBe(true);
+        });
+        await test.step('Synchronize and check the masked name in the history and the cleared verification in the audit log', async () => {
+            await sync(fixture);
+            const masked = await expectAccount(fixture, account, 'deleted');
+            await checkHistory(run, account, `${masked.fullName} (gelöscht)`);
+            expect(await changes(fixture, account)).toEqual([
+                expect.objectContaining({action: 'access_revoked'}),
+                expect.objectContaining({action: 'deleted_in_idp', verified: masked.verified}),
+            ]);
+        });
     },
 );
 
@@ -326,19 +338,58 @@ test(
     {tag: ['@requires-auth', '@writes', '@identity-admin', '@database', '@external-service', '@isolated']},
     async ({fixture}) => {
         const account = await fixture.account('Direkt');
-        await deleteInKeycloak(account);
-        await sync(fixture);
-        await expectAccount(fixture, account, 'deleted');
-        await sync(fixture);
-        await expectAccount(fixture, account, 'deleted');
-        expect(await changes(fixture, account)).toEqual([
-            expect.objectContaining({
-                userId: account.id,
-                action: 'deleted_in_idp',
-                enabled: false,
-                deletedInIdp: true,
-                email: 'e******@example.test',
-            }),
-        ]);
+        await prepareVerifiedAccount(fixture, account);
+        const masked = await test.step('Remove the account in Keycloak. Synchronize and check that its email is masked', async () => {
+            await deleteInKeycloak(account);
+            await sync(fixture);
+            return expectAccount(fixture, account, 'deleted');
+        });
+        await test.step('Synchronize again. Check for a single deletion record with a masked, unverified email', async () => {
+            await sync(fixture);
+            await expectAccount(fixture, account, 'deleted');
+            expect(await changes(fixture, account)).toEqual([
+                expect.objectContaining({
+                    userId: account.id,
+                    action: 'deleted_in_idp',
+                    enabled: false,
+                    deletedInIdp: true,
+                    email: `${account.email[0]}******@example.test`,
+                    verified: masked.verified,
+                }),
+            ]);
+        });
+    },
+);
+
+test(
+    'A stale identity provider list cannot restore access after removal',
+    {tag: ['@requires-auth', '@writes', '@identity-admin', '@database', '@fault-injection', '@external-service', '@isolated']},
+    async ({fixture}) => {
+        const account = await fixture.account('Zuständig');
+        const successor = await fixture.account('Übernahme');
+        const run = await startWork(fixture, account);
+        const task = await run.waitForTask('work', 'AwaitingStaff');
+        await test.step('Save the Keycloak directory entry of the active assignee of an open task', () =>
+            sync(fixture, {operation: 'capture', account}),
+        );
+        const before = await test.step('Remove the assignee in Keycloak. Synchronize and check that access was revoked', async () => {
+            await removeAndSync(fixture, account);
+            const entries = await syncEntries(fixture, account);
+            expect(entries.at(-1)?.action).toBe('access_revoked');
+            return entries;
+        });
+        await test.step('Run one synchronization with the outdated entry. Check that access stays revoked and the task stays assigned', async () => {
+            await sync(fixture, {operation: 'replay', account});
+            await expectAccount(fixture, account, 'revoked');
+            expect(await accessRecords(account)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+            expect(await syncEntries(fixture, account)).toEqual(before);
+            expect(await run.task('work')).toMatchObject({id: task.id, assignedUserId: account.id});
+        });
+        await test.step('Hand over the task and synchronize. Check that masking adds exactly one deletion record', async () => {
+            expect(await run.reassignTask(task.id, successor.id)).toMatchObject({assignedUserId: successor.id});
+            await sync(fixture);
+            await expectAccount(fixture, account, 'deleted');
+            expect(await syncEntries(fixture, account)).toEqual([...before, expect.objectContaining({action: 'deleted_in_idp'})]);
+        });
     },
 );

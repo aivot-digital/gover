@@ -1,3 +1,5 @@
+import {administrationDialog, administrationService} from './administration-guides.mjs';
+
 // Surefire identifies each assignment by its one-based index in UserDeletionStatusTest.assignments().
 const assignments = [
     ['task', 'Running', true],
@@ -169,6 +171,7 @@ export function vitestGuide(file, title) {
             ...exportSteps[title],
         };
     }
+    return administrationDialog(path, title);
 }
 
 export function junitGuide(className, method, invocation) {
@@ -191,4 +194,5 @@ export function junitGuide(className, method, invocation) {
             expected: 'The exported content replaces both key variants with “[entfernt]” and keeps the remaining text and formatting.',
         };
     }
+    if (invocation === undefined) return administrationService(className, method);
 }
