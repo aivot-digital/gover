@@ -247,6 +247,15 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         stopSelectionProcessing();
     }, [stopSelectionProcessing]);
 
+    // The dialog takes the picker away itself once the account may no longer read the files, without a refusal of
+    // the server that the picker would report. The entries a selection in progress started from may not be seen
+    // any more then either.
+    useEffect(() => {
+        if (!canReadAssets) {
+            discardSelection();
+        }
+    }, [canReadAssets, discardSelection]);
+
     // The table shows the entries it loaded. A file the storage no longer has can still have its row there. The
     // picker is told so that it locks the entry at once: the entries are loaded again, but that can fail, and
     // until then the file must not be offered for selection once more.

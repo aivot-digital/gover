@@ -967,6 +967,33 @@ describe('AssetPickerDialog', () => {
             }));
         });
 
+        it('takes over nothing either once the account may no longer read the files', async () => {
+            const onSelectAsset = vi.fn();
+            const loaded = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValue(loaded.promise);
+            const props = {title: 'Datei auswählen', show: true, onSelectAsset, onCancel: vi.fn()};
+            const view = render(<AssetPickerDialog {...props}/>);
+            await screen.findByText('Lokale Dokumente & Medien');
+            const explorer = assetExplorerSpy.mock.lastCall![0] as ExplorerProps;
+            let selection!: Promise<void>;
+            act(() => {
+                selection = explorer.onFileSelect(row, report);
+            });
+
+            // The rights of the account change while the file is being checked. The dialog takes the picker away
+            // itself then, without a refusal of the server that the picker would report.
+            deniedPermissions.add(Permission.ASSET_READ);
+            view.rerender(<AssetPickerDialog {...props}/>);
+            expect(await screen.findByText(/Sie haben keine Berechtigung zum Anzeigen von Dateien und Medien/)).toBeVisible();
+            expect(screen.queryByTestId('asset-explorer')).not.toBeInTheDocument();
+            await act(async () => {
+                loaded.resolve(asset);
+                await selection;
+            });
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
         it('takes over a file that is selected afterwards, whatever is still answered for the discarded one', async () => {
             const onSelectAsset = vi.fn();
             const loadedLate = Promise.withResolvers<unknown>();
