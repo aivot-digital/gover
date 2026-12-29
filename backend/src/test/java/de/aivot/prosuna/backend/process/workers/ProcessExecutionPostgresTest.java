@@ -7,11 +7,16 @@ import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -21,12 +26,23 @@ import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
+import de.aivot.prosuna.backend.models.config.GotenbergConfig;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.ai.properties.AiPluginProperties;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiAttachmentService;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiChatService;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiCompletionActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiModelCatalog;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.HttpJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.XRepositoryCodelistJavascriptV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessModelSql;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -75,9 +91,13 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskDeadlineService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
+import de.aivot.prosuna.backend.xrepository.services.XRepositoryCodeListService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
 import org.junit.jupiter.api.AfterEach;
@@ -87,6 +107,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -116,6 +137,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
@@ -440,6 +464,100 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, slow.runs.get());
         assertEquals(0, slow.calls.get());
         assertEquals(end.equals("deleted") ? List.of() : List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+    }
+
+    /** A script can send case data with every request, and it can hide that a request was refused. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "_http_v1.get('https://example.org/2', {}).body",
+            "(() => { try { return _http_v1.get('https://example.org/2', {}).body } catch (error) { return '' } })()",
+            "_xrp_codelists_v1.getValues('urn:de:musterstadt:2').length"
+    })
+    void noFurtherScriptRequestStartsAfterTermination(String secondRequest) throws Exception {
+        var sent = new CopyOnWriteArrayList<String>();
+        var id = instance(slowNodeId);
+        Answer<Object> answer = call -> {
+            sent.add(call.getArgument(0).toString());
+            // Staff do not wait for the answer, so the request does not hold the lock.
+            if (sent.size() == 1) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new HttpResponseImpl<>(200, "{}");
+        };
+        var scriptHttp = mock(AuthoredTargetHttpService.class, answer);
+        var codeListHttp = mock(HttpService.class, answer);
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            var derived = DerivedRuntimeElementData.empty();
+            try (var engine = new JavascriptEngine(new HttpJavascriptV1(scriptHttp),
+                    new XRepositoryCodelistJavascriptV1(new XRepositoryCodeListService(codeListHttp)))) {
+                engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org/1', {accept: 'application/json'}).body + " + secondRequest));
+            } catch (JavascriptException exception) {
+                derived.getElementStates().put("prompt", new ComputedElementState().setError(exception.getMessage()));
+            }
+            return new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), derived);
+        });
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(List.of("https://example.org/1"), sent);
+        assertEquals(0, slow.runs.get());
+        assertEndedBeforeTheNextRequest(id);
+    }
+
+    /** Every request to the PDF service sends the whole file again. */
+    @Test
+    void noFurtherPageIsRenderedAfterTermination() throws Exception {
+        var id = instance(slowNodeId);
+        var set = attachmentSets.save(new ProcessInstanceAttachmentSetEntity().setDataKey("belege").setName("Belege").setProcessInstanceId(id));
+        when(attachments.findAllByAttachmentSetId(set.getId())).thenReturn(List.of(new ProcessInstanceAttachmentEntity()
+                .setProcessInstanceId(id).setKey(UUID.randomUUID()).setFileName("beleg.pdf").setStorageProviderId(1).setStoragePathFromRoot("beleg.pdf")));
+        var storage = mock(StorageService.class);
+        when(storage.getDocumentContent(1, "beleg.pdf")).thenAnswer(call -> new ByteArrayInputStream("%PDF-".getBytes(StandardCharsets.UTF_8)));
+        var sent = new CopyOnWriteArrayList<String>();
+        var pdf = mock(HttpService.class);
+        when(pdf.postMultipart(any(), any())).thenAnswer(call -> {
+            var path = call.<URI>getArgument(0).getPath();
+            sent.add(path);
+            if (path.endsWith("info")) {
+                return new HttpResponseImpl<>(200, "{\"document.pdf\": {\"pages\": 2}}".getBytes(StandardCharsets.UTF_8));
+            }
+            if (sent.size() == 2) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new HttpResponseImpl<>(200, new byte[]{(byte) 0xff, (byte) 0xd8, 0, 0});
+        });
+        var secret = new SecretEntity();
+        var secrets = mock(SecretService.class);
+        when(secrets.retrieve(any(UUID.class))).thenReturn(Optional.of(secret));
+        when(secrets.decrypt(secret)).thenReturn("token");
+        var properties = new AiPluginProperties();
+        var gotenberg = new GotenbergConfig();
+        gotenberg.setHost("pdf.example");
+        gotenberg.setPort("3000");
+        var connection = new HttpServiceProperties();
+        connection.setConnectionTimeoutSeconds(1);
+        slow.delegate = new AiCompletionActionNodeV1(new AiChatService(connection, secrets, properties,
+                new AiAttachmentService(new ProcessInstanceAttachmentSetService(attachmentSets), attachments, storage, pdf, gotenberg, properties),
+                mock(AiModelCatalog.class)));
+        var config = new AiCompletionActionNodeV1Config();
+        config.request.endpointUrl = "https://ki.example/v1";
+        config.request.apiKeySecret = UUID.randomUUID().toString();
+        config.request.model = "model";
+        config.request.prompt = "Anfrage";
+        config.request.attachmentSetDataKeys = List.of("belege");
+        config.request.attachmentMode = "images";
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenReturn(
+                new ProcessNodeService.ProcessConfigurationDetails<>(config, DerivedRuntimeElementData.empty()));
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(List.of("/forms/pdf/info", "/forms/pdf/render"), sent);
+        assertEndedBeforeTheNextRequest(id);
+    }
+
+    private void assertEndedBeforeTheNextRequest(long id) {
+        assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+        assertEquals(List.of("Vorgang manuell beendet", "Ausführung ohne Ergebnis beendet"), historyTitles(id));
+        assertEquals("Die Ausführung des Prozesselements „Element“ endete nach dem Ende der Aufgabe ohne Ergebnis. "
+                        + "Grund: Die Aufgabe wurde beendet, bevor die externe Anfrage gesendet wurde.",
+                sql.queryForObject("select message from process_instance_events where process_instance_id = ? and title = 'Ausführung ohne Ergebnis beendet'", String.class, id));
+        assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", Integer.class, id));
     }
 
     /** The lock keeps staff from ending the instance between the last check and the call, but not while it is answered. */
@@ -912,6 +1030,7 @@ class ProcessExecutionPostgresTest {
         private volatile boolean sawTransaction;
         private volatile ProcessNodeExecutionException failure;
         private volatile ProcessNodeExecutionResult result;
+        private volatile ProcessNodeDefinition<?> delegate;
 
         private Node(String key, boolean outside) {
             this.key = key;
@@ -925,7 +1044,9 @@ class ProcessExecutionPostgresTest {
 
         @Nonnull
         @Override
+        @SuppressWarnings("unchecked")
         public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<Object> context) throws ProcessNodeExecutionException {
+            if (delegate != null) return ((ProcessNodeDefinition<Object>) delegate).init(context);
             runs.incrementAndGet();
             sawTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
             // References the instance and the task, so both must be committed before the element runs.

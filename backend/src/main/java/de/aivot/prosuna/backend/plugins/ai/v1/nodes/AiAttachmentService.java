@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -291,7 +292,7 @@ public class AiAttachmentService {
     private byte[] post(@Nonnull String path, @Nonnull MultipartUtils.MultipartBodyPublisher body) throws ProcessNodeExecutionException {
         var uri = URI.create("http://" + gotenberg.getHost() + ":" + gotenberg.getPort() + "/forms/" + path);
         try {
-            var response = http.postMultipart(uri, body);
+            var response = ExternalRequestGuard.send(() -> http.postMultipart(uri, body));
             if (response.statusCode() != 200 && "libreoffice/convert".equals(path)) {
                 throw new ProcessNodeExecutionExceptionIO(
                         "Der PDF-Dienst konnte das Office-Dokument nicht umwandeln (HTTP %d). Prüfen Sie, ob die Datei ohne Passwort lesbar ist und Gotenberg die LibreOffice-Konvertierung anbietet.",

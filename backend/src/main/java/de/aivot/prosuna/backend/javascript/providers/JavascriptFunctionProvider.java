@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.javascript.providers;
 
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
@@ -20,6 +21,9 @@ import java.util.Map;
  * {@link ScriptChangeGuard#requireChangesAllowed}. Elements that run outside a transaction evaluate their configuration
  * again in every attempt, so such a change would remain after a failure and be repeated. Functions that only read data
  * stay available and need no check.
+ *
+ * <p>Every function that sends a request to another system, even if it only reads data there, must send it through
+ * {@link ExternalRequestGuard#send}, so scripts of these elements send nothing once staff have ended the task.
  */
 public interface JavascriptFunctionProvider extends PluginComponent {
     @Nonnull

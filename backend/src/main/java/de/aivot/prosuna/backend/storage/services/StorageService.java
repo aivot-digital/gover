@@ -4,6 +4,7 @@ import com.beust.jcommander.Strings;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
@@ -410,7 +411,7 @@ public class StorageService {
         var config = createConfig(provider, definition);
 
         try {
-            return definition.retrieveDocumentContent(config, normalizedPath);
+            return ExternalRequestGuard.send(() -> definition.retrieveDocumentContent(config, normalizedPath));
         } catch (StorageException e) {
             throw wrapStorageException(e);
         }

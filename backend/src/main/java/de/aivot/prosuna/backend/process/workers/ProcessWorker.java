@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -482,11 +483,14 @@ public class ProcessWorker {
         ProcessNodeExecutionInitContext<NodeConfig> context = null;
         ProcessNodeExecutionResult result = null;
         ProcessNodeExecutionException failure = null;
-        try (var ignored = ScriptChangeGuard.readOnly()) {
+        try (var ignoredChanges = ScriptChangeGuard.readOnly();
+             var ignoredRequests = ExternalRequestGuard.startWith(request -> startWhileExecuting(instanceId, taskId, request))) {
             context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
             result = pending.definition().init(context);
         } catch (ProcessNodeExecutionException exception) {
             failure = exception;
+        } catch (ExternalRequestGuard.RefusedException exception) {
+            failure = endedBeforeRequest();
         } catch (Exception exception) {
             failure = startFailure(exception, pending.node(), pending.definition());
         }
@@ -665,15 +669,24 @@ public class ProcessWorker {
 
     /**
      * Stores what an element is about to send and then starts the call. Two transactions are needed: the request must be
-     * traceable before it is sent, and staff may end the task as soon as the first one has committed. The call only
-     * starts the request, so the lock is not held while the element waits for the answer.
+     * traceable before it is sent, and staff may end the task as soon as the first one has committed.
      */
     private void startExternalCall(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> nodeData,
                                    @Nonnull Runnable call) throws ProcessNodeExecutionException {
-        whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)));
+        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)))
+                || !startWhileExecuting(instanceId, taskId, call)) {
+            throw endedBeforeRequest();
+        }
+    }
+
+    /**
+     * Starts a call under the instance lock, unless the task has ended. The call only starts the request, so the lock
+     * is not held while the element waits for the answer.
+     */
+    private boolean startWhileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Runnable call) {
         var started = new AtomicBoolean();
         try {
-            whileExecuting(instanceId, taskId, task -> {
+            return whileExecuting(instanceId, taskId, task -> {
                 call.run();
                 started.set(true);
             });
@@ -681,28 +694,29 @@ public class ProcessWorker {
             if (!started.get()) throw exception;
             // The request is on its way and this transaction has not changed anything, so its answer is still needed.
             LOG.warn("Could not finish the transaction that started the external call of task {}", taskId, exception);
+            return true;
         }
     }
 
-    /** Runs the action under the instance lock. A task that has ended meanwhile must not start its external call. */
-    private void whileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Consumer<ProcessInstanceTaskEntity> action)
-            throws ProcessNodeExecutionException {
-        Boolean executed;
+    /** Runs the action under the instance lock and returns whether it ran. It does not run once the task has ended. */
+    private boolean whileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Consumer<ProcessInstanceTaskEntity> action) {
         try {
-            executed = execution.inInstance(instanceId, () -> {
+            return Boolean.TRUE.equals(execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
                 if (hasEnded(instance, task)) return false;
                 action.accept(task);
                 return true;
-            });
+            }));
         } catch (ResponseException exception) {
-            executed = false;
+            return false;
         }
-        if (!Boolean.TRUE.equals(executed)) {
-            var message = "Die Aufgabe wurde beendet, bevor die externe Anfrage gesendet wurde.";
-            throw new ProcessNodeExecutionExceptionTaskConflict(message, message);
-        }
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException endedBeforeRequest() {
+        var message = ExternalRequestGuard.RefusedException.MESSAGE;
+        return new ProcessNodeExecutionExceptionTaskConflict(message, message);
     }
 
     /** Whether the outcome of an execution can no longer be used. A locked instance still accepts it. */
@@ -811,6 +825,8 @@ public class ProcessWorker {
             throw ex;
         }
 
+        // The derivation reports a refused request as an error of the configuration, although the task has ended.
+        ExternalRequestGuard.requireNoneRefused();
         if (configuration.derivedRuntimeElementData().hasAnyError()) {
             // Other errors can contain process data or internals, so the history only names this one.
             var advice = configuration.derivedRuntimeElementData().hasError(ScriptChangeRejectedException.MESSAGE)

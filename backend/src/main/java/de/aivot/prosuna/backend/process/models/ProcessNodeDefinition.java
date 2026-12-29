@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -70,7 +71,8 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
      *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
      *     once and remains if the execution is interrupted,</li>
-     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}.</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}. Requests that
+     *     only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send} instead.</li>
      * </ul>
      * An interrupted execution is never repeated automatically, because its external effects are unknown.
      */
