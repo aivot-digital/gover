@@ -12,8 +12,9 @@ import {ProcessInstanceApiService} from '../services/process-instance-api-servic
 import {ProcessInstanceTaskApiService} from '../services/process-instance-task-api-service';
 import {ProcessInstanceAttachmentApiService} from '../services/process-instance-attachment-api-service';
 import {ProcessInstanceAttachmentSetApiService} from '../services/process-instance-attachment-set-api-service';
-import {useStaffEvent} from '../../staff-events/hooks/use-staff-event';
+import {useStaffEvent, useStaffRecheck} from '../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../data/process-instance-staff-event-type';
+import {ProcessTaskStatus} from '../enums/process-task-status';
 
 export interface ProcessRuntimeData {
     instance: ProcessInstanceEntity;
@@ -116,6 +117,12 @@ export function useProcessRuntimeData(instanceId: number | null) {
         scope: instanceId,
         enabled: instanceId != null,
         onEvent: loadRuntimeData,
+    });
+
+    // Losing the backend that runs the task can also lose the event about its end.
+    useStaffRecheck({
+        enabled: runtimeData?.tasks.some((task) => task.status === ProcessTaskStatus.Executing) ?? false,
+        onRecheck: loadRuntimeData,
     });
 
     return {
