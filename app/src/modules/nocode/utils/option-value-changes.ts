@@ -4,7 +4,6 @@ import {type NoCodeParameterOption} from '../../../models/dtos/no-code-operator-
 import {isNoCodeExpression, isNoCodeReference, isNoCodeStaticValue} from '../../../models/functions/no-code-expression';
 import {type ConditionSet} from '../../../models/functions/conditions/condition-set';
 import {flattenElements} from '../../../utils/flatten-elements';
-import {isNoCodeDecimalLiteral} from './no-code-number-validation';
 import {getReferencedElementOptions} from './no-code-options';
 
 /** The new value for each changed option value, by the ID of the element with the options. */
@@ -17,11 +16,20 @@ export function findOptionValueChanges(before: AnyElement, after: AnyElement): O
     for (const element of flattenElements(after)) {
         const previous = previousElements.get(element.id);
         if (previous == null || previous === element) continue;
-        const changes = matchOptions(getReferencedElementOptions(previous, new Map()), getReferencedElementOptions(element, new Map()))
-            .filter(([from, to]) => from.value !== to.value && from.value !== '' && to.value !== '');
+        const previousOptions = getReferencedElementOptions(previous, new Map());
+        const options = getReferencedElementOptions(element, new Map());
+        // Usages do not tell which of two options with the same value they mean, neither before nor after the change.
+        // Options that differ only in case count as the same, because "text-equals-ignore-case" matches both.
+        const isUnique = (value: string, among: NoCodeParameterOption[]) => among.filter((option) => isEqualIgnoringCase(option.value, value)).length === 1;
+        const changes = matchOptions(previousOptions, options).filter(([from, to]) => from.value !== to.value &&
+            from.value !== '' && to.value !== '' && isUnique(from.value, previousOptions) && isUnique(to.value, options));
         if (changes.length > 0) result.set(element.id, new Map(changes.map(([from, to]) => [from.value, to.value])));
     }
     return result;
+}
+
+function isEqualIgnoringCase(first: string, second: string): boolean {
+    return first.toLowerCase() === second.toLowerCase();
 }
 
 /** Options have no ID, so each new option is matched to one old option. The most reliable signs of a match come first. */
@@ -73,30 +81,27 @@ type FixedValueUpdate = (value: string, newValues: Map<string, string>) => strin
 const updateValue: FixedValueUpdate = (value, newValues) => newValues.get(value) ?? value;
 
 const updateValueIgnoringCase: FixedValueUpdate = (value, newValues) =>
-    [...newValues].find(([optionValue]) => optionValue.toLowerCase() === value.toLowerCase())?.[1] ?? value;
+    [...newValues].find(([optionValue]) => isEqualIgnoringCase(optionValue, value))?.[1] ?? value;
 
-/** Fixed lists are JSON text. */
-const updateList = (isEqual: (entry: unknown, optionValue: string) => boolean): FixedValueUpdate => (value, newValues) => {
-    if (!value.trim().startsWith('[')) return value;
+/**
+ * Fixed lists are JSON text. Only text entries are replaced, because a number or boolean can equal several options, such as
+ * "1" and "01". The rest of the text stays as it is, because parsing and writing the list again would round large numbers.
+ */
+const updateListEntries: FixedValueUpdate = (value, newValues) => {
     try {
-        const list: unknown[] = JSON.parse(value);
-        const updated = list.map((entry) => [...newValues].find(([optionValue]) => isEqual(entry, optionValue))?.[1] ?? entry);
-        return updated.some((entry, index) => entry !== list[index]) ? JSON.stringify(updated) : value;
+        const list: unknown = JSON.parse(value);
+        // Option values are never nested.
+        if (!Array.isArray(list) || list.some((entry) => entry != null && typeof entry === 'object')) return value;
     } catch {
         return value;
     }
+    return value.replace(/"(?:\\.|[^"\\])*"/g, (entry) => {
+        const newValue = newValues.get(JSON.parse(entry));
+        return newValue == null ? entry : JSON.stringify(newValue);
+    });
 };
 
-/** Mirrors isEqualToReference of the backend, where a number or boolean in a list also equals its text. */
-const updateListEntries = updateList((entry, optionValue) => {
-    if (typeof entry !== 'number') return entry === optionValue || typeof entry === 'boolean' && String(entry) === optionValue;
-    const text = optionValue.trim().replace(/^([+-]?\d+),(\d+)$/, '$1.$2');
-    return isNoCodeDecimalLiteral(text) && Number(text) === entry;
-});
-
-/** Whole lists are only equal if their entries have the same type. */
-const updateValueOrList: FixedValueUpdate = (value, newValues) =>
-    newValues.get(value) ?? updateList((entry, optionValue) => entry === optionValue)(value, newValues);
+const updateValueOrList: FixedValueUpdate = (value, newValues) => newValues.get(value) ?? updateListEntries(value, newValues);
 
 /**
  * The functions that check for a whole option value, with the kind of fixed value at each position. All other functions
