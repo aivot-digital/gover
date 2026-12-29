@@ -1558,6 +1558,24 @@ describe('StorageExplorer folder tree', () => {
             expect(treeEntry('Alt')).not.toBeInTheDocument();
         });
 
+        it('can still be expanded when the late list named no subfolders', async () => {
+            const late = Promise.withResolvers<StorageIndexItem[]>();
+            const user = await openAndLeaveArchive(late.promise);
+            await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+            await screen.findByText('1 Ordner, 0 Dateien');
+            // When the folder was asked for, it held a file and no folder.
+            await act(async () => late.resolve([file('bericht.txt', '/Archiv/')]));
+            await tableHasSettled();
+
+            // Nobody has looked at the folder since, so the tree does not state that it has no subfolders: that
+            // would lock the only way to ask again.
+            expect(screen.queryByLabelText('Keine Unterordner gefunden')).not.toBeInTheDocument();
+            await user.click(loadSubfolders());
+
+            await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+            expect(archiveRequests).toBe(2);
+        });
+
         it('shows the subfolders it was shown with when it is expanded, without another request', async () => {
             const user = await openAndLeaveArchive(Promise.resolve([folder('Alt', '/Archiv/')]));
             await showsNames(['Alt']);

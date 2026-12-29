@@ -1103,6 +1103,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         const isLoadingPath = treeLoadingPaths[normalizedPath] === true;
         const cachedChildren = folderCache[normalizedPath];
         const hasChildren = (cachedChildren?.folders.length ?? 0) > 0;
+        // That a folder has no subfolders is only stated for a list somebody looked at. A preliminary list, see
+        // `TreeFolders`, leaves the folder to be expanded, which asks for its subfolders anew.
 
         return (
             <Box
@@ -1116,7 +1118,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             >
                 {isLoadingPath ? (
                     <CircularProgress size={13}/>
-                ) : (cachedChildren != null && !hasChildren) ? (
+                ) : (cachedChildren != null && !cachedChildren.isPreliminary && !hasChildren) ? (
                     <Tooltip
                         title="Keine Unterordner gefunden"
                         arrow={true}
