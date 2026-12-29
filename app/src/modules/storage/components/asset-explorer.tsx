@@ -579,6 +579,8 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [entryStates, setEntryStates] = useState<ReadonlyMap<string, EntryState>>(NOTHING_KNOWN);
     // The number of the request sent last, see `EntryState.asOf` and `TreeFolders.asOf`.
     const requestCountRef = useRef(0);
+    // The number of the latest request sent for each folder. For a folder the outcome of that request counts.
+    const latestRequestByFolderRef = useRef<Record<string, number>>({});
     /**
      * Whether the storage no longer has the entry with this path, as far as the answers of the server say by now.
      * `listedAsMissing` is what the list says the entry is taken from; a path that is taken from no list has none.
@@ -638,6 +640,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
 
         requestCountRef.current += 1;
         const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
         void fetchFolderItems(normalizedPath)
             .then((items) => {
                 if (!isOnScreenRef.current) {
@@ -649,6 +652,12 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             })
             .catch((err) => {
                 if (!isOnScreenRef.current) {
+                    return;
+                }
+                if (latestRequestByFolderRef.current[normalizedPath] !== asOf) {
+                    // The folder was asked for again since. The outcome of that later request decides what the
+                    // tree shows, as it does for answers that arrive in another order: an earlier request that
+                    // fails late neither closes the folder again nor is it reported.
                     return;
                 }
 
@@ -715,6 +724,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         let isActive = true;
         requestCountRef.current += 1;
         const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
 
         fetchFolderItems(normalizedPath)
             .then((items) => {

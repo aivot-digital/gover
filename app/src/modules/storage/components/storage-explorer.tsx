@@ -433,6 +433,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     const [folderCache, setFolderCache] = useState<Record<string, TreeFolders>>({});
     // The number of the request for a folder sent last, see `TreeFolders.asOf`.
     const requestCountRef = useRef(0);
+    // The number of the latest request sent for each folder. For a folder the outcome of that request counts.
+    const latestRequestByFolderRef = useRef<Record<string, number>>({});
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
     const treeItemGapPx = 5;
@@ -467,6 +469,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
         requestCountRef.current += 1;
         const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
         void fetchFolderItems(normalizedPath)
             .then((items) => {
                 if (!isOnScreenRef.current) {
@@ -477,6 +480,12 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             })
             .catch((err) => {
                 if (!isOnScreenRef.current) {
+                    return;
+                }
+                if (latestRequestByFolderRef.current[normalizedPath] !== asOf) {
+                    // The folder was asked for again since. The outcome of that later request decides what the
+                    // tree shows, as it does for answers that arrive in another order: an earlier request that
+                    // fails late neither closes the folder again nor is it reported.
                     return;
                 }
 
@@ -548,6 +557,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         setFolderLoadError(false);
         requestCountRef.current += 1;
         const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
 
         fetchFolderItems(normalizedPath)
             .then((items) => {

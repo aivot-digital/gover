@@ -1360,6 +1360,35 @@ describe('StorageExplorer folder tree', () => {
         expect(names()).toEqual(['Neu']);
     });
 
+    it('ignores the failure of a request for the folder once a later request for it was answered', async () => {
+        const user = userEvent.setup();
+        const earlier = Promise.withResolvers<StorageIndexItem[]>();
+        let archiveRequests = 0;
+        // Opening a folder from the table asks for it twice: first for the folder tree, then for the table.
+        mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+            if (path === '/') {
+                return [folder('Archiv')];
+            }
+            archiveRequests += 1;
+            return archiveRequests === 1 ? await earlier.promise : [folder('Neu', '/Archiv/')];
+        });
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 0 Dateien');
+        await user.click(within(table()).getByText('Archiv'));
+        await showsNames(['Neu']);
+        expect(treeEntry('Neu')).toBeVisible();
+        mocks.dispatch.mockClear();
+
+        // The request that was sent first fails, after the later one has been answered.
+        await act(async () => earlier.reject(new Error('offline')));
+        await tableHasSettled();
+
+        // For every folder the outcome of the latest request counts, and so it does when the earlier one is a
+        // failure: it neither closes the folder in the tree nor is it reported.
+        expect(treeEntry('Neu')).toBeVisible();
+        expect(mocks.dispatch).not.toHaveBeenCalled();
+    });
+
     it('does not take a folder whose subfolders could not be loaded for one without subfolders', async () => {
         const user = userEvent.setup();
         mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
