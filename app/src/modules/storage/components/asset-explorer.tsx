@@ -143,12 +143,14 @@ function isNonPublicAsset(item: StorageIndexItem): boolean {
     return !isDirectory(item) && item.assetIsPrivate === true;
 }
 
+// The list of a folder the storage no longer has is empty. Opened, it would look like an existing folder without
+// entries.
+const MISSING_FOLDER_REASON = 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.';
+
 /** Why an entry cannot be used, if it cannot. `missing` says whether the storage no longer has the entry. */
 function getDisabledEntryReason(item: StorageIndexItem, missing: boolean, disableMissingFiles: boolean): string | undefined {
     if (isDirectory(item)) {
-        // The list of a folder the storage no longer has is empty. Opened, it would look like an existing folder
-        // without entries.
-        return missing ? 'Dieser Ordner fehlt im Speicher und kann nicht geöffnet werden.' : undefined;
+        return missing ? MISSING_FOLDER_REASON : undefined;
     }
 
     if (disableMissingFiles && missing) {
@@ -536,20 +538,27 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [entryStates, setEntryStates] = useState<ReadonlyMap<string, EntryState>>(NOTHING_KNOWN);
     // The number of the request sent last, see `EntryState.asOf` and `TreeFolders.asOf`.
     const requestCountRef = useRef(0);
-    const isMissing = useCallback((item: StorageIndexItem): boolean => {
-        const own = entryStates.get(item.pathFromRoot);
+    /**
+     * Whether the storage no longer has the entry with this path, as far as the answers of the server say by now.
+     * `listedAsMissing` is what the list says the entry is taken from; a path that is taken from no list has none.
+     */
+    const isMissingAt = useCallback((pathFromRoot: string, listedAsMissing = false): boolean => {
+        const own = entryStates.get(pathFromRoot);
         // What lies in a folder the storage no longer has is missing as well. A search only states the entries
         // among its hits, so the others of such a folder would still pass for present. That holds until a later
         // answer states the entry itself again.
-        for (const folderPath of getFolderPathsAbove(item.pathFromRoot)) {
+        for (const folderPath of getFolderPathsAbove(pathFromRoot)) {
             const folder = entryStates.get(folderPath);
             if (folder?.missing === true && (own == null || folder.asOf > own.asOf)) {
                 return true;
             }
         }
 
-        return own?.missing ?? item.missing === true;
+        return own?.missing ?? listedAsMissing;
     }, [entryStates]);
+    const isMissing = useCallback((item: StorageIndexItem): boolean => {
+        return isMissingAt(item.pathFromRoot, item.missing === true);
+    }, [isMissingAt]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
     const treeItemGapPx = 5;
@@ -1108,6 +1117,14 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     };
 
     const navigateToFolder = (path: string): void => {
+        // Every way into a folder leads through here: the rows, the folder tree and the path bar, whose folders
+        // are taken from the opened path and not from a list. None of them opens a folder the storage no longer
+        // has.
+        if (isMissingAt(normalizeDirectoryPath(path))) {
+            dispatch(showErrorSnackbar(MISSING_FOLDER_REASON));
+            return;
+        }
+
         if (hasActiveSearch) {
             // The search covers the whole storage provider. Opening a folder leaves it.
             setSearch('');

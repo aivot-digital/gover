@@ -1440,6 +1440,76 @@ describe('AssetExplorer folders the storage no longer has', () => {
         expect(mocks.listFolderContent.mock.calls.map((call) => call[1])).toEqual(['/']);
     });
 
+    describe('when a search states a folder above the opened one as missing', () => {
+        const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));
+        const folderRequests = () => mocks.listFolderContent.mock.calls.map((call) => call[1] as string);
+
+        /** Opens the folder "Unter" inside of "Alt-Archiv" and lets a search state "Alt-Archiv" as missing. */
+        async function afterSearchStatedFolderAboveAsMissing() {
+            const user = userEvent.setup();
+            serveFolders({
+                '/': [folder('Alt-Archiv')],
+                '/Alt-Archiv/': [folder('Unter', '/Alt-Archiv/')],
+                '/Alt-Archiv/Unter/': [file('bericht.txt', '/Alt-Archiv/Unter/')],
+            });
+            serveHits([missingFolder]);
+            await renderExplorer();
+            await user.click(await findInTable('Alt-Archiv'));
+            await user.click(await findInTable('Unter'));
+            await showsNames(['bericht.txt']);
+            searchFor('alt');
+            await showsNames(['Alt-Archiv']);
+            searchFor('');
+            await showsNames(['bericht.txt']);
+            mocks.dispatch.mockClear();
+            return user;
+        }
+
+        it('does not open the missing folder from the path bar', async () => {
+            const user = await afterSearchStatedFolderAboveAsMissing();
+            const requestsBefore = folderRequests();
+
+            await user.click(pathBar().getByRole('button', {name: 'Alt-Archiv'}));
+            await tableHasSettled();
+
+            expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: refusal}),
+            }));
+            // The opened folder stays. The missing one is not asked for: its list is empty, so it would look like
+            // an existing folder without entries.
+            expect(pathBar().getByRole('button', {name: 'Unter'})).toBeVisible();
+            expect(names()).toEqual(['bericht.txt']);
+            expect(screen.queryByText('Dieser Ordner ist leer.')).not.toBeInTheDocument();
+            expect(folderRequests()).toEqual(requestsBefore);
+        });
+
+        it('does not open the missing folder with the button that leads one level up', async () => {
+            const user = await afterSearchStatedFolderAboveAsMissing();
+            const requestsBefore = folderRequests();
+
+            // The tooltip names the element around the button.
+            await user.click(within(screen.getByLabelText('Eine Ebene nach oben')).getByRole('button'));
+            await tableHasSettled();
+
+            expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: refusal}),
+            }));
+            expect(pathBar().getByRole('button', {name: 'Unter'})).toBeVisible();
+            expect(folderRequests()).toEqual(requestsBefore);
+        });
+
+        it('still leads to the root folder', async () => {
+            const user = await afterSearchStatedFolderAboveAsMissing();
+
+            await user.click(pathBar().getByRole('button', {name: 'Medien'}));
+
+            await showsNames(['Alt-Archiv']);
+            expect(mocks.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: refusal}),
+            }));
+        });
+    });
+
     it('opens the folder again once a later list of the server contains it', async () => {
         const user = userEvent.setup();
         serveFolders({'/': [folder('Alt-Archiv'), file('eins.txt')], '/Alt-Archiv/': [file('bericht.txt', '/Alt-Archiv/')]});
