@@ -1384,6 +1384,60 @@ describe('StorageExplorer folder tree', () => {
         await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
     });
 
+    describe('a folder that is opened from the tree and left again', () => {
+        const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));
+        let archiveRequests = 0;
+
+        /** Opens "Archiv" from the folder tree and goes back to the root folder. The first list of "Archiv" is late. */
+        async function openAndLeaveArchive(firstList: Promise<StorageIndexItem[]>) {
+            const user = userEvent.setup();
+            archiveRequests = 0;
+            mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+                if (path === '/') {
+                    return [folder('Archiv')];
+                }
+                archiveRequests += 1;
+                // By the time the folder is asked for once more, its subfolder has another name.
+                return archiveRequests === 1 ? await firstList : [folder('Neu', '/Archiv/')];
+            });
+            await renderExplorer();
+            await screen.findByText('1 Ordner, 0 Dateien');
+            // At this point the entry of the tree is the only button named after the folder.
+            await user.click(screen.getByRole('button', {name: /Archiv/}));
+            return user;
+        }
+
+        it('asks for its subfolders again when it is expanded, if its list arrived only after it was left', async () => {
+            const late = Promise.withResolvers<StorageIndexItem[]>();
+            const user = await openAndLeaveArchive(late.promise);
+            await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+            await screen.findByText('1 Ordner, 0 Dateien');
+            await act(async () => late.resolve([folder('Alt', '/Archiv/')]));
+            await tableHasSettled();
+            expect(archiveRequests).toBe(1);
+
+            await user.click(loadSubfolders());
+
+            // The late list was outdated for the table. What the tree knows from it is only preliminary: nobody
+            // has looked at the folder since, so expanding it asks the server.
+            await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+            expect(treeEntry('Alt')).not.toBeInTheDocument();
+            expect(archiveRequests).toBe(2);
+        });
+
+        it('shows the subfolders it was shown with when it is expanded, without another request', async () => {
+            const user = await openAndLeaveArchive(Promise.resolve([folder('Alt', '/Archiv/')]));
+            await showsNames(['Alt']);
+            await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+            await screen.findByText('1 Ordner, 0 Dateien');
+
+            await user.click(loadSubfolders());
+
+            await waitFor(() => expect(treeEntry('Alt')).toBeVisible());
+            expect(archiveRequests).toBe(1);
+        });
+    });
+
     it('still states that a folder has no subfolders once the server answered so', async () => {
         const user = userEvent.setup();
         serveFolders({'/': [folder('Archiv')], '/Archiv/': [file('bericht.txt', '/Archiv/')]});

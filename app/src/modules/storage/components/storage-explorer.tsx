@@ -108,6 +108,12 @@ interface TreeFolders {
     folders: StorageIndexItem[];
     /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
     asOf: number;
+    /**
+     * Whether the list they are taken from was outdated for the table when it arrived: the folder had been left
+     * again by then. The tree shows such subfolders, see the request for the opened folder, but nobody has looked
+     * at that folder since. So they only count until the folder is expanded, which asks for them anew.
+     */
+    isPreliminary: boolean;
 }
 
 const ROOT_PATH = '/';
@@ -149,13 +155,14 @@ function withSubfolders(
     folderPath: string,
     items: StorageIndexItem[],
     asOf: number,
+    isPreliminary = false,
 ): Record<string, TreeFolders> {
     const shown = known[folderPath];
     if (shown != null && shown.asOf > asOf) {
         return known;
     }
 
-    return {...known, [folderPath]: {folders: items.filter((item) => isDirectory(item)), asOf}};
+    return {...known, [folderPath]: {folders: items.filter((item) => isDirectory(item)), asOf, isPreliminary}};
 }
 
 function formatDateTime(dateString: string): string {
@@ -444,10 +451,12 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             .getFolder(providerId, normalizedPath);
     }, [loadFolderItems, providerId]);
 
-    // Tree is loaded on demand per expanded folder and cached to avoid repeat requests.
+    // Tree is loaded on demand per expanded folder and cached to avoid repeat requests. Preliminary subfolders
+    // are no reason to leave a request out, see `TreeFolders`.
     const loadTreeChildren = useCallback((path: string): void => {
         const normalizedPath = normalizeDirectoryPath(path);
-        if (treeLoadingPaths[normalizedPath] === true || folderCache[normalizedPath] != null) {
+        const shown = folderCache[normalizedPath];
+        if (treeLoadingPaths[normalizedPath] === true || (shown != null && !shown.isPreliminary)) {
             return;
         }
 
@@ -545,9 +554,10 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                 // The folder tree takes the subfolders from every list, also from one that is outdated for the
                 // table. The explorer starts in the root folder and opens the folder it was given right after:
                 // the tree has its top level from the list of the root folder alone. Every provider has an
-                // explorer of its own, so no list of another provider arrives here.
+                // explorer of its own, so no list of another provider arrives here. What an outdated list says
+                // is only preliminary for the tree.
                 if (isOnScreenRef.current) {
-                    setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
+                    setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf, !isActive));
                 }
 
                 if (!isActive) {
