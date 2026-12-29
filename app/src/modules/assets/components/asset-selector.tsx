@@ -7,6 +7,7 @@ import {AssetsApiService} from '../assets-api-service';
 import {type VStorageIndexItemWithAssetEntity} from '../../storage/entities/storage-index-item-entity';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {showApiErrorSnackbar} from '../../../slices/snackbar-slice';
+import {isApiError} from '../../../models/api-error';
 import {AssetSelectionField} from './asset-selection-field';
 import {useNormalizedReactId} from '../../../hooks/use-normalized-react-id';
 import {AssetVisibility} from '../models/asset-visibility';
@@ -52,6 +53,7 @@ export function AssetSelector(props: AssetSelectorProps) {
     const [asset, setAsset] = useState<VStorageIndexItemWithAssetEntity>();
     const [storageProviderName, setStorageProviderName] = useState<string>();
     const [assetLoadFailed, setAssetLoadFailed] = useState(false);
+    const [assetNotFound, setAssetNotFound] = useState(false);
 
     useEffect(() => {
         let active = true;
@@ -59,6 +61,7 @@ export function AssetSelector(props: AssetSelectorProps) {
         setAsset(undefined);
         setStorageProviderName(undefined);
         setAssetLoadFailed(false);
+        setAssetNotFound(false);
 
         if (value == null) {
             return () => {
@@ -91,7 +94,12 @@ export function AssetSelector(props: AssetSelectorProps) {
             .catch((err) => {
                 if (active) {
                     setAssetLoadFailed(true);
-                    dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht geladen werden.'));
+                    // The field itself reports a deleted file for as long as it stays selected.
+                    if (isApiError(err) && err.status === 404) {
+                        setAssetNotFound(true);
+                    } else {
+                        dispatch(showApiErrorSnackbar(err, 'Die Datei konnte nicht geladen werden.'));
+                    }
                 }
             });
 
@@ -114,10 +122,10 @@ export function AssetSelector(props: AssetSelectorProps) {
     const isLoadingAsset = value != null && asset == null && !assetLoadFailed;
     const primaryText = isLoadingAsset
         ? `Lade ${label}`
-        : asset?.filename ?? (assetLoadFailed ? 'Datei ausgewählt' : placeholder);
+        : asset?.filename ?? (assetNotFound ? 'Datei nicht gefunden' : assetLoadFailed ? 'Datei ausgewählt' : placeholder);
     const secondaryText = asset != null
         ? selectedAssetPath
-        : assetLoadFailed
+        : assetLoadFailed && !assetNotFound
             ? 'Metadaten nicht verfügbar'
             : undefined;
     const isInteractionDisabled = disabled || readOnly || isBusy;
@@ -132,9 +140,11 @@ export function AssetSelector(props: AssetSelectorProps) {
                 externalAction={props.externalAction}
                 labelAction={props.labelAction}
                 hint={hint}
-                error={error || (asset != null && props.storageProviderId != null && asset.storageProviderId !== props.storageProviderId
-                    ? 'Die ausgewählte Datei gehört nicht zum erlaubten Speicheranbieter.'
-                    : undefined)}
+                error={error || (assetNotFound
+                    ? 'Die ausgewählte Datei wurde nicht gefunden. Wählen Sie eine andere Datei aus.'
+                    : asset != null && props.storageProviderId != null && asset.storageProviderId !== props.storageProviderId
+                        ? 'Die ausgewählte Datei gehört nicht zum erlaubten Speicheranbieter.'
+                        : undefined)}
                 required={required}
                 disabled={disabled}
                 readOnly={readOnly}

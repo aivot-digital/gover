@@ -931,6 +931,22 @@ class CodeListServiceTest {
     }
 
     @Test
+    void namesTheCsvFileWhenItsAssetWasDeleted() throws Exception {
+        var claimedRun = claims(createAssetCodeList());
+        when(codeListRepository.findById("test")).thenReturn(Optional.of(createAssetCodeList()));
+        when(codeListRepository.failSync(eq("test"), any(), any(), any())).thenReturn(1);
+        when(assetService.retrieve(ASSET_KEY)).thenReturn(Optional.empty());
+        var message = "Die CSV-Datei der Codeliste wurde nicht gefunden. Wählen Sie eine andere Datei aus.";
+
+        var exception = assertThrows(ResponseException.class, () -> service.getAssetColumns(ASSET_KEY));
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+        assertEquals(message, exception.getTitle());
+
+        assertFalse(service.syncCodeList("test", STALE_BEFORE));
+        verify(codeListRepository).failSync(eq("test"), eq(claimedRun.getFirst()), eq(message), any());
+    }
+
+    @Test
     void syncRejectsAMissingConfiguredKeyBeforeChangingRows() throws Exception {
         var current = createSyncedGroupsList().setSyncKeepOutdated(true);
         var claimedRun = claims(current);
