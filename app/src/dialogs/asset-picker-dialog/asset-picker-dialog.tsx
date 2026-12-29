@@ -49,6 +49,15 @@ function isAnotherFileThanListed(item: StorageIndexItem, asset: Asset): boolean 
     return (listedKey.length > 0 && listedKey !== asset.key.trim()) || item.updated !== asset.updated;
 }
 
+/**
+ * Whether the row of the table stated the file otherwise than the server does: as another file or version, or with
+ * another visibility.
+ */
+function isListedOtherwise(item: StorageIndexItem, asset: Asset): boolean {
+    return isAnotherFileThanListed(item, asset)
+        || (typeof item.assetIsPrivate === 'boolean' && item.assetIsPrivate !== asset.isPrivate);
+}
+
 export interface AssetPickerDialogProps {
     id?: string;
     storageProviderId?: number | null;
@@ -321,6 +330,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
         const selection = new AbortController();
         selectionRef.current = selection;
+        // What the click finds out about the row, see the end of the selection.
+        let isRowOutdated = false;
+        let isTakenOver = false;
 
         try {
             startSelectionProcessing('Datei wird geprüft…');
@@ -335,6 +347,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 return;
             }
             if (!isAllowedProvider(asset.storageProviderId)) return;
+            isRowOutdated = isListedOtherwise(item, asset);
 
             if (visibility === AssetVisibility.Public && asset.isPrivate === true) {
                 stopSelectionProcessing();
@@ -353,7 +366,6 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         'Die ausgewählte Datei wurde geändert, seit die Einträge geladen wurden. '
                         + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.',
                     ));
-                    setExplorerReloadToken((token) => token + 1);
                     return;
                 }
 
@@ -457,7 +469,8 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         return;
                     }
 
-                    if (selectAsset(updatedAsset.key, updatedAsset.storagePathFromRoot, updatedAsset.storageProviderId)) {
+                    isTakenOver = selectAsset(updatedAsset.key, updatedAsset.storagePathFromRoot, updatedAsset.storageProviderId);
+                    if (isTakenOver) {
                         dispatch(showSuccessSnackbar('Die Datei wurde veröffentlicht und ausgewählt.'));
                     }
                     return;
@@ -486,8 +499,15 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 return;
             }
 
-            selectAsset(asset.key, asset.storagePathFromRoot, asset.storageProviderId);
+            isTakenOver = selectAsset(asset.key, asset.storagePathFromRoot, asset.storageProviderId);
         } finally {
+            // The click has found the row to be outdated. Unless the file is taken over, the dialog stays open,
+            // and its table would go on stating what is known to be outdated: it loads its entries again. A
+            // discarded selection has no table left to bring up to date.
+            if (isRowOutdated && !isTakenOver && !selection.signal.aborted) {
+                setExplorerReloadToken((token) => token + 1);
+            }
+
             // A discarded selection has ended the waiting already. By the time its last answer arrives, another
             // selection can be in progress, which is not ended with it.
             if (selectionRef.current === selection) {

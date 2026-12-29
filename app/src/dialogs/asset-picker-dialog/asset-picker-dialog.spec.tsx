@@ -5,6 +5,7 @@ import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 import {StorageProviderType} from '../../modules/storage/enums/storage-provider-type';
 import {type StorageIndexItem} from '../../modules/storage/entities/storage-index-item-entity';
 import {type SelectedFileReport} from '../../modules/storage/components/asset-explorer';
+import {Permission} from '../../data/permissions/permission';
 
 const {
     dispatchSpy,
@@ -14,6 +15,7 @@ const {
     retrieveAssetSpy,
     updateAssetSpy,
     refreshPermissionSetSpy,
+    deniedPermissions,
 } = vi.hoisted(() => ({
     dispatchSpy: vi.fn(),
     assetExplorerSpy: vi.fn(),
@@ -22,6 +24,8 @@ const {
     retrieveAssetSpy: vi.fn(),
     updateAssetSpy: vi.fn(),
     refreshPermissionSetSpy: vi.fn(),
+    /** The permissions the account does not have. Without an entry it has all of them. */
+    deniedPermissions: new Set<string>(),
 }));
 
 vi.mock('../../hooks/use-api', () => {
@@ -33,7 +37,7 @@ vi.mock('../../providers/confirm-provider', () => {
     return {useConfirm: () => confirmSpy};
 });
 vi.mock('../../modules/permissions/hooks/use-permissions', () => ({
-    useHasSystemPermission: () => true,
+    useHasSystemPermission: (permission: string) => !deniedPermissions.has(permission),
     useRefreshPermissionSet: () => refreshPermissionSetSpy,
 }));
 vi.mock('../../modules/assets/assets-api-service', () => ({
@@ -67,6 +71,7 @@ describe('AssetPickerDialog', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        deniedPermissions.clear();
         confirmSpy.mockResolvedValue(true);
         refreshPermissionSetSpy.mockResolvedValue(undefined);
         listStorageProvidersSpy.mockResolvedValue([
@@ -548,6 +553,71 @@ describe('AssetPickerDialog', () => {
             expect(confirmSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        describe('when the row turns out to state the file otherwise than the server does', () => {
+            const privateByNow = {...fileThereNow, isPrivate: true};
+
+            it('loads the entries again when the person does not want the file to be published', async () => {
+                retrieveAssetSpy.mockResolvedValue(privateByNow);
+                confirmSpy.mockResolvedValue(false);
+
+                const explorerProps = await selectFile(vi.fn(), listedAsPublic, AssetVisibility.Public);
+
+                // The dialog stays open. Its table would go on stating the file as public, which the click has
+                // found out to be outdated.
+                expect(confirmSpy).toHaveBeenCalledOnce();
+                expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+            });
+
+            it('loads the entries again when the account may not publish the file', async () => {
+                deniedPermissions.add(Permission.ASSET_UPDATE);
+                retrieveAssetSpy.mockResolvedValue(privateByNow);
+
+                const explorerProps = await selectFile(vi.fn(), listedAsPublic, AssetVisibility.Public);
+
+                expect(confirmSpy).not.toHaveBeenCalled();
+                expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                    payload: expect.objectContaining({message: expect.stringContaining('weil sie dafür veröffentlicht werden müsste')}),
+                }));
+                expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+            });
+
+            it('loads the entries again when a file that is public by now may not be used where only private ones are', async () => {
+                const onSelectAsset = vi.fn();
+                retrieveAssetSpy.mockResolvedValue(fileThereNow);
+
+                const explorerProps = await selectFile(
+                    onSelectAsset,
+                    {...listedAsPublic, assetIsPrivate: true},
+                    AssetVisibility.Private,
+                );
+
+                expect(onSelectAsset).not.toHaveBeenCalled();
+                expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+            });
+
+            it('does not load the entries again when the file is taken over', async () => {
+                const onSelectAsset = vi.fn();
+                retrieveAssetSpy.mockResolvedValue(fileThereNow);
+
+                const explorerProps = await selectFile(onSelectAsset, listed);
+
+                // The dialog closes with the selection. A table that loads again then would ask the server for
+                // entries nobody looks at.
+                expect(onSelectAsset).toHaveBeenCalledOnce();
+                expect(reloadToken()).toBe(explorerProps.reloadToken);
+            });
+
+            it('does not load the entries again when the row states the file as the server does', async () => {
+                retrieveAssetSpy.mockResolvedValue(privateByNow);
+                confirmSpy.mockResolvedValue(false);
+
+                const explorerProps = await selectFile(vi.fn(), {...listedAsPublic, assetIsPrivate: true}, AssetVisibility.Public);
+
+                expect(confirmSpy).toHaveBeenCalledOnce();
+                expect(reloadToken()).toBe(explorerProps.reloadToken);
+            });
         });
 
         it('takes over nothing when the file cannot be loaded, although its row states all the selection needs', async () => {
