@@ -148,6 +148,14 @@ export function resolveReplicatingContainerItemDerivedData(
     });
 }
 
+/** Takes over the inputs that the server replaced, see {@link DerivedRuntimeElementData.replacedInputs}. */
+export function applyReplacedInputs(
+    values: AuthoredElementValues,
+    replacedInputs: DerivedRuntimeElementData['replacedInputs'],
+): AuthoredElementValues {
+    return Object.fromEntries(Object.entries({...values, ...replacedInputs}).filter(([, value]) => value != null)) as AuthoredElementValues;
+}
+
 /**
  * Preserve validation errors from a previous derived-data snapshot when a new derivation did not
  * evaluate them. All non-error data and the replicated-row structure of the new snapshot remain

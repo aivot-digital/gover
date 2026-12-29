@@ -26,6 +26,8 @@ import java.util.stream.Collectors;
  * @param internalValues the internal information by element ID, which participants never see, see {@code values}
  * @param dataKeys the data keys that the inputs of both had at the last hand-over, by the key of the input in the review.
  *                Dynamic structures can use the same element ID for other data later. Empty without such a structure.
+ * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
+ *                the key of the list in the review. They tell which rows follow when the default computes other ones.
  * @param fields  the visible fields at the last hand-over with their current rating
  * @param history all ratings, changes and comments in chronological order
  */
@@ -36,6 +38,7 @@ record DataReviewState(
         @Nullable Map<String, Object> values,
         @Nullable Map<String, Object> internalValues,
         @Nonnull Map<String, String> dataKeys,
+        @Nonnull Map<String, Object> computedRows,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
 ) {
@@ -48,6 +51,7 @@ record DataReviewState(
     static final String VALUES = "unmapped";
     static final String INTERNAL_VALUES = "internalValues";
     static final String DATA_KEYS = "dataKeys";
+    static final String COMPUTED_ROWS = "computedRows";
 
     @Nonnull
     static DataReviewState from(@Nullable Map<String, Object> nodeData) {
@@ -60,6 +64,7 @@ record DataReviewState(
                 data.get(INTERNAL_VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(INTERNAL_VALUES)),
                 data.get(DATA_KEYS) instanceof Map<?, ?> dataKeys ? dataKeys.entrySet().stream()
                         .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of(),
+                data.get(COMPUTED_ROWS) == null ? Map.of() : JsonMapperFactory.Utils.convertToMap(data.get(COMPUTED_ROWS)),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
         );
@@ -80,6 +85,7 @@ record DataReviewState(
         if (!dataKeys.isEmpty()) {
             data.put(DATA_KEYS, dataKeys);
         }
+        data.put(COMPUTED_ROWS, computedRows.isEmpty() ? null : toJsonValue(computedRows));
         return data;
     }
 
@@ -89,7 +95,7 @@ record DataReviewState(
                          @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, computedRows, nextFields, nextHistory);
     }
 
     /** Adds the data keys of the values that are handed over. The others stay, because only staff hand over internal values. */
@@ -97,7 +103,12 @@ record DataReviewState(
     DataReviewState withDataKeys(@Nonnull Map<String, String> handedOver) {
         var nextDataKeys = new HashMap<>(dataKeys);
         nextDataKeys.putAll(handedOver);
-        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, fields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, computedRows, fields, history);
+    }
+
+    @Nonnull
+    DataReviewState withComputedRows(@Nonnull Map<String, Object> handedOver) {
+        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, handedOver, fields, history);
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */
@@ -127,6 +138,15 @@ record DataReviewState(
     record Entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
                  @Nonnull String elementId, @Nonnull String label, @Nonnull Action action, @Nullable String note,
                  @Nonnull List<Change> changes, @Nullable @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean automatic) {
+        /** The entry without the values that another one changed later, or {@code null} if nothing is left of it. */
+        @Nullable
+        Entry withoutChangesOf(@Nonnull Entry later) {
+            var changedLater = later.changes().stream().map(Change::elementId).toList();
+            var remaining = changes.stream().filter(change -> !changedLater.contains(change.elementId())).toList();
+            return later.changes().isEmpty() || remaining.isEmpty() ? null
+                    : new Entry(round, at, staff, personId, personName, elementId, label, action, note, remaining, automatic);
+        }
+
         boolean countsAsCorrection() {
             return action == Action.Corrected || action == Action.Changed && !Boolean.TRUE.equals(automatic);
         }

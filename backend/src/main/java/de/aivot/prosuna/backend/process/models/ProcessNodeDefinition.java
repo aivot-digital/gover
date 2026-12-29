@@ -474,11 +474,13 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * invalid input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
+     * @param inputs  The inputs as {@link #prepareCustomerTaskViewDerivation} left them.
      * @param derived The derived runtime element data for the submitted task view data.
      * @param event   The event that triggered the update, or {@code null} if the inputs are only saved.
      * @throws ResponseException If the update must not be handled with these inputs.
      */
     default void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                @Nonnull AuthoredElementValues inputs,
                                                 @Nonnull DerivedRuntimeElementData derived,
                                                 @Nullable String event) throws ResponseException {
         if (derived.hasAnyError()) {

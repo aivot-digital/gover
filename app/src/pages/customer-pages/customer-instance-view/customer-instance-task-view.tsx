@@ -40,6 +40,7 @@ import {
 } from '../../../modules/process/services/process-instance-task-api-service';
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage, type ShellLoadingMessage} from '../../../slices/shell-slice';
 import {showApiErrorSnackbar, showErrorSnackbar} from '../../../slices/snackbar-slice';
+import {applyReplacedInputs} from '../../../utils/element-data-utils';
 import type {CustomerInstanceViewOutletContext} from './customer-instance-view';
 import {
     buildCustomerInstancePath,
@@ -312,6 +313,10 @@ export function CustomerInstanceTaskView() {
             }
             if (isApiError(error) && isDerivedRuntimeElementData(error.details)) {
                 dispatch(showErrorSnackbar(error.message));
+                if (error.details.replacedInputs != null) {
+                    latestAuthoredValuesRef.current = applyReplacedInputs(values, error.details.replacedInputs);
+                    setEditedAuthoredValues(latestAuthoredValuesRef.current);
+                }
                 setDerivedErrors(error.details);
             } else {
                 dispatch(showApiErrorSnackbar(error, 'Die Aufgabe konnte nicht verarbeitet werden.'));

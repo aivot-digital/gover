@@ -375,6 +375,17 @@ class CustomerProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void updateReportsWhyTheProviderRejectsAnEvent() {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null);
+        provider.eventRejection = ResponseException.badRequest("Prüfen Sie die Angaben.");
+        var fixture = createFixture(provider, new AuthoredElementValues());
+
+        assertSame(provider.eventRejection, assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.procAccess(), fixture.taskAccess(), "{}", null, null, "inline-submit",
+                Map.of(), null, new MockHttpServletResponse())));
+    }
+
+    @Test
     void updateSettlesTheUploadsWhenAnEventCompletesTheTask() throws Exception {
         for (var retiresReplacedFiles : List.of(false, true)) {
             var result = ProcessNodeExecutionResultTaskCompleted.of("done");
@@ -2474,6 +2485,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private final ProcessNodeExecutionResult eventResult;
         private final List<BaseFormElement> fields;
         private ProcessNodeExecutionException eventFailure;
+        private ResponseException eventRejection;
         private String eventInvokedWith;
         private boolean acceptsInvalidInputs;
         private boolean locksInputs;
@@ -2513,10 +2525,11 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
         @Override
         public void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<AuthoredElementValues> context,
+                                                   @Nonnull AuthoredElementValues inputs,
                                                    @Nonnull DerivedRuntimeElementData derived,
                                                    @Nullable String event) throws ResponseException {
             if (!acceptsInvalidInputs) {
-                ProcessNodeDefinition.super.validateCustomerTaskViewInputs(context, derived, event);
+                ProcessNodeDefinition.super.validateCustomerTaskViewInputs(context, inputs, derived, event);
             }
         }
 
@@ -2598,10 +2611,13 @@ class CustomerProcessInstanceTaskViewControllerTest {
         public Optional<ProcessNodeExecutionResult> onEventFromCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<AuthoredElementValues> context,
                                                                                 @Nonnull AuthoredElementValues update,
                                                                                 @Nonnull DerivedRuntimeElementData derivedData,
-                                                                                @Nonnull String event) throws ProcessNodeExecutionException {
+                                                                                @Nonnull String event) throws ProcessNodeExecutionException, ResponseException {
             eventInvokedWith = event;
             configurationUsedForEvent = context.getConfigurationOfExecutingNode();
             derivedDataUsedForEvent = derivedData;
+            if (eventRejection != null) {
+                throw eventRejection;
+            }
             if (eventFailure != null) {
                 throw eventFailure;
             }

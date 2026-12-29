@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHistoryEntry;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
@@ -97,6 +98,11 @@ final class DataReviewForm {
     @Nonnull
     static String changeNoteId(@Nonnull BaseElement field) {
         return id("change-note-" + field.getId());
+    }
+
+    /** Whether the choice lets its author change the field, while all others judge the value that the form showed. */
+    static boolean isEditing(@Nullable Object choice) {
+        return Action.Corrected.key().equals(choice) || Action.Changed.key().equals(choice);
     }
 
     // region Fields
@@ -414,7 +420,7 @@ final class DataReviewForm {
 
     /** All inputs outside rows, including lists, technical ones and those in groups with a dynamic structure. */
     @Nonnull
-    private static Stream<BaseInputElement<?>> displayedInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+    static Stream<BaseInputElement<?>> displayedInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
         var current = current(element, states);
         if (current instanceof BaseInputElement<?> input) {
             return Stream.of(input);
@@ -743,6 +749,24 @@ final class DataReviewForm {
         var dataKeys = new LinkedHashMap<String, String>();
         collectDataKeys(inputs, values, "", dataKeys);
         return dataKeys;
+    }
+
+    /** The values without their input modes, also in rows. */
+    @Nonnull
+    static EffectiveElementValues literals(@Nonnull AuthoredElementValues data) {
+        var values = new EffectiveElementValues();
+        data.keySet().forEach(id -> {
+            var value = data.getLiteral(id);
+            values.put(id, value instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(ReplicatingContainerLayoutElementValue.class::isInstance)
+                    ? list.stream()
+                    .map(ReplicatingContainerLayoutElementValue.class::cast)
+                    .map(row -> new EffectiveReplicatingContainerLayoutElementValue()
+                            .setId(row.getId())
+                            .setValues(row.getValues() == null ? null : literals(row.getValues())))
+                    .toList()
+                    : value);
+        });
+        return values;
     }
 
     private static void collectDataKeys(@Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values,

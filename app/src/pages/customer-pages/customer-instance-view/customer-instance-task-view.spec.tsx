@@ -653,6 +653,26 @@ describe('CustomerInstanceTaskView', () => {
         expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
     });
 
+    it('takes over the inputs that the server replaced when it rejects an event', async () => {
+        vi.mocked(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).mockRejectedValue({
+            status: 400,
+            message: 'Prüfen Sie die Angaben und wiederholen Sie die Aktion.',
+            displayableToUser: true,
+            details: {effectiveValues: {}, elementStates: {}, replacedInputs: {field: literalAuthoredValue('B-2')}},
+        });
+        const user = userEvent.setup();
+
+        render(<CustomerInstanceTaskView/>);
+        await user.click(await screen.findByRole('button', {name: 'Daten einreichen'}));
+
+        await waitFor(() => expect(mocks.elementDerivationProps.authoredElementValues).toEqual({field: literalAuthoredValue('B-2')}));
+        expectSnackbar('Prüfen Sie die Angaben und wiederholen Sie die Aktion.');
+        await user.click(await screen.findByRole('button', {name: 'Daten einreichen'}));
+        await waitFor(() => expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).toHaveBeenLastCalledWith(
+            'instance-key', 'task-key', {field: literalAuthoredValue('B-2')}, [], 'submit',
+        ));
+    });
+
     it('shows expiry and refreshes the task and instance after a late action', async () => {
         vi.mocked(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).mockRejectedValue({
             status: 409,

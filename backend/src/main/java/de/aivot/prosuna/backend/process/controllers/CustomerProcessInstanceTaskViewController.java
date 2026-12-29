@@ -696,9 +696,14 @@ public class CustomerProcessInstanceTaskViewController {
 
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         var submittedOptions = new ElementDerivationOptions();
+        var sentInputs = inputs.clone();
         var submittedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, submittedOptions);
         requireAuthorizedAttachments(taskViewData, layout, inputs, submittedElementData, submittedOptions);
-        taskViewData.provider.validateCustomerTaskViewInputs(context, submittedElementData, cleanEvent);
+        try {
+            taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, submittedElementData, cleanEvent);
+        } catch (ResponseException e) {
+            throw e.withReplacedInputs(sentInputs, inputs);
+        }
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -720,7 +725,7 @@ public class CustomerProcessInstanceTaskViewController {
         if (cleanEvent != null) {
             FileUploadMultipartInputService.requireStoredFiles(derivedElementData);
         }
-        taskViewData.provider.validateCustomerTaskViewInputs(context, derivedElementData, cleanEvent);
+        taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -748,6 +753,8 @@ public class CustomerProcessInstanceTaskViewController {
         } catch (ProcessNodeExecutionExceptionTaskConflict e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.conflict(e.getMessage());
+        } catch (ResponseException e) {
+            throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
@@ -960,8 +967,10 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId
         );
 
+        var sentInputs = authoredElementValues.clone();
         return deriveCustomerInputs(taskViewData, context, customerTaskView, authoredElementValues,
-                new ElementDerivationOptions().setSkipErrorsForElementIds(skipErrorsFor));
+                new ElementDerivationOptions().setSkipErrorsForElementIds(skipErrorsFor))
+                .setReplacedInputs(sentInputs, authoredElementValues);
     }
 
     @Nonnull

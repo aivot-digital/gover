@@ -39,6 +39,7 @@ import {showErrorSnackbar} from '../../../slices/snackbar-slice';
 import {isApiError} from '../../../models/api-error';
 import {
     applyElementErrorSuppressions,
+    applyReplacedInputs,
     collectChangedElementErrorSuppressionTargets,
     type ElementErrorSuppressionTarget,
     mergeElementErrorSuppressionTargets,
@@ -383,12 +384,24 @@ export const ElementDerivationContext = forwardRef<
                 skipOverridesForElementIds: [],
                 skipValuesForElementIds: [],
             }, abort);
+            const {replacedInputs} = derivedRuntimeElementData;
 
             if (preserveErrorsFrom != null) {
                 derivedRuntimeElementData = preserveDerivedErrors(preserveErrorsFrom, derivedRuntimeElementData);
             }
 
             if (requestId === deriveRequestIdRef.current) {
+                if (replacedInputs != null && !abort?.aborted) {
+                    const latestValues = latestDataRef.current.authoredElementValues;
+                    if (Object.keys(replacedInputs).some((id) => !deepEquals(latestValues[id], authoredElementValues[id]))) {
+                        // Someone edited a replaced input in the meantime, so the server has to decide again.
+                        return await derive(latestValues, skipErrorsForElements, abort, preserveErrorsFrom);
+                    }
+                    const currentValues = applyReplacedInputs(latestValues, replacedInputs);
+                    latestDataRef.current = {...latestDataRef.current, authoredElementValues: currentValues};
+                    onAuthoredElementValuesChange(currentValues);
+                }
+
                 setInternalDerivedData(derivedRuntimeElementData);
                 onDerivedDataChange?.(derivedRuntimeElementData);
 

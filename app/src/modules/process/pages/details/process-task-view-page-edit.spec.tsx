@@ -440,6 +440,22 @@ describe('ProcessTaskViewPageEdit events', () => {
         expect(putTaskView).toHaveBeenCalledOnce();
     });
 
+    it('takes over the inputs that the server replaced when it rejects an event', async () => {
+        const {putTaskView} = await renderPage({field: literalAuthoredValue('A-1'), choice: literalAuthoredValue('correct')}, undefined, {
+            events: [{event: 'accept', label: 'Akzeptieren'}],
+        });
+        putTaskView.mockRejectedValue({
+            status: 400,
+            message: 'Prüfen Sie die Angaben und wiederholen Sie die Aktion.',
+            displayableToUser: true,
+            details: {effectiveValues: {}, elementStates: {}, replacedInputs: {field: literalAuthoredValue('B-2'), choice: null}},
+        });
+
+        fireEvent.click(screen.getByRole('button', {name: 'Akzeptieren'}));
+        await waitFor(() => expect(screen.getByTestId('authored-values').textContent)
+            .toBe(JSON.stringify({field: literalAuthoredValue('B-2')})));
+    });
+
     it('drops the errors of fields changed since the rejected event and keeps the others', async () => {
         const view: Partial<TaskView> = {
             layout: {

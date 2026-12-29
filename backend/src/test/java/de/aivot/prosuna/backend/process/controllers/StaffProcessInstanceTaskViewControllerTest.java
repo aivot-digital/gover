@@ -602,6 +602,31 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void derive_ReturnsTheInputsThatTheProviderReplaced() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var fixture = createFixture(provider, new TestElementDerivationService());
+        var rows = List.of(Map.of("id", "row-1", "values", Map.of()));
+        var inputs = new AuthoredElementValues().putLiteral("file", "A-1").putLiteral("obsolete", "x").putLiteral("same", "y").putLiteral("rows", rows);
+        assertNull(fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs.clone(), null).getReplacedInputs());
+
+        // Reading rows can turn them into objects without changing them.
+        provider.replacedInputs.putLiteral("file", "B-2").putLiteral("same", "y").putLiteral("rows", ReplicatingContainerLayoutElement._formatValue(rows));
+        var derived = fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null);
+
+        var mapper = JsonMapperTestUtils.createMapper();
+        assertEquals(mapper.readTree("""
+                {"file": {"type": "Literal", "value": "B-2"}, "obsolete": null}"""), mapper.valueToTree(derived).get("replacedInputs"));
+        assertFalse(mapper.valueToTree(new DerivedRuntimeElementData()).has("replacedInputs"));
+
+        // An event that is rejected tells the form the same.
+        provider.rejection = ResponseException.badRequest("Prüfen Sie die Angaben.");
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"obsolete\": {\"type\": \"Literal\", \"value\": \"x\"}}", null, null, "complete", null));
+        assertEquals("Prüfen Sie die Angaben.", error.getTitle());
+        assertEquals(Set.of("file", "obsolete", "same", "rows"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getReplacedInputs().keySet());
+    }
+
+    @Test
     void completionForwardsTheConfigurationUsedByTheStaffEvent() throws Exception {
         var result = new ProcessNodeExecutionResultInstanceCompleted();
         var provider = new InlineStaffTaskProcessNodeDefinition(null, result);
@@ -1084,16 +1109,22 @@ class StaffProcessInstanceTaskViewControllerTest {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
+        private ResponseException rejection;
         private boolean retiresReplacedFiles;
         private List<FileUploadInputElement> uploads = List.of();
         private final AuthoredElementValues data = new AuthoredElementValues();
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
+        private final AuthoredElementValues replacedInputs = new AuthoredElementValues();
 
         @Override
         public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
                                                    @Nonnull AuthoredElementValues inputs,
                                                    @Nonnull ElementDerivationOptions options) {
             options.setLockedElementIds(inputs.keySet()).setTrustedAuthoredValues(trustedData);
+            if (!replacedInputs.isEmpty()) {
+                inputs.remove("obsolete");
+                inputs.putAll(replacedInputs);
+            }
         }
 
         @Override
@@ -1106,6 +1137,9 @@ class StaffProcessInstanceTaskViewControllerTest {
                                                @Nonnull AuthoredElementValues update,
                                                @Nonnull DerivedRuntimeElementData derived,
                                                @Nonnull String event) throws ResponseException {
+            if (rejection != null) {
+                throw rejection;
+            }
             if (!acceptsInvalidInputs) {
                 ProcessNodeDefinition.super.validateStaffTaskViewEvent(context, update, derived, event);
             }
