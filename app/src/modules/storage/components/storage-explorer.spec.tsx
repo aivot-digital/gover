@@ -1660,6 +1660,87 @@ describe('StorageExplorer folders the host does not take', () => {
     });
 });
 
+describe('StorageExplorer when the storage no longer has the opened folder', () => {
+    const goneReason = 'Dieser Ordner fehlt im Speicher und kann nicht ausgewählt werden.';
+    const emptyOrNoHits = 'Dieser Ordner ist leer oder es gibt keine Treffer.';
+    const select = () => screen.getByRole('button', {name: 'Diesen Ordner auswählen'});
+    const loadSubfolders = () => screen.getByRole('button', {name: 'Unterordner laden'});
+    const treeEntry = (name: string) => screen.getByRole('button', {name: new RegExp(name)});
+
+    /**
+     * Starts the explorer in the folder "/Archiv/Alt/", as for a storage target that is saved with that folder. The
+     * server lists the folder without entries, which it does for an empty folder and for one it does not have.
+     */
+    async function startInSavedFolder(archive: StorageIndexItem[]) {
+        const onFolderSelect = vi.fn();
+        serveFolders({'/': [folder('Archiv')], '/Archiv/': archive, '/Archiv/Alt/': []});
+        await renderExplorer({
+            initialPath: '/Archiv/Alt/',
+            onFolderSelect,
+            folderSelectLabel: 'Diesen Ordner auswählen',
+            disableFileDialog: true,
+        });
+        await screen.findByText('0 Ordner, 0 Dateien');
+        return onFolderSelect;
+    }
+
+    it('does not offer the folder for selection once the list of the folder above no longer contains it', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = await startInSavedFolder([folder('Neu', '/Archiv/')]);
+        // So far nothing tells the folder from an empty one.
+        expect(select()).toBeEnabled();
+        expect(screen.getByText(emptyOrNoHits)).toBeVisible();
+
+        // The folder above is expanded in the folder tree. Its list holds "Neu" alone.
+        await user.click(loadSubfolders());
+        await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+
+        // The folder was removed or renamed. Selected, it would be saved as a storage target that does not exist.
+        expect(select()).toBeDisabled();
+        await user.hover(select().parentElement!);
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(goneReason);
+        expect(screen.getByText('Dieser Ordner fehlt im Speicher.')).toBeVisible();
+        expect(screen.queryByText(emptyOrNoHits)).not.toBeInTheDocument();
+        expect(onFolderSelect).not.toHaveBeenCalled();
+    });
+
+    it('still offers the folder when the list of the folder above contains it', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = await startInSavedFolder([folder('Alt', '/Archiv/'), folder('Neu', '/Archiv/')]);
+
+        await user.click(loadSubfolders());
+        await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+
+        expect(screen.getByText(emptyOrNoHits)).toBeVisible();
+        await user.click(select());
+        expect(onFolderSelect).toHaveBeenCalledExactlyOnceWith('/Archiv/Alt/');
+    });
+
+    it('still offers a folder that is newer than the list the tree has of the folder above', async () => {
+        const user = userEvent.setup();
+        const onFolderSelect = vi.fn();
+        // The tree learns of "Archiv" with the subfolder "Alt" alone. "Neu" is created after that and opened from a
+        // search hit: the older list of "Archiv" says nothing about it.
+        serveFolders({
+            '/': [folder('Archiv')],
+            '/Archiv/': [folder('Alt', '/Archiv/')],
+            '/Archiv/Neu/': [file('bericht.txt', '/Archiv/Neu/')],
+        });
+        serveHits([folder('Neu', '/Archiv/')]);
+        await renderExplorer({onFolderSelect, folderSelectLabel: 'Diesen Ordner auswählen', disableFileDialog: true});
+        await user.click(await findInTable('Archiv'));
+        await showsNames(['Alt']);
+        searchFor('neu');
+        await user.click(await findInTable('Neu'));
+        await showsNames(['bericht.txt']);
+        await tableHasSettled();
+
+        await user.click(select());
+
+        expect(onFolderSelect).toHaveBeenCalledExactlyOnceWith('/Archiv/Neu/');
+    });
+});
+
 describe('StorageExplorer folders among the search hits', () => {
     const archive = [file('Bericht.pdf', '/Archiv-2025/'), file('Protokoll.pdf', '/Archiv-2025/')];
 

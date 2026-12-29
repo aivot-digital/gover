@@ -90,6 +90,8 @@ interface LoadedFolder {
     /** The folder they belong to: the storage provider and the path. */
     folderKey: string;
     items: StorageIndexItem[];
+    /** The number of the request they answer, see `TreeFolders.asOf`. */
+    asOf: number;
 }
 
 /** The search hits the table shows, together with what they were loaded for. */
@@ -599,7 +601,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                     return;
                 }
 
-                setLoadedFolder({folderKey, items});
+                setLoadedFolder({folderKey, items, asOf});
             })
             .catch((err) => {
                 if (!isActive) {
@@ -813,9 +815,6 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         : isFolderShown
             ? `${folderCount} Ordner, ${fileCount} Dateien`
             : isLoading ? 'Ordner wird geladen…' : '';
-    const emptyTableText = (hasActiveSearch ? searchHits != null : isFolderShown)
-        ? 'Dieser Ordner ist leer oder es gibt keine Treffer.'
-        : undefined;
 
     const showFirstPage = (): void => {
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
@@ -894,6 +893,30 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
         return normalizeDirectoryPath(`/${parts.slice(0, -1).join('/')}`);
     }, [currentPath]);
+
+    // The folder tree knows the folder above the opened one from a list of the server. If that list was asked for
+    // after the opened folder was and does not contain it, the storage no longer has the opened folder: it was
+    // removed or renamed. Nothing else says so, because the server lists such a folder without entries, like an
+    // empty one. A list that was asked for before says nothing: the folder can be newer than that list, for
+    // example when it was opened from a search hit.
+    const listOfFolderAbove = isRootPath ? undefined : folderCache[parentPath];
+    const openedFolderPath = normalizeDirectoryPath(currentPath);
+    const isOpenedFolderGone = isFolderShown
+        && listOfFolderAbove != null
+        && listOfFolderAbove.asOf > loadedFolder.asOf
+        && !listOfFolderAbove.folders.some((folder) => normalizeDirectoryPath(folder.pathFromRoot) === openedFolderPath);
+    // Selected, such a folder would be taken over as if the storage had it. The reason of the host only matters
+    // for a folder that exists.
+    const folderSelectBlockedReason = isOpenedFolderGone
+        ? 'Dieser Ordner fehlt im Speicher und kann nicht ausgewählt werden.'
+        : folderSelectDisabledReason;
+
+    const emptyFolderText = isOpenedFolderGone
+        ? 'Dieser Ordner fehlt im Speicher.'
+        : 'Dieser Ordner ist leer oder es gibt keine Treffer.';
+    const emptyTableText = hasActiveSearch
+        ? searchHits != null ? 'Dieser Ordner ist leer oder es gibt keine Treffer.' : undefined
+        : isFolderShown ? emptyFolderText : undefined;
 
     const columns = useMemo<GridColDef<StorageIndexItem>[]>(() => [
         {
@@ -1423,8 +1446,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
                     {onFolderSelect != null && (
                         <DisabledTooltip
-                            title={folderSelectDisabledReason}
-                            disabled={folderSelectDisabledReason != null}
+                            title={folderSelectBlockedReason}
+                            disabled={folderSelectBlockedReason != null}
                             // The wrapper takes the place of the button in the row, and the button fills it.
                             wrapperSx={{ml: 'auto', display: 'flex'}}
                         >
@@ -1435,7 +1458,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                                 onClick={() => {
                                     onFolderSelect(currentPath);
                                 }}
-                                disabled={isLoading || !isFolderShown || folderSelectDisabledReason != null}
+                                disabled={isLoading || !isFolderShown || folderSelectBlockedReason != null}
                             >
                                 {folderSelectLabel ?? 'Ordner auswählen'}
                             </Button>
