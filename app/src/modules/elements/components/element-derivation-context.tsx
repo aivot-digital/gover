@@ -311,6 +311,7 @@ export const ElementDerivationContext = forwardRef<
             element,
             latestData.authoredElementValues,
             normalizedNewData,
+            patchedDerivedData.elementStates,
         );
 
         if (changedErrorSuppressionTargets.length > 0) {

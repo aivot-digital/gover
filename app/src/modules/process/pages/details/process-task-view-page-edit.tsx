@@ -697,6 +697,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                             updatedTaskView.layout,
                             rejectedEventPayloadRef.current,
                             updatedTaskView.data,
+                            errors.elementStates,
                             true,
                         ),
                     ));

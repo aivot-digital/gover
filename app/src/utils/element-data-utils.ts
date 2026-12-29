@@ -253,6 +253,8 @@ export interface ElementErrorSuppressionTarget {
 }
 
 /**
+ * @param elementStates the states of the displayed elements, because a dynamic structure can contain other children than
+ *     the definition, also in each row
  * @param includeNewRows whether the values of rows that the previous values lack count as changed, e.g. because the
  *     server restored and changed a removed row
  */
@@ -260,24 +262,28 @@ export function collectChangedElementErrorSuppressionTargets(
     rootElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    elementStates: ComputedElementStates = {},
     includeNewRows: boolean = false,
 ): ElementErrorSuppressionTarget[] {
     return collectChangedElementErrorSuppressionTargetsRecursively(
         rootElement,
         previousAuthoredElementValues,
         nextAuthoredElementValues,
+        elementStates,
         [],
         includeNewRows,
     );
 }
 
 function collectChangedElementErrorSuppressionTargetsRecursively(
-    currentElement: AnyElement,
+    definedElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    elementStates: ComputedElementStates,
     parentRows: ElementErrorSuppressionRow[],
     includeNewRows: boolean,
 ): ElementErrorSuppressionTarget[] {
+    const currentElement: AnyElement = elementStates[definedElement.id]?.override ?? definedElement;
     const previousValue = previousAuthoredElementValues[currentElement.id];
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
@@ -319,11 +325,15 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 },
             ];
 
+            const rowStates = resolveComputedElementSubStateStates(
+                resolveComputedElementSubState(elementStates[currentElement.id]?.subStates, rowId, nextRowIndex),
+            );
             for (const child of currentElement.children ?? []) {
                 targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                     child,
                     previousRowValues,
                     nextRowValues,
+                    rowStates,
                     nextParentRows,
                     includeNewRows,
                 ));
@@ -340,6 +350,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 child,
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
+                elementStates,
                 parentRows,
                 includeNewRows,
             ));
