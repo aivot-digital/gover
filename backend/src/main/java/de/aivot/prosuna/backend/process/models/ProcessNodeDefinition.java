@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.models;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
@@ -95,6 +97,16 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
         return Optional.empty();
+    }
+
+    /**
+     * Get the permissions a person needs of their own to receive this node's staff task, both when the node assigns it
+     * and when staff reassign it. Reading the instance and editing its tasks is always required, even if not listed.
+     */
+    @Nonnull
+    @JsonIgnore
+    default List<String> getTaskAssigneePermissions() {
+        return AssignmentPurpose.StaffTask.requiredPermissions();
     }
 
     /**

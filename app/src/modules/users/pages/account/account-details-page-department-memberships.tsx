@@ -57,7 +57,7 @@ export function AccountDetailsPageDepartmentMemberships() {
                     },
                     {
                         field: 'role',
-                        headerName: 'Rolle',
+                        headerName: 'Rollen',
                         flex: 1,
                         sortable: false,
                         renderCell: (params) => (

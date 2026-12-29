@@ -21,9 +21,13 @@ vi.mock('../../../permissions/hooks/use-permissions', () => ({
     useHasProcessPermission: () => access.canReadProcess,
     useHasProcessInstancePermission: () => access.canManage,
 }));
-vi.mock('../../components/process-assignee', () => ({
-    ProcessAssignee: ({userId}: {userId: string | null}) => userId ?? 'Nicht zugewiesen',
-}));
+vi.mock('../../components/process-assignee', async (importOriginal) => {
+    const {ProcessAssignee} = await importOriginal<typeof import('../../components/process-assignee')>();
+    return {
+        ProcessAssignee: (props: Parameters<typeof ProcessAssignee>[0]) =>
+            props.userId ?? (props.identityId == null ? 'Nicht zugewiesen' : ProcessAssignee(props)),
+    };
+});
 
 const createItem = (): ProcessInstanceDetails => ({
     instance: {
@@ -408,6 +412,7 @@ describe('Process instance information', () => {
         expect(screen.getByRole('row', {name: /^Aufgabenstatus /})).toHaveTextContent(statusOverride
             ? 'Unterlagen angefordert (Systemstatus: Wartet auf Antragstellende)'
             : 'Wartet auf Antragstellende');
+        expect(screen.getByRole('row', {name: /^Aufgabe zugewiesen an /})).toHaveTextContent('person@example.org');
         await screen.findByText('Noch kein Ereignis vorhanden');
     });
 

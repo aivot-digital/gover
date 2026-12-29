@@ -81,11 +81,18 @@ public interface JavascriptFunctionProvider extends PluginComponent {
      */
     String[] getMethodTypeDefinitions();
 
+    /**
+     * Converts an object from the javascript context to a map of texts. Members that are null or undefined are left out.
+     */
     default Map<String, String> polyglotValueToMap(Value value) {
         var map = new HashMap<String, String>();
         for (var k : value.getMemberKeys()) {
             var v = value.getMember(k);
-            map.put(k, v.toString());
+            if (v.isNull()) {
+                continue;
+            }
+            // For texts, Value.toString() returns the name of an internal class.
+            map.put(k, v.isString() ? v.asString() : v.toString());
         }
         return map;
     }

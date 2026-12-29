@@ -174,6 +174,19 @@ public class ProcessListServiceTest {
     }
 
     @Test
+    void unassignedExcludesTasksHandedOverToParticipants() throws Exception {
+        sql("update process_instance_tasks set assigned_user_id = null where id in (12, 16)");
+        sql("update process_instance_tasks set assigned_customer_identity_id = 'applicant' where id = 12");
+
+        var unassigned = service.tasks("me", PageRequest.of(0, 12, Sort.by("id")), filter("all", "unassigned", null));
+
+        assertEquals(List.of(13L, 16L), unassigned.getContent().stream().map(row -> row.id()).toList());
+        assertEquals(1L, service.counts("me", null, "unassigned", true).get("open"));
+        // Instances have no participant assignment of their own.
+        assertEquals(1, service.instances("me", PageRequest.of(0, 12), filter("all", "unassigned", null)).getTotalElements());
+    }
+
+    @Test
     void mineIncludesTasksOfRepresentedUsersButNotTheirCases() throws Exception {
         when(deputies.findActivelyRepresentedUserIds("me")).thenReturn(List.of("someone"));
         var page = PageRequest.of(0, 12);
