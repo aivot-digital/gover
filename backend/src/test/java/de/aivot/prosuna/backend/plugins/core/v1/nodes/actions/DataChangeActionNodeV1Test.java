@@ -1304,6 +1304,204 @@ class DataChangeActionNodeV1Test {
         assertEquals(bobAndAda, complete(form, Map.of("staging", bobAndAda)).getProcessData().get("members"));
     }
 
+    @Test
+    void rowsOfAnotherArrayThatIsOnlyAddressedAtRuntimeAreNotRemoved() throws Exception {
+        var ada = Map.<String, Object>of("name", "Ada", "age", 33);
+        var chair = Map.<String, Object>of("role", "Vorsitz", "level", 1);
+        var clerk = Map.<String, Object>of("role", "Kasse", "level", 2);
+        var form = redirected(namesAndRolesList(), ".replace('staging', 'profiles')");
+        var staging = List.of(Map.of("role", "Vorsitz"));
+
+        assertEquals(List.of(chair), complete(form, Map.of("members", List.of(ada), "staging", staging, "profiles", List.of(chair))).getProcessData().get("profiles"));
+        // The form does not show the second row, or it shows the values of another one.
+        for (var profiles : List.of(List.of(chair, clerk), List.of(chair, Map.of("role", "Kasse")), List.of(clerk, chair))) {
+            assertAmbiguous(assertThrows(ResponseException.class,
+                    () -> complete(form, Map.of("members", List.of(ada), "staging", staging, "profiles", profiles)), profiles.toString()));
+        }
+
+        // The rows belong together by their position unless their IDs show something else.
+        var twoRoles = List.of(Map.of("id", "x", "role", "Leitung"), Map.of("id", "y", "role", "Archiv"));
+        var members = List.of(ada, Map.of("name", "Bob", "age", 41));
+        var x = Map.<String, Object>of("id", "x", "role", "Vorsitz", "level", 1);
+        var y = Map.<String, Object>of("id", "y", "role", "Kasse", "level", 2);
+        assertEquals(List.of(with(x, "role", "Leitung"), with(y, "role", "Archiv")),
+                complete(form, Map.of("members", members, "staging", twoRoles, "profiles", List.of(x, y))).getProcessData().get("profiles"));
+        assertAmbiguous(assertThrows(ResponseException.class, () -> complete(form, Map.of("members", members, "staging", twoRoles, "profiles", List.of(y, x)))));
+
+        // Another list shows all rows of the array and decides about them.
+        var levels = ListRowTestSupport.rolesList();
+        levels.setDestinationKey("profiles");
+        var allLists = new GroupLayoutElement();
+        allLists.setId("allLists");
+        allLists.setChildren(List.of(levels, form));
+        assertEquals(List.of(chair, clerk), complete(allLists, Map.of("members", List.of(ada), "staging", staging, "profiles", List.of(chair, clerk))).getProcessData().get("profiles"));
+    }
+
+    @Test
+    void nestedRowsWithADataKeyPerRowBelongToTheRowsThatTheyShow() throws Exception {
+        var mia = List.of(Map.of("name", "Mia", "chip", 1));
+        var tom = List.of(Map.of("name", "Tom", "chip", 2));
+        var ada = Map.<String, Object>of("name", "Ada", "age", 33, "pets", mia);
+        var otherAda = Map.<String, Object>of("name", "Ada", "age", 41, "pets", tom);
+        // The rows can also have the data key of the definition, with other pets.
+        var withStaging = List.of(with(ada, "stagingPets", List.of(Map.of("name", "Tom"))), with(otherAda, "stagingPets", List.of(Map.of("name", "Mia"))));
+        for (var members : List.of(List.of(ada, otherAda), withStaging)) {
+            for (var id : List.of("", "id: 'row' + member.age, ")) {
+                for (var reverse : List.of("[...$.members].reverse()", "[1, 0].map(index => $.members[index])")) {
+                    var list = ListRowTestSupport.membersListWithPets();
+                    list.setDisabled(true);
+                    list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(reverse
+                            + ".map(member => ({" + id + "values: {memberName: member.name, petsList: member.pets.map(pet => ({petName: pet.name}))}}))")));
+                    var pets = (ReplicatingContainerLayoutElement) list.getChildren().getLast();
+                    pets.setDestinationKey("stagingPets");
+                    list.setChildren(List.of(list.getChildren().getFirst(), redirected(pets, ".replace('stagingPets', 'pets')")));
+
+                    assertEquals(members.reversed(), complete(list, Map.of("members", members)).getProcessData().get("members"), id + reverse);
+                }
+            }
+        }
+    }
+
+    @Test
+    void nestedRowsWithDifferentDataKeysAreComparedWithTheKeyOfTheirRow() throws Exception {
+        var mia = List.of(Map.of("name", "Mia", "chip", 1));
+        var tom = List.of(Map.of("name", "Tom", "chip", 2));
+        var otherMia = List.of(Map.of("name", "Mia", "chip", 3));
+        var otherTom = List.of(Map.of("name", "Tom", "chip", 4));
+        // Both show Tom, but in different arrays.
+        var members = List.of(Map.of("name", "Ada", "age", 33, "pets", mia, "tiere", tom), Map.of("name", "Ada", "age", 41, "pets", otherTom, "tiere", otherMia));
+        var list = ListRowTestSupport.membersListWithPets();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("""
+                [...$.members].reverse()
+                    .map((member, index) => ({member, key: index === 0 ? 'pets' : 'tiere'}))
+                    .map(({member, key}) => ({memberName: member.name, petsKey: key, petsList: member[key].map(pet => ({petName: pet.name}))}))""")));
+        // Nothing stores this field.
+        var petsKey = new TextInputElement();
+        petsKey.setId("petsKey");
+        var group = redirected((ReplicatingContainerLayoutElement) list.getChildren().getLast(), ".replace('\"pets\"', JSON.stringify(ctx.effectiveValues.petsKey))");
+        list.setChildren(List.of(list.getChildren().getFirst(), petsKey, group));
+
+        assertEquals(members.reversed(), complete(list, Map.of("members", members)).getProcessData().get("members"));
+    }
+
+    private static Map<String, Object> with(Map<String, Object> values, String key, Object value) {
+        var changed = new HashMap<>(values);
+        changed.put(key, value);
+        return changed;
+    }
+
+    @Test
+    void rowsWhoseDataKeyIsSetAtRuntimeBelongToTheStoredIdOfAnyKind() throws Exception {
+        for (var ids : List.of(List.of("a", "b"), List.of(UUID.randomUUID().toString(), UUID.randomUUID().toString()))) {
+            var ada = Map.<String, Object>of("id", ids.getFirst(), "name", "Ada", "age", 33);
+            var bob = Map.<String, Object>of("id", ids.getLast(), "name", "Bob", "age", 41);
+            var list = ListRowTestSupport.membersList();
+            list.setDestinationKey("staging");
+            var staging = List.of(Map.of("id", ids.getLast(), "name", "Bob B."), Map.of("id", ids.getFirst(), "name", "Ada L."));
+
+            assertEquals(List.of(Map.of("id", ids.getLast(), "name", "Bob B.", "age", 41), Map.of("id", ids.getFirst(), "name", "Ada L.", "age", 33)),
+                    complete(redirected(list, ".replace('staging', 'members')"), Map.of("members", List.of(ada, bob), "staging", staging)).getProcessData().get("members"));
+        }
+    }
+
+    @Test
+    void rowsWithAValueOfAnotherRowStayInTheirPlaceIfThatRowIsThereAsWell() throws Exception {
+        var members = List.of(Map.of("name", "Ada", "age", 33), Map.of("name", "Bob", "age", 41));
+        var processData = Map.<String, Object>of("members", members, "staging", List.of(Map.of("role", "Kasse"), Map.of("role", "Kasse")),
+                "profiles", List.of(Map.of("role", "Mitglied", "level", 1), Map.of("role", "Kasse", "level", 2)));
+
+        assertEquals(List.of(Map.of("role", "Kasse", "level", 1), Map.of("role", "Kasse", "level", 2)),
+                complete(redirected(namesAndRolesList(), ".replace('staging', 'profiles')"), processData).getProcessData().get("profiles"));
+    }
+
+    @Test
+    void rowsStayIfAnotherListDecidesAboutAShorterArray() throws Exception {
+        var members = List.of(Map.<String, Object>of("name", "Ada", "age", 33), Map.<String, Object>of("name", "Bob", "age", 41), Map.<String, Object>of("name", "Cem", "age", 52));
+        var profiles = List.of(Map.<String, Object>of("role", "Vorsitz", "level", 1), Map.<String, Object>of("role", "Kasse", "level", 2));
+        var levels = ListRowTestSupport.rolesList();
+        levels.setDestinationKey("profiles");
+        ((TextInputElement) levels.getChildren().getFirst()).setDestinationKey("comment");
+        var names = namesAndRolesList();
+        ((TextInputElement) names.getChildren().getLast()).setId("nameRole");
+        ((TextInputElement) names.getChildren().getLast()).setDestinationKey("profiles[*].role");
+        var form = new GroupLayoutElement();
+        form.setId("allLists");
+        form.setChildren(List.of(levels, names));
+
+        for (var count : List.of(0, 1, 2)) {
+            assertEquals(members, complete(form, Map.of("members", members, "profiles", profiles.subList(0, count))).getProcessData().get("members"), count.toString());
+        }
+        assertEquals(members, complete(form, Map.of("members", members)).getProcessData().get("members"));
+
+        // Someone removes the first row in both lists.
+        var context = staffContext(configuration(List.of(form), null), Map.of("members", members, "profiles", profiles));
+        var inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("rolesList", ListRowTestSupport.arrange(inputs, "rolesList", List.of(1), "memberRole", ""));
+        inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(1, 2), "memberName", ""));
+        var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+        assertEquals(members.subList(1, 3), processData.get("members"));
+        assertEquals("Kasse", ((Map<?, ?>) ((List<?>) processData.get("profiles")).getFirst()).get("role"));
+        // A row that is only added in the shorter list would belong to Cem.
+        inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("rolesList", ListRowTestSupport.arrange(inputs, "rolesList", List.of(0, 1, -1), "memberRole", "neu"));
+        assertTrue(rejectedStates(context, inputs).get("membersList").getError().startsWith("Diese Liste und "));
+
+        // A computed list follows in the same way.
+        names.setDisabled(true);
+        names.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "$.members.map((member, index) => ({memberName: member.name, nameRole: index < $.profiles.length ? $.profiles[index].role : null}))")));
+        assertEquals(members, complete(form, Map.of("members", members, "profiles", profiles)).getProcessData().get("members"));
+    }
+
+    @Test
+    void computedRowsDoNotRemoveRowsOfAnArrayThatTheComputationDoesNotRead() {
+        var list = namesAndRolesList();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "$.members.map((member, index) => ({memberName: member.name, memberRole: $.staging[index].role}))")));
+        var form = redirected(list, ".replace('staging[', 'profiles[')");
+
+        assertAmbiguous(assertThrows(ResponseException.class, () -> complete(form, Map.of("members", List.of(Map.of("name", "Ada", "age", 33)), "staging", List.of(Map.of("role", "Vorsitz")),
+                "profiles", List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2))))));
+    }
+
+    @Test
+    void rowsWithDifferentStructuresCanBeRemovedFromAListWhoseDataKeyIsSetAtRuntime() throws Exception {
+        var list = ListRowTestSupport.membersListWithPets();
+        list.setDestinationKey("staging");
+        var pets = (ReplicatingContainerLayoutElement) list.getChildren().getLast();
+        pets.setDestinationKey("tiere");
+        list.setChildren(List.of(list.getChildren().getFirst(), redirected(pets, ".replace('\"tiere\"', ctx.effectiveValues.memberName === 'Bob' ? '\"tiere\"' : '\"pets\"')")));
+        var form = redirected(list, ".replace('staging', 'members')");
+        form.setId("outerGroup");
+
+        for (var ids : List.of(List.of("a", "b", "c"), List.of("", "", ""))) {
+            var members = List.of(Map.<String, Object>of("id", ids.get(0), "name", "Ada", "age", 33), Map.<String, Object>of("id", ids.get(1), "name", "Bob", "age", 41),
+                    Map.<String, Object>of("id", ids.get(2), "name", "Cem", "age", 52));
+            var staging = members.stream().map(member -> Map.of("id", member.get("id"), "name", member.get("name"))).toList();
+            var context = staffContext(configuration(List.of(form), null), Map.of("members", members, "staging", staging));
+            for (var positions : List.of(List.of(1, 2), List.of(0), List.<Integer>of())) {
+                var inputs = node.getStaffTaskView(context).data();
+                inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", positions, "memberName", ""));
+                var stored = (List<?>) node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members");
+                assertEquals(positions.stream().map(position -> members.get(position).get("age")).toList(), stored == null ? List.of() : agesOf(stored), ids + " " + positions);
+            }
+        }
+    }
+
+    /** A list without own data key, whose fields address two arrays. */
+    private static ReplicatingContainerLayoutElement namesAndRolesList() {
+        var list = ListRowTestSupport.membersList();
+        list.setDestinationKey(null);
+        var name = (TextInputElement) list.getChildren().getFirst();
+        name.setDestinationKey("members[*].name");
+        var role = (TextInputElement) ListRowTestSupport.rolesList().getChildren().getFirst();
+        role.setDestinationKey("staging[*].role");
+        list.setChildren(List.of(name, role));
+        return list;
+    }
+
     private Object completeRedirected(String code, boolean hasOwnKey, Map<String, Object> processData) throws Exception {
         var list = ListRowTestSupport.computedMembersList(code);
         list.setDestinationKey(hasOwnKey ? "staging" : null);
