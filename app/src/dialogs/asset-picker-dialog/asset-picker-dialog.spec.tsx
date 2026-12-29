@@ -55,6 +55,8 @@ describe('AssetPickerDialog', () => {
     const missingFileMessage = 'Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
     const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
+    /** The dialog reads a file with the signal of its selection, so that the read can be cancelled and ends in time. */
+    const withSignal = {abort: expect.any(AbortSignal)};
     /** What the picker is told when its host found out that the storage no longer has the selected file. */
     const reportMissing = vi.fn();
     /** What the picker is told when the server refused its host to read the selected file. */
@@ -211,7 +213,7 @@ describe('AssetPickerDialog', () => {
             }));
             // The file is read before the question and once more after the answer.
             expect(retrieveAssetSpy).toHaveBeenCalledTimes(2);
-            expect(retrieveAssetSpy).toHaveBeenCalledWith(privateAsset.storagePathFromRoot, 7);
+            expect(retrieveAssetSpy).toHaveBeenCalledWith(privateAsset.storagePathFromRoot, 7, withSignal);
             // The server only publishes the file in the state the confirmation was given for.
             expect(updateAssetSpy).toHaveBeenCalledWith(
                 privateAsset.storagePathFromRoot,
@@ -451,7 +453,7 @@ describe('AssetPickerDialog', () => {
 
             await selectFile(onSelectAsset, listed);
 
-            expect(retrieveAssetSpy).toHaveBeenCalledExactlyOnceWith('/branding/logo.png', 7);
+            expect(retrieveAssetSpy).toHaveBeenCalledExactlyOnceWith('/branding/logo.png', 7, withSignal);
             expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
         });
 
@@ -626,6 +628,21 @@ describe('AssetPickerDialog', () => {
             // The answer for the file comes too late: it was asked for from entries that may not be seen any more.
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(dispatchSpy).not.toHaveBeenCalled();
+        });
+
+        it('cancels the loading of the file', async () => {
+            retrieveAssetSpy.mockReturnValue(new Promise(() => undefined));
+            const {explorer} = await openDialog(vi.fn());
+            act(() => {
+                void explorer.onFileSelect(row, report);
+            });
+            const {abort} = retrieveAssetSpy.mock.lastCall![2] as {abort: AbortSignal};
+            expect(abort.aborted).toBe(false);
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+
+            // The answer would not be taken over, so the server does not have to give it.
+            expect(abort.aborted).toBe(true);
         });
 
         it('ends the check at once, so that the dialog can be closed', async () => {

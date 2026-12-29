@@ -34,6 +34,36 @@ describe('AssetsApiService', () => {
         expect((await service.retrieveInStorageProvider('/images/existing.pdf', 42)).updated).toBe(UPDATED);
     });
 
+    it('lets the caller cancel the loading of a file and ends it after the time limit as well', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(viewItem as never);
+        const timeLimit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeLimit.signal);
+        const first = new AbortController();
+
+        await service.retrieveInStorageProvider('/images/existing.pdf', 42, {abort: first.signal});
+        await service.retrieveInStorageProvider('/images/existing.pdf', 42, {abort: new AbortController().signal});
+        timeout.mockRestore();
+
+        const [cancelled, timedOut] = get.mock.calls.map((call) => call[1]?.abort);
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([false, false]);
+        first.abort();
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([true, false]);
+        // A request with a signal of its own has no time limit: it would wait for an answer that never comes, or
+        // for a session renewal that is never answered.
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        expect(timedOut?.aborted).toBe(true);
+    });
+
+    it('leaves the loading of a file without a signal to the time limit of ordinary requests', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(viewItem as never);
+
+        await service.retrieveInStorageProvider('/images/existing.pdf', 42);
+
+        expect(get.mock.calls[0][1]?.abort).toBeUndefined();
+    });
+
     it('states the loaded timestamp when replacing the content', async () => {
         const service = new AssetsApiService();
         const putFormData = vi.spyOn(service, 'putFormData').mockResolvedValue(viewItem as never);

@@ -49,9 +49,14 @@ export class AssetsApiService extends BaseApiService {
         );
     }
 
-    public async retrieveInStorageProvider(storagePathFromRoot: string, storageProviderId: number): Promise<Asset> {
+    public async retrieveInStorageProvider(storagePathFromRoot: string, storageProviderId: number, options?: RequestOptions): Promise<Asset> {
         return AssetsApiService.mapViewItemToAsset(
-            await this.get<any>(this.buildFileApiPath(storageProviderId, storagePathFromRoot)),
+            await this.get<any>(this.buildFileApiPath(storageProviderId, storagePathFromRoot), {
+                ...options,
+                // Whoever waits for the file and can cancel that still gets an end after the time limit. With a
+                // signal that limit also covers the time the request waits for the session renewal.
+                abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
+            }),
         );
     }
 

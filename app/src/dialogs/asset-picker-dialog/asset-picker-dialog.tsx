@@ -252,7 +252,14 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         selection: AbortSignal,
     ): Promise<Asset | null> => {
         try {
-            const asset = await new AssetsApiService(api).retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId);
+            // With the signal of the selection the request ends once the selection is discarded. It also ends
+            // after the time limit of a request then, whether it waits for its answer or, before it is sent,
+            // for the renewal of the session: the dialog cannot be closed while a file is being checked.
+            const asset = await new AssetsApiService(api).retrieveInStorageProvider(
+                item.pathFromRoot,
+                item.storageProviderId,
+                {abort: selection},
+            );
             if (selection.aborted) {
                 return null;
             }
