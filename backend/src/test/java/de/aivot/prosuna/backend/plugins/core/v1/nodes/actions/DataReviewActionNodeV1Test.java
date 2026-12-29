@@ -2969,6 +2969,23 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aComputedListThatStaffEmptiedStaysEmptyAfterTheHandover() throws Exception {
+        usePeople("Ada", "Kim");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data()
+                .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Bitte prüfen")
+                .putLiteral("children", null).putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Keine Kinder"));
+        var view = participantView();
+        var input = view.data();
+        assertEquals(List.of(), firstNames(deriveLikeTheController(view, input)));
+        participantEvent(view, input.putLiteral(choice("people"), "kept").putLiteral(note("people"), "Stimmt so").putLiteral(choice("children"), "kept"));
+
+        var update = othersCorrect(staffView().data());
+        assertEquals(List.of(), firstNames(deriveStaffInputs(staffView(), update)));
+        staffEvent(EVENT_ACCEPT, update);
+        assertTrue(DataReviewForm.rows(task.getProcessData().get("children")).isEmpty());
+    }
+
+    @Test
     void scriptsSeeTheIdsThatADefaultReturns() throws Exception {
         usePeople("Ada");
         var id = "019b4a00-0000-7000-8000-000000000001";

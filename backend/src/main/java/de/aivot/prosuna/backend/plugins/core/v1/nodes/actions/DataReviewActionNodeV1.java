@@ -1165,8 +1165,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 computedRows.put(keyPrefix + id, values.get(id));
             }
             var earlier = state.computedRows().get(keyPrefix + id);
-            var last = ReplicatingContainerLayoutElement._formatValue(lastRows.getLiteral(id));
-            var merged = earlier == null || last == null ? current : mergeComputedRows(
+            // Somebody can also have removed all rows.
+            var last = Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(lastRows.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of());
+            var merged = earlier == null ? current : mergeComputedRows(
                     authoredInputValueService.toLiteralReplicatingContainerRows(list, DataReviewForm.rows(earlier)), last, Objects.requireNonNullElse(current, List.of()));
             if (merged != null && (current != null || !merged.isEmpty())) {
                 trusted.putLiteral(id, merged);
