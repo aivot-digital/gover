@@ -46,6 +46,7 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 public class ProcessAssignmentService {
     private static final Set<ProcessTaskStatus> ACTIVE_TASK_STATUSES = Set.of(ProcessTaskStatus.Running, ProcessTaskStatus.InProgress,
             ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
+    private static final List<String> INSTANCE_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ);
     private static final List<String> TASK_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final PermissionService permissions;
     private final UserRepository users;
@@ -87,7 +88,7 @@ public class ProcessAssignmentService {
     @Transactional(readOnly = true)
     public List<ProcessAssignmentOptionDTO> instanceOptions(@Nonnull String actorId, @Nonnull Long instanceId) throws ResponseException {
         requireAssignableInstance(actorId, instanceId);
-        return options(instanceId, false);
+        return options(instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
     }
 
     @Nonnull
@@ -119,7 +120,7 @@ public class ProcessAssignmentService {
     public List<ProcessAssignmentOptionDTO> runtimeInstanceOptions(@Nonnull Long instanceId,
                                                                    @Nonnull List<String> additionalPermissions) throws ResponseException {
         if (!instances.existsById(instanceId)) throw ResponseException.notFound();
-        return options(instanceId, false).stream()
+        return options(instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS).stream()
                 .filter(option -> additionalPermissions.stream().allMatch(permission ->
                         permissions.hasProcessInstancePermission(option.id(), instanceId, permission)))
                 .toList();
@@ -130,14 +131,14 @@ public class ProcessAssignmentService {
      */
     @Transactional(readOnly = true)
     public void requireRuntimeInstanceAssignee(@Nonnull Long instanceId, @Nonnull String userId) throws ResponseException {
-        validateAssignee(userId, instanceId, false);
+        validateAssignee(userId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
     }
 
     @Nonnull
     @Transactional(readOnly = true)
     public List<ProcessAssignmentOptionDTO> taskOptions(@Nonnull String actorId, @Nonnull Long taskId) throws ResponseException {
         var task = requireAssignableTask(actorId, taskId);
-        return options(task.getProcessInstanceId(), true);
+        return options(task.getProcessInstanceId(), taskAssigneePermissions(task));
     }
 
     @Nonnull
@@ -147,7 +148,7 @@ public class ProcessAssignmentService {
         instances.lockAccessById(instanceId).orElseThrow(ResponseException::notFound);
         var instance = requireAssignableInstance(actor.getId(), instanceId);
 
-        validateAssignee(assignedUserId, instanceId, false);
+        validateAssignee(assignedUserId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
 
         var previousUserId = instance.getAssignedUserId();
         var previousUser = previousUserId != null
@@ -250,7 +251,7 @@ public class ProcessAssignmentService {
         if (assignedUserId == null) {
             throw ResponseException.badRequest("Die Zuweisung einer Aufgabe kann nicht aufgehoben werden. Bitte wählen Sie eine andere Person aus.");
         }
-        validateAssignee(assignedUserId, task.getProcessInstanceId(), true);
+        validateAssignee(assignedUserId, task.getProcessInstanceId(), taskAssigneePermissions(task));
         var previousUserId = task.getAssignedUserId();
         var previousStatus = task.getStatus();
         applyTaskAssignment(task, assignedUserId);
@@ -438,7 +439,7 @@ public class ProcessAssignmentService {
     @Transactional(rollbackFor = ResponseException.class)
     public void saveRuntimeAssignment(@Nonnull ProcessInstanceTaskEntity task, @Nonnull String assignedUserId) throws ResponseException {
         instances.lockAccessById(task.getProcessInstanceId()).orElseThrow(ResponseException::notFound);
-        validateAssignee(assignedUserId, task.getProcessInstanceId(), true);
+        validateAssignee(assignedUserId, task.getProcessInstanceId(), taskAssigneePermissions(task));
         applyTaskAssignment(task, assignedUserId);
         tasks.saveAndFlush(task);
     }
@@ -467,14 +468,13 @@ public class ProcessAssignmentService {
      */
     public boolean canReceiveInstanceAssignment(@Nonnull String userId, @Nonnull Long instanceId,
                                                 @Nonnull List<String> requiredPermissions) {
-        return canReceiveRuntimeAssignment(userId, instanceId, List.of(PROCESS_INSTANCE_READ), requiredPermissions);
+        return canReceiveRuntimeAssignment(userId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS, requiredPermissions);
     }
 
     private boolean canReceiveRuntimeAssignment(@Nonnull String userId, @Nonnull Long instanceId,
                                                 @Nonnull List<String> basePermissions,
                                                 @Nonnull List<String> requiredPermissions) {
-        var permissionsToCheck = Stream.concat(basePermissions.stream(), requiredPermissions.stream())
-                .distinct().toList();
+        var permissionsToCheck = combine(basePermissions, requiredPermissions);
         return users.findById(userId)
                 .map(user -> canReceiveAssignment(user, instanceId, permissionsToCheck))
                 .orElse(false);
@@ -506,25 +506,39 @@ public class ProcessAssignmentService {
         return task;
     }
 
+    /**
+     * The process element decides what its assignee must be allowed to do. Without a known element nobody can open the
+     * task, so the permissions every task requires are sufficient.
+     */
     @Nonnull
-    private List<ProcessAssignmentOptionDTO> options(@Nonnull Long instanceId, boolean forTask) {
+    private List<String> taskAssigneePermissions(@Nonnull ProcessInstanceTaskEntity task) {
+        return nodes.findById(task.getProcessNodeId())
+                .flatMap(node -> nodeDefinitions.getProcessNodeDefinition(node))
+                .map(definition -> combine(TASK_ASSIGNMENT_PERMISSIONS, definition.getTaskAssigneePermissions()))
+                .orElse(TASK_ASSIGNMENT_PERMISSIONS);
+    }
+
+    @Nonnull
+    private static List<String> combine(@Nonnull List<String> basePermissions, @Nonnull List<String> additionalPermissions) {
+        return Stream.concat(basePermissions.stream(), additionalPermissions.stream()).distinct().toList();
+    }
+
+    @Nonnull
+    private List<ProcessAssignmentOptionDTO> options(@Nonnull Long instanceId, @Nonnull List<String> requiredPermissions) {
         return users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc().stream()
-                .filter(user -> canReceiveAssignment(user, instanceId, forTask))
+                .filter(user -> canReceiveAssignment(user, instanceId, requiredPermissions))
                 .map(user -> new ProcessAssignmentOptionDTO(user.getId(), user.getFullName(), user.getEmail()))
                 .toList();
     }
 
-    private void validateAssignee(@Nullable String userId, @Nonnull Long instanceId, boolean forTask) throws ResponseException {
+    private void validateAssignee(@Nullable String userId, @Nonnull Long instanceId,
+                                  @Nonnull List<String> requiredPermissions) throws ResponseException {
         // Instance assignments can be cleared even when the previous assignee has lost access.
         if (userId == null) return;
         var user = users.findById(userId).orElseThrow(() -> ResponseException.badRequest("Die ausgewählte Person wurde nicht gefunden."));
-        if (!canReceiveAssignment(user, instanceId, forTask)) {
+        if (!canReceiveAssignment(user, instanceId, requiredPermissions)) {
             throw ResponseException.badRequest("Die ausgewählte Person ist nicht aktiv oder hat nicht die erforderlichen eigenen Berechtigungen für diesen Vorgang. Berechtigungen aus einer Stellvertretung reichen für eine Zuweisung nicht aus.");
         }
-    }
-
-    private boolean canReceiveAssignment(@Nonnull UserEntity user, @Nonnull Long instanceId, boolean forTask) {
-        return canReceiveAssignment(user, instanceId, forTask ? TASK_ASSIGNMENT_PERMISSIONS : List.of(PROCESS_INSTANCE_READ));
     }
 
     private boolean canReceiveAssignment(@Nonnull UserEntity user, @Nonnull Long instanceId, @Nonnull List<String> requiredPermissions) {
