@@ -2,13 +2,16 @@ package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
-import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
+import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -19,9 +22,10 @@ import java.net.http.HttpResponse;
  */
 @Service
 public class HttpJavascriptV1 implements JavascriptFunctionProvider {
-    private final HttpService httpService;
+    // Scripts call addresses that process authors choose, so internal addresses are blocked.
+    private final AuthoredTargetHttpService httpService;
 
-    public HttpJavascriptV1(HttpService httpService) {
+    public HttpJavascriptV1(AuthoredTargetHttpService httpService) {
         this.httpService = httpService;
     }
 
@@ -61,7 +65,7 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
         return """
                 Ermöglicht HTTP-Aufrufe aus JavaScript-Ausdrücken, um externe Dienste anzusprechen.
 
-                Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung.
+                Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung. Ist das Ziel nicht erreichbar oder seine Adresse gesperrt, ist der Status 500 und der Antwortinhalt beschreibt den Fehler.
                 """;
     }
 
@@ -84,16 +88,15 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
      */
     @HostAccess.Export
     public HttpResult get(String url, Value headerValue) throws IOException, InterruptedException {
-        var uri = URI.create(url);
-
         var headers = polyglotValueToMap(headerValue);
 
         HttpResponse<String> response;
         try {
             response = httpService
-                    .get(uri, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException e) {
-            return new HttpResult(500, e.getMessage());
+                    .get(URI.create(url), HttpServiceHeaders.of(headers));
+        } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
+            // The client reports failed connections and blocked addresses unchecked.
+            return failure(e);
         }
 
         return new HttpResult(response.statusCode(), response.body());
@@ -111,19 +114,34 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
      */
     @HostAccess.Export
     public HttpResult post(String url, String body, Value headerValue) throws IOException, InterruptedException {
-        var uri = URI.create(url);
-
         var headers = polyglotValueToMap(headerValue);
 
         HttpResponse<String> response;
         try {
             response = httpService
-                    .post(uri, body, HttpServiceHeaders.of(headers));
-        } catch (HttpConnectionException e) {
-            return new HttpResult(500, e.getMessage());
+                    .post(URI.create(url), body, HttpServiceHeaders.of(headers));
+        } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
+            // The client reports failed connections and blocked addresses unchecked.
+            return failure(e);
         }
 
         return new HttpResult(response.statusCode(), response.body());
+    }
+
+    /**
+     * Neither returns nor throws the original message: it can quote the URL and header values, which can hold
+     * credentials, and scripts store the result in the process data.
+     *
+     * @throws IllegalArgumentException if the script passed an invalid URL or header
+     */
+    @Nonnull
+    private static HttpResult failure(@Nonnull Exception e) {
+        if (e instanceof IllegalArgumentException) {
+            throw new IllegalArgumentException("Die Zieladresse (URL) oder ein Header für den HTTP-Aufruf ist ungültig.");
+        }
+        return new HttpResult(500, e instanceof FilteredHostException filteredHost
+                ? "Die Adresse %s ist für HTTP-Aufrufe aus Prozessen gesperrt.".formatted(StringUtils.quote(filteredHost.getHost()))
+                : "Die HTTP-Schnittstelle konnte nicht erreicht werden.");
     }
 
     /**

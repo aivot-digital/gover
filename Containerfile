@@ -1,4 +1,4 @@
-FROM docker.io/library/node:26.13.0-alpine3.24 AS build_mails
+FROM docker.io/library/node:26.15.1-alpine3.24 AS build_mails
 
 # Set working directory
 WORKDIR /mails
@@ -12,7 +12,7 @@ RUN npm install
 # Build mails
 RUN npm run build:prod
 
-FROM docker.io/library/node:26.13.0-alpine3.24 AS build_app
+FROM docker.io/library/node:26.15.1-alpine3.24 AS build_app
 
 # Set build version and date
 ARG BUILD_VERSION=0.0.0

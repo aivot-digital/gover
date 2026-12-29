@@ -360,6 +360,8 @@ export function StorageProviderDetailsPageIndex(): ReactNode {
             await new StorageProvidersApiService().destroy(editedStorageProvider.id);
         } catch (error) {
             dispatch(showApiErrorSnackbar(error, 'Beim Löschen des Speicheranbieters ist ein Fehler aufgetreten.'));
+            setIsBusy(false);
+            return;
         }
 
         reset(); // prevent change blocker by resetting unsaved changes

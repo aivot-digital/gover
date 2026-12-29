@@ -1,0 +1,67 @@
+name: Cache dependencies
+
+# Pull request caches are scoped to their merge ref. Seed the base branch for other PRs.
+on:
+  push:
+    branches:
+      - main
+      - "milestone/*"
+      - "patch/*"
+    paths:
+      - app/package-lock.json
+      - backend/mails/package-lock.json
+      - backend/pom.xml
+      - .github/workflows/cache-dependencies.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-dependencies-${{ github.ref }}
+
+jobs:
+  cacheNpm:
+    name: Cache npm dependencies (${{ matrix.directory }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [app, backend/mails]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        id: node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26.7.0
+          cache: npm
+          cache-dependency-path: ${{ matrix.directory }}/package-lock.json
+
+      - name: Populate the npm download cache
+        if: steps.node.outputs.cache-hit != 'true'
+        working-directory: ${{ matrix.directory }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+  cacheMaven:
+    name: Cache Maven dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK
+        id: java
+        uses: actions/setup-java@v5
+        with:
+          java-version: 25
+          distribution: temurin
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Resolve Maven dependencies and plugins
+        if: steps.java.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: mvn --batch-mode dependency:go-offline

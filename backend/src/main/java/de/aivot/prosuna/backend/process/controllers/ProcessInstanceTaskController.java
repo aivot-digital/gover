@@ -158,7 +158,7 @@ public class ProcessInstanceTaskController {
     }
 
     @GetMapping("{id}/assignment-options/")
-    @Operation(summary = "List Task Assignees", description = "List active staff with read and task-edit access to the owning instance. Current members of the Personenkreis come first and are marked with inAssignmentContext. Dynamic selections use the references resolved at assignment time. All eligible staff remain available. Requires process_instance.edit_task.")
+    @Operation(summary = "List Task Assignees", description = "List active staff with their own read and task-edit access to the owning instance and any further permissions the process element requires of its assignee. Current members of the Personenkreis come first and are marked with inAssignmentContext. Dynamic selections use the references resolved at assignment time. All eligible staff remain available. Requires process_instance.edit_task.")
     public List<ProcessTaskAssignmentOptionDTO> assignmentOptions(
             @Nullable @AuthenticationPrincipal Jwt jwt, @Nonnull @PathVariable Long id
     ) throws ResponseException {
@@ -167,7 +167,7 @@ public class ProcessInstanceTaskController {
     }
 
     @PutMapping("{id}/reassign/")
-    @Operation(summary = "Reassign Process Instance Task", description = "Assign an open task to an eligible staff member. This includes paused tasks and open tasks of instances that are not running, such as failed ones, but not tasks of locked or aborted instances (409). An assignee is required; task assignments cannot be cleared through this endpoint. Requires process_instance.edit_task.")
+    @Operation(summary = "Reassign Process Instance Task", description = "Assign an open task to an eligible staff member, who needs the same permissions as the listed task assignees. This includes paused tasks and open tasks of instances that are not running, such as failed ones, but not tasks of locked or aborted instances (409). An assignee is required; task assignments cannot be cleared through this endpoint. Requires process_instance.edit_task.")
     public ProcessInstanceTaskEntity reassign(
             @Nullable @AuthenticationPrincipal Jwt jwt, @Nonnull @PathVariable Long id,
             @Nonnull @RequestBody @Valid ProcessInstanceReassignRequestDTO request
