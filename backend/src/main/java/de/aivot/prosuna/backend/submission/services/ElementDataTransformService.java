@@ -189,7 +189,7 @@ public class ElementDataTransformService {
         // A copy, because lists that share an array get the same rows.
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var elementStates = derivedRuntimeData.getElementStates();
-        var rowOrders = new HashMap<List<String>, List<Integer>>();
+        var rowOrders = new HashMap<List<String>, RowOrder>();
         for (var rootElement : rootElements) {
             alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, currentInputs, List.of(), rowOrders);
         }
@@ -200,13 +200,35 @@ public class ElementDataTransformService {
     }
 
     /**
+     * @param indices      the original positions of the rows, with -1 for new rows
+     * @param originalSize the number of original rows that the list deciding the order has shown
+     */
+    private record RowOrder(@Nonnull List<Integer> indices, int originalSize) {
+        /**
+         * Another list can also address longer arrays. The deciding list has not removed their further rows, so they stay.
+         * They take the place of its new rows, which would otherwise leave empty entries in the longer arrays, unless the
+         * other list has a new row for them as well.
+         */
+        @Nonnull
+        private RowOrder withFurtherRows(@Nonnull List<Integer> otherIndices) {
+            var furtherIndices = new LinkedList<>(otherIndices.stream().filter(index -> index >= originalSize).toList());
+            var pairedRows = Collections.frequency(otherIndices, -1);
+            var allIndices = new ArrayList<Integer>();
+            for (var index : indices) {
+                allIndices.add(index >= 0 || pairedRows-- > 0 || furtherIndices.isEmpty() ? index : furtherIndices.removeFirst());
+            }
+            allIndices.addAll(furtherIndices);
+            return new RowOrder(allIndices, originalSize);
+        }
+    }
+
+    /**
      * Brings the rows in the payload into the order of the form, because values are written to rows by position.
      *
      * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
      * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
      * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
-     * @param rowOrders       the original positions of the rows of all arrays that are in order already, by their path in
-     *                        the process data, with -1 for new rows
+     * @param rowOrders       the rows of all arrays that are in order already, by their path in the process data
      */
     private void alignRows(@Nonnull BaseElement element,
                            @Nonnull Map<String, Object> effectiveValues,
@@ -216,7 +238,7 @@ public class ElementDataTransformService {
                            @Nonnull AuthoredElementValues currentValues,
                            @Nonnull List<BaseFormElement> currentInputs,
                            @Nonnull List<Integer> replicationIndices,
-                           @Nonnull Map<List<String>, List<Integer>> rowOrders) {
+                           @Nonnull Map<List<String>, RowOrder> rowOrders) {
         var elementState = computedElementStates.get(element.getId());
         var runtimeElement = resolveRuntimeElement(element, elementState);
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
@@ -257,13 +279,14 @@ public class ElementDataTransformService {
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
-        if (sharedOrder != null && !sharedOrder.equals(currentIndices)) {
-            rows = arrangeRows(rows, currentIndices, sharedOrder);
-            currentIndices = sharedOrder;
+        if (sharedOrder != null) {
+            var order = sharedOrder.withFurtherRows(currentIndices).indices();
+            rows = arrangeRows(rows, currentIndices, order);
+            currentIndices = order;
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
         for (var segments : rowListSegments) {
-            if (rowOrders.putIfAbsent(append(payloadPath, segments), currentIndices) == null
+            if (rowOrders.putIfAbsent(append(payloadPath, segments), new RowOrder(currentIndices, currentRows.size())) == null
                     && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
                 var alignedItems = new LinkedList<Object>();
                 for (var currentIndex : currentIndices) {

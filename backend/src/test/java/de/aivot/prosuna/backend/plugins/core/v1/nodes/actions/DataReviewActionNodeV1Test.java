@@ -1997,6 +1997,69 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aListOfAShorterArrayKeepsTheFurtherRowsOfAnotherOne() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("name", "Name", "people[*].name"), text("street", "Straße", "addresses[*].street")));
+        var addresses = new ReplicatingContainerLayoutElement();
+        addresses.setId("addresses");
+        addresses.setLabel("Anschriften");
+        addresses.setDestinationKey("addresses");
+        addresses.setChildren(List.of(text("reviewedStreet", "Straße", "street")));
+        configuration.dataDefinition = group("data", addresses);
+        configuration.internalInformation = group("internal", rows);
+        var kim = Map.of("name", "Kim", "ref", 1);
+        var robin = Map.of("name", "Robin", "ref", 2);
+        var earlierData = Map.<String, Object>of("people", List.of(kim, robin), "addresses", List.of(Map.of("street", "Weg 1", "ref", 1)));
+
+        task.setProcessData(new HashMap<>(earlierData));
+        var update = staffView().data().putLiteral(choice("addresses"), "correct");
+        assertEquals(List.of("Kim", "Robin"), rows(update).stream().map(row -> row.getValues().getLiteral("name")).toList());
+        addressRows(update).getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(earlierData, task.getProcessData());
+
+        // An edit of a further row is saved in its place.
+        task.setNodeData(new HashMap<>());
+        update = staffView().data().putLiteral(choice("addresses"), "correct");
+        addressRows(update).getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
+        putInRow(update, 1, "name", "Robina");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(kim, Map.of("name", "Robina", "ref", 2)), task.getProcessData().get("people"));
+        assertEquals(earlierData.get("addresses"), task.getProcessData().get("addresses"));
+
+        // Removing the address removes the row that it belongs to, but not the ones without an address.
+        task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+        staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("addresses", null).putLiteral(choice("addresses"), "corrected").putLiteral(note("addresses"), "Falsch"));
+        assertEquals(List.of(robin), task.getProcessData().get("people"));
+        assertNull(task.getProcessData().get("addresses"));
+
+        // A new address does not leave a gap in the other array.
+        task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+        update = staffView().data().putLiteral(choice("addresses"), "corrected").putLiteral(note("addresses"), "Fehlte");
+        var streets = addressRows(update);
+        streets.getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
+        streets.add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
+                .setValues(new AuthoredElementValues().putLiteral("reviewedStreet", "Weg 2").putLiteral(choice("reviewedStreet"), "correct")));
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 2")), task.getProcessData().get("addresses"));
+        assertEquals(List.of(kim, robin), task.getProcessData().get("people"));
+
+        // New rows of both lists belong together.
+        task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000002").setValues(new AuthoredElementValues().putLiteral("name", "Tom")));
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(kim, Map.of("name", "Tom"), robin), task.getProcessData().get("people"));
+    }
+
+    private static List<ReplicatingContainerLayoutElementValue> addressRows(AuthoredElementValues data) {
+        var rows = ReplicatingContainerLayoutElement._formatValue(data.getLiteral("addresses"));
+        data.putLiteral("addresses", rows);
+        return rows;
+    }
+
+    @Test
     void rowsWithoutAValueLeaveNoGapsInArrays() throws Exception {
         useChildren();
         var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
