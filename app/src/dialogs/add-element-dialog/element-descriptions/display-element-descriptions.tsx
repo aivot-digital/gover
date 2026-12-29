@@ -193,7 +193,7 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             key={ElementType.Step}
             usage="Teilen Sie ein mehrstufiges Formular in überschaubare Abschnitte auf, zum Beispiel persönliche Angaben und Nachweise. Innerhalb eines Standardabschnitts können Sie Eingaben, Texte und weitere Formularelemente anordnen."
             settings="Geben Sie unter **„Titel des Abschnitts“** eine passende Bezeichnung an und wählen Sie bei Bedarf ein **„Symbol (Icon) für diesen Abschnitt“**."
-            notes="Sie können mehrere Standardabschnitte verwenden. Wenn Sie Inhalte innerhalb eines Abschnitts zusammenfassen möchten, verwenden Sie eine Gruppierung."
+            notes="Sie können mehrere Standardabschnitte verwenden und ihre Reihenfolge ändern. Wenn Sie Inhalte innerhalb eines Abschnitts zusammenfassen möchten, verwenden Sie eine Gruppierung."
             technicalDetails="Der Standardabschnitt erzeugt keinen eigenen Eingabewert. Die erfassten Werte stammen aus seinen enthaltenen Eingabefeldern."
         />
     ),
@@ -202,11 +202,11 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             key={ElementType.IntroductionStep}
             usage="Führen Sie ausfüllende Personen in das Formular ein, zum Beispiel mit Informationen zu benötigten Dokumenten, Kosten und Fristen. Der Abschnitt enthält auch die Kenntnisnahme der Datenschutzhinweise."
             settings={[
-                '- **„Kurzbeschreibung“:** Erläutern Sie den Zweck des Formulars; ein ergänzendes Logo ist möglich.',
+                '- **„Kurzbeschreibung“:** Erläutern Sie den Zweck des Formulars. Ein ergänzendes Logo können Sie in den Formulareinstellungen auswählen.',
                 '- **„Kosten“**, **„Fristen des Formulars“** und **„Benötigte Dokumente“:** Bereiten Sie auf das Ausfüllen vor.',
                 '- **„Text zu den Datenschutzhinweisen“:** Hinterlegen Sie die Hinweise. Zusätzlich können Sie eigene Formularelemente einfügen.',
             ].join('\n')}
-            notes="In einem Formular kann dieser Abschnitt nur einmal hinzugefügt werden. Die Kenntnisnahme der Datenschutzhinweise muss bestätigt werden."
+            notes="Dieser Abschnitt steht immer am Anfang des Formulars und kann nur einmal hinzugefügt werden. Die Kenntnisnahme der Datenschutzhinweise muss bestätigt werden."
             technicalDetails={[
                 '- Die Kenntnisnahme liefert einen Wahrheitswert (`Boolean`): `true` bedeutet bestätigt.',
                 '- Ein fehlender Wert oder `false` erfüllt die erforderliche Bestätigung nicht. Werte zusätzlicher Eingabefelder werden getrennt erfasst.',
@@ -218,7 +218,7 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
         <ElementDescriptionContent
             key={ElementType.SummaryStep}
             usage="Lassen Sie ausfüllende Personen ihre erfassten Angaben vor der Übermittlung prüfen. Die Übersicht ermöglicht die Rückkehr zum zugehörigen Abschnitt und verlangt eine Bestätigung der Datenprüfung."
-            notes="Die Übersicht wird aus den Formularangaben zusammengestellt. In einem Formular kann dieser Abschnitt nur einmal hinzugefügt werden. Für eine gezielt zusammengestellte Übersicht innerhalb eines anderen Abschnitts verwenden Sie das Element **„Zusammenfassung“**."
+            notes="Die Übersicht wird aus den Formularangaben zusammengestellt. Dieser Abschnitt folgt auf die Eingaben und kann nur einmal hinzugefügt werden. Für eine gezielt zusammengestellte Übersicht innerhalb eines anderen Abschnitts verwenden Sie das Element **„Zusammenfassung“**."
             technicalDetails="Die Bestätigung der Datenprüfung liefert einen Wahrheitswert (`Boolean`). Nur `true` erfüllt die erforderliche Bestätigung; `false` oder ein fehlender Wert reichen nicht aus. Die angezeigten Formularangaben behalten ihre eigenen Datentypen."
         >
             <SummaryExample/>
@@ -229,10 +229,10 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             key={ElementType.SubmitStep}
             usage="Zeigen Sie abschließende Hinweise zur Übermittlung und zum weiteren Ablauf. Eine Captcha-Prüfung schützt die Übermittlung vor automatisierten Eingaben."
             settings={[
-                '- **„Text vor der Übermittlung“** und **„Text nach der Übermittlung“:** Erläutern Sie den Abschluss und den weiteren Ablauf.',
+                '- **„Text vor der Übermittlung“:** Erläutern Sie den Abschluss. Den Text für die Bestätigungsseite legen Sie in den Formulareinstellungen fest.',
                 '- **„Bearbeitungszeit“** und **„Dokumente, die ausfüllende Personen erhalten“:** Informieren Sie über erwartete Ergebnisse.',
             ].join('\n')}
-            notes="Dieser Abschnitt wird innerhalb eines Formulars dargestellt und kann dort nur einmal hinzugefügt werden. Für die Übermittlung ist eine gültige Captcha-Bestätigung erforderlich."
+            notes="Dieser Abschnitt steht immer am Ende des Formulars und kann nur einmal hinzugefügt werden. Für die Übermittlung ist eine gültige Captcha-Bestätigung erforderlich."
             technicalDetails="Der Captcha-Nachweis ist ein technisches Objekt mit `payload` und gegebenenfalls `expiresAt`. Er dient der Sicherheitsprüfung und ist kein fachlicher Eingabewert zur Weiterverarbeitung mit No-Code-Operatoren."
         />
     ),

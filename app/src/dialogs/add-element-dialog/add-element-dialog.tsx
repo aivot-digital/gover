@@ -105,6 +105,7 @@ export function AddElementDialog(props: AddElementDialogProps) {
                 setShowPresetInfo(undefined);
                 setShowMarketplaceModuleId(undefined);
                 detailsTriggerRef.current = null;
+                props.onExited?.();
             }}
             detailsPanel={
                 showElementDetailsPanel ? (

@@ -39,7 +39,7 @@ class SubmitStepElementTest {
                 """.formatted(disableConfetti), BaseElement.class);
 
         var submitStep = assertInstanceOf(SubmitStepElement.class, element);
-        assertEquals("Vielen Dank für Ihre Einreichung.", submitStep.getTextPostSubmit());
+        assertFalse(mapper.valueToTree(submitStep).has("textPostSubmit"));
         assertFalse(mapper.valueToTree(submitStep).has("disableConfetti"));
     }
 

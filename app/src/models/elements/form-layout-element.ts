@@ -1,8 +1,5 @@
 import {ElementType} from '../../data/element-type/element-type';
 import {type BaseElement} from './base-element';
-import {type IntroductionStepElement} from './steps/introduction-step-element';
-import {type SummaryStepElement} from './steps/summary-step-element';
-import {type SubmitStepElement} from './steps/submit-step-element';
 import {AnyElement} from './any-element';
 import {ProcessNodeEntity} from '../../modules/process/entities/process-node-entity';
 import {isStringNotNullOrEmpty} from '../../utils/string-utils';
@@ -11,6 +8,11 @@ import {ProcessVersionEntity} from '../../modules/process/entities/process-versi
 export interface FormLayoutElement extends BaseElement<ElementType.FormLayout> {
     tabTitle: string | null | undefined;
     children: AnyElement[] | null | undefined;
+
+    textPostSubmit: string | null | undefined;
+    additionalLogoSrc: string | null | undefined;
+    additionalLogoAlt: string | null | undefined;
+    additionalLogoCaption: string | null | undefined;
 
     offlineSubmissionText: string | null | undefined;
     offlineSignatureNeeded: boolean | null | undefined;

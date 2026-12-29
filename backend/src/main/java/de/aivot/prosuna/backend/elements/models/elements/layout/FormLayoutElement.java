@@ -12,6 +12,9 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -19,8 +22,24 @@ import java.util.Objects;
 import java.util.UUID;
 
 public class FormLayoutElement extends BaseElement implements LayoutElement<BaseStepElement> {
+    private static final List<ElementType> SECTION_ORDER = List.of(
+            ElementType.IntroductionStep, ElementType.Step, ElementType.SummaryStep, ElementType.SubmitStep
+    );
+
     private String tabTitle;
     private List<BaseStepElement> children = new LinkedList<>();
+    // Keep the validation result of the original input, never a second section list.
+    @JsonIgnore
+    private boolean sectionOrderCorrected;
+
+    @Nullable
+    private String textPostSubmit;
+    @Nullable
+    private String additionalLogoSrc;
+    @Nullable
+    private String additionalLogoAlt;
+    @Nullable
+    private String additionalLogoCaption;
 
     private String offlineSubmissionText;
     private Boolean offlineSignatureNeeded;
@@ -44,7 +63,36 @@ public class FormLayoutElement extends BaseElement implements LayoutElement<Base
         if (StringUtils.isNullOrEmpty(publicTitle)) {
             addConfigurationError(errors, "publicTitle", "Geben Sie einen öffentlichen Titel für das Formular an.");
         }
+        if (sectionOrderCorrected || !hasOrderedSections()) {
+            addConfigurationError(errors, "children", "Platzieren Sie „Allgemeine Informationen“ am Anfang, „Zusammenfassung“ nach den Standardabschnitten und „Abschließende Informationen und Captcha“ am Ende des Formulars.");
+        }
+        var seen = EnumSet.noneOf(ElementType.class);
+        for (var section : getChildren()) {
+            if (section.getType() != ElementType.Step && !seen.add(section.getType())) {
+                addConfigurationError(errors, "children", "Nur Standardabschnitte dürfen im Formular mehrfach vorkommen.");
+                break;
+            }
+        }
         return errors;
+    }
+
+    private boolean hasOrderedSections() {
+        int previous = -1;
+        for (var section : getChildren()) {
+            int position = SECTION_ORDER.indexOf(section.getType());
+            if (position < previous) {
+                return false;
+            }
+            previous = position;
+        }
+        return true;
+    }
+
+    /** Imports persist the corrected definition immediately, so no authoring error remains. */
+    public boolean acceptSectionOrderCorrection() {
+        var corrected = sectionOrderCorrected;
+        sectionOrderCorrected = false;
+        return corrected;
     }
 
     @Override
@@ -53,6 +101,10 @@ public class FormLayoutElement extends BaseElement implements LayoutElement<Base
         if (!super.equals(o)) return false;
         FormLayoutElement that = (FormLayoutElement) o;
         return Objects.equals(tabTitle, that.tabTitle) && Objects.equals(children, that.children) &&
+                Objects.equals(textPostSubmit, that.textPostSubmit) &&
+                Objects.equals(additionalLogoSrc, that.additionalLogoSrc) &&
+                Objects.equals(additionalLogoAlt, that.additionalLogoAlt) &&
+                Objects.equals(additionalLogoCaption, that.additionalLogoCaption) &&
                 Objects.equals(offlineSubmissionText, that.offlineSubmissionText) && Objects.equals(offlineSignatureNeeded, that.offlineSignatureNeeded) &&
                 Objects.equals(publicTitle, that.publicTitle) && Objects.equals(showOnFormIndexPage, that.showOnFormIndexPage) &&
                 Objects.equals(managingDepartmentId, that.managingDepartmentId) &&
@@ -62,7 +114,9 @@ public class FormLayoutElement extends BaseElement implements LayoutElement<Base
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), tabTitle, children, offlineSubmissionText, offlineSignatureNeeded, publicTitle, showOnFormIndexPage, managingDepartmentId, responsibleDepartmentId, pdfTemplateKey);
+        return Objects.hash(super.hashCode(), tabTitle, children, textPostSubmit, additionalLogoSrc, additionalLogoAlt,
+                additionalLogoCaption, offlineSubmissionText, offlineSignatureNeeded, publicTitle,
+                showOnFormIndexPage, managingDepartmentId, responsibleDepartmentId, pdfTemplateKey);
     }
 
     @JsonIgnore
@@ -109,10 +163,13 @@ public class FormLayoutElement extends BaseElement implements LayoutElement<Base
     @Nonnull
     @Override
     public FormLayoutElement setChildren(@Nullable List<BaseStepElement> children) {
-        if (children == null) {
-            children = new LinkedList<>();
+        this.children = children == null ? new LinkedList<>() : children;
+        sectionOrderCorrected = !hasOrderedSections();
+        if (sectionOrderCorrected) {
+            // Stable sorting preserves the relative order of standard sections and leaves the source untouched.
+            this.children = new ArrayList<>(this.children);
+            this.children.sort(Comparator.comparingInt(section -> SECTION_ORDER.indexOf(section.getType())));
         }
-        this.children = children;
         return this;
     }
 
@@ -122,6 +179,50 @@ public class FormLayoutElement extends BaseElement implements LayoutElement<Base
                 .filter(IntroductionStepElement.class::isInstance)
                 .map(c -> ((IntroductionStepElement) c).getPrivacyText())
                 .orElse(null);
+    }
+
+    @Nullable
+    public String getTextPostSubmit() {
+        return textPostSubmit;
+    }
+
+    @Nonnull
+    public FormLayoutElement setTextPostSubmit(@Nullable String textPostSubmit) {
+        this.textPostSubmit = textPostSubmit;
+        return this;
+    }
+
+    @Nullable
+    public String getAdditionalLogoSrc() {
+        return additionalLogoSrc;
+    }
+
+    @Nonnull
+    public FormLayoutElement setAdditionalLogoSrc(@Nullable String additionalLogoSrc) {
+        this.additionalLogoSrc = additionalLogoSrc;
+        return this;
+    }
+
+    @Nullable
+    public String getAdditionalLogoAlt() {
+        return additionalLogoAlt;
+    }
+
+    @Nonnull
+    public FormLayoutElement setAdditionalLogoAlt(@Nullable String additionalLogoAlt) {
+        this.additionalLogoAlt = additionalLogoAlt;
+        return this;
+    }
+
+    @Nullable
+    public String getAdditionalLogoCaption() {
+        return additionalLogoCaption;
+    }
+
+    @Nonnull
+    public FormLayoutElement setAdditionalLogoCaption(@Nullable String additionalLogoCaption) {
+        this.additionalLogoCaption = additionalLogoCaption;
+        return this;
     }
 
     public String getOfflineSubmissionText() {

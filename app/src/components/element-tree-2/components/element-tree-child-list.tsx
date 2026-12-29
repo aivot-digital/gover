@@ -1,9 +1,9 @@
 import {AnyElement} from '../../../models/elements/any-element';
-import {Box, Paper, Typography} from '@mui/material';
+import {Box, Button, Divider, Paper, Typography} from '@mui/material';
 import {ElementTreeItem} from './element-tree-item';
 import Add from '@aivot/mui-material-symbols-400-n25-outlined/Add';
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {useDragLayer, useDrop} from 'react-dnd';
+import {useDrop} from 'react-dnd';
 import {ELEMENT_TREE_DND_ITEM_TYPE, ElementTreeDragItem, useElementTreeContext} from '../element-tree-context';
 import {AddElementDialog} from '../../../dialogs/add-element-dialog/add-element-dialog';
 import {useTheme} from '@mui/material/styles';
@@ -12,6 +12,8 @@ import {useElementEditorNavigation} from '../../../hooks/use-element-editor-navi
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {cloneElement} from '../../../utils/clone-element';
+import {isFormLayoutElement} from '../../../models/elements/form-layout-element';
+import {isFixedFormSection, orderFormSections} from '../../../data/element-type/form-section-order';
 import {getSingleUseSectionAddDisabledReason} from '../../../data/element-type/single-use-section-types';
 
 interface ElementTreeChildListProps<T extends AnyElement> {
@@ -26,14 +28,12 @@ interface ElementTreeChildListProps<T extends AnyElement> {
 interface ElementTreeDropSlotProps {
     parentPath: string[];
     targetIndex: number;
-    height: number;
 }
 
 function ElementTreeDropSlot(props: ElementTreeDropSlotProps) {
     const {
         parentPath,
         targetIndex,
-        height,
     } = props;
 
     const {
@@ -60,6 +60,7 @@ function ElementTreeDropSlot(props: ElementTreeDropSlotProps) {
         }),
     }), [editable, canDropElement, moveElement, parentPath, targetIndex]);
 
+    const height = canDrop ? ELEMENT_TREE_LAYOUT.expandedDropSlotHeightPx : ELEMENT_TREE_LAYOUT.collapsedDropSlotHeightPx;
     return (
         <Box
             ref={drop as any}
@@ -90,6 +91,8 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
     const {
         editable,
         displayContext,
+        scrollToElement,
+        highlightAddedElement,
         registerNewElement,
         panelDraft,
         onPanelDraftChange,
@@ -103,11 +106,12 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
         return parents.map((element) => element.id);
     }, [parents]);
     const isRootList = parents.length === 1;
+    const isForm = isFormLayoutElement(parents.at(-1));
+    const isSectionList = isRootList && isForm;
     const showNestedConnectors = !isRootList;
-    const isDraggingTreeElement = useDragLayer((monitor) => monitor.getItemType() === ELEMENT_TREE_DND_ITEM_TYPE);
     const connectorColor = theme.palette.mode === 'dark' ? theme.palette.grey[600] : theme.palette.grey[400];
-    const dropSlotHeightPx = isDraggingTreeElement ? ELEMENT_TREE_LAYOUT.expandedDropSlotHeightPx : ELEMENT_TREE_LAYOUT.collapsedDropSlotHeightPx;
-    const connectorY = dropSlotHeightPx + ELEMENT_TREE_LAYOUT.iconCenterYPx;
+    // Anchor the 2px connector to the row so it follows the slot's height transition.
+    const connectorY = (ELEMENT_TREE_LAYOUT.itemHeightPx - 2) / 2;
     const elbowTop = connectorY - ELEMENT_TREE_LAYOUT.elbowSizePx + 2;
     const elbowLeft = ELEMENT_TREE_LAYOUT.iconCenterXPx - ELEMENT_TREE_LAYOUT.childrenIndentPx;
     const horizontalExtensionLeft = elbowLeft + ELEMENT_TREE_LAYOUT.elbowSizePx - 1;
@@ -115,6 +119,7 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
 
     const [showAddElementDialog, setShowAddElementDialog] = useState(false);
     const lastHandledOpenAddElementSignalRef = useRef<number | undefined>(openAddElementSignal);
+    const pendingScrollPath = useRef<string | undefined>(undefined);
 
     useEffect(() => {
         if (!editable || openAddElementSignal == null) {
@@ -163,12 +168,30 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
                         dispatch(showSuccessSnackbar('Element erfolgreich dupliziert und geöffnet'));
                     }, 1);
                 }}
-                isDraggable={true}
+                isDraggable={!isForm || !isFixedFormSection(element.type)}
             />
         ),
     }));
 
-    if (editable) {
+    if (editable && isSectionList) {
+        entries.push({
+            key: 'add-element',
+            targetIndex: value.length,
+            content: (
+                <>
+                    {value.length > 0 && <Divider sx={{mt: 1, mb: 2}}/>}
+                    <Button
+                        variant="outlined"
+                        fullWidth
+                        startIcon={<Add/>}
+                        onClick={() => setShowAddElementDialog(true)}
+                    >
+                        {addNewElementLabel}
+                    </Button>
+                </>
+            ),
+        });
+    } else if (editable) {
         entries.push({
             key: 'add-element',
             targetIndex: value.length,
@@ -295,66 +318,60 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
         >
             {
                 entries.map((entry, index) => (
-                    <Box
-                        key={entry.key}
-                        sx={{
-                            position: 'relative',
-                            minWidth: 0,
-                            zIndex: 1,
-                            ...(showNestedConnectors ?
-                                {
-                                    '&::before': {
-                                        content: '""',
+                    <Box key={entry.key} sx={{minWidth: 0, zIndex: 1}}>
+                        <ElementTreeDropSlot parentPath={parentPath} targetIndex={entry.targetIndex}/>
+                        <Box
+                            sx={{
+                                position: 'relative',
+                                ...(showNestedConnectors ?
+                                    {
+                                        '&::before': {
+                                            content: '""',
+                                            position: 'absolute',
+                                            left: `${elbowLeft}px`,
+                                            top: `${elbowTop}px`,
+                                            width: `${ELEMENT_TREE_LAYOUT.elbowSizePx}px`,
+                                            height: `${ELEMENT_TREE_LAYOUT.elbowSizePx}px`,
+                                            borderLeft: `2px solid ${connectorColor}`,
+                                            borderBottom: `2px solid ${connectorColor}`,
+                                            borderBottomLeftRadius: 8,
+                                            zIndex: 0,
+                                        },
+                                        '&::after': {
+                                            content: '""',
+                                            position: 'absolute',
+                                            left: `${horizontalExtensionLeft}px`,
+                                            top: `${connectorY}px`,
+                                            width: `${horizontalExtensionWidth}px`,
+                                            height: 2,
+                                            borderRadius: 999,
+                                            bgcolor: connectorColor,
+                                            zIndex: 0,
+                                        },
+                                    } :
+                                    {}),
+                            }}
+                        >
+                            {
+                                showNestedConnectors &&
+                                index === entries.length - 1 &&
+                                <Box
+                                    sx={{
                                         position: 'absolute',
-                                        left: `${elbowLeft}px`,
-                                        top: `${elbowTop}px`,
-                                        width: `${ELEMENT_TREE_LAYOUT.elbowSizePx}px`,
-                                        height: `${ELEMENT_TREE_LAYOUT.elbowSizePx}px`,
-                                        borderLeft: `2px solid ${connectorColor}`,
-                                        borderBottom: `2px solid ${connectorColor}`,
-                                        borderBottomLeftRadius: 8,
-                                        zIndex: 0,
-                                    },
-                                    '&::after': {
-                                        content: '""',
-                                        position: 'absolute',
-                                        left: `${horizontalExtensionLeft}px`,
-                                        top: `${connectorY}px`,
-                                        width: `${horizontalExtensionWidth}px`,
-                                        height: 2,
-                                        borderRadius: 999,
-                                        bgcolor: connectorColor,
-                                        zIndex: 0,
-                                    },
-                                } :
-                                {}),
-                        }}
-                    >
-                        {
-                            showNestedConnectors &&
-                            index === entries.length - 1 &&
-                            <Box
-                                sx={{
-                                    position: 'absolute',
-                                    left: `${ELEMENT_TREE_LAYOUT.iconCenterXPx - ELEMENT_TREE_LAYOUT.childrenIndentPx}px`,
-                                    top: `${connectorY - 2}px`,
-                                    width: 2,
-                                    bottom: `-${ELEMENT_TREE_LAYOUT.gapPx + 2}px`,
-                                    bgcolor: 'background.paper',
-                                    // Match the effective Paper surface in dark mode, including its elevation overlay.
-                                    backgroundImage: 'var(--Paper-overlay)',
-                                    zIndex: 2,
-                                }}
-                            />
-                        }
+                                        left: `${ELEMENT_TREE_LAYOUT.iconCenterXPx - ELEMENT_TREE_LAYOUT.childrenIndentPx}px`,
+                                        top: `${connectorY - 2}px`,
+                                        width: 2,
+                                        bottom: `-${ELEMENT_TREE_LAYOUT.gapPx + 2}px`,
+                                        bgcolor: 'background.paper',
+                                        // Match the effective Paper surface in dark mode, including its elevation overlay.
+                                        backgroundImage: 'var(--Paper-overlay)',
+                                        zIndex: 2,
+                                    }}
+                                />
+                            }
 
-                        <ElementTreeDropSlot
-                            parentPath={parentPath}
-                            targetIndex={entry.targetIndex}
-                            height={dropSlotHeightPx}
-                        />
-
-                        {entry.content}
+                            {entry.content}
+                        </Box>
                     </Box>
                 ))
             }
@@ -368,8 +385,19 @@ export function ElementTreeChildList<T extends AnyElement>(props: ElementTreeChi
                 onCreateElement={(element) => registerNewElement?.(element.id)}
                 onAddElements={(elements) => {
                     const updatedValue = [...value, ...elements];
-                    onChange(updatedValue as T[]);
+                    if (elements.length > 0) {
+                        const path = [...parentPath, elements[0].id].join('.');
+                        pendingScrollPath.current = path;
+                        highlightAddedElement?.(path);
+                    }
+                    onChange((isForm ? orderFormSections(updatedValue) : updatedValue) as T[]);
                     setShowAddElementDialog(false);
+                }}
+                onExited={() => {
+                    // Wait for the dialog to restore focus to the add button before scrolling away from it.
+                    const path = pendingScrollPath.current;
+                    pendingScrollPath.current = undefined;
+                    if (path != null) scrollToElement(path, 'if-needed');
                 }}
                 onClose={() => {
                     setShowAddElementDialog(false);

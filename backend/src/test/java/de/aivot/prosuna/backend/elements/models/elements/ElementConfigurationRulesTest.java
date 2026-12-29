@@ -29,7 +29,6 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
-import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -368,9 +367,8 @@ class ElementConfigurationRulesTest {
     }
 
     @Test
-    void shouldNotRequireAnAlternativeTextForTheIntroductionLogo() {
-        var withLogo = new IntroductionStepElement();
-        withLogo.setInitiativeLogoLink("https://example.org/logo.png");
+    void shouldNotRequireAnAlternativeTextForTheAdditionalFormLogo() {
+        var withLogo = new FormLayoutElement().setPublicTitle("Formular").setAdditionalLogoSrc("https://example.org/logo.png");
 
         assertEquals(Map.of(), withLogo.validateConfiguration());
     }

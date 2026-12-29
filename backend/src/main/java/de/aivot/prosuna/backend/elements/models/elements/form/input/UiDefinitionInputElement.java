@@ -57,7 +57,8 @@ public class UiDefinitionInputElement extends BaseInputElement<BaseElement> impl
 
     @Override
     public void validateAuthoring(@Nullable Object rawValue) throws ValidationException {
-        var value = formatValue(rawValue);
+        // A second conversion would lose validation details about the original section order.
+        var value = rawValue instanceof BaseElement element ? element : formatValue(rawValue);
         if (value == null) {
             return;
         }

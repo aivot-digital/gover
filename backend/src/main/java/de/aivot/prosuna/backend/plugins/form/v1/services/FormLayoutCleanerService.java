@@ -32,6 +32,7 @@ public class FormLayoutCleanerService {
         copy.setManagingDepartmentId(null);
         copy.setResponsibleDepartmentId(null);
         copy.setPdfTemplateKey(null);
+        copy.setAdditionalLogoSrc(null);
 
         ElementStreamUtils.applyAction(copy, element -> {
             switch (element) {

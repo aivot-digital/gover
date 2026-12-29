@@ -10,7 +10,6 @@ import {AlertComponent} from '../alert/alert-component';
 import {CopyToClipboardButton} from '../copy-to-clipboard-button/copy-to-clipboard-button';
 import {Preamble} from '../preamble/preamble';
 import {FormDepartmentAddresses} from '../form-department-addresses/form-department-addresses';
-import {ElementType} from '../../data/element-type/element-type';
 import {type FormLayoutElement} from '../../models/elements/form-layout-element';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-api-service';
@@ -61,9 +60,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const pdfCardLabelId = useId();
     const accessKey = startedProcessAccessKey.trim();
     const pdfFormSlug = formSlug?.trim();
-    const submitStep = formElement.children?.find(child => child.type === ElementType.SubmitStep);
-    const introductionStep = formElement.children?.find(child => child.type === ElementType.IntroductionStep);
-    const postSubmitText = submitStep?.textPostSubmit;
+    const postSubmitText = formElement.textPostSubmit;
 
     const [preparation, setPreparation] = useState<Preparation>({phase: 'preparing'});
     const [preparationAttempt, setPreparationAttempt] = useState(0);
@@ -210,8 +207,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     {postSubmitText != null && !isStringNullOrEmpty(postSubmitText) ? (
                         <Preamble
                             text={postSubmitText}
-                            logoLink={introductionStep?.initiativeLogoLink ?? undefined}
-                            logoAlt={introductionStep?.initiativeName ?? undefined}
+                            form={formElement}
                         />
                     ) : (
                         <Typography sx={{maxWidth: '66ch'}}>

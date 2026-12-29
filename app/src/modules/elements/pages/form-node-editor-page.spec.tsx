@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
     downloadBlobFile: vi.fn(),
     withRouter: false,
     withRealTree: false,
+    withRealPreview: false,
     replaceAuthoredElementValues: vi.fn(),
     observeScrollContainer: vi.fn(),
     submitValues: {} as Record<string, unknown>,
@@ -68,6 +69,7 @@ vi.mock('../../../hooks/use-app-selector', () => ({
     useAppSelector: (selector: (state: unknown) => unknown) => {
         const userId = React.useContext(StaffAccount);
         return selector({
+            stepper: {currentStep: 0},
             adminSettings: {
                 devToolsTab: mocks.devToolsTab,
                 disableAutoScrollForSteps: false,
@@ -151,8 +153,9 @@ vi.mock('../../../components/generic-page-header/generic-page-header', () => ({
     ),
 }));
 
-vi.mock('../components/element-derivation-context', () => ({
-    ElementDerivationContext: React.forwardRef((
+vi.mock('../components/element-derivation-context', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../components/element-derivation-context')>();
+    const MockContext = React.forwardRef((
         {element, onEvent, onDerive, scrollContainerRef}: {
             element: FormLayoutElement;
             onEvent: (values: Record<string, unknown>, event: string) => Promise<void>;
@@ -179,8 +182,14 @@ vi.mock('../components/element-derivation-context', () => ({
                 )}
             </>
         );
-    }),
-}));
+    });
+    return {
+        ...original,
+        get ElementDerivationContext() {
+            return mocks.withRealPreview ? original.ElementDerivationContext : MockContext;
+        },
+    };
+});
 
 vi.mock('../../../components/submitted/submitted', () => ({
     Submitted: ({startedProcessAccessKey, caseNumber}: {startedProcessAccessKey: string; caseNumber: string}) => (
@@ -201,6 +210,7 @@ vi.mock('../../../components/element-tree-2/element-tree', async (importOriginal
                         onChange={(event) => props.onChange({...props.value, publicTitle: event.target.value})}/>
                     <input aria-label="Reitertitel" readOnly={!props.editable} value={props.value.tabTitle ?? ''}
                         onChange={(event) => props.onChange({...props.value, tabTitle: event.target.value})}/>
+                    <output aria-label="Abschnitte">{props.value.children?.map(child => child.id).join(', ')}</output>
                 </>
             ),
     };
@@ -219,10 +229,6 @@ vi.mock('../../../components/developer-tools/developer-tools', () => ({
 }));
 vi.mock('../../../components/form/form-header-component', () => ({FormHeaderComponent: () => null}));
 vi.mock('../../../components/form/root-component-footer', () => ({RootComponentFooter: () => null}));
-vi.mock('../../../components/form/root-structure-actions-context', () => ({
-    RootStructureActionsContextProvider: ({children}: {children?: React.ReactNode}) => <>{children}</>,
-}));
-vi.mock('../../../dialogs/add-element-dialog/add-element-dialog', () => ({AddElementDialog: () => null}));
 vi.mock('../../../dialogs/prefill-form-dialog/prefill-form-dialog', () => ({PrefillFormDialog: () => null}));
 vi.mock('../../../dialogs/help-dialog/help.dialog', () => ({HelpDialog: () => null, HelpDialogId: 'help'}));
 vi.mock('../../../dialogs/privacy-dialog/privacy-dialog', () => ({PrivacyDialog: () => null, PrivacyDialogId: 'privacy'}));
@@ -246,6 +252,7 @@ describe('FormNodeEditorPage', () => {
         initializeEditorDraftLoginReturn();
         mocks.withRouter = false;
         mocks.withRealTree = false;
+        mocks.withRealPreview = false;
         mocks.replaceAuthoredElementValues.mockReset().mockResolvedValue(undefined);
         mocks.submitValues = {};
         mocks.uploadTextFile.mockReset().mockResolvedValue('<xdf/>');
@@ -643,6 +650,64 @@ describe('FormNodeEditorPage', () => {
         await waitFor(() => expectSnackbar('Das Formular wurde zwischenzeitlich geändert.'));
     });
 
+    it('reveals the first section in the structure when added from the empty preview', async () => {
+        mocks.withRealTree = true;
+        mocks.withRealPreview = true;
+        vi.spyOn(ElementsApiService.prototype, 'validateConfiguration').mockResolvedValue({properties: {}, children: {}});
+        await renderDraftEditor();
+        fireEvent.click(await screen.findByText('Abschnitt hinzufügen'));
+        fireEvent.click(await screen.findByRole('button', {name: 'Standardabschnitt: Hinzufügen'}));
+
+        const tree = await screen.findByRole('region', {name: 'Formularstruktur'});
+        const row = within(tree).getByText('Unbenannter Abschnitt').closest<HTMLElement>('[data-element-path]')!;
+        await waitFor(() => expect(getComputedStyle(row).boxShadow).toContain('inset'));
+        expect(within(tree).getByRole('button', {name: 'Neues Element hinzufügen'})).toBeEnabled();
+        expect(formSaveButton()).toBeEnabled();
+    });
+
+    it('keeps a legacy form navigable and lets authors save just the corrected section order', async () => {
+        mocks.withRealPreview = true;
+        const submit = {id: 'submit', type: ElementType.SubmitStep};
+        const section = {id: 'section', type: ElementType.Step, title: 'Angaben', children: []};
+        const layout = createFormLayout([submit, section]);
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(layout));
+        vi.mocked(ProcessNodeApiService.prototype.update).mockResolvedValue(createNode(createFormLayout([section, submit])));
+        await renderDraftEditor();
+
+        expect(await screen.findByRole('button', {name: 'Weiter'})).toBeEnabled();
+        expect(ProcessNodeApiService.prototype.update).not.toHaveBeenCalled();
+        expect(formSaveButton()).toBeEnabled();
+        fireEvent.click(formSaveButton());
+        await waitFor(() => expect(ProcessNodeApiService.prototype.update).toHaveBeenCalledOnce());
+        expect(vi.mocked(ProcessNodeApiService.prototype.update).mock.lastCall?.[1]).toMatchObject({
+            configuration: {formLayout: {value: {publicTitle: 'Testformular', children: [section, submit]}}},
+        });
+        await waitFor(() => expect(formSaveButton()).toBeDisabled());
+    });
+
+    it('saves legacy logo and confirmation settings on the form when editing an existing definition', async () => {
+        const intro = {id: 'intro', type: ElementType.IntroductionStep, teaserText: 'Willkommen', children: []};
+        const submit = {id: 'submit', type: ElementType.SubmitStep, textPreSubmit: 'Bitte prüfen'};
+        const legacy = createFormLayout([
+            {...intro, initiativeLogoLink: 'logo-key', initiativeName: 'Förderverein'},
+            {...submit, textPostSubmit: '**Danke**'},
+        ]);
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(legacy));
+        await renderModifiedEditor();
+
+        fireEvent.click(formSaveButton());
+
+        await waitFor(() => expect(ProcessNodeApiService.prototype.update).toHaveBeenCalledOnce());
+        expect(vi.mocked(ProcessNodeApiService.prototype.update).mock.lastCall?.[1].configuration.formLayout)
+            .toEqual(literalAuthoredValue({
+                ...createFormLayout([intro, submit]),
+                publicTitle: 'Bearbeitet',
+                additionalLogoSrc: 'logo-key',
+                additionalLogoAlt: 'Förderverein',
+                textPostSubmit: '**Danke**',
+            }));
+    });
+
     it('saves again on top of a newer stored node when a save is rejected by its lock version', async () => {
         const storedNode = {...createNode(), name: 'Anderswo gespeichert', lockVersion: 2};
         vi.mocked(ProcessNodeApiService.prototype.update)
@@ -693,13 +758,6 @@ describe('FormNodeEditorPage', () => {
                     {id: 'right', type: ElementType.Text, label: sibling},
                 ]},
             ]}]), publicTitle: title};
-        }
-
-        async function editLayout(value: FormLayoutElement) {
-            const imported = Promise.withResolvers<FormLayoutElement>();
-            vi.mocked(XdfApiService.prototype.xdfTransform).mockReturnValueOnce(imported.promise);
-            chooseMoreOption('XDatenfeld-Schema importieren');
-            await act(async () => imported.resolve(value));
         }
 
         async function choosePosition(mine: Location, theirs: Location, choice: 'mine' | 'theirs') {
@@ -840,6 +898,24 @@ describe('FormNodeEditorPage', () => {
         expect(vi.mocked(ProcessNodeApiService.prototype.update).mock.lastCall?.[1]).toMatchObject({
             lockVersion: 2, configuration: {formLayout: {value: {publicTitle: later}}},
         });
+    });
+
+    it('places a concurrently saved summary before a submit section added during the save', async () => {
+        const step = {id: 'step', type: ElementType.Step, children: []};
+        const summary = {id: 'summary', type: ElementType.SummaryStep};
+        const submit = {id: 'submit', type: ElementType.SubmitStep};
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(createFormLayout([step])));
+        await renderDraftEditor();
+        const put = pendingFormSave();
+        editFormTitle('Bearbeitet');
+        fireEvent.click(formSaveButton());
+        await waitFor(() => expect(ProcessNodeApiService.prototype.update).toHaveBeenCalledOnce());
+        await editLayout({...createFormLayout([step, submit]), publicTitle: 'Bearbeitet'});
+        const confirmed = {...createFormLayout([step, summary]), publicTitle: 'Bearbeitet'};
+        await act(async () => put.resolve({...createNode(confirmed), lockVersion: 2}));
+
+        expect(screen.getByLabelText('Abschnitte')).toHaveTextContent('step, summary, submit');
+        expect(formSaveButton()).toBeEnabled();
     });
 
     it('keeps submitted and subsequent edits after an ordinary write failure', async () => {
@@ -1392,6 +1468,13 @@ function pendingFormSave() {
     const pending = Promise.withResolvers<ProcessNodeEntity>();
     vi.mocked(ProcessNodeApiService.prototype.update).mockReturnValueOnce(pending.promise);
     return pending;
+}
+
+async function editLayout(value: FormLayoutElement) {
+    const imported = Promise.withResolvers<FormLayoutElement>();
+    vi.mocked(XdfApiService.prototype.xdfTransform).mockReturnValueOnce(imported.promise);
+    chooseMoreOption('XDatenfeld-Schema importieren');
+    await act(async () => imported.resolve(value));
 }
 
 function editFormTitle(title: string) {

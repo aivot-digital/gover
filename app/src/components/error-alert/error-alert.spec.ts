@@ -13,8 +13,6 @@ function createIntroductionStepElement(id: string): IntroductionStepElement {
         visibility: null,
         override: null,
         metadata: null,
-        initiativeName: null,
-        initiativeLogoLink: null,
         initiativeLink: null,
         teaserText: null,
         organization: null,

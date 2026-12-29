@@ -11,8 +11,6 @@ import {formatNumToGermanNum} from '../../utils/format-german-numbers';
 import {FormCostCalculationResponseDTO} from '../../modules/forms/dtos/form-cost-calculation-response-dto';
 import {ExpandableList} from '../expandable-list/expandable-list';
 import {AltchaWidget} from '../altcha/altcha-widget';
-import {ElementType} from '../../data/element-type/element-type';
-import type {IntroductionStepElement} from '../../models/elements/steps/introduction-step-element';
 import {useViewDispatcherContext} from '../view-dispatcher/view-dispatcher.context';
 import {isFormLayoutElement} from '../../models/elements/form-layout-element';
 import {useFormDepartmentAddressSections} from '../form-department-addresses/form-department-addresses';
@@ -105,7 +103,7 @@ export function SubmitComponentView(props: BaseViewProps<SubmitStepElement, any>
         );
     }
 
-    if (!isFormLayoutElement(rootElement)) {
+    if (formElement == null) {
         return null;
     }
 
@@ -116,8 +114,7 @@ export function SubmitComponentView(props: BaseViewProps<SubmitStepElement, any>
                 !isStringNullOrEmpty(props.element.textPreSubmit) &&
                 <Preamble
                     text={props.element.textPreSubmit}
-                    logoLink={(rootElement.children?.find((c: any) => c.type === ElementType.IntroductionStep) as IntroductionStepElement)?.initiativeLogoLink ?? undefined}
-                    logoAlt={(rootElement.children?.find((c: any) => c.type === ElementType.IntroductionStep) as IntroductionStepElement)?.initiativeName ?? undefined}
+                    form={formElement}
                 />
             }
 

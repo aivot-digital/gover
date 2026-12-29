@@ -8,7 +8,6 @@ import Tooltip from '@mui/material/Tooltip';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
 import {useAppSelector} from '../../hooks/use-app-selector';
 import {nextStep, selectCurrentStep, selectUpcomingStepDirection, setCurrentStep} from '../../slices/stepper-slice';
-import {ElementType} from '../../data/element-type/element-type';
 import {type BaseViewProps} from '../../views/base-view';
 import GppGoodOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/VerifiedUser';
 import {CustomStep} from '../custom-step/custom-step';
@@ -262,7 +261,6 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
                                         stepIndex={index}
                                         isFirstStep={index === 0}
                                         isLastStep={index === allVisibleSteps.length - 1}
-                                        isSubmitStep={step.type === ElementType.SubmitStep}
                                         completed={index < activeStepIndex}
                                         onNext={handleNextStep}
                                         onPrevious={handlePreviousStep}

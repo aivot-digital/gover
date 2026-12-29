@@ -16,6 +16,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElemen
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import de.aivot.prosuna.backend.enums.TableColumnDataType;
 import de.aivot.prosuna.backend.services.pdf.PdfElementsGenerator;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,19 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PdfElementsGeneratorTest {
+    @Test
+    void blankAndCompletedPdfsFollowTheSameCorrectedOrderAsTheForm() {
+        var intro = new IntroductionStepElement();
+        var step = new GenericStepElement().setTitle("Angaben");
+        var form = new FormLayoutElement().setChildren(List.of(step, intro));
+        assertEquals(List.of(intro, step), form.getChildren());
+
+        for (boolean blank : List.of(true, false)) {
+            var elements = PdfElementsGenerator.generatePdfElements(form, DerivedRuntimeElementData.empty(), true, blank);
+            assertEquals(form.getChildren(), elements.stream().map(PdfElement::element).toList());
+        }
+    }
+
     @Test
     void blankPrintCreatesFivePlaceholderRowsForTableWithoutLimits() {
         var table = new TableInputElement();

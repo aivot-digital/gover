@@ -73,6 +73,7 @@ export type AnyElement =
     AnyFormElement;
 
 export type AnyElementType<T extends ElementType> =
+    T extends ElementType.FormLayout ? FormLayoutElement :
     T extends ElementType.ProcessExecutionSummary ? ProcessExecutionSummaryElement :
     T extends ElementType.PhoneNumber ? PhoneNumberFieldElement :
         T extends ElementType.Email ? EmailFieldElement :

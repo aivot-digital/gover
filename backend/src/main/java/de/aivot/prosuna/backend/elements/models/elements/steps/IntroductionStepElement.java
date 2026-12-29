@@ -17,10 +17,6 @@ public class IntroductionStepElement extends BaseStepElement implements InputEle
     private static final String PRIVACY_CONSENT_LABEL = "Kenntnisnahme der Datenschutzhinweise";
 
     @Nullable
-    private String initiativeName;
-    @Nullable
-    private String initiativeLogoLink;
-    @Nullable
     private String initiativeLink;
     @Nullable
     private String teaserText;
@@ -97,8 +93,7 @@ public class IntroductionStepElement extends BaseStepElement implements InputEle
         if (o == null || getClass() != o.getClass()) return false;
         if (!super.equals(o)) return false;
         IntroductionStepElement that = (IntroductionStepElement) o;
-        return Objects.equals(initiativeName, that.initiativeName) && Objects.equals(initiativeLogoLink, that.initiativeLogoLink) &&
-                Objects.equals(initiativeLink, that.initiativeLink) && Objects.equals(teaserText, that.teaserText) &&
+        return Objects.equals(initiativeLink, that.initiativeLink) && Objects.equals(teaserText, that.teaserText) &&
                 Objects.equals(organization, that.organization) && Objects.equals(eligiblePersons, that.eligiblePersons) &&
                 Objects.equals(supportingDocuments, that.supportingDocuments) && Objects.equals(documentsToAttach, that.documentsToAttach) &&
                 Objects.equals(expiring, that.expiring) && Objects.equals(expectedCosts, that.expectedCosts) && Objects.equals(privacyText, that.privacyText) &&
@@ -107,32 +102,12 @@ public class IntroductionStepElement extends BaseStepElement implements InputEle
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), initiativeName, initiativeLogoLink, initiativeLink, teaserText, organization, eligiblePersons, supportingDocuments, documentsToAttach, expiring, expectedCosts, privacyText, children);
+        return Objects.hash(super.hashCode(), initiativeLink, teaserText, organization, eligiblePersons, supportingDocuments, documentsToAttach, expiring, expectedCosts, privacyText, children);
     }
 
     // endregion
 
     // region Getters & Setters
-
-    @Nullable
-    public String getInitiativeName() {
-        return initiativeName;
-    }
-
-    public IntroductionStepElement setInitiativeName(@Nullable String initiativeName) {
-        this.initiativeName = initiativeName;
-        return this;
-    }
-
-    @Nullable
-    public String getInitiativeLogoLink() {
-        return initiativeLogoLink;
-    }
-
-    public IntroductionStepElement setInitiativeLogoLink(@Nullable String initiativeLogoLink) {
-        this.initiativeLogoLink = initiativeLogoLink;
-        return this;
-    }
 
     @Nullable
     public String getInitiativeLink() {

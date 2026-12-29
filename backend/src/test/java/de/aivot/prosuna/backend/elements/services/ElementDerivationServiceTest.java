@@ -477,6 +477,32 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void normalizesFormSectionsInBothContextsAndReportsTheOriginalOrderOnlyWhileAuthoring() {
+        var field = new UiDefinitionInputElement();
+        field.setId("ui");
+        var root = createRoot(List.of(field));
+        var values = new AuthoredElementValues().putLiteral("ui", Map.of(
+                "type", 0, "publicTitle", "Formular", "children", List.of(
+                        Map.of("type", 18, "id", "submit"),
+                        Map.of("type", 1, "id", "step", "title", "Angaben")
+                )
+        ));
+
+        for (var context : List.of(InputModeEvaluationContext.Authoring, InputModeEvaluationContext.Runtime)) {
+            var result = derive(root, values, new ElementDerivationOptions(), new ProcessExecutionData(), context);
+            var form = assertInstanceOf(FormLayoutElement.class, result.getEffectiveValues().get("ui"));
+            assertEquals(List.of("step", "submit"), form.getChildren().stream().map(section -> section.getId()).toList());
+            if (context == InputModeEvaluationContext.Authoring) {
+                var details = assertInstanceOf(Map.class, result.getElementStates().get("ui").getErrorDetails());
+                var errors = assertInstanceOf(ElementConfigurationErrors.class, details.get("configurationErrors"));
+                assertTrue(errors.properties().containsKey("children"));
+            } else {
+                assertFalse(result.hasAnyError());
+            }
+        }
+    }
+
+    @Test
     void shouldReportUploadsWithoutSubmittedFileNameInUiDefinitionsWhileAuthoring() {
         // Process elements with their own form share this check; at runtime, uploads to such a field fail (OP#1221).
         var field = new UiDefinitionInputElement();

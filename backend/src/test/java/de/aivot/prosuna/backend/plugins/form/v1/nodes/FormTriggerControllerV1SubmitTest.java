@@ -537,6 +537,27 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
+    void submitUsesTheStandardSectionAfterTheIntroductionForOverlappingDestinationKeys() throws Exception {
+        var form = JsonMapperTestUtils.createMapper().readValue("""
+                {"type":0,"id":"root","publicTitle":"Example form","children":[
+                    {"type":1,"id":"step","children":[{"type":15,"id":"standardName","destinationKey":"name"}]},
+                    {"type":17,"id":"intro","children":[{"type":15,"id":"introName","destinationKey":"name"}]}
+                ]}
+                """, FormLayoutElement.class);
+        var fixture = createFixture(form, createElementDerivationService(), new ElementDataTransformService(),
+                new IdentityDataMap(), UUID.randomUUID().toString());
+        var values = new AuthoredElementValues().putLiteral("intro", true)
+                .putLiteral("standardName", "Anna").putLiteral("introName", "Erika");
+
+        fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null, "identity-session-id",
+                JsonMapperFactory.getInstance().writeValueAsString(values), null, null, new MockHttpServletResponse());
+
+        var instance = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
+        verify(fixture.processInstanceService()).update(eq(1L), instance.capture());
+        assertEquals(Map.of("name", "Anna"), instance.getValue().getInitialPayload().get(FormTriggerNodeV1.DATA_KEY_PAYLOAD));
+    }
+
+    @Test
     void submitShouldAcceptACaptchaSolutionOnceAndRejectItsReuse() throws Exception {
         var submitStep = new SubmitStepElement();
         submitStep.setId("submit");

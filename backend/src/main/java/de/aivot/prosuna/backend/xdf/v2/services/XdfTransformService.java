@@ -7,11 +7,11 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementValidationFuncti
 import de.aivot.prosuna.backend.elements.models.elements.ValidationNoCodeWrapper;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.enums.DateType;
@@ -35,6 +35,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @Service
 public class XdfTransformService {
@@ -66,17 +67,10 @@ public class XdfTransformService {
             return null;
         }
 
-        var internalTitle = XdfStringUtils
-                .idfToName(stammdatenschema.getIdentifikation());
-
-        var publicTitle = XdfStringUtils
-                .cleanString(stammdatenschema.getName());
-        var slug = StringUtils.slugify(publicTitle != null ? publicTitle : "Unbenanntes Formular", 32);
-
-        var teaserText = getTeaserText(stammdatenschema);
-
-        var steps = new LinkedList<BaseStepElement>();
-        for (var stepStruktur : stammdatenschema.getStruktur()) {
+        var publicTitle = XdfStringUtils.cleanString(stammdatenschema.getName());
+        var steps = new LinkedList<GenericStepElement>();
+        var structure = stammdatenschema.getStruktur();
+        for (var stepStruktur : structure == null ? List.<XdfStruktur>of() : structure) {
             var fields = strukturToElements(idCounter, stepStruktur, 0);
 
             String originalId = null;
@@ -107,31 +101,41 @@ public class XdfTransformService {
             steps.add(step);
         }
 
+        // A dedicated introduction would also require a privacy acknowledgement. Keep the imported flow unchanged.
+        var description = getSchemaDescription(stammdatenschema);
+        if (description != null && steps.isEmpty()) {
+            var step = new GenericStepElement().setTitle("Beschreibung");
+            step.setId(idCounter.countId("schritt"));
+            steps.add(step);
+        }
+
         var root = new FormLayoutElement()
                 .setPublicTitle(publicTitle)
-                .setChildren(steps);
+                .setChildren(new LinkedList<>(steps));
         root.setId("root");
+
+        if (description != null) {
+            var text = new RichTextContentElement().setContent(description);
+            // Even a generated suffix can be an original XDF field ID.
+            do {
+                text.setId(idCounter.countId("kurzbeschreibung"));
+            } while (root.findChild(text.getId()).isPresent());
+            var firstStep = steps.getFirst();
+            var children = new LinkedList<>(firstStep.getChildren());
+            children.addFirst(text);
+            firstStep.setChildren(children);
+        }
 
         return root;
     }
 
-    @Nonnull
-    private static String getTeaserText(@Nonnull XdfStammdatenschema stammdatenschema) {
-        String teaserTextRaw;
-        if (StringUtils.isNotNullOrEmpty(stammdatenschema.getBeschreibung())) {
-            teaserTextRaw = stammdatenschema.getBeschreibung();
-        } else if (StringUtils.isNotNullOrEmpty(stammdatenschema.getDefinition())) {
-            teaserTextRaw = stammdatenschema.getDefinition();
-        } else if (StringUtils.isNotNullOrEmpty(stammdatenschema.getBezeichnungEingabe())) {
-            teaserTextRaw = stammdatenschema.getBezeichnungEingabe();
-        } else {
-            teaserTextRaw = "Unbenanntes Formular";
-        }
-
-        var cleanedTeaserText = XdfStringUtils
-                .cleanString(teaserTextRaw);
-
-        return cleanedTeaserText != null ? cleanedTeaserText : "Unbenanntes Formular";
+    @Nullable
+    private static String getSchemaDescription(@Nonnull XdfStammdatenschema schema) {
+        return Stream.of(schema.getBeschreibung(), schema.getDefinition(), schema.getBezeichnungEingabe())
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::strip)
+                .findFirst()
+                .orElse(null);
     }
 
     private static final Pattern ANZAHL_REGEX = Pattern.compile("^(0|([1-9][0-9]*)):(\\*|(0|([1-9][0-9]*)))$");

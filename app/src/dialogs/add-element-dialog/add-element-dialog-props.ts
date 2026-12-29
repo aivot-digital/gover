@@ -11,6 +11,7 @@ export interface AddElementDialogProps {
     onCreateElement?: (element: AnyElement) => void;
     onAddElements: (elements: AnyElement[]) => void;
     onClose: () => void;
+    onExited?: () => void;
     title?: string;
     primaryActionLabel?: string;
     primaryActionIcon?: ReactNode;

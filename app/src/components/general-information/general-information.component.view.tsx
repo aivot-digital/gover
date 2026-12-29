@@ -67,8 +67,6 @@ export function GeneralInformationComponentView(props: BaseViewProps<Introductio
     const supportingDocuments = useMemo(() => cleanDocuments(supportingDocumentsRaw), [supportingDocumentsRaw]);
     const documentsToAttach = useMemo(() => cleanDocuments(documentsToAttachRaw), [documentsToAttachRaw]);
     const preambleText = stringOrUndefined(element.teaserText);
-    const initiativeLogoLink = stringOrUndefined(element.initiativeLogoLink);
-    const initiativeName = stringOrUndefined(element.initiativeName);
     const expiring = stringOrUndefined(expiringRaw);
 
     const pass = useMemo(() => {
@@ -175,8 +173,7 @@ export function GeneralInformationComponentView(props: BaseViewProps<Introductio
                 preambleText &&
                 <Preamble
                     text={preambleText}
-                    logoLink={initiativeLogoLink}
-                    logoAlt={initiativeName}
+                    form={formElement}
                 />
             }
 

@@ -22,8 +22,6 @@ public class SubmitStepElement extends BaseStepElement implements InputElement<M
     @Nullable
     private String textPreSubmit;
     @Nullable
-    private String textPostSubmit;
-    @Nullable
     private String textProcessingTime;
     @Nullable
     private Collection<String> documentsToReceive;
@@ -153,12 +151,12 @@ public class SubmitStepElement extends BaseStepElement implements InputElement<M
         if (o == null || getClass() != o.getClass()) return false;
         if (!super.equals(o)) return false;
         SubmitStepElement that = (SubmitStepElement) o;
-        return Objects.equals(textPreSubmit, that.textPreSubmit) && Objects.equals(textPostSubmit, that.textPostSubmit) && Objects.equals(textProcessingTime, that.textProcessingTime) && Objects.equals(documentsToReceive, that.documentsToReceive);
+        return Objects.equals(textPreSubmit, that.textPreSubmit) && Objects.equals(textProcessingTime, that.textProcessingTime) && Objects.equals(documentsToReceive, that.documentsToReceive);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), textPreSubmit, textPostSubmit, textProcessingTime, documentsToReceive);
+        return Objects.hash(super.hashCode(), textPreSubmit, textProcessingTime, documentsToReceive);
     }
 
     // endregion
@@ -172,16 +170,6 @@ public class SubmitStepElement extends BaseStepElement implements InputElement<M
 
     public SubmitStepElement setTextPreSubmit(@Nullable String textPreSubmit) {
         this.textPreSubmit = textPreSubmit;
-        return this;
-    }
-
-    @Nullable
-    public String getTextPostSubmit() {
-        return textPostSubmit;
-    }
-
-    public SubmitStepElement setTextPostSubmit(@Nullable String textPostSubmit) {
-        this.textPostSubmit = textPostSubmit;
         return this;
     }
 

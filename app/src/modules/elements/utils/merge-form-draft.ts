@@ -5,7 +5,7 @@ import {type AnyElement} from '../../../models/elements/any-element';
 import {isAnyElementWithChildren} from '../../../models/elements/any-element-with-children';
 import {type FormLayoutElement} from '../../../models/elements/form-layout-element';
 import {flattenElements, flattenElementsWithParents} from '../../../utils/flatten-elements';
-import {normalizeElementDefinition} from '../../../utils/normalize-element-definition';
+import {moveLegacySectionSettings, normalizeElementDefinition} from '../../../utils/normalize-element-definition';
 import {type MergeChoices, type MergeSpec} from '../../../utils/three-way-merge';
 import {editorValuesEqual} from '../../../utils/variable-reference-merge';
 import {normalizeUiDefinitionForStorage} from '../../../utils/ui-definition-utils';
@@ -129,6 +129,22 @@ function restoreRemovedElement(
 
 /** Rebase the open edit on the form as it will be *before* the person applies that edit. */
 export function mergeFormDraft(request: FormDraftMergeRequest, choices: MergeChoices): PreparedMerge<FormRecoveryState> {
+    // Older drafts kept unapplied logo and confirmation edits in the open section.
+    // Remove this conversion once those drafts have expired (see DRAFT_MAX_AGE).
+    const {panel, mine} = request;
+    if (panel && mine) {
+        const before: Partial<FormLayoutElement> = {};
+        const after: Partial<FormLayoutElement> = {};
+        const original = moveLegacySectionSettings(panel.base, before);
+        const edited = moveLegacySectionSettings(panel.mine, after);
+        if (original !== panel.base || edited !== panel.mine) {
+            const layout = {...normalizeElementDefinition(mine)};
+            for (const key of ['additionalLogoSrc', 'additionalLogoAlt', 'textPostSubmit'] as const) {
+                if (before[key] !== after[key]) layout[key] = after[key] ?? null;
+            }
+            request = {...request, mine: layout, panel: {...panel, base: original, mine: edited}};
+        }
+    }
     return prepareDependentMerge((decisions) => mergeFormDraftLayers(request, decisions), choices);
 }
 

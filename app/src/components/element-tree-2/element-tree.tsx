@@ -11,6 +11,7 @@ import UnfoldLess from '@aivot/mui-material-symbols-400-n25-outlined/UnfoldLess'
 import AccountTree from '@aivot/mui-material-symbols-400-n25-outlined/AccountTree';
 import {ElementTreeChildList} from './components/element-tree-child-list';
 import {ElementTreeContextProvider, ElementTreeDragItem, ElementTreeExpandCommand} from './element-tree-context';
+import {canDropFormSection} from '../../data/element-type/form-section-order';
 import {ElementChildOptions, ElementDisplayContext} from '../../data/element-type/element-child-options';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {SearchInput} from '../search-input/search-input';
@@ -149,25 +150,36 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
 
     const scrollContainerRef = useRef<HTMLDivElement>(undefined);
     const lastHandledHighlightSignalRef = useRef<number | undefined>(undefined);
+    const [recentlyAddedPath, setRecentlyAddedPath] = useState<string>();
 
-    const handleScrollToElement = useCallback((elementPath: string) => {
+    useEffect(() => {
+        if (recentlyAddedPath == null) return;
+        const timer = window.setTimeout(() => setRecentlyAddedPath(undefined), 2000);
+        return () => window.clearTimeout(timer);
+    }, [recentlyAddedPath]);
+
+    const handleScrollToElement = useCallback((elementPath: string, mode: 'center' | 'if-needed' = 'center') => {
         if (scrollContainerRef.current == null) {
             return;
         }
 
         const scrollContainer = scrollContainerRef.current;
-        const element = scrollContainer.querySelector(`[data-element-path="${elementPath}"]`) as HTMLElement | null;
+        if (scrollContainer.scrollHeight <= scrollContainer.clientHeight) return;
+        const element = scrollContainer.querySelector<HTMLElement>(`[data-element-path="${CSS.escape(elementPath)}"]`);
         if (element == null) {
             return;
         }
 
         const scrollContainerRect = scrollContainer.getBoundingClientRect();
         const elementRect = element.getBoundingClientRect();
+        if (mode === 'if-needed' && elementRect.top >= scrollContainerRect.top && elementRect.bottom <= scrollContainerRect.bottom) {
+            return;
+        }
         const centerOffset = elementRect.top - scrollContainerRect.top - (scrollContainer.clientHeight / 2) + (elementRect.height / 2);
 
         scrollContainer.scrollTo({
             top: scrollContainer.scrollTop + centerOffset,
-            behavior: 'smooth',
+            behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
         });
     }, []);
 
@@ -501,6 +513,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
 
             <Box
                 ref={scrollContainerRef}
+                role={isFormLayoutElement(value) ? 'region' : undefined}
+                aria-label={isFormLayoutElement(value) ? 'Formularstruktur' : undefined}
                 sx={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -509,7 +523,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                     minWidth: 0,
                     overflowY: 'auto',
                     p: 2,
-                    pb: 8,
+                    pb: isFormLayoutElement(value) ? 4 : 8,
                 }}
             >
                 <Box
@@ -547,6 +561,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             editable: editable,
                             parentModalZIndex: parentModalZIndex,
                             scrollToElement: handleScrollToElement,
+                            recentlyAddedPath,
+                            highlightAddedElement: setRecentlyAddedPath,
                             canDropElement: canDropElement,
                             moveElement: moveElement,
                             expandCommand: expandCommand,
@@ -641,6 +657,9 @@ function canDropElementInTree(
     }
 
     const clampedTargetIndex = clamp(targetIndex, 0, (targetParent.children ?? []).length);
+    if (isFormLayoutElement(targetParent) && !canDropFormSection(targetParent.children ?? [], sourceInfo.element.type, clampedTargetIndex)) {
+        return false;
+    }
     if (arePathsEqual(sourceInfo.parentPath, targetParentPath)) {
         if (sourceInfo.childIndex === clampedTargetIndex || sourceInfo.childIndex + 1 === clampedTargetIndex) {
             return false;

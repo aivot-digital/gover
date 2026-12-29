@@ -3,7 +3,9 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {act, fireEvent, render, screen} from '@testing-library/react';
 import {Stepper} from '@mui/material';
 import {CustomStep} from './custom-step';
+import {type CustomStepProps} from './custom-step-props';
 import {ElementType} from '../../data/element-type/element-type';
+import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 
 const settings = vi.hoisted(() => ({disableAutoScroll: false, reducedMotion: false}));
 
@@ -14,7 +16,7 @@ vi.mock('../view-dispatcher/view-dispatcher.context', () => ({
     useViewDispatcherContext: () => ({highlightedElementId: null}),
 }));
 
-function renderSteps(withContainer = true) {
+function renderSteps(withContainer = true, middleStep?: CustomStepProps['step']) {
     const scrollContainerRef = createRef<HTMLDivElement>();
     const stepRefs = {current: [createRef<HTMLDivElement>(), createRef<HTMLDivElement>(), createRef<HTMLDivElement>()]};
     const scroll = vi.fn();
@@ -26,22 +28,14 @@ function renderSteps(withContainer = true) {
                     {[0, 1, 2].map((index) => (
                         <CustomStep
                             key={index}
-                            step={{
+                            step={index === 1 && middleStep != null ? middleStep : {
+                                ...generateElementWithDefaultValues(ElementType.Step),
                                 id: `step-${index}`,
-                                type: ElementType.Step,
                                 title: `Step ${index}`,
-                                children: [],
-                                icon: null,
-                                name: null,
-                                testProtocolSet: null,
-                                visibility: null,
-                                override: null,
-                                metadata: null,
                             }}
                             stepIndex={index}
                             isFirstStep={index === 0}
                             isLastStep={index === 2}
-                            isSubmitStep={false}
                             onNext={onNext}
                             active={active === index}
                             navDirection={direction}
@@ -77,7 +71,7 @@ function renderSteps(withContainer = true) {
     };
 }
 
-describe('CustomStep scrolling', () => {
+describe('CustomStep navigation and scrolling', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         settings.disableAutoScroll = false;
@@ -88,6 +82,13 @@ describe('CustomStep scrolling', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it('keeps navigation available if a legacy layout has a submit section before the last visible section', () => {
+        const {onNext} = renderSteps(true, generateElementWithDefaultValues(ElementType.SubmitStep));
+        expect(screen.queryByRole('button', {name: 'Angaben übermitteln'})).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Weiter'}));
+        expect(onNext).toHaveBeenCalledOnce();
     });
 
     it.each([false, true])('scrolls the container in both directions (reduced motion: %s)', (reducedMotion) => {
