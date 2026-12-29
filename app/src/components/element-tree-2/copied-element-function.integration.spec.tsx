@@ -103,6 +103,15 @@ async function copyFunction(elementId: string, tab: string) {
     fireEvent.click(await screen.findByRole('menuitem', {name: 'Funktion kopieren'}));
 }
 
+/** Replaces the visibility rule of the target with the one of the source. The drawer of the source is still closing at first. */
+async function replaceVisibility() {
+    await copyFunction('source', 'visibility');
+    openTab('target', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Mehr', hidden: true}));
+    fireEvent.click(await screen.findByRole('menuitem', {name: 'Kopierte Funktion einfügen'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Ersetzen'}));
+}
+
 async function apply() {
     // The drawer of the previous element is still closing.
     fireEvent.click(await screen.findByRole('button', {name: 'Übernehmen', hidden: true}));
@@ -218,4 +227,32 @@ it('still applies other edits of an element whose rule already used an unavailab
     await apply();
 
     expect(pasted('target')).toMatchObject({label: 'Neuer Titel', ...visibleIf('deleted', 'target')});
+});
+
+it.each([['form editor', true], ['element tree', false]])('checks a rule pasted over one that already used the same unavailable element when the %s keeps the edit', async (_, hostKeepsDraft) => {
+    const pasted = renderTree([
+        list('rows', field('flag'), field('source', visibleIf('flag', 'source'))),
+        field('other'),
+        field('target', visibleIf('flag', 'other')),
+    ], hostKeepsDraft);
+
+    await replaceVisibility();
+    // Later edits of the element do not make the pasted references its own.
+    openTab('target', 'properties');
+    fireEvent.change(await screen.findByRole('textbox', {name: /^Titel/, hidden: true}), {target: {value: 'Neuer Titel'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Übernehmen', hidden: true}));
+
+    expect(await screen.findByText(unavailableError)).toBeInTheDocument();
+    expect(pasted('target')).toBeUndefined();
+});
+
+it('still applies other edits after pasting the rule the element already had', async () => {
+    const pasted = renderTree([field('source', visibleIf('deleted')), field('target', visibleIf('deleted'))]);
+
+    await replaceVisibility();
+    openTab('target', 'properties');
+    fireEvent.change(await screen.findByRole('textbox', {name: /^Titel/, hidden: true}), {target: {value: 'Neuer Titel'}});
+    await apply();
+
+    expect(pasted('target')).toMatchObject({label: 'Neuer Titel', ...visibleIf('deleted')});
 });

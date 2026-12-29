@@ -24,7 +24,7 @@ export function useCopiedElementFunction(
 ): Pick<BaseCodeTabProps, 'onCopyFunction' | 'onPasteFunction' | 'copiedFunctionSource'> {
     const dispatch = useAppDispatch();
     const {copiedFunction, onCopyFunction} = useElementTreeContext();
-    const {currentElement, onChangeCurrentElement} = useElementTreeEditorContext<BaseInputElement<any>>();
+    const {currentElement, onPasteFunction} = useElementTreeEditorContext<BaseInputElement<any>>();
 
     const source = copiedFunction?.section === section ? copiedFunction.element : null;
     // Every copy of a legacy rule would have to be migrated by hand. Migrate the rule once and copy the result instead.
@@ -38,7 +38,7 @@ export function useCopiedElementFunction(
         onPasteFunction: source == null ? undefined : () => {
             // An expression that reads its own element, as validations do, must read the element it is pasted into.
             const relinked = fixNoCodeReferences(source as AnyElement, {[source.id]: currentElement.id}) as BaseInputElement<any>;
-            onChangeCurrentElement({
+            onPasteFunction?.(section, {
                 ...currentElement,
                 [section]: {
                     ...relinked[section],

@@ -28,6 +28,7 @@ import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
 import {isAnyInputElement} from '../../../models/elements/form/input/any-input-element';
 import {validateDataKeyPath} from '../../../utils/data-key-input';
 import {suggestDestinationKey} from './element-tree-editor-content-tab-properties-utils';
+import {type ElementFunctionSection} from './use-copied-element-function';
 import {getPanelDraftParents} from '../element-panel-draft';
 import {editorValuesEqual} from '../../../utils/variable-reference-merge';
 import {mergeRecalculatedReferencedIds} from '../../../utils/ui-definition-utils';
@@ -91,6 +92,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
     const [isBusy, setIsBusy] = useState<boolean>(false);
     const [localKeyUnlocked, setDataKeyUnlocked] = useState(false);
     const [localAutomaticKey, setAutomaticDataKey] = useState(false);
+    const [localPastedFunctions, setPastedFunctions] = useState<ElementFunctionSection[]>();
+    const pastedFunctions = panel?.pastedFunctions ?? localPastedFunctions;
     const dataKeyUnlocked = panel?.dataKeyUnlocked ?? localKeyUnlocked;
     const automaticDataKey = panel?.automaticDataKey ?? localAutomaticKey;
     const [dataKeyValidationRequested, setDataKeyValidationRequested] = useState(false);
@@ -114,6 +117,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
             const generatedKey = automatic && isAnyInputElement(value)
                 ? suggestDestinationKey(value.label, {element: value, parents}, allElements)
                 : null;
+            setPastedFunctions(undefined);
             setLocalElement(generatedKey == null ? undefined : {...value, destinationKey: generatedKey});
             setIsBusy(false);
             setNoCodeSaveError(null);
@@ -124,7 +128,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
         return () => { editGeneration.current++; };
     }, [open, value.id]);
 
-    const storeCurrentElement = (updated: T, reason?: 'normalize' | 'structure', migrations = migration.migrations) => {
+    const storeCurrentElement = (updated: T, reason?: 'normalize' | 'structure', migrations = migration.migrations, pasted = pastedFunctions) => {
         if (onPanelDraftChange != null && (!open || !editable)) return;
         setNoCodeSaveError(null);
         const previous = migration.current;
@@ -164,16 +168,18 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
             automaticDataKey: trackTitle,
             dataKeyUnlocked,
             legacyMigrations: Object.keys(migrations).length > 0 ? migrations : undefined,
+            pastedFunctions: pasted,
         }, reason);
     };
 
-    const changeCurrentElement = (updated: T, reason?: 'normalize' | 'structure') => {
+    const changeCurrentElement = (updated: T, reason?: 'normalize' | 'structure', pasted = pastedFunctions) => {
         if (onPanelDraftChange == null) {
             if (!editable) return;
             setNoCodeSaveError(null);
+            setPastedFunctions(pasted);
             migration.update(updated);
         } else {
-            storeCurrentElement(updated, reason);
+            storeCurrentElement(updated, reason, undefined, pasted);
         }
     };
 
@@ -233,10 +239,11 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                 }
             }
             // The editor only offers available elements, but a pasted function can bring others, which never have a value here.
-            // Those an applied function already used must not block other edits.
+            // Those an applied function already used must not block other edits, unless a different function was pasted over it.
             const appliedFunctions = elementNoCodeFunctions(panel?.base ?? value);
             const unavailable = functions.find(({section, operand}) => {
-                const applied = appliedFunctions.filter((fn) => fn.section === section)
+                const applied = appliedFunctions.filter((fn) => fn.section === section &&
+                    (!pastedFunctions?.includes(section) || editorValuesEqual(fn.operand, operand)))
                     .flatMap((fn) => findUnavailableElementIds(fn.operand, elements));
                 return findUnavailableElementIds(operand, elements).some((id) => !applied.includes(id));
             });
@@ -596,6 +603,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                                 onLockDataKey: () => changeKeyLock(false),
                                 dataKeyValidationRequested,
                                 onChangeCurrentElement: changeCurrentElement,
+                                onPasteFunction: (section, element) => changeCurrentElement(element, undefined, [...pastedFunctions ?? [], section]),
                                 parents: parents,
                             }}
                         >

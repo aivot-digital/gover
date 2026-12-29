@@ -1,6 +1,7 @@
 import {LegacyNoCodeMigrations, LegacyNoCodeSection} from '../../../modules/nocode/hooks/use-legacy-no-code-migration';
 import {createContext, useContext} from 'react';
 import {AnyElement} from '../../../models/elements/any-element';
+import {type ElementFunctionSection} from './use-copied-element-function';
 
 export interface ElementTreeEditorContextType<T extends AnyElement> {
     noCodeValidationIndex?: number;
@@ -10,6 +11,7 @@ export interface ElementTreeEditorContextType<T extends AnyElement> {
     cancelLegacyMigration?: (section: LegacyNoCodeSection) => void;
     currentElement: T;
     onChangeCurrentElement: (element: T, reason?: 'normalize') => void;
+    onPasteFunction?: (section: ElementFunctionSection, element: T) => void;
     parents: AnyElement[];
     originalElement?: T;
     dataKeyUnlocked?: boolean;
