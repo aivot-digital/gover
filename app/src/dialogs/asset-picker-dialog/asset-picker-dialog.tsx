@@ -193,10 +193,21 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             return;
         }
 
+        // A selection that is still in progress has lost the dialog it belongs to, see below.
+        selectionRef.current?.abort();
         setIsProcessingSelection(false);
         setSelectionProcessingMessage(undefined);
         isProcessingSelectionRef.current = false;
     }, [show]);
+
+    // A selection belongs to the dialog it was started in. Once the dialog is gone, because its host closed it or
+    // the page with it was left, nobody is there to take a file over, so the selection is discarded. What is open
+    // for it would go on without the dialog otherwise: the question about a publication is shown by the
+    // application, not by the page, so it would stay on whatever page comes next and its answer would publish the
+    // file.
+    useEffect(() => () => {
+        selectionRef.current?.abort();
+    }, []);
 
     const normalizedMimeTypes = useMemo(() => {
         if (mimeType == null) {

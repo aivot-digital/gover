@@ -1030,6 +1030,125 @@ describe('AssetPickerDialog', () => {
         });
     });
 
+    describe('when the dialog is gone while a file is being selected', () => {
+        const notSelectedMessage = 'Die Datei wurde veröffentlicht, aber nicht ausgewählt.';
+        const privateAsset = {
+            key: 'asset-key',
+            storageProviderId: 7,
+            storagePathFromRoot: '/branding/logo.png',
+            updated: '2026-09-11T08:00:00Z',
+            isPrivate: true,
+        };
+        const row = {storageProviderId: 7, pathFromRoot: '/branding/logo.png', directory: false, updated: privateAsset.updated};
+        interface ExplorerProps {
+            onFileSelect: (item: object, report: SelectedFileReport) => Promise<void>;
+        }
+
+        /** Opens the dialog for public files, as an image field of a form does. */
+        async function openDialog(onSelectAsset: () => void) {
+            const props = {title: 'Logo auswählen', visibility: AssetVisibility.Public, onSelectAsset, onCancel: vi.fn()};
+            const view = render(<AssetPickerDialog {...props} show/>);
+            await screen.findByText('Lokale Dokumente & Medien');
+            return {
+                explorer: assetExplorerSpy.mock.lastCall![0] as ExplorerProps,
+                /** The person goes back in the browser, so the page with the form and its dialog is gone. */
+                leavePage: () => view.unmount(),
+                /** The form closes the dialog on its own. */
+                closeDialog: () => view.rerender(<AssetPickerDialog {...props} show={false}/>),
+            };
+        }
+
+        it('withdraws the question about a publication when the page is left', async () => {
+            const onSelectAsset = vi.fn();
+            const answered = Promise.withResolvers<boolean>();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            confirmSpy.mockReturnValue(answered.promise);
+            const {explorer, leavePage} = await openDialog(onSelectAsset);
+            let selection!: Promise<void>;
+            await act(async () => {
+                selection = explorer.onFileSelect(row, report);
+            });
+            const {abort} = confirmSpy.mock.lastCall![0] as {abort: AbortSignal};
+            expect(abort.aborted).toBe(false);
+
+            leavePage();
+
+            // The application shows the question, not the form: it would stay open on the page the person arrives
+            // at, and its answer would publish the file for a field that is gone.
+            expect(abort.aborted).toBe(true);
+            await act(async () => {
+                answered.resolve(true);
+                await selection;
+            });
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        it('cancels the check of a file when the page is left, so that no question comes up afterwards', async () => {
+            const onSelectAsset = vi.fn();
+            const loaded = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValue(loaded.promise);
+            const {explorer, leavePage} = await openDialog(onSelectAsset);
+            let selection!: Promise<void>;
+            act(() => {
+                selection = explorer.onFileSelect(row, report);
+            });
+            const {abort} = retrieveAssetSpy.mock.lastCall![2] as {abort: AbortSignal};
+
+            leavePage();
+
+            expect(abort.aborted).toBe(true);
+            await act(async () => {
+                loaded.resolve(privateAsset);
+                await selection;
+            });
+            expect(confirmSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        it('says that a file was published whose publication was on its way when the page was left', async () => {
+            const onSelectAsset = vi.fn();
+            const published = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            updateAssetSpy.mockReturnValue(published.promise);
+            const {explorer, leavePage} = await openDialog(onSelectAsset);
+            let selection!: Promise<void>;
+            await act(async () => {
+                selection = explorer.onFileSelect(row, report);
+            });
+            expect(updateAssetSpy).toHaveBeenCalledOnce();
+
+            leavePage();
+            await act(async () => {
+                published.resolve({...privateAsset, isPrivate: false});
+                await selection;
+            });
+
+            // The field the file was meant for is gone. That the file is public now has to be said all the same.
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: notSelectedMessage}),
+            }));
+            expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: 'Die Datei wurde veröffentlicht und ausgewählt.'}),
+            }));
+        });
+
+        it('withdraws the question as well when the form closes the dialog', async () => {
+            retrieveAssetSpy.mockResolvedValue(privateAsset);
+            confirmSpy.mockReturnValue(new Promise(() => undefined));
+            const {explorer, closeDialog} = await openDialog(vi.fn());
+            await act(async () => {
+                void explorer.onFileSelect(row, report);
+            });
+            const {abort} = confirmSpy.mock.lastCall![0] as {abort: AbortSignal};
+
+            closeDialog();
+
+            expect(abort.aborted).toBe(true);
+        });
+    });
+
     it('reloads providers and remounts the asset explorer whenever it is reopened', async () => {
         const props = {
             title: 'Zertifikat auswählen',
