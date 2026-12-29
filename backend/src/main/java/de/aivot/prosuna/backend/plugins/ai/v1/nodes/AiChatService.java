@@ -156,10 +156,10 @@ public class AiChatService {
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
-        context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
         // The provider may process and charge the request even if its answer never arrives.
         var pending = context.startExternalCall(AiChatResponse.requestData(config.prompt, snapshot),
                 () -> AiProviderHttp.start(http, outgoing, properties.getMaxResponseBytes()));
+        context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
         try {
             var response = AiProviderHttp.await(pending, outgoing);
             if (response.statusCode() / 100 != 2) {
