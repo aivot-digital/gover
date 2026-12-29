@@ -44,6 +44,7 @@ export function DateFieldComponent({
                                        mode,
                                        onChange,
                                        onBlur,
+                                       onInvalidInput,
                                        autocomplete,
                                        autoFocus,
                                        controlSx,
@@ -68,11 +69,12 @@ export function DateFieldComponent({
     // MUI uses the same change callback for direct text edits and popover selection.
     // Text edits follow debounce/blur settings; popover selections are committed on accept.
     const lastInputWasTypingRef = useRef(false);
+    const preserveInvalidInput = onInvalidInput != null;
 
     useEffect(() => {
         const parsed = value != null ? dateValueToDateTime(value, precision) : null;
-        setLocalValue(parsed);
-    }, [precision, value]);
+        setLocalValue(current => preserveInvalidInput && value == null && current?.isValid === false ? current : parsed);
+    }, [precision, value, preserveInvalidInput]);
 
     useEffect(() => {
         return () => {
@@ -96,6 +98,8 @@ export function DateFieldComponent({
         if (dateIso !== null) {
             onChange(dateIso);
             onBlur?.(dateIso);
+        } else {
+            onInvalidInput?.();
         }
     };
 

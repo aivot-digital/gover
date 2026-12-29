@@ -1,9 +1,5 @@
 import {alpha, Box, CircularProgress, Divider, Typography, useTheme} from '@mui/material';
-import {
-    AnimatedArea,
-    type AnimatedAreaProps,
-    LineChart,
-} from '@mui/x-charts/LineChart';
+import {ProcessActivityChart} from '../../process/components/process-activity-chart';
 import {DateTime} from 'luxon';
 import QueryStats from '@aivot/mui-material-symbols-400-n25-outlined/QueryStats';
 import BarChartIcon from '@aivot/mui-material-symbols-400-n25-outlined/BarChart';
@@ -31,25 +27,6 @@ interface DashboardActivityPanelProps {
     activity?: DashboardActivity;
     error?: boolean;
     initialPeriod?: DashboardActivityPeriod;
-}
-
-function DashboardGradientArea({ownerState, ...props}: AnimatedAreaProps) {
-    const gradientId = `dashboard-activity-gradient-${ownerState.seriesId}`;
-
-    return (
-        <>
-            <defs>
-                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={ownerState.color} stopOpacity={0.24}/>
-                    <stop offset="100%" stopColor={ownerState.color} stopOpacity={0.01}/>
-                </linearGradient>
-            </defs>
-            <AnimatedArea
-                {...props}
-                ownerState={{...ownerState, gradientId}}
-            />
-        </>
-    );
 }
 
 export function DashboardActivityPanel({activity, error = false, initialPeriod}: DashboardActivityPanelProps) {
@@ -141,62 +118,14 @@ export function DashboardActivityPanel({activity, error = false, initialPeriod}:
                             }}>
                                 <Balancer>
                                     <Box component="span" sx={{fontWeight: 650, color: 'text.primary'}}>
-                                        Im ausgewählten Zeitraum wurden keine Vorgänge gestartet oder abgeschlossen.
+                                        Für den Zeitraum sind keine Starts oder Abschlüsse sichtbar.
                                     </Box>{' '}
                                     Das Diagramm zeigt deshalb Beispieldaten.
                                 </Balancer>
                             </Typography>
                         </Box>
                     )}
-                    <LineChart
-                        dataset={dataset}
-                        xAxis={[{
-                            scaleType: 'point',
-                            dataKey: 'period',
-                            tickLabelInterval: (_, index) => index % (usesDailyBuckets ? 5 : 2) === 0 || index === dataset.length - 1,
-                        }]}
-                        yAxis={[{min: 0, valueFormatter: (value: number) => String(Math.round(value))}]}
-                        series={[
-                            {
-                                id: 'started',
-                                dataKey: 'started',
-                                label: hasChartData ? 'Gestartet' : 'Gestartet (Beispiel)',
-                                color: hasChartData
-                                    ? theme.palette.primary.main
-                                    : alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.62 : 0.42),
-                                curve: 'monotoneX',
-                                showMark: hasChartData,
-                                disableHighlight: !hasChartData,
-                                area: true,
-                            },
-                            {
-                                id: 'completed',
-                                dataKey: 'completed',
-                                label: hasChartData ? 'Abgeschlossen' : 'Abgeschlossen (Beispiel)',
-                                color: hasChartData
-                                    ? theme.palette.secondary.main
-                                    : alpha(theme.palette.secondary.main, theme.palette.mode === 'dark' ? 0.68 : 0.52),
-                                curve: 'monotoneX',
-                                showMark: hasChartData,
-                                disableHighlight: !hasChartData,
-                                area: true,
-                            },
-                        ]}
-                        slots={{area: DashboardGradientArea}}
-                        slotProps={{tooltip: {trigger: hasChartData ? 'axis' : 'none'}}}
-                        disableAxisListener={!hasChartData}
-                        disableLineItemHighlight={!hasChartData}
-                        axisHighlight={{x: hasChartData ? 'line' : 'none'}}
-                        height={280}
-                        grid={{horizontal: true}}
-                        margin={{left: 24, right: 24, top: 20, bottom: 24}}
-                        sx={{
-                            // MUI X does not expose the initial reveal duration as a chart prop.
-                            '& .MuiAppearingMask-animate': {
-                                animationDuration: '1600ms !important',
-                            },
-                        }}
-                    />
+                    <ProcessActivityChart dataset={dataset} example={!hasChartData} tickInterval={usesDailyBuckets ? 5 : 2}/>
                     <Box
                         sx={{
                             display: 'flex',
@@ -211,7 +140,8 @@ export function DashboardActivityPanel({activity, error = false, initialPeriod}:
                         <Typography variant="caption" sx={{
                             color: "text.secondary"
                         }}>
-                            Die Auswertung berücksichtigt nur Vorgänge, auf die Sie zugreifen dürfen. Sie bildet daher möglicherweise nicht alle Vorgänge dieser Prosuna-Instanz ab.
+                            Die Auswertung berücksichtigt nur gespeicherte Vorgänge, auf die Sie zugreifen dürfen.
+                            Gelöschte Vorgänge fehlen auch für frühere Zeiträume.
                         </Typography>
                     </Box>
                 </>

@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.projections.DashboardActivityBucketProjection;
 import de.aivot.prosuna.backend.process.projections.DashboardInstanceCountsProjection;
+import de.aivot.prosuna.backend.process.projections.ProcessActivityProjection;
 import de.aivot.prosuna.backend.process.projections.ProcessInstanceStatusCountProjection;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -320,4 +321,56 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
             """)
     List<ProcessInstanceStatusCountProjection> countRealInstancesByStatus(
             @Nonnull @Param("statuses") Collection<ProcessInstanceStatus> statuses);
+
+    @Nonnull
+    @Query("""
+            select instance.status as status, count(instance) as total
+            from ProcessInstanceEntity instance
+            where instance.createdForTestClaimId is null
+              and (:processId is null or instance.processId = :processId)
+            group by instance.status
+            """)
+    List<ProcessInstanceStatusCountProjection> countCurrentInstances(@Nullable @Param("processId") Integer processId);
+
+    // Count starts and endings independently so each can use its own date index. The connection's
+    // time zone is the application time zone, including on days with a daylight saving transition.
+    @Nonnull
+    @Query(value = """
+            WITH events AS (
+                SELECT started AS event_time, true AS is_start, status
+                FROM process_instances
+                WHERE created_for_test_claim_id IS NULL
+                  AND (CAST(:processId AS integer) IS NULL OR process_id = :processId)
+                  AND started >= :firstDay AND started < CAST(:lastDay AS date) + 1
+                UNION ALL
+                SELECT finished, false, status
+                FROM process_instances
+                WHERE created_for_test_claim_id IS NULL
+                  AND (CAST(:processId AS integer) IS NULL OR process_id = :processId)
+                  AND finished >= :firstDay AND finished < CAST(:lastDay AS date) + 1
+                  AND status IN (:completed, :aborted)
+            ), totals AS (
+                SELECT date_trunc(:unit, event_time)::date AS period,
+                       count(*) FILTER (WHERE is_start) AS started,
+                       count(*) FILTER (WHERE is_start AND status = :running) AS still_running,
+                       count(*) FILTER (WHERE NOT is_start AND status = :completed) AS completed,
+                       count(*) FILTER (WHERE NOT is_start AND status = :aborted) AS aborted
+                FROM events GROUP BY 1
+            )
+            SELECT greatest(day::date, :firstDay) AS "periodStart",
+                   least((day + CAST('1 ' || :unit AS interval))::date - 1, :lastDay) AS "periodEnd",
+                   coalesce(started, 0) AS started, coalesce(still_running, 0) AS "stillRunning",
+                   coalesce(completed, 0) AS completed, coalesce(aborted, 0) AS aborted
+            FROM generate_series(date_trunc(:unit, CAST(:firstDay AS timestamp)),
+                                 CAST(:lastDay AS timestamp), CAST('1 ' || :unit AS interval)) AS days(day)
+            LEFT JOIN totals ON period = day::date
+            ORDER BY day
+            """, nativeQuery = true)
+    List<ProcessActivityProjection> getProcessActivity(@Nullable @Param("processId") Integer processId,
+                                                       @Nonnull @Param("firstDay") LocalDate firstDay,
+                                                       @Nonnull @Param("lastDay") LocalDate lastDay,
+                                                       @Nonnull @Param("unit") String unit,
+                                                       @Param("running") int running,
+                                                       @Param("completed") int completed,
+                                                       @Param("aborted") int aborted);
 }

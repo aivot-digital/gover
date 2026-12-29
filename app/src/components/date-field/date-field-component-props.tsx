@@ -22,6 +22,8 @@ export interface DateFieldComponentProps extends FormFieldLayoutProps {
     mode: DateFieldComponentModelMode;
     onChange: (val: DateValueIso | null) => void;
     onBlur?: (val: DateValueIso | null) => void;
+    /** Allows the parent to clear the committed date while the invalid text remains editable. */
+    onInvalidInput?: () => void;
     controlSx?: SxProps<Theme>;
     size?: 'small' | 'medium';
     bufferInputUntilBlur?: boolean;

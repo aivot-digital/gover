@@ -1,6 +1,7 @@
 import {act, createRef} from 'react';
 import {render, waitFor} from '@testing-library/react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {Permission} from '../../../../data/permissions/permission';
 import {type ProcessEntity} from '../../entities/process-entity';
 import {type ProcessAccessControlEntity} from '../../entities/process-access-control-entity';
 import {
@@ -9,6 +10,7 @@ import {
 } from './process-settings-dialog-process-access-tab';
 
 const mocks = vi.hoisted(() => ({
+    dispatch: vi.fn(),
     refreshPermissionSet: vi.fn(),
     create: vi.fn(),
     matrixProps: undefined as Record<string, any> | undefined,
@@ -17,11 +19,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../permissions/hooks/use-permissions', () => ({
     useRefreshPermissionSet: () => mocks.refreshPermissionSet,
 }));
-vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
+vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => mocks.dispatch}));
 vi.mock('../../../../providers/confirm-provider', () => ({useConfirm: () => vi.fn()}));
 vi.mock('../../../permissions/permission-api-service', () => ({
     PermissionApiService: class {
-        listPermissions = () => Promise.resolve([]);
+        listPermissions = () => Promise.resolve([{
+            contextLabel: 'Prozesse',
+            permissions: [{permission: Permission.PROCESS_DEFINITION_STATISTICS}],
+        }]);
     },
 }));
 vi.mock('../../services/process-access-control-api-service', async (importOriginal) => {
@@ -67,6 +72,13 @@ describe('ProcessSettingsDialogProcessAccessTab', () => {
         mocks.refreshPermissionSet.mockReset().mockResolvedValue(undefined);
         mocks.create.mockReset();
         mocks.matrixProps = undefined;
+    });
+
+    it('offers the statistics permission for explicit process grants', async () => {
+        await renderAndAddTeamAccess();
+        await waitFor(() => expect(mocks.matrixProps?.permissions).toContainEqual({
+            permission: Permission.PROCESS_DEFINITION_STATISTICS,
+        }));
     });
 
     it('refreshes and broadcasts the permission set after saving access rules', async () => {

@@ -174,6 +174,7 @@ public class SystemRolesSeed implements SeedProvider {
                         ProcessPermissionProvider.PROCESS_DEFINITION_UPDATE,
                         ProcessPermissionProvider.PROCESS_DEFINITION_DELETE,
                         ProcessPermissionProvider.PROCESS_DEFINITION_AUDIT,
+                        ProcessPermissionProvider.PROCESS_DEFINITION_STATISTICS,
                         ProcessPermissionProvider.PROCESS_DEFINITION_PUBLISH_TEST,
                         ProcessPermissionProvider.PROCESS_DEFINITION_PUBLISH_LOCAL,
                         ProcessPermissionProvider.PROCESS_DEFINITION_PUBLISH_MARKETPLACE,
