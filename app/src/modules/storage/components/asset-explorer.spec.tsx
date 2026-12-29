@@ -1699,6 +1699,102 @@ describe('AssetExplorer folders the storage no longer has', () => {
     });
 });
 
+describe('AssetExplorer entries whose file was replaced', () => {
+    // Another file lies under the path of the public file "Logo.png" by now: a private one with another key.
+    const replacement: StorageIndexItem = {
+        ...file('Logo.png', '/', '2026-12-28T09:00:00Z'),
+        assetKey: 'key-of-the-replacement',
+        assetIsPrivate: true,
+    };
+    const notPublic = (row: number) => within(nameCells()[row]).queryByText('Nicht öffentlich');
+    const explorer = (reloadToken: number, onFileSelect: (item: StorageIndexItem) => void) => (
+        <ThemeProvider theme={theme}>
+            <AssetExplorer
+                providerId={7}
+                showTopNavigationBar={true}
+                reloadToken={reloadToken}
+                onFileSelect={onFileSelect}
+            />
+        </ThemeProvider>
+    );
+
+    it('shows an entry of a folder as a later answer states it and hands that entry over', async () => {
+        const user = userEvent.setup();
+        const onFileSelect = vi.fn();
+        serveFolders({'/': [file('Logo.png'), file('eins.txt')]});
+        serveHits([replacement]);
+        await renderExplorer({onFileSelect});
+        await showsNames(['Logo.png', 'eins.txt']);
+        expect(notPublic(0)).not.toBeInTheDocument();
+        searchFor('logo');
+        await showsNames(['Logo.png']);
+        expect(notPublic(0)).toBeVisible();
+
+        searchFor('');
+        await showsNames(['Logo.png', 'eins.txt']);
+
+        // The list of the folder is older than the answer of the search. It still states the file that lay there
+        // before, with the key of that file; the table shows what the search said about the path since.
+        expect(notPublic(0)).toBeVisible();
+        expect(within(table()).getByText('28.12.2026, 10:00 Uhr')).toBeVisible();
+        await user.click(await findInTable('Logo.png'));
+        expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({pathFromRoot: '/Logo.png', assetKey: 'key-of-the-replacement', assetIsPrivate: true}),
+            expect.any(Function),
+        );
+    });
+
+    it('does not let the answer to an earlier request bring back the file that lay there before', async () => {
+        const user = userEvent.setup();
+        const onFileSelect = vi.fn();
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        serveFolders({'/': [file('Logo.png'), file('eins.txt')]});
+        const view = render(explorer(0, onFileSelect));
+        await screen.findByRole('grid');
+        await showsNames(['Logo.png', 'eins.txt']);
+        // The entries are asked for again. That answer is still on its way when a search is sent after it.
+        mocks.listFolderContent.mockReturnValueOnce(late.promise);
+        view.rerender(explorer(1, onFileSelect));
+        await waitFor(() => expect(mocks.listFolderContent).toHaveBeenCalledTimes(2));
+        serveHits([replacement]);
+        searchFor('logo');
+        await showsNames(['Logo.png']);
+        searchFor('');
+        await showsNames(['Logo.png', 'eins.txt']);
+
+        // The list that was asked for before the search arrives after it. It still states the former file.
+        await act(async () => late.resolve([file('Logo.png'), file('eins.txt')]));
+        await tableHasSettled();
+
+        expect(notPublic(0)).toBeVisible();
+        await user.click(await findInTable('Logo.png'));
+        expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({assetKey: 'key-of-the-replacement'}),
+            expect.any(Function),
+        );
+    });
+
+    it('shows the entry as a later list of its folder states it again', async () => {
+        const onFileSelect = vi.fn();
+        serveFolders({'/': [file('Logo.png'), file('eins.txt')]});
+        serveHits([replacement]);
+        const view = render(explorer(0, onFileSelect));
+        await screen.findByRole('grid');
+        await showsNames(['Logo.png', 'eins.txt']);
+        searchFor('logo');
+        await showsNames(['Logo.png']);
+        searchFor('');
+        await showsNames(['Logo.png', 'eins.txt']);
+        expect(notPublic(0)).toBeVisible();
+
+        // The entries are loaded again. By now the file is public.
+        serveFolders({'/': [{...replacement, assetIsPrivate: false}, file('eins.txt')]});
+        view.rerender(explorer(1, onFileSelect));
+
+        await waitFor(() => expect(notPublic(0)).not.toBeInTheDocument());
+    });
+});
+
 describe('AssetExplorer hits of the same name', () => {
     it('states below the name of every hit the folder it lies in', async () => {
         // Only the folder tells the three files apart. The last hit is a folder; it states where it lies, too.
@@ -1839,7 +1935,8 @@ describe('AssetExplorer sorting when the search starts and ends', () => {
     it('keeps the newest file on top after the search is cleared', async () => {
         const user = userEvent.setup();
         serveFolders({'/': files});
-        serveHits([file('a.txt')]);
+        // The hit states the file as the list of its folder does, with the same time of its last change.
+        serveHits([files[1]]);
         await renderExplorer();
         await showsNames(asListed);
         await user.click(columnHeader('Aktualisiert'));

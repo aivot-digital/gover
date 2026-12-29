@@ -162,8 +162,11 @@ function getDisabledEntryReason(item: StorageIndexItem, missing: boolean, disabl
 
 /** What an answer of the server says about an entry, and how recent the request is that it answers. */
 interface EntryState {
-    /** Whether the storage no longer has the entry. */
-    missing: boolean;
+    /**
+     * The entry as the answer states it: whether the storage still has it, and for a file also which file lies
+     * under the path, with its key, its visibility and the time of its last change.
+     */
+    entry: StorageIndexItem;
     /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
     asOf: number;
 }
@@ -171,10 +174,10 @@ interface EntryState {
 const NOTHING_KNOWN: ReadonlyMap<string, EntryState> = new Map();
 
 /**
- * Takes over what an answer of the server says about its entries being missing in the storage. Answers can arrive
- * in another order than their requests were sent. For every entry the answer to the latest request counts: an
- * answer that was asked for earlier and arrives later does not undo what is known since, while an answer to a later
- * request replaces it, so an entry the storage has again is no longer taken for a missing one.
+ * Takes over what an answer of the server says about its entries. Answers can arrive in another order than their
+ * requests were sent. For every entry the answer to the latest request counts: an answer that was asked for earlier
+ * and arrives later does not undo what is known since, while an answer to a later request replaces it, so an entry
+ * the storage has again is no longer taken for a missing one.
  */
 function withAnswerAbout(
     known: ReadonlyMap<string, EntryState>,
@@ -189,7 +192,7 @@ function withAnswerAbout(
         }
 
         next ??= new Map(known);
-        next.set(entry.pathFromRoot, {missing: entry.missing === true, asOf});
+        next.set(entry.pathFromRoot, {entry, asOf});
     }
 
     return next ?? known;
@@ -532,9 +535,10 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
     const [folderCache, setFolderCache] = useState<Record<string, TreeFolders>>({});
-    // What the answers of the server say about entries being missing in the storage, by the path of the entry. The
-    // list of a folder and the folder tree keep what they loaded, while every search asks anew. An entry a search
-    // states as missing can therefore still stand in such a list as if the storage had it.
+    // What the latest answer of the server says about an entry, by the path of the entry. The list of a folder and
+    // the folder tree keep what they loaded, while every search asks anew. An entry can therefore still stand in
+    // such a list as it was before: as present although a search stated it as missing, or as the file that lay
+    // under its path before another one took its place.
     const [entryStates, setEntryStates] = useState<ReadonlyMap<string, EntryState>>(NOTHING_KNOWN);
     // The number of the request sent last, see `EntryState.asOf` and `TreeFolders.asOf`.
     const requestCountRef = useRef(0);
@@ -549,12 +553,12 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         // answer states the entry itself again.
         for (const folderPath of getFolderPathsAbove(pathFromRoot)) {
             const folder = entryStates.get(folderPath);
-            if (folder?.missing === true && (own == null || folder.asOf > own.asOf)) {
+            if (folder?.entry.missing === true && (own == null || folder.asOf > own.asOf)) {
                 return true;
             }
         }
 
-        return own?.missing ?? listedAsMissing;
+        return own != null ? own.entry.missing === true : listedAsMissing;
     }, [entryStates]);
     const isMissing = useCallback((item: StorageIndexItem): boolean => {
         return isMissingAt(item.pathFromRoot, item.missing === true);
@@ -861,13 +865,16 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     }, [columnDimensions]);
 
     const loadedRows = hasActiveSearch ? searchHits?.rows ?? NO_ITEMS : filteredItems;
-    // The table shows its entries as the answers of the server state them by now, see `isMissing`: an entry of an
-    // older list is shown as missing once a later answer says so. That is applied to the rows, not to the columns:
-    // a table whose columns change loses the column widths that were set by hand.
+    // The table shows its entries as the answers of the server state them by now. An entry of an older list is
+    // replaced by what a later answer states about its path: the row of a file another one took the place of
+    // would otherwise still hand over the key of the former file. What lies in a missing folder is shown as
+    // missing as well, see `isMissingAt`. All of that is applied to the rows, not to the columns: a table whose
+    // columns change loses the column widths that were set by hand.
     const rows = useMemo(() => loadedRows.map((item) => {
-        const missing = isMissing(item);
-        return missing === (item.missing === true) ? item : {...item, missing};
-    }), [isMissing, loadedRows]);
+        const latest = entryStates.get(item.pathFromRoot)?.entry ?? item;
+        const missing = isMissing(latest);
+        return missing === (latest.missing === true) ? latest : {...latest, missing};
+    }), [entryStates, isMissing, loadedRows]);
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
