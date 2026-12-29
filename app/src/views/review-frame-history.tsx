@@ -12,7 +12,7 @@ export function ReviewFrameHistory({entries}: {entries: ReviewFrameHistoryEntry[
                     sx={{py: 2, '& + li': {borderTop: 1, borderColor: 'divider'}}}
                 >
                     <Box sx={{display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: 2}}>
-                        <Typography component="h3" variant="subtitle1">Runde {entry.round} · {entry.actor}</Typography>
+                        <Typography component="h3" variant="subtitle1">Runde {entry.round} – {entry.actor}</Typography>
                         <Typography variant="caption" sx={{color: 'text.secondary'}}>{entry.timestamp}</Typography>
                     </Box>
                     <Typography component="p" variant="subtitle2">{entry.action}</Typography>
@@ -25,9 +25,23 @@ export function ReviewFrameHistory({entries}: {entries: ReviewFrameHistoryEntry[
                             <Typography sx={{whiteSpace: 'pre-wrap'}}>{entry.comment}</Typography>
                         </Box>
                     )}
+                    <RoundGap newer={entry.round} older={entries[index + 1]?.round}/>
                 </Stack>
             ))}
         </Box>
+    );
+}
+
+function RoundGap({newer, older}: {newer: number; older?: number}) {
+    if (older == null || newer - older < 2) return null;
+
+    const first = older + 1;
+    const last = newer - 1;
+    const rounds = first === last ? `Runde ${first}` : `Runden ${first} bis ${last}`;
+    return (
+        <Typography variant="body2" sx={{pt: 1, color: 'text.secondary'}}>
+            {rounds} – Keine neue Bewertung oder Änderung dokumentiert.
+        </Typography>
     );
 }
 

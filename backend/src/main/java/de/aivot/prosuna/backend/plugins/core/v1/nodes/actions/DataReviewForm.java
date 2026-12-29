@@ -454,8 +454,10 @@ final class DataReviewForm {
                 .setPending(pending)
                 // The choice has its own row below the field, so the status reads as text without a tooltip.
                 .setShowStatusLabel(true)
-                .setHistory(key == null ? null : history(field, key, state, forStaff))
                 .setDetailsTitle("Prüfverlauf – " + label(field));
+        if (key != null) {
+            addHistory(frame, field, key, state, forStaff);
+        }
         frame.setId(choiceId(field));
         frame.setLabel(label + ": " + label(field));
         frame.setRequired(required);
@@ -494,19 +496,24 @@ final class DataReviewForm {
         );
     }
 
-    /** Null if nobody has changed or commented on the field yet. */
-    @Nullable
-    private static List<ReviewFrameHistoryEntry> history(@Nonnull BaseFormElement field, @Nonnull String key,
-                                                         @Nonnull DataReviewState state, boolean forStaff) {
+    private static void addHistory(@Nonnull ReviewFrameLayoutElement frame, @Nonnull BaseFormElement field,
+                                   @Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
         // A locked list is rated as a whole, so the corrections in its rows from before belong to its history.
         var entries = state.history().stream()
                 .filter(entry -> entry.elementId().equals(key)
                         || rowContainer(field) == null && entry.elementId().startsWith(key + "/") && entry.action() != Action.Correct)
-                .toList();
-        if (entries.stream().allMatch(entry -> entry.action() == Action.Correct && entry.changes().isEmpty())) {
-            return null;
+                .toList().reversed();
+        if (entries.isEmpty()) {
+            return;
         }
-        return entries.reversed().stream().map(entry -> {
+        if (forStaff) {
+            // A reply starts the next round. Never promote an older comment or one from a nested row to this field.
+            entries.stream()
+                    .filter(entry -> !entry.staff() && entry.round() == state.round() - 1 && entry.elementId().equals(key))
+                    .findFirst()
+                    .ifPresent(entry -> frame.setParticipantComment(entry.note()));
+        }
+        frame.setHistory(entries.stream().map(entry -> {
             // Participants must not learn which staff member acted.
             var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
             var actor = forStaff ? (entry.staff() ? name : "Beteiligte " + StringUtils.quote(name))
@@ -523,7 +530,7 @@ final class DataReviewForm {
             var action = (Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label())
                     + (entry.elementId().equals(key) ? "" : ": " + entry.label());
             return new ReviewFrameHistoryEntry(entry.round(), actor, timestamp(entry.at()), action, entry.note(), changes);
-        }).toList();
+        }).toList());
     }
 
     /** Names a row like the form does. */

@@ -490,6 +490,8 @@ class DataReviewActionNodeV1Test {
 
         // Round 2: only the changed city has to be rated again.
         view = staffView();
+        assertEquals("Umgezogen", frame(view.layout(), "city").getParticipantComment());
+        assertNull(frame(view.layout(), "name").getParticipantComment());
         assertEquals("correct", view.data().getLiteral(choice("name")));
         assertNull(view.data().getLiteral(choice("city")));
         assertEquals("Neustadt", view.data().getLiteral("city"));
@@ -499,12 +501,15 @@ class DataReviewActionNodeV1Test {
 
         // Round 2: the participant objects without a change. They kept the corrected name before.
         participantView = participantView();
+        assertNull(frame(participantView.layout(), "city").getParticipantComment());
+        assertEquals("Ort existiert nicht", frame(participantView.layout(), "city").getRequest());
         assertEquals("Von Ihnen bestätigt", frame(participantView.layout(), "name").getPending().label());
         participantEvent(participantView, participantView.data()
                 .putLiteral(choice("city"), "kept").putLiteral(note("city"), "Doch, siehe Meldebescheinigung"));
 
         // Round 3: staff accept.
         view = staffView();
+        assertEquals("Doch, siehe Meldebescheinigung", frame(view.layout(), "city").getParticipantComment());
         assertEquals(3, instructions(view.layout()).round());
         assertTrue(instructions(view.layout()).text()
                 .contains("Bewerten Sie die geänderten und kommentierten Felder erneut."));
@@ -1469,14 +1474,56 @@ class DataReviewActionNodeV1Test {
         requestCityCorrection();
 
         var view = participantView();
-        // The name only shows who confirmed it.
         assertEquals(List.of(), options(view.layout(), choice("name")));
         assertEquals("Von der Prüfung bestätigt", frame(view.layout(), "name").getPending().label());
         assertFalse(frame(view.layout(), "name").getRequired());
+        var history = frame(view.layout(), "name").getHistory();
+        assertEquals(1, history.size());
+        assertEquals(1, history.getFirst().round());
+        assertEquals("Prüfung", history.getFirst().actor());
+        assertEquals("Korrekt", history.getFirst().action());
         participantEvent(view, changeCity(view).putLiteral("name", "Manipuliert").putLiteral(choice("name"), "changed"));
 
+        assertEquals("Ada Beispiel", frame(staffView().layout(), "name").getHistory().getFirst().actor());
         assertEquals("Ida Mustr", staffView().data().getLiteral("name"));
         assertEquals("Neustadt", staffView().data().getLiteral("city"));
+    }
+
+    @Test
+    void onlyDocumentedRoundsContributeToTheHistoryAndOnlyTheLatestReplyToTheField() throws Exception {
+        requestCityCorrection();
+        var first = participantView();
+        participantEvent(first, changeCity(first).putLiteral(changeNote("city"), "Umgezogen"));
+
+        requestCityCorrection();
+        var second = participantView();
+        participantEvent(second, second.data().putLiteral(choice("city"), "changed").putLiteral("city", "Altstadt"));
+
+        var city = frame(staffView().layout(), "city");
+        assertNull(city.getParticipantComment());
+        assertTrue(city.getHistory().stream().anyMatch(entry -> "Umgezogen".equals(entry.comment())));
+
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Schreibweise prüfen")));
+        var name = frame(participantView().layout(), "name");
+        assertEquals(List.of(3, 1), name.getHistory().stream().map(ReviewFrameHistoryEntry::round).toList());
+    }
+
+    @Test
+    void aVoluntaryCommentOnAnUnchangedFieldIsShownForOneHandover() throws Exception {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        requestCityCorrection();
+        var first = participantView();
+        participantEvent(first, changeCity(first).putLiteral(choice("name"), "kept").putLiteral(note("name"), "Wie im Ausweis"));
+        var name = frame(staffView().layout(), "name");
+        assertEquals("Kommentiert", name.getHistory().getFirst().action());
+        assertEquals("Wie im Ausweis", name.getParticipantComment());
+
+        requestCityCorrection();
+        var second = participantView();
+        participantEvent(second, second.data().putLiteral(choice("name"), "kept")
+                .putLiteral(choice("city"), "changed").putLiteral("city", "Altstadt"));
+        assertNull(frame(staffView().layout(), "name").getParticipantComment());
     }
 
     @Test
@@ -1996,6 +2043,8 @@ class DataReviewActionNodeV1Test {
         var staff = staffView();
         var row = deriveStaffInputs(staff, staff.data()).getElementStates().get("children").getSubStates().getFirst().getStates();
         var frame = assertInstanceOf(ReviewFrameLayoutElement.class, row.get(choice("firstName")).getOverride());
+        assertEquals("Stimmt so", frame.getParticipantComment());
+        assertNull(frame(staff.layout(), "children").getParticipantComment());
         assertEquals("Stimmt so", frame.getHistory().getFirst().comment());
         assertEquals("Schreibweise?", frame.getHistory().getLast().comment());
         var changes = frame(staff.layout(), "children").getHistory().getFirst().changes();
