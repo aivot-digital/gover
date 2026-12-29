@@ -31,6 +31,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -266,9 +267,9 @@ public class StaffProcessInstanceTaskViewController {
 
         if (cleanEvent != null) {
             // The stored files can have other names, and other fields can depend on them.
-            var normalizedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
-            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
-            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
+            derivedElementData = deriveStaffInputs(taskViewData, context, rootLayout, inputs, new ElementDerivationOptions());
+            FileUploadMultipartInputService.requireStoredFiles(derivedElementData);
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
         Optional<ProcessNodeExecutionResult> res;
@@ -290,6 +291,11 @@ public class StaffProcessInstanceTaskViewController {
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
+        }
+
+        if (cleanEvent != null && res.orElse(null) instanceof ProcessNodeExecutionResultTaskCompleted completed && !taskViewData.provider.retiresReplacedFiles()) {
+            fileUploadMultipartInputService.settleUploads(rootLayout, inputs, derivedElementData, completed,
+                    taskViewData.instance().getId(), taskViewData.task().getId());
         }
 
         if(res.isPresent()) {

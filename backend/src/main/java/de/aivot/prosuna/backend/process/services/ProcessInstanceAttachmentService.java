@@ -40,6 +40,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -434,6 +435,38 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 .forEach(attachment -> processInstanceAttachmentRepository.save(attachment
                         .setRetained(true)
                         .setRemovedAt(Objects.requireNonNullElse(attachment.getRemovedAt(), now))));
+    }
+
+    /**
+     * Adapts the uploads of a task to what the task finally wrote.
+     *
+     * @param removedKeys      the attachments that nothing references anymore, which are flagged like in
+     *                         {@link #updateRemovedUploadsOfTask}. Attachments of other tasks stay unchanged.
+     * @param attachmentSetIds the attachment sets for the attachments that belong to another one now. Sets that no
+     *                         attachment is left in are deleted.
+     */
+    public void settleUploadsOfTask(@Nonnull Long processInstanceId,
+                                    @Nonnull Long processInstanceTaskId,
+                                    @Nonnull Collection<UUID> removedKeys,
+                                    @Nonnull Map<UUID, Integer> attachmentSetIds) {
+        var now = Instant.now();
+        findAllNotDue(processInstanceId, removedKeys)
+                .filter(attachment -> processInstanceTaskId.equals(attachment.getProcessInstanceTaskId()) && attachment.getRemovedAt() == null)
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setRemovedAt(now)));
+
+        var earlierSetIds = new HashSet<Integer>();
+        findAllNotDue(processInstanceId, attachmentSetIds.keySet())
+                .filter(attachment -> processInstanceTaskId.equals(attachment.getProcessInstanceTaskId()))
+                .forEach(attachment -> {
+                    earlierSetIds.add(attachment.getAttachmentSetId());
+                    processInstanceAttachmentRepository.save(attachment.setAttachmentSetId(attachmentSetIds.get(attachment.getKey())));
+                });
+        if (!earlierSetIds.isEmpty()) {
+            processInstanceAttachmentRepository.flush();
+            earlierSetIds.stream()
+                    .filter(id -> !processInstanceAttachmentRepository.existsByAttachmentSetId(id))
+                    .forEach(id -> Objects.requireNonNull(processInstanceAttachmentSetRepository).deleteById(id));
+        }
     }
 
     /** Returns the groups of those given attachments of an instance that belong to one. */

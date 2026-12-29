@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.controllers;
 
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -586,6 +588,20 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void updateSettlesTheUploadsWhenAnEventCompletesTheTask() throws Exception {
+        var result = ProcessNodeExecutionResultTaskCompleted.of("done");
+        var fixture = createFixture(new InlineStaffTaskProcessNodeDefinition(null, result), new TestElementDerivationService(),
+                mock(ProcessNodeExecutionResultHandler.class));
+
+        // A draft can be restored, so saving it settles nothing.
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+        assertEquals(List.of(), fixture.fileUploadMultipartInputService().settledResults);
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "inline-complete", null);
+
+        assertEquals(List.of(result), fixture.fileUploadMultipartInputService().settledResults);
+    }
+
+    @Test
     void completionForwardsTheConfigurationUsedByTheStaffEvent() throws Exception {
         var result = new ProcessNodeExecutionResultInstanceCompleted();
         var provider = new InlineStaffTaskProcessNodeDefinition(null, result);
@@ -1002,6 +1018,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private ComputedElementStates receivedElementStates;
         private AuthoredElementValues receivedTrustedData;
         private AuthoredElementValues normalizedInputs;
+        private final List<ProcessNodeExecutionResultTaskCompleted> settledResults = new java.util.ArrayList<>();
         private List<UUID> removableAttachmentKeys = List.of();
         private Long removableAttachmentsTaskId;
 
@@ -1028,6 +1045,17 @@ class StaffProcessInstanceTaskViewControllerTest {
             receivedElementStates = elementStates;
             receivedTrustedData = trustedData;
             return new NormalizationResult(normalizedInputs == null ? inputs : normalizedInputs, List.of());
+        }
+
+        @Override
+        public void settleUploads(BaseElement layout,
+                                  AuthoredElementValues inputs,
+                                  DerivedRuntimeElementData derived,
+                                  ProcessNodeExecutionResultTaskCompleted result,
+                                  Long processInstanceId,
+                                  Long processInstanceTaskId) {
+            assertEquals(List.of(42L, 9L), List.of(processInstanceId, processInstanceTaskId));
+            settledResults.add(result);
         }
 
         @Override

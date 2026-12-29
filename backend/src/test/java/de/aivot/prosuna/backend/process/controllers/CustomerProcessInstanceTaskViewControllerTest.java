@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.controllers;
 
+import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
@@ -369,6 +372,21 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals(failure.getMessage(), response.getTitle());
         verify(execution).failInvalidatedTask(same(fixture.task()), any(), same(failure));
         verifyNoInteractions(handler);
+    }
+
+    @Test
+    void updateSettlesTheUploadsWhenAnEventCompletesTheTask() throws Exception {
+        for (var retiresReplacedFiles : List.of(false, true)) {
+            var result = ProcessNodeExecutionResultTaskCompleted.of("done");
+            var provider = new InlineCustomerTaskProcessNodeDefinition(null, result);
+            provider.retiresReplacedFiles = retiresReplacedFiles;
+            var fixture = createFixture(provider, new AuthoredElementValues(), mock(ProcessNodeExecutionResultHandler.class));
+
+            fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null,
+                    "inline-submit", Map.of(), null, new MockHttpServletResponse());
+
+            assertEquals(retiresReplacedFiles ? List.of() : List.of(result), fixture.fileUploadMultipartInputService().settledResults);
+        }
     }
 
     @Test
@@ -2133,6 +2151,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
         private ComputedElementStates receivedElementStates;
         private List<UUID> removableAttachmentKeys = List.of();
         private Set<UUID> ownUploadKeys = Set.of();
+        private final List<ProcessNodeExecutionResultTaskCompleted> settledResults = new LinkedList<>();
         private Long removableAttachmentsTaskId;
 
         private TestTaskViewMultipartInputService(AuthoredElementValues normalizedInputs) {
@@ -2160,6 +2179,17 @@ class CustomerProcessInstanceTaskViewControllerTest {
             receivedTrustedData = trustedData;
             receivedElementStates = elementStates;
             return new NormalizationResult(normalizedInputs, List.of());
+        }
+
+        @Override
+        public void settleUploads(BaseElement layout,
+                                  AuthoredElementValues inputs,
+                                  DerivedRuntimeElementData derived,
+                                  ProcessNodeExecutionResultTaskCompleted result,
+                                  Long processInstanceId,
+                                  Long processInstanceTaskId) {
+            assertEquals(List.of(42L, 9L), List.of(processInstanceId, processInstanceTaskId));
+            settledResults.add(result);
         }
 
         @Override

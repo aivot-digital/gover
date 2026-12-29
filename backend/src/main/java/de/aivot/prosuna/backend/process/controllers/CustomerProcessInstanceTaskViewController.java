@@ -57,6 +57,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessInstanceAttachmentContentResponseUtils;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -720,6 +721,10 @@ public class CustomerProcessInstanceTaskViewController {
         }
 
         var executionResult = res.get();
+        if (cleanEvent != null && executionResult instanceof ProcessNodeExecutionResultTaskCompleted completed && !taskViewData.provider.retiresReplacedFiles()) {
+            fileUploadMultipartInputService.settleUploads(layout, inputs, derivedElementData, completed,
+                    taskViewData.instance.getId(), taskViewData.task.getId());
+        }
         var completingResult = customerTaskIdentityService.isCompletingResult(executionResult);
         var additionalIdentities = customerTaskIdentityService.getAdditionalIdentitiesForCompletion(
                 identityState,
