@@ -517,6 +517,39 @@ public class CustomerProcessInstanceTaskViewController {
             @RequestParam(required = false) Map<String, List<String>> queryParameters,
             @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
     ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, null, download, queryParameters, identitySessionId);
+    }
+
+    @PostMapping("attachments/{key}/file/")
+    @Operation(
+            summary = "Download a stored attachment that unsaved inputs display",
+            description = "Streams a stored attachment like the GET endpoint, but finds it with the current inputs of the form, " +
+                    "because an edit can display the file of another upload field. The server derives the form from these inputs. " +
+                    "References in the inputs grant nothing by themselves. Requires the identities that the task view requires."
+    )
+    public ResponseEntity<InputStreamResource> downloadAttachmentOfInputs(
+            @Nonnull @PathVariable String procAccess,
+            @Nonnull @PathVariable String taskAccess,
+            @Nonnull @PathVariable UUID key,
+            @Nonnull @RequestBody AuthoredElementValues inputs,
+            @RequestParam(defaultValue = "true") boolean download,
+            @RequestParam(required = false) Map<String, List<String>> queryParameters,
+            @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
+    ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, inputs, download, queryParameters, identitySessionId);
+    }
+
+    /** @param inputs the unsaved inputs, or {@code null} for the data of the view */
+    @Nonnull
+    private ResponseEntity<InputStreamResource> downloadDisplayedAttachment(
+            @Nonnull String procAccess,
+            @Nonnull String taskAccess,
+            @Nonnull UUID key,
+            @Nullable AuthoredElementValues inputs,
+            boolean download,
+            @Nullable Map<String, List<String>> queryParameters,
+            @Nullable String identitySessionId
+    ) throws ResponseException {
         var taskViewData = fetchTaskViewData(procAccess, taskAccess);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
         var customerView = resolveCustomerTaskView(taskViewData, context);
@@ -532,7 +565,17 @@ public class CustomerProcessInstanceTaskViewController {
                 element instanceof ProcessAttachmentDisplayContentElement display && display.getTaskAttachments() != null
                         && display.getTaskAttachments().stream().anyMatch(attachment -> attachment.key().equals(key))
         ).isPresent();
-        if (!displayedByProvider) {
+        if (!displayedByProvider && inputs != null) {
+            var options = new ElementDerivationOptions();
+            var derived = deriveCustomerInputs(taskViewData, context, customerView, inputs, options);
+            var layout = ElementStreamUtils.collectRuntimeInputs(customerView.layout(), derived.getElementStates());
+            var displayedKeys = FileUploadMultipartInputService.findAttachmentKeys(
+                    JsonMapperFactory.getInstance().convertValue(derived.getEffectiveValues(), Object.class));
+            if (!displayedKeys.contains(key)
+                    || !findAuthorizedAttachmentKeys(taskViewData, layout, Objects.requireNonNull(options.getTrustedAuthoredValues())).contains(key)) {
+                throw ResponseException.notFound();
+            }
+        } else if (!displayedByProvider) {
             var layout = findRuntimeLayout(taskViewData, context, customerView);
             // A reference that the customer saved in an upload field grants nothing by itself.
             if (!fileUploadMultipartInputService.findReferencedAttachmentKeys(layout, customerView.data()).contains(key)

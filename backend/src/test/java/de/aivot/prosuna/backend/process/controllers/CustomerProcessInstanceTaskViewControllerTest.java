@@ -1642,6 +1642,44 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertNull(fixture.fileUploadMultipartInputService().receivedInputs);
     }
 
+    @Test
+    void downloadAttachmentOfInputs_StreamsAFileThatOnlyAnUnsavedEditDisplays() throws Exception {
+        var placeholder = new FileUploadInputElement();
+        placeholder.setId("placeholder");
+        var group = new GroupLayoutElement();
+        group.setId("group");
+        group.setChildren(List.of(placeholder));
+        group.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of(
+                "({...element, children: ctx.effectiveValues.kind === 'new' ? [{...element.children[0], id: 'upload'}] : []})")));
+        var kind = new TextInputElement();
+        kind.setId("kind");
+        var layout = new GroupLayoutElement();
+        layout.setId("customer-root");
+        layout.setChildren(List.of(kind, group));
+        var trusted = JsonMapperTestUtils.createMapper().readValue(uploadInputs(REFERENCED_ATTACHMENT_KEY), AuthoredElementValues.class);
+        var provider = new NoOpCustomerProcessNodeDefinition();
+        provider.customerView = new ProcessNodeCustomerView(layout, List.of(), new AuthoredElementValues().putLiteral("kind", "old"), null, null, trusted);
+        var fixture = createFixture(provider, new AuthoredElementValues(), new TestElementDerivationService());
+        var otherKey = UUID.fromString("00000000-0000-0000-0000-0000000000a2");
+        for (var key : List.of(REFERENCED_ATTACHMENT_KEY, otherKey)) {
+            when(fixture.processInstanceAttachmentService().retrieve(key)).thenReturn(Optional.of(storedAttachment(key, 42L)));
+        }
+        when(fixture.storageService().getDocumentContent(3, "attachments/antrag.pdf"))
+                .thenReturn(new ByteArrayInputStream("content".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(HttpStatus.OK, fixture.controller().downloadAttachmentOfInputs(fixture.procAccess(), fixture.taskAccess(),
+                REFERENCED_ATTACHMENT_KEY, trusted.clone().putLiteral("kind", "new"), true, null, "identity-session").getStatusCode());
+        verify(fixture.customerTaskIdentityService()).requireAuthenticatedIdentity(any(), any(), any(), eq("identity-session"));
+
+        // Neither a field that the form does not display nor a reference in the inputs grants a file.
+        var forged = JsonMapperTestUtils.createMapper().readValue(uploadInputs(otherKey), AuthoredElementValues.class).putLiteral("kind", "new");
+        for (var rejected : List.of(Map.entry(REFERENCED_ATTACHMENT_KEY, trusted.clone().putLiteral("kind", "old")), Map.entry(otherKey, forged))) {
+            var error = assertThrows(ResponseException.class, () -> fixture.controller().downloadAttachmentOfInputs(fixture.procAccess(),
+                    fixture.taskAccess(), rejected.getKey(), rejected.getValue(), true, null, null));
+            assertEquals(HttpStatus.NOT_FOUND, error.getStatus());
+        }
+    }
+
     private static String uploadInputs(UUID... attachmentKeys) {
         var items = new LinkedList<String>();
         for (var attachmentKey : attachmentKeys) {

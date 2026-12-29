@@ -360,7 +360,7 @@ export function CustomerInstanceTaskView() {
     ), [taskView]);
 
     const downloadAttachment = useCallback((attachmentKey: string, download?: boolean): Promise<Blob> => (
-        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey, download)
+        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey, latestAuthoredValuesRef.current, download)
     ), [instanceAccessKey, taskAccessKey, taskApi]);
 
     if (deadlineExceeded) {
