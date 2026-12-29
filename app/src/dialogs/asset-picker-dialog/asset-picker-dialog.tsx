@@ -40,12 +40,17 @@ import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 
 type ProviderLoadError = 'permission' | 'generic';
 
+/** The key the row of the table states for its file. It is empty for a row that states none. */
+function getListedKey(item: StorageIndexItem): string {
+    return typeof item.assetKey === 'string' ? item.assetKey.trim() : '';
+}
+
 /**
  * Whether the file the server states is another one than the row of the table stated: another file that lies under
  * the path by now, or another version of the same file. A row that does not state a key cannot tell files apart.
  */
 function isAnotherFileThanListed(item: StorageIndexItem, asset: Asset): boolean {
-    const listedKey = typeof item.assetKey === 'string' ? item.assetKey.trim() : '';
+    const listedKey = getListedKey(item);
     return (listedKey.length > 0 && listedKey !== asset.key.trim()) || item.updated !== asset.updated;
 }
 
@@ -281,23 +286,48 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
     }, [lockAndReloadEntries]);
 
     /**
-     * Loads the file of a selection. Nothing is returned for a file that cannot be taken over, which is reported
-     * here, and for a selection that was discarded meanwhile, see `discardSelection`.
+     * Loads the file that lies under the path of a row now. Nothing is returned for a file that cannot be taken
+     * over, which is reported here, and for a selection that was discarded meanwhile, see `discardSelection`.
+     *
+     * The server is asked for the file by the key the row states first. A key names its file whatever the file is
+     * called, while a file with certain characters in its name cannot be asked for by its path at all, see
+     * `AssetsApiService.retrieveAssetByKey`: such a file could never be selected otherwise. One file has the key
+     * and one file lies under a path, so the file that has the key and lies under the path of the row is the file
+     * that lies there now. Only if the file with the key lies elsewhere by now, no file has the key any more or
+     * the row states none, the server is asked which file lies under the path.
      */
     const loadAssetForSelection = useCallback(async (
         item: StorageIndexItem,
         report: SelectedFileReport,
         selection: AbortSignal,
     ): Promise<Asset | null> => {
+        const service = new AssetsApiService(api);
+        // With the signal of the selection a request ends once the selection is discarded. It also ends after
+        // the time limit of a request then, whether it waits for its answer or, before it is sent, for the
+        // renewal of the session: the dialog cannot be closed while a file is being checked.
+        const untilDiscarded = {abort: selection};
+        const listedKey = getListedKey(item);
+
         try {
-            // With the signal of the selection the request ends once the selection is discarded. It also ends
-            // after the time limit of a request then, whether it waits for its answer or, before it is sent,
-            // for the renewal of the session: the dialog cannot be closed while a file is being checked.
-            const asset = await new AssetsApiService(api).retrieveInStorageProvider(
-                item.pathFromRoot,
-                item.storageProviderId,
-                {abort: selection},
-            );
+            let asset: Asset | null = null;
+            if (listedKey.length > 0) {
+                const listedAsset = await service.retrieveAssetByKey(listedKey, untilDiscarded).catch((err: unknown) => {
+                    if (isApiError(err) && err.status === 404) {
+                        // No file has the key any more: the file of the row was deleted, or the storage lost it.
+                        return null;
+                    }
+                    throw err;
+                });
+                if (selection.aborted) {
+                    return null;
+                }
+                // A file that was renamed or moved keeps its key and lies under another path by now.
+                const liesWhereListed = listedAsset != null
+                    && listedAsset.storageProviderId === item.storageProviderId
+                    && listedAsset.storagePathFromRoot === item.pathFromRoot;
+                asset = liesWhereListed ? listedAsset : null;
+            }
+            asset ??= await service.retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId, untilDiscarded);
             if (selection.aborted) {
                 return null;
             }
@@ -358,9 +388,10 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             return;
         }
 
-        // A request names a file by its path without the blanks at its ends, which are meant to be slips in a path
-        // that was typed. A storage can hold a file whose name ends with a blank next to one without it: asked
-        // for the first, the server would answer with the second, and that one would be taken over.
+        // A request that names a file by its path leaves out the blanks at the ends of the path, which are meant
+        // to be slips in a path that was typed. A storage can hold a file whose name ends with a blank next to
+        // one without it: asked for the first by its path, the server would answer with the second, and asked
+        // to publish the first, it would publish the second.
         if (item.pathFromRoot !== item.pathFromRoot.trim()) {
             dispatch(showErrorSnackbar(
                 'Der Name der Datei endet mit einem Leerzeichen. Prosuna kann auf eine solche Datei nicht '
@@ -381,8 +412,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             // The row states the file as it was when its list was loaded. By now another file can lie under the
             // path, or the file can have become private. Taken over as listed, the selection would be the
             // former file, or a file that is not public where only public ones may be used. So the server is
-            // asked which file lies under the path now, and that file is taken over. A file that has to be
-            // published first is only taken over if it is the one the list showed, see below.
+            // asked which file lies under the path now, see `loadAssetForSelection`, and that file is taken
+            // over. A file that has to be published first is only taken over if it is the one the list showed,
+            // see below.
             const asset = await loadAssetForSelection(item, report, selection.signal);
             if (asset == null) {
                 return;

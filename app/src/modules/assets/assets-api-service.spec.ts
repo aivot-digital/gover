@@ -64,6 +64,55 @@ describe('AssetsApiService', () => {
         expect(get.mock.calls[0][1]?.abort).toBeUndefined();
     });
 
+    it('loads the file of a key without its path in the address of the request', async () => {
+        const service = new AssetsApiService();
+        // The server rejects an address with a semicolon in it, so this file cannot be asked for by its path.
+        const listed = {...viewItem, pathFromRoot: '/listen/Gemeinden; Stand 2030.csv', filename: 'Gemeinden; Stand 2030.csv'};
+        const get = vi.spyOn(service, 'get').mockResolvedValue(listed as never);
+
+        const loaded = await service.retrieveAssetByKey('key-1');
+
+        expect(get.mock.calls[0][0]).toBe('/api/assets-by-key/key-1/');
+        // The answer states the file as the answer for its path would.
+        expect(loaded).toMatchObject({
+            key: 'key-1',
+            storageProviderId: 42,
+            storagePathFromRoot: '/listen/Gemeinden; Stand 2030.csv',
+            updated: UPDATED,
+            isPrivate: false,
+            missing: false,
+        });
+    });
+
+    it('lets the caller cancel the loading of the file of a key and ends it after the time limit as well', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(viewItem as never);
+        const timeLimit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeLimit.signal);
+        const first = new AbortController();
+
+        await service.retrieveAssetByKey('key-1', {abort: first.signal});
+        await service.retrieveAssetByKey('key-1', {abort: new AbortController().signal});
+        timeout.mockRestore();
+
+        const [cancelled, timedOut] = get.mock.calls.map((call) => call[1]?.abort);
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([false, false]);
+        first.abort();
+        expect([cancelled?.aborted, timedOut?.aborted]).toEqual([true, false]);
+        // The file picker waits for this answer and cannot be closed meanwhile, as for the file of a path.
+        timeLimit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        expect(timedOut?.aborted).toBe(true);
+    });
+
+    it('leaves the loading of the file of a key without a signal to the time limit of ordinary requests', async () => {
+        const service = new AssetsApiService();
+        const get = vi.spyOn(service, 'get').mockResolvedValue(viewItem as never);
+
+        await service.retrieveAssetByKey('key-1');
+
+        expect(get.mock.calls[0][1]?.abort).toBeUndefined();
+    });
+
     it('states the loaded timestamp when replacing the content', async () => {
         const service = new AssetsApiService();
         const putFormData = vi.spyOn(service, 'putFormData').mockResolvedValue(viewItem as never);

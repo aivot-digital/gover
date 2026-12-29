@@ -61,6 +61,22 @@ export class AssetsApiService extends BaseApiService {
     }
 
     /**
+     * The file that has the key, stated as {@link retrieveInStorageProvider} states the file of a path. This request
+     * names the file by its key alone, so it reaches the server whatever the file is called. A path is part of the
+     * address of its request, and the server rejects an address that contains a semicolon, a percent sign or a
+     * backslash without looking at the request any further: a file with such a name cannot be asked for by its path.
+     */
+    public async retrieveAssetByKey(key: string, options?: RequestOptions): Promise<Asset> {
+        return AssetsApiService.mapViewItemToAsset(
+            await this.retrieveByKey(key, {
+                ...options,
+                // As for the file of a path, see above: the time limit also holds with a signal of the caller.
+                abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
+            }),
+        );
+    }
+
+    /**
      * @param options.basedOnUpdated The state of the file a change without new content is meant for. The server
      * rejects the change with a conflict when the file has changed since.
      * @param options.abortBeforeSend Keeps the change from being sent once it fires, for example while the request
