@@ -940,9 +940,12 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             : isFolderShown
                 ? `${folderCount} Ordner, ${fileCount} ${pluralize(fileCount, 'Datei', 'Dateien')}`
                 : isLoading ? 'Ordner wird geladen…' : '';
+    // A folder the storage no longer has is not called empty: that would say that the storage has it. Without
+    // entries the folder has no rows either that could be marked as missing.
+    const emptyFolderText = isOpenedFolderMissing ? 'Dieser Ordner fehlt im Speicher.' : 'Dieser Ordner ist leer.';
     const emptyTableText = hasActiveSearch
         ? searchHits != null ? 'Keine Treffer für diese Suche.' : undefined
-        : isFolderShown ? 'Dieser Ordner ist leer.' : undefined;
+        : isFolderShown ? emptyFolderText : undefined;
 
     const showFirstPage = (): void => {
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));

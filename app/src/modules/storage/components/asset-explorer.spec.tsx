@@ -1782,6 +1782,46 @@ describe('AssetExplorer folders the storage no longer has', () => {
         });
     });
 
+    describe('when a search states the opened folder as missing that had no entries', () => {
+        const emptyFolder = 'Dieser Ordner ist leer.';
+        const missingOpenedFolder = 'Dieser Ordner fehlt im Speicher.';
+
+        /** Opens the empty folder and lets a search state it as missing. */
+        async function afterSearchStatedEmptyFolderAsMissing() {
+            const user = userEvent.setup();
+            serveFolders({'/': [folder('Alt-Archiv')], '/Alt-Archiv/': []});
+            serveHits([missingFolder]);
+            await renderExplorer();
+            await user.click(await findInTable('Alt-Archiv'));
+            expect(await screen.findByText(emptyFolder)).toBeVisible();
+            searchFor('alt');
+            await showsNames(['Alt-Archiv']);
+            searchFor('');
+            await screen.findByText('0 Ordner, 0 Dateien');
+        }
+
+        it('does not call the folder empty any more', async () => {
+            await afterSearchStatedEmptyFolderAsMissing();
+
+            // The folder has no rows that could be marked as missing. "Empty" would say that the storage has it.
+            expect(await screen.findByText(missingOpenedFolder)).toBeVisible();
+            expect(screen.queryByText(emptyFolder)).not.toBeInTheDocument();
+        });
+
+        it('calls the folder empty again once a later search finds it and its list is loaded anew', async () => {
+            await afterSearchStatedEmptyFolderAsMissing();
+            await screen.findByText(missingOpenedFolder);
+
+            serveHits([folder('Alt-Archiv')]);
+            searchFor('archiv');
+            await showsNames(['Alt-Archiv']);
+            searchFor('');
+
+            expect(await screen.findByText(emptyFolder)).toBeVisible();
+            expect(screen.queryByText(missingOpenedFolder)).not.toBeInTheDocument();
+        });
+    });
+
     it('locks a file at once when its host reports that the storage no longer has it', async () => {
         const user = userEvent.setup();
         const onFileSelect = vi.fn((_item: StorageIndexItem, report: SelectedFileReport) => report.missing());
