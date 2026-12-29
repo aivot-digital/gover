@@ -298,6 +298,12 @@ class FileFormatUtilsTest {
             "txt, text/markdown, false",
             "docx, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, false",
             "odt, no-content-type, false",
+            // The generic type does not name a format.
+            "pdf, application/octet-stream, true",
+            "pdf, Application/Octet-Stream; type=pdf, true",
+            "pdf, application/octet-stream;charset=not-a-charset, false",
+            "pdf, application/octet-stream-pdf, false",
+            "pdf, '', false",
             "dwg, image/vnd.dwg, true"
     })
     void comparesTheContentTypeWithTheExtension(String extension, String contentType, boolean expected) {

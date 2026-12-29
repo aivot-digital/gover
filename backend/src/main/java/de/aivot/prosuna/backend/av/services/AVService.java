@@ -103,9 +103,8 @@ public class AVService {
             return String.format("Der Inhaltstyp der Anlage \"%s\" fehlt. Er muss mit der Datei übermittelt werden.", filename);
         }
 
-        var isGeneric = isGenericContentType(contentType);
         if (!isAllowedContentType(contentType)) {
-            if (!isGeneric) {
+            if (!isGenericContentType(contentType)) {
                 return String.format("Der Inhaltstyp \"%s\" der Anlage \"%s\" ist nicht erlaubt. Speichern Sie die Datei in einem erlaubten Format und laden Sie sie erneut hoch.",
                         contentType, filename);
             }
@@ -117,7 +116,7 @@ public class AVService {
             if (!isAllowedFormat) {
                 return String.format("Der Inhaltstyp der Anlage \"%s\" wurde nicht erkannt. Laden Sie die Datei mit einem anderen Browser hoch oder speichern Sie sie in einem anderen erlaubten Format.", filename);
             }
-        } else if (!isGeneric && !FileFormatUtils.matchesContentType(extension, contentType)) {
+        } else if (!FileFormatUtils.matchesContentType(extension, contentType)) {
             return String.format("Die Dateiendung der Anlage \"%s\" passt nicht zum Inhaltstyp \"%s\". Prüfen Sie, ob die Datei die richtige Endung hat, und laden Sie sie erneut hoch.",
                     filename, contentType);
         }
@@ -150,6 +149,7 @@ public class AVService {
         return splitFilename[splitFilename.length - 1];
     }
 
+    // Only the type without parameters is accepted without an entry on the list, so this comparison is literal.
     private static boolean isGenericContentType(@Nullable String contentType) {
         return MediaType.APPLICATION_OCTET_STREAM_VALUE.equalsIgnoreCase(contentType);
     }

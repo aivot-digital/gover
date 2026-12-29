@@ -89,7 +89,8 @@ public final class FileFormatUtils {
     }
 
     /**
-     * Compares the content type without parameters such as {@code charset}.
+     * Compares the content type without parameters such as {@code charset}. The generic type
+     * {@code application/octet-stream} does not name a format, so it fits every extension.
      */
     public static boolean matchesContentType(@Nonnull String extension, @Nonnull String contentType) {
         var expected = getContentTypes(extension);
@@ -98,7 +99,8 @@ public final class FileFormatUtils {
         }
         try {
             var type = MediaType.parseMediaType(contentType);
-            return expected.contains((type.getType() + "/" + type.getSubtype()).toLowerCase(Locale.ROOT));
+            return MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(type)
+                    || expected.contains((type.getType() + "/" + type.getSubtype()).toLowerCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             return false;
         }

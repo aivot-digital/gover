@@ -323,6 +323,8 @@ class AVServiceTest {
             // The content proves the format, so the generic type is enough.
             "report.pdf, application/octet-stream, %PDF-1.7, true",
             "report.pdf, application/octet-stream, Hinweis, false",
+            // With parameters it needs its own entry on the list.
+            "report.pdf, application/octet-stream;type=pdf, %PDF-1.7, false",
             "report.pdf, application/pdf, %PDF-1.7, true",
             "report.pdf, application/pdf, Hinweis, false",
             "report.pdf, text/plain, %PDF-1.7, false",
@@ -362,6 +364,25 @@ class AVServiceTest {
                 .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), filename, "application/octet-stream", content, allowed);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "report.pdf, application/octet-stream;type=pdf, %PDF-1.7, true",
+            "report.pdf, Application/Octet-Stream;Type=PDF, %PDF-1.7, true",
+            "report.pdf, application/octet-stream;type=pdf, Hinweis, false",
+            "hinweis.md, application/octet-stream;type=pdf, Hinweis, true",
+            // Only the configured parameters are allowed.
+            "report.pdf, application/octet-stream, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;type=doc, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;type=pdf;version=1, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;charset=not-a-charset, %PDF-1.7, false",
+            // A malformed type does not fit any extension, even if it is on the list.
+            "report.pdf, application/;type=pdf, %PDF-1.7, false"
+    })
+    void anExplicitlyAllowedGenericTypeCanHaveParameters(String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream;type=pdf,application/;type=pdf"), filename, contentType, content, allowed);
+    }
+
     @Test
     void passwordProtectedOfficeFilesNeedAnAllowedContentType() throws Exception {
         var passwordProtected = OfficeFileFixture.ole("EncryptedPackage");
@@ -373,6 +394,8 @@ class AVServiceTest {
         assertUpload(new MockEnvironment(), "antrag.docx", "application/octet-stream", passwordProtected, false);
         assertUpload(new MockEnvironment()
                 .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), "antrag.docx", "application/octet-stream", passwordProtected, true);
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream;type=docx"), "antrag.docx", "application/octet-stream;type=docx", passwordProtected, true);
     }
 
     private static void assertUpload(MockEnvironment environment, String filename, String contentType, String content, boolean allowed) throws Exception {
