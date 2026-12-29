@@ -13,7 +13,9 @@ class EmailAddressPatternUtilsTest {
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
             "max@partner.de, max@partner.de, true",
-            "max@partner.de, MAX@Partner.DE, true",
+            "max@partner.de, max@Partner.DE, true",
+            "max@partner.de, MAX@partner.de, false",
+            "Max@partner.de, max@partner.de, false",
             "max@partner.de, maxi@partner.de, false",
             "max@partner.de, max@partner.de.evil.com, false",
             "*@partner.de, a@partner.de, true",

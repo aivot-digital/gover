@@ -432,7 +432,7 @@ function IdentityConfigSlot(props: {
                             <Grid size={{xs: 12}}>
                                 <ChipInputFieldComponent
                                     label="Erlaubte E-Mail-Adressen"
-                                    hint="Geben Sie einzelne E-Mail-Adressen oder mit *@beispiel.de alle Adressen einer Domain an. Andere Adressen erhalten keinen Code. Ohne Eintrag sind alle E-Mail-Adressen erlaubt. Die Liste gilt nicht für Anmeldungen über Identitätsanbieter."
+                                    hint="Geben Sie einzelne E-Mail-Adressen oder mit *@beispiel.de alle Adressen einer Domain an. Bei einzelnen E-Mail-Adressen wird vor dem @ zwischen Groß- und Kleinschreibung unterschieden. Andere Adressen erhalten keinen Code. Ohne Eintrag sind alle E-Mail-Adressen erlaubt. Die Liste gilt nicht für Anmeldungen über Identitätsanbieter."
                                     value={item.allowedMailAddresses}
                                     pasteSeparators={['\n', ',', ';']}
                                     onChange={(val) => {

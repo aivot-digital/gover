@@ -32,9 +32,10 @@ public final class EmailAddressPatternUtils {
             return false;
         }
 
-        return localPart(normalizedPattern).equals(ANY_LOCAL_PART)
-                ? domain(normalizedPattern).equalsIgnoreCase(domain(normalizedAddress))
-                : normalizedPattern.equalsIgnoreCase(normalizedAddress);
+        // Mail servers may treat local parts that differ only in case as separate mailboxes (RFC 5321, section 2.4).
+        var localPart = localPart(normalizedPattern);
+        return domain(normalizedPattern).equalsIgnoreCase(domain(normalizedAddress))
+                && (localPart.equals(ANY_LOCAL_PART) || localPart.equals(localPart(normalizedAddress)));
     }
 
     @Nonnull
