@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.InstanceAssignmentActionNodeV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
@@ -533,12 +534,80 @@ class ProcessAssignmentServiceTest {
     }
 
     @Test
+    void taskOnlyReturnsFromTheParticipantToSomeoneWithThePermissionsOfTheElement() throws Exception {
+        useNodeDefinition(new InstanceAssignmentActionNodeV1(null, null, null));
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        task.setStatus(ProcessTaskStatus.AwaitingCustomer).setAssignedUserId(null).setAssignedCustomerIdentityId("applicant");
+
+        assertThrows(ResponseException.class, () -> service.saveRuntimeAssignment(task, "recipient"));
+        assertNull(task.getAssignedUserId());
+        assertEquals("applicant", task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        verify(tasks, never()).saveAndFlush(any());
+
+        grant("recipient", PROCESS_INSTANCE_REASSIGN);
+        service.saveRuntimeAssignment(task, "recipient");
+        assertEquals("recipient", task.getAssignedUserId());
+        assertNull(task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingStaff, task.getStatus());
+    }
+
+    @Test
     void rejectsRuntimeAssignmentAfterPermissionWithdrawal() throws Exception {
         grant("recipient", PROCESS_INSTANCE_READ);
         assertThrows(ResponseException.class, () -> service.saveRuntimeAssignment(task, "recipient"));
         assertEquals("previous", task.getAssignedUserId());
         verify(tasks, never()).saveAndFlush(any());
         verify(instances).lockAccessById(17L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void instanceAssignmentTasksRequireTheRecipientsOwnReassignPermission(boolean systemAccess) throws Exception {
+        useNodeDefinition(new InstanceAssignmentActionNodeV1(null, null, null));
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        // Neither a deputyship nor the permission for another instance is sufficient.
+        when(instances.hasPermission("recipient", 17L, PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        when(instances.hasPermissionWithoutDeputies("recipient", 18L, PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        when(users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc()).thenReturn(List.of(recipient));
+
+        assertTrue(service.taskOptions("actor", 5L).isEmpty());
+        var error = assertThrows(ResponseException.class, () -> service.reassignTask(actor, 5L, "recipient"));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertThrows(ResponseException.class, () -> service.saveRuntimeAssignment(task, "recipient"));
+        assertEquals("previous", task.getAssignedUserId());
+        verify(tasks, never()).saveAndFlush(any());
+        verifyNoInteractions(audit, events);
+
+        if (systemAccess) {
+            when(systemPermissions.hasPermissionWithoutDeputies("recipient", PROCESS_INSTANCE_REASSIGN)).thenReturn(true);
+        } else {
+            grant("recipient", PROCESS_INSTANCE_REASSIGN);
+        }
+        assertEquals(List.of("recipient"), service.taskOptions("actor", 5L).stream().map(option -> option.id()).toList());
+        assertEquals("recipient", service.reassignTask(actor, 5L, "recipient").getAssignedUserId());
+        task.setAssignedUserId("previous");
+        service.saveRuntimeAssignment(task, "recipient");
+        assertEquals("recipient", task.getAssignedUserId());
+    }
+
+    @Test
+    void otherTasksDoNotRequireTheReassignPermission() throws Exception {
+        useNodeDefinition(mock(ProcessNodeDefinition.class, CALLS_REAL_METHODS));
+        grant("actor", PROCESS_INSTANCE_EDIT_TASK);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        grant("recipient", PROCESS_INSTANCE_EDIT_TASK);
+        when(users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc()).thenReturn(List.of(recipient));
+
+        assertEquals(List.of("recipient"), service.taskOptions("actor", 5L).stream().map(option -> option.id()).toList());
+        assertEquals("recipient", service.reassignTask(actor, 5L, "recipient").getAssignedUserId());
+    }
+
+    private void useNodeDefinition(ProcessNodeDefinition<?> definition) {
+        doReturn(Optional.of(definition)).when(nodeDefinitions).getProcessNodeDefinition(node);
     }
 
     private void grant(String userId, String permission) {
