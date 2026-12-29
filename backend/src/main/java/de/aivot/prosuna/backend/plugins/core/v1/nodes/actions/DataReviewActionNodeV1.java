@@ -1647,6 +1647,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var inputs = runtimeInputs(definition, derived);
         removeOtherData(inputs.getChildren(), earlierDataKeys, "", earlierValues);
         putMissingValues(inputs.getChildren(), processValues(inputs, earlierData), earlierValues);
+        removeOtherLists(inputs.getChildren(), earlierInputs.getChildren(), earlierValues);
 
         var nodeData = nodeData(context, state);
         nodeData.put(OUTPUT_DECISION, port);
@@ -1669,6 +1670,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             states.putAll(internalDerived.getElementStates());
             removeOtherData(internalInputs.getChildren(), earlierDataKeys, "", earlierValues);
             putMissingValues(internalInputs.getChildren(), processValues(internalInputs, earlierData), earlierValues);
+            removeOtherLists(internalInputs.getChildren(), earlierInputs.getChildren(), earlierValues);
         }
         values.putAll(derived.getEffectiveValues());
         states.putAll(derived.getElementStates());
@@ -2548,6 +2550,27 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     }
                 }
                 data.putLiteral(id, rows);
+            }
+        }
+    }
+
+    /**
+     * Removes the lists from the earlier inputs that had other data, see {@link #removeOtherData}. The values contain the
+     * rows of the current inputs for them, and the final write must not apply the order of these rows to the other data.
+     */
+    private static void removeOtherLists(@Nonnull List<BaseFormElement> inputs, @Nonnull List<BaseFormElement> earlierInputs,
+                                         @Nonnull AuthoredElementValues values) {
+        for (var input : inputs) {
+            if (!(input instanceof ReplicatingContainerLayoutElement list)) {
+                continue;
+            }
+            earlierInputs.removeIf(earlier -> earlier.getId().equals(list.getId()) && !DataReviewForm.dataKey(earlier).equals(DataReviewForm.dataKey(list)));
+            if (ReplicatingContainerLayoutElement._formatValue(values.getLiteral(list.getId())) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                earlierInputs.stream()
+                        .filter(earlier -> earlier.getId().equals(list.getId()) && earlier instanceof ReplicatingContainerLayoutElement)
+                        .map(ReplicatingContainerLayoutElement.class::cast)
+                        .forEach(earlier -> rows.stream().filter(row -> row.getValues() != null).forEach(row ->
+                                removeOtherLists(list.getRowChildren(row.getId()), earlier.getRowChildren(row.getId()), row.getValues())));
             }
         }
     }

@@ -796,9 +796,25 @@ final class DataReviewForm {
         }
     }
 
+    /** A list without its own data key gets its rows from the arrays that the fields in the rows address, so these are its data. */
     @Nonnull
     static String dataKey(@Nonnull BaseElement input) {
-        return input instanceof BaseInputElement<?> bound ? Objects.requireNonNullElse(bound.getDestinationKey(), "") : "";
+        return input instanceof ReplicatingContainerLayoutElement list && StringUtils.isNullOrEmpty(list.getDestinationKey())
+                ? rowArrays(list).distinct().sorted().collect(Collectors.joining(", "))
+                : input instanceof BaseInputElement<?> bound ? Objects.requireNonNullElse(bound.getDestinationKey(), "") : "";
+    }
+
+    /** The data keys of the fields in the rows up to the wildcard for these rows. */
+    @Nonnull
+    private static Stream<String> rowArrays(@Nonnull ReplicatingContainerLayoutElement list) {
+        return list.definedChildren().stream()
+                .flatMap(child -> displayedInputs(child, new ComputedElementStates()))
+                // The keys in a list inside the rows end with the wildcard for the rows of that list.
+                .flatMap(input -> input instanceof ReplicatingContainerLayoutElement rows && StringUtils.isNullOrEmpty(rows.getDestinationKey())
+                        ? rowArrays(rows).map(array -> array.substring(0, array.length() - 1))
+                        : Stream.of(dataKey(input)))
+                .filter(key -> key.contains("*"))
+                .map(key -> key.substring(0, key.lastIndexOf('*') + 1));
     }
 
     /** Precedes the element IDs of the fields in a row to form their keys in the review. */

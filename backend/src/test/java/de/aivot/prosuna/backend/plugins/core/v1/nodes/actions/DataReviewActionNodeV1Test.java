@@ -3011,6 +3011,69 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anotherArrayOfAListInAGroupKeepsAllOfItsRows() throws Exception {
+        useChildren();
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setDestinationKey(null);
+        list.setChildren(List.of(text("firstName", "Vorname", "children[*].firstName")));
+        configuration.dataDefinition = group("data", text("name", "Name"), dynamic("person",
+                "[{...element.children[0], children: [{...element.children[0].children[0], destinationKey: (ctx.effectiveValues.name === 'Neu' ? 'next' : 'children') + '[*].firstName'}]}]", list));
+        var children = List.of(Map.of("firstName", "Kim", "ref", 1), Map.of("firstName", "Robin", "ref", 2));
+        for (var next : List.of(
+                List.of(Map.of("firstName", "Ada", "ref", 1), Map.of("firstName", "Tom", "ref", 2), Map.of("firstName", "Eve", "ref", 3)),
+                List.of(Map.of("firstName", "Ada", "ref", 1)),
+                List.<Map<String, Object>>of())) {
+            for (var isParticipant : List.of(true, false)) {
+                task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                        .setProcessData(new HashMap<>(Map.of("name", "Alt", "children", children, "next", next)));
+                if (isParticipant) {
+                    staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")));
+                    var view = participantView();
+                    var input = view.data().putLiteral(choice("name"), "changed").putLiteral("name", "Neu");
+                    assertEquals(next.stream().map(row -> row.get("firstName")).toList(), firstNames(deriveLikeTheController(view, input)));
+                    participantEvent(view, input);
+                    staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+                } else {
+                    var update = correctName(othersCorrect(staffView().data()), "Neu");
+                    assertReplaced(EVENT_ACCEPT, update, "person");
+                    staffEvent(EVENT_ACCEPT, othersCorrect(update));
+                }
+                assertEquals(Map.of("name", "Neu", "children", children, "next", next), task.getProcessData());
+            }
+        }
+    }
+
+    @Test
+    void anotherArrayOfAListInsideARowKeepsAllOfItsRows() throws Exception {
+        useChildren();
+        var hobbies = new ReplicatingContainerLayoutElement();
+        hobbies.setId("hobbies");
+        hobbies.setLabel("Hobbys");
+        hobbies.setChildren(List.of(text("hobby", "Hobby", "summer[*].name")));
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setChildren(List.of(text("season", "Jahreszeit", "season"), dynamic("group",
+                "[{...element.children[0], children: [{...element.children[0].children[0], destinationKey: ctx.effectiveValues.season + '[*].name'}]}]", hobbies)));
+        var summer = List.of(Map.of("name", "Schwimmen", "ref", 1), Map.of("name", "Rudern", "ref", 2));
+        var winter = List.of(Map.of("name", "Rodeln", "ref", 3));
+        for (var isLonger : List.of(false, true)) {
+            var row = Map.of("season", "summer", "summer", isLonger ? winter : summer, "winter", isLonger ? summer : winter);
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                    .setProcessData(new HashMap<>(Map.of("name", "Alt", "children", List.of(row, row))));
+            var update = othersCorrect(staffView().data());
+            for (var index : List.of(0, 1)) {
+                putInRow(update, index, choice("season"), "correct");
+                putInRow(update, index, choice("group"), "correct");
+            }
+            putInRow(update, 1, "season", "winter");
+            putInRow(update, 1, choice("season"), "corrected");
+            putInRow(update, 1, note("season"), "Laut Akte");
+            assertReplaced(EVENT_ACCEPT, update, "group");
+            putInRow(update, 1, choice("group"), "correct");
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(List.of(row, Map.of("season", "winter", "summer", row.get("summer"), "winter", row.get("winter"))), task.getProcessData().get("children"));
+        }
+    }
+
+    @Test
     void anotherListInAGroupKeepsTheHiddenDataOfItsOwnRows() throws Exception {
         useChildren();
         var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);

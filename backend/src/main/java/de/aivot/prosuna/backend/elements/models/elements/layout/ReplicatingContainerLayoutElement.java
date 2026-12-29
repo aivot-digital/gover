@@ -309,6 +309,12 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
         return getChildren();
     }
 
+    /** The elements that all rows have in common before a dynamic structure inside a row changes them. */
+    @Nonnull
+    public List<BaseFormElement> definedChildren() {
+        return getChildren();
+    }
+
     @Nonnull
     @Override
     public ReplicatingContainerLayoutElement setChildren(@Nullable List<BaseFormElement> children) {
