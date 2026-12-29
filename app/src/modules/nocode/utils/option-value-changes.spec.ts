@@ -2,13 +2,14 @@ import {describe, expect, it} from 'vitest';
 import {ConditionOperator} from '../../../data/condition-operator';
 import {ConditionSetOperator} from '../../../data/condition-set-operator';
 import {ElementType} from '../../../data/element-type/element-type';
+import {NoCodeDataType} from '../../../data/no-code-data-type';
 import {type AnyElement} from '../../../models/elements/any-element';
 import {type AnyFormElement} from '../../../models/elements/form/any-form-element';
 import {OptionsSourceType} from '../../../models/elements/form/input/options-source-type';
 import {type SelectFieldElement} from '../../../models/elements/form/input/select-field-element';
 import {type NoCodeOperand} from '../../../models/functions/no-code-expression';
 import {generateElementWithDefaultValues} from '../../../utils/generate-element-with-default-values';
-import {findOptionValueChanges, replaceOptionValues} from './option-value-changes';
+import {findOptionValueChanges, type OptionValueChanges, replaceOptionValues} from './option-value-changes';
 
 /** Options are written as "label|value". */
 function select(options: string[], overrides: Partial<SelectFieldElement> = {}): SelectFieldElement {
@@ -190,6 +191,35 @@ describe('replaceOptionValues', () => {
         } as unknown as AnyFormElement;
 
         expect(replaceOptionValues(element, changes)).toEqual({tree: element, affected: []});
+    });
+
+    // Element IDs, metadata identifiers and data keys are chosen freely, so they can equal the name of a property.
+    it.each<[string, OptionValueChanges]>([['unchanged', new Map()], ['changed', changes]])('leaves test data and identity mappings as they are when option values are %s', (_, currentChanges) => {
+        const element = (value: string) => ({
+            ...generateElementWithDefaultValues(ElementType.Text),
+            id: 'details',
+            metadata: {identityMappings: {conditions: 'givenName'}},
+            visibility: {
+                type: 'NoCode',
+                noCode: {
+                    ...expression(reference('breed'), fixed(value)),
+                    editorMetadata: {
+                        notes: 'Hinweis',
+                        testData: {
+                            version: 1,
+                            elementValues: {conditions: {text: 'sonstiges', type: NoCodeDataType.String, mode: 'value'}},
+                            sourceValues: {processData: {values: {conditions: {text: 'sonstiges', type: NoCodeDataType.String, mode: 'value'}}}},
+                            visibility: {conditions: 'true'},
+                        },
+                    },
+                },
+            },
+        } as unknown as AnyFormElement);
+
+        const {tree, affected} = replaceOptionValues(element('sonstiges'), currentChanges);
+
+        expect(tree).toEqual(element(currentChanges.size > 0 ? 'sonstige' : 'sonstiges'));
+        expect(affected).toHaveLength(currentChanges.size);
     });
 
     it('covers all functions of nested elements without changing the original tree', () => {

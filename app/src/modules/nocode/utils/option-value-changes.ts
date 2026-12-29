@@ -153,7 +153,10 @@ function replaceInExpressions(node: unknown, changes: OptionValueChanges): boole
             update(condition, changes.get(condition.reference), updateValue);
         }
     });
-    for (const child of Object.values(node)) {
+    for (const [key, child] of Object.entries(node)) {
+        // The test data of an expression and the identity mappings of an element contain no expressions. Their keys are chosen
+        // freely, for example as the ID of an element, and can equal the name of a property such as "conditions".
+        if (key === 'editorMetadata' || key === 'metadata') continue;
         replaced = replaceInExpressions(child, changes) || replaced;
     }
     return replaced;
