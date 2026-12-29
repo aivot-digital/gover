@@ -14,7 +14,6 @@ import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
-import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -55,6 +54,8 @@ import java.util.function.BiConsumer;
 @Service
 public class ElementDataTransformService {
     private static final Object PAYLOAD_VALUE_NOT_FOUND = new Object();
+    /** Takes the place of a row that only another list for the same array has. */
+    private static final Map<String, Object> MISSING_ROW = Map.of("values", Map.of());
 
     /**
      * Creates a payload map for the given form tree.
@@ -219,7 +220,7 @@ public class ElementDataTransformService {
         var elementState = computedElementStates.get(element.getId());
         var runtimeElement = resolveRuntimeElement(element, elementState);
         if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
-            if (runtimeElement instanceof LayoutElement<?> layoutElement && !(runtimeElement instanceof SummaryLayoutElement)) {
+            if (runtimeElement instanceof LayoutElement<?> layoutElement) {
                 for (var child : layoutElement.getChildren()) {
                     alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, currentInputs, replicationIndices, rowOrders);
                 }
@@ -251,13 +252,13 @@ public class ElementDataTransformService {
         var rowListSegments = findRowListSegments(replicatingContainer, elementState, currentContainer, !currentRows.isEmpty(), replicationIndices);
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
-        var sharedSegments = rowListSegments.stream()
-                .filter(segments -> rowOrders.containsKey(append(payloadPath, segments)))
+        var sharedOrder = rowListSegments.stream()
+                .map(segments -> rowOrders.get(append(payloadPath, segments)))
+                .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
-        var sharedOrder = sharedSegments == null ? null : rowOrders.get(append(payloadPath, sharedSegments));
         if (sharedOrder != null && !sharedOrder.equals(currentIndices)) {
-            rows = arrangeRows(rows, currentIndices, sharedOrder, readPayloadValue(payload, sharedSegments, 0) instanceof List<?> items ? items.size() : 0);
+            rows = arrangeRows(rows, currentIndices, sharedOrder);
             currentIndices = sharedOrder;
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
@@ -349,30 +350,21 @@ public class ElementDataTransformService {
         }
     }
 
-    /**
-     * Rows that are missing become empty, so nothing is written for them. New rows are paired in their order.
-     *
-     * @param size the number of rows in the array, which missing rows at the end must not extend
-     */
+    /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */
     @Nonnull
     private static List<Object> arrangeRows(@Nonnull List<?> rows,
                                             @Nonnull List<Integer> currentIndices,
-                                            @Nonnull List<Integer> order,
-                                            int size) {
-        var missingRow = Map.of("values", Map.of());
+                                            @Nonnull List<Integer> order) {
         var unusedIndices = new ArrayList<>(currentIndices);
         var arranged = new ArrayList<Object>();
         for (var currentIndex : order) {
             var position = unusedIndices.indexOf(currentIndex);
             if (position < 0) {
-                arranged.add(missingRow);
+                arranged.add(MISSING_ROW);
             } else {
                 arranged.add(rows.get(position));
                 unusedIndices.set(position, null);
             }
-        }
-        while (arranged.size() > size && arranged.getLast() == missingRow) {
-            arranged.removeLast();
         }
         return arranged;
     }
@@ -460,8 +452,7 @@ public class ElementDataTransformService {
 
         if (runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
             collectRowListSegments(replicatingContainer, elementState, replicationIndices, collector);
-        } else if (runtimeElement instanceof LayoutElement<?> layoutElement && !(runtimeElement instanceof SummaryLayoutElement)) {
-            // Summaries only display values, so the rows do not write into the arrays that they show.
+        } else if (runtimeElement instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
                 collectWildcardListSegments(child, computedElementStates, replicationIndices, collector);
             }
@@ -644,6 +635,10 @@ public class ElementDataTransformService {
             }
 
             mappedItems.add(itemPayload);
+        }
+        // Another list decides whether the array gets longer.
+        while (mappedItems.size() > existingItems.size() && rawItems.get(mappedItems.size() - 1) == MISSING_ROW) {
+            mappedItems.removeLast();
         }
 
         writePayloadValue(payload, replicatingContainer.getDestinationKey(), mappedItems, replicationIndices);
