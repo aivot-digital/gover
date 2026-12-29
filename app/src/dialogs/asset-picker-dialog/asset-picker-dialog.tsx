@@ -247,8 +247,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 return null;
             }
             if (isAccessRefused(err)) {
-                // Who may not read this file may not see the other entries that were loaded before either. Left in
-                // the table, a public file among them could still be selected: it is taken over as it is listed.
+                // Who may not read this file may not see the other entries that were loaded before either.
                 setRefusedProviderId(item.storageProviderId);
                 if (isApiError(err) && err.status === 403) {
                     // The rights known in the browser no longer match those on the server.
@@ -271,35 +270,20 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             return;
         }
 
-        const itemAssetKey = typeof item.assetKey === 'string'
-            ? item.assetKey.trim()
-            : '';
-        let assetKey = itemAssetKey;
-        let assetIsPrivate = typeof item.assetIsPrivate === 'boolean'
-            ? item.assetIsPrivate
-            : undefined;
-        let resolvedAsset: Asset | null = null;
-
         try {
             startSelectionProcessing('Datei wird geprüft…');
 
-            if (assetKey.length === 0 || (visibility !== AssetVisibility.All && assetIsPrivate == null)) {
-                resolvedAsset = await loadAssetForSelection(item, reportMissing);
-                if (resolvedAsset == null) {
-                    return;
-                }
-
-                assetKey = resolvedAsset.key.trim();
-                assetIsPrivate = resolvedAsset.isPrivate;
-                if (!isAllowedProvider(resolvedAsset.storageProviderId)) return;
-            }
-
-            if (assetKey.length === 0) {
-                dispatch(showErrorSnackbar('Die ausgewählte Datei ist nicht zugeordnet und kann nicht ausgewählt werden.'));
+            // The row states the file as it was when its list was loaded. By now another file can lie under the
+            // path, or the file can have become private. Taken over as listed, the selection would be the
+            // former file, or a file that is not public where only public ones may be used. So the server is
+            // asked which file lies under the path now, and that file is taken over.
+            const asset = await loadAssetForSelection(item, reportMissing);
+            if (asset == null) {
                 return;
             }
+            if (!isAllowedProvider(asset.storageProviderId)) return;
 
-            if (visibility === AssetVisibility.Public && assetIsPrivate === true) {
+            if (visibility === AssetVisibility.Public && asset.isPrivate === true) {
                 stopSelectionProcessing();
                 if (!canUpdateAssets) {
                     dispatch(showErrorSnackbar(
@@ -312,7 +296,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     ?? 'Unbekannter Speicheranbieter';
 
                 // The question names one file in one state. Only that file may be published by the answer.
-                const confirmedUpdated = resolvedAsset?.updated ?? item.updated;
+                const confirmedUpdated = asset.updated;
                 const reportChangedFile = (): void => {
                     dispatch(showErrorSnackbar(
                         'Die Datei wurde seit Ihrer Auswahl geändert und wurde nicht veröffentlicht. '
@@ -374,7 +358,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
                 startSelectionProcessing('Datei wird veröffentlicht…');
 
-                const assetToPublish = resolvedAsset ?? (await loadAssetForSelection(item, reportMissing));
+                const assetToPublish = await loadAssetForSelection(item, reportMissing);
                 if (assetToPublish == null) {
                     return;
                 }
@@ -382,7 +366,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
                 // While the question was open, another file can have taken the place of the confirmed one or its
                 // content can have changed. It would be published in its stead.
-                if (assetToPublish.key.trim() !== assetKey || assetToPublish.updated !== confirmedUpdated) {
+                if (assetToPublish.key.trim() !== asset.key.trim() || assetToPublish.updated !== confirmedUpdated) {
                     reportChangedFile();
                     return;
                 }
@@ -424,17 +408,12 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 }
             }
 
-            if (visibility === AssetVisibility.Private && assetIsPrivate !== true) {
+            if (visibility === AssetVisibility.Private && asset.isPrivate !== true) {
                 dispatch(showErrorSnackbar('Die ausgewählte Datei ist öffentlich erreichbar und kann hier nicht ausgewählt werden.'));
                 return;
             }
 
-            if (resolvedAsset != null) {
-                selectAsset(resolvedAsset.key, resolvedAsset.storagePathFromRoot, resolvedAsset.storageProviderId);
-                return;
-            }
-
-            selectAsset(assetKey, item.pathFromRoot, item.storageProviderId);
+            selectAsset(asset.key, asset.storagePathFromRoot, asset.storageProviderId);
         } finally {
             stopSelectionProcessing();
         }

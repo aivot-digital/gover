@@ -143,7 +143,11 @@ describe('AssetPickerDialog', () => {
         const changedFileMessage = 'Die Datei wurde seit Ihrer Auswahl geändert und wurde nicht veröffentlicht. '
             + 'Prüfen Sie die Datei und wählen Sie sie erneut aus.';
 
-        /** Opens the dialog for public images and selects the private file as its row in the table shows it. */
+        /**
+         * Opens the dialog for public images and selects the private file as its row in the table shows it. The
+         * picker reads the file before it asks, and once more after the answer: `afterTheQuestion` is what the
+         * server gives then.
+         */
         async function selectPrivateFile(onSelectAsset = vi.fn()) {
             render(
                 <AssetPickerDialog
@@ -184,6 +188,11 @@ describe('AssetPickerDialog', () => {
 
         const reloadToken = () => (assetExplorerSpy.mock.calls.at(-1)?.[0] as {reloadToken: number}).reloadToken;
 
+        /** Lets the server state the private file before the question and answer the read after it the given way. */
+        function afterTheQuestion(answer: () => Promise<unknown>) {
+            retrieveAssetSpy.mockResolvedValueOnce(privateAsset).mockImplementation(answer);
+        }
+
         it('keeps private files available and publishes the confirmed file', async () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockResolvedValue(privateAsset);
@@ -197,6 +206,8 @@ describe('AssetPickerDialog', () => {
                 title: 'Datei öffentlich schalten?',
                 confirmButtonText: 'Öffentlich schalten und auswählen',
             }));
+            // The file is read before the question and once more after the answer.
+            expect(retrieveAssetSpy).toHaveBeenCalledTimes(2);
             expect(retrieveAssetSpy).toHaveBeenCalledWith(privateAsset.storagePathFromRoot, 7);
             // The server only publishes the file in the state the confirmation was given for.
             expect(updateAssetSpy).toHaveBeenCalledWith(
@@ -216,7 +227,7 @@ describe('AssetPickerDialog', () => {
         it('does not publish another file that took the place of the confirmed one', async () => {
             const onSelectAsset = vi.fn();
             // While the question was open, the file was deleted and another one stored under its name.
-            retrieveAssetSpy.mockResolvedValue({...privateAsset, key: 'other-asset-key', updated: '2026-09-11T09:30:00Z'});
+            afterTheQuestion(() => Promise.resolve({...privateAsset, key: 'other-asset-key', updated: '2026-09-11T09:30:00Z'}));
 
             const explorerProps = await selectPrivateFile(onSelectAsset);
 
@@ -232,7 +243,7 @@ describe('AssetPickerDialog', () => {
 
         it('does not publish the confirmed file once its content has changed', async () => {
             const onSelectAsset = vi.fn();
-            retrieveAssetSpy.mockResolvedValue({...privateAsset, updated: '2026-09-11T09:30:00Z'});
+            afterTheQuestion(() => Promise.resolve({...privateAsset, updated: '2026-09-11T09:30:00Z'}));
 
             await selectPrivateFile(onSelectAsset);
 
@@ -260,10 +271,11 @@ describe('AssetPickerDialog', () => {
 
         it('shows nothing loaded before once the server refuses to read the confirmed file', async () => {
             const onSelectAsset = vi.fn();
-            retrieveAssetSpy.mockRejectedValue(refused);
+            afterTheQuestion(() => Promise.reject(refused));
 
             await selectPrivateFile(onSelectAsset);
 
+            expect(confirmSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
             // The entries loaded before may not be seen any more. Left in place, another file of them could still
@@ -275,7 +287,7 @@ describe('AssetPickerDialog', () => {
         });
 
         it('starts the picker anew on request after the server refused to read a file', async () => {
-            retrieveAssetSpy.mockRejectedValue(refused);
+            afterTheQuestion(() => Promise.reject(refused));
             await selectPrivateFile();
 
             fireEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'}));
@@ -301,7 +313,7 @@ describe('AssetPickerDialog', () => {
         it('loads the entries again when the confirmed file is gone', async () => {
             const onSelectAsset = vi.fn();
             // While the question was open, the file was deleted.
-            retrieveAssetSpy.mockRejectedValue(notFound);
+            afterTheQuestion(() => Promise.reject(notFound));
 
             const explorerProps = await selectPrivateFile(onSelectAsset);
 
@@ -321,10 +333,11 @@ describe('AssetPickerDialog', () => {
             const onSelectAsset = vi.fn();
             // After a synchronization the server answers with the entry of a file the storage no longer has: it is
             // marked as missing and has lost its key.
-            retrieveAssetSpy.mockResolvedValue({...privateAsset, key: '', missing: true});
+            afterTheQuestion(() => Promise.resolve({...privateAsset, key: '', missing: true}));
 
             const explorerProps = await selectPrivateFile(onSelectAsset);
 
+            expect(confirmSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -355,15 +368,33 @@ describe('AssetPickerDialog', () => {
         });
     });
 
-    describe('selecting a file that has to be loaded first', () => {
+    describe('loading the selected file before it is taken over', () => {
         const reloadToken = () => (assetExplorerSpy.mock.calls.at(-1)?.[0] as {reloadToken: number}).reloadToken;
+        /** The file as the list of its folder stated it: public, with the key it had then. */
+        const listed = {assetKey: 'key-of-the-listed-file', assetIsPrivate: false};
+        const fileThereNow = {
+            key: 'key-of-the-file-there-now',
+            storageProviderId: 7,
+            storagePathFromRoot: '/branding/logo.png',
+            filename: 'logo.png',
+            created: '2026-09-12T08:00:00Z',
+            updated: '2026-09-12T08:00:00Z',
+            uploaderId: 'user-id',
+            contentType: 'image/png',
+            isPrivate: false,
+            metadata: {},
+        };
 
-        /** Opens the dialog and selects a file whose row does not state the key the selection needs. */
-        async function selectFileWithoutKey(onSelectAsset = vi.fn()) {
+        /**
+         * Opens the dialog and selects a file as its row in the table shows it. Without further details the row
+         * does not state the key the selection needs.
+         */
+        async function selectFile(onSelectAsset = vi.fn(), row: Partial<StorageIndexItem> = {}, visibility?: AssetVisibility) {
             render(
                 <AssetPickerDialog
                     title="Datei auswählen"
                     show
+                    visibility={visibility}
                     onSelectAsset={onSelectAsset}
                     onCancel={vi.fn()}
                 />,
@@ -386,17 +417,72 @@ describe('AssetPickerDialog', () => {
                 metadata: {},
                 created: '2026-09-11T08:00:00Z',
                 updated: '2026-09-11T08:00:00Z',
+                ...row,
             }, reportMissing));
 
             return explorerProps;
         }
+
+        it('takes over the file that lies under the path now, not the one its row states', async () => {
+            const onSelectAsset = vi.fn();
+            // The list is older than the file: another one was stored under the same name since.
+            retrieveAssetSpy.mockResolvedValue(fileThereNow);
+
+            await selectFile(onSelectAsset, listed);
+
+            expect(retrieveAssetSpy).toHaveBeenCalledExactlyOnceWith('/branding/logo.png', 7);
+            expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
+        });
+
+        it('asks before it publishes a file that is private by now although its row states it as public', async () => {
+            const onSelectAsset = vi.fn();
+            const privateByNow = {...fileThereNow, isPrivate: true};
+            retrieveAssetSpy.mockResolvedValue(privateByNow);
+            updateAssetSpy.mockResolvedValue(fileThereNow);
+
+            await selectFile(onSelectAsset, listed, AssetVisibility.Public);
+
+            // Taken over as listed, the private file would end up where only public ones may be used.
+            expect(confirmSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({title: 'Datei öffentlich schalten?'}));
+            expect(updateAssetSpy).toHaveBeenCalledExactlyOnceWith(
+                '/branding/logo.png',
+                {...privateByNow, isPrivate: false},
+                7,
+                undefined,
+                {basedOnUpdated: privateByNow.updated},
+            );
+            expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
+        });
+
+        it('takes over nothing when the person does not want the file to be published', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({...fileThereNow, isPrivate: true});
+            confirmSpy.mockResolvedValue(false);
+
+            await selectFile(onSelectAsset, listed, AssetVisibility.Public);
+
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        it('takes over nothing when the file cannot be loaded, although its row states all the selection needs', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});
+
+            await selectFile(onSelectAsset, listed);
+
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: 'Nicht erreichbar.'}),
+            }));
+        });
 
         it('loads the entries again when the file is gone', async () => {
             const onSelectAsset = vi.fn();
             // The table showed the file, but the storage no longer has it.
             retrieveAssetSpy.mockRejectedValue(notFound);
 
-            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+            const explorerProps = await selectFile(onSelectAsset);
 
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -420,7 +506,7 @@ describe('AssetPickerDialog', () => {
                 missing: true,
             });
 
-            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+            const explorerProps = await selectFile(onSelectAsset);
 
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -434,7 +520,7 @@ describe('AssetPickerDialog', () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockRejectedValue(refused);
 
-            await selectFileWithoutKey(onSelectAsset);
+            await selectFile(onSelectAsset);
 
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent(refusal);
@@ -447,7 +533,7 @@ describe('AssetPickerDialog', () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});
 
-            const explorerProps = await selectFileWithoutKey(onSelectAsset);
+            const explorerProps = await selectFile(onSelectAsset);
 
             expect(onSelectAsset).not.toHaveBeenCalled();
             expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
@@ -495,6 +581,8 @@ describe('AssetPickerDialog', () => {
         const item = {storageProviderId: 3, assetKey: 'asset-key', pathFromRoot: '/file.pdf', directory: false};
         await act(() => onFileSelect(item));
         expect(onSelectAsset).not.toHaveBeenCalled();
+        expect(retrieveAssetSpy).not.toHaveBeenCalled();
+        retrieveAssetSpy.mockResolvedValue({key: 'asset-key', storageProviderId: 7, storagePathFromRoot: '/file.pdf', isPrivate: false});
         await act(() => onFileSelect({...item, storageProviderId: 7}));
         expect(onSelectAsset).toHaveBeenCalledWith('asset-key', '/file.pdf', 7);
     });
