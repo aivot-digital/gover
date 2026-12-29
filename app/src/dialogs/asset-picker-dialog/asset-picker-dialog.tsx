@@ -408,6 +408,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     title: 'Datei öffentlich schalten?',
                     confirmButtonText: 'Öffentlich schalten und auswählen',
                     width: 'md',
+                    // A selection that is discarded while the question is open publishes nothing, so the question
+                    // is closed with it: left open, it could still be confirmed without any effect.
+                    abort: selection.signal,
                     children: (
                         <Stack spacing={2}>
                             <Typography variant="body2">
@@ -450,7 +453,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     ),
                 });
 
-                // A selection that was discarded while the question was open publishes nothing.
+                // A question that was withdrawn with its selection counts as declined.
                 if (!confirmed || selection.signal.aborted) {
                     return;
                 }

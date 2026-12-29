@@ -867,6 +867,22 @@ describe('AssetPickerDialog', () => {
             expect(reportMissing).not.toHaveBeenCalled();
         });
 
+        it('withdraws a question that was still open', async () => {
+            retrieveAssetSpy.mockResolvedValue({...asset, isPrivate: true});
+            confirmSpy.mockReturnValue(new Promise(() => undefined));
+            const {explorer} = await openDialog(vi.fn(), AssetVisibility.Public);
+            await act(async () => {
+                void explorer.onFileSelect(row, report);
+            });
+            const {abort} = confirmSpy.mock.lastCall![0] as {abort: AbortSignal};
+            expect(abort.aborted).toBe(false);
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+
+            // Left open, the question could still be confirmed, although its answer publishes nothing any more.
+            expect(abort.aborted).toBe(true);
+        });
+
         it('does not publish a file whose question was still open', async () => {
             const onSelectAsset = vi.fn();
             const answered = Promise.withResolvers<boolean>();
