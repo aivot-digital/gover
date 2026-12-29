@@ -37,7 +37,7 @@ import {
     ProcessTaskInputSaveState,
     ProcessTaskInputSaveStateChip,
 } from './components/process-task-input-save-state-chip';
-import {applyElementErrorSuppressions, collectChangedElementErrorSuppressionTargets} from '../../../../utils/element-data-utils';
+import {applyElementErrorSuppressions, applyReplacedInputs, collectChangedElementErrorSuppressionTargets} from '../../../../utils/element-data-utils';
 import {deepEquals} from '../../../../utils/equality-utils';
 import {ConfirmDialog} from '../../../../dialogs/confirm-dialog/confirm-dialog';
 import {AuthService} from '../../../../services/auth-service';
@@ -697,6 +697,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                             updatedTaskView.layout,
                             rejectedEventPayloadRef.current,
                             updatedTaskView.data,
+                            errors.elementStates,
                             true,
                         ),
                     ));
@@ -727,6 +728,12 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
                 if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
+                    if (err.details.replacedInputs != null) {
+                        eventPayload = applyReplacedInputs(eventPayload, err.details.replacedInputs);
+                        latestTaskInputDataRef.current = eventPayload;
+                        setTaskInputData(eventPayload);
+                        setTaskInputDataSaveState(ProcessTaskInputSaveState.Waiting);
+                    }
                     rejectedEventPayloadRef.current = eventPayload;
                     setDerivedErrors(err.details);
                 } else if (!isApiUnreachableError(err)) {

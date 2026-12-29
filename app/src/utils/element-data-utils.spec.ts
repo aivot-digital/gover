@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
-import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue} from '../models/element-data';
+import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue, resolveComputedElementSubStateStates} from '../models/element-data';
 import {
     applyElementErrorSuppressions,
     cleanAuthoredElementValues,
@@ -424,6 +424,27 @@ describe('replicating container error suppression', () => {
             {elementId: 'changed', parentRows: []},
             {elementId: 'unrated', parentRows: []},
         ]);
+    });
+
+    it('should suppress a changed choice for a field that a list only adds to its rows at runtime', () => {
+        const frame = {id: 'choice-city', type: ElementType.ReviewFrame, children: [{id: 'city', type: ElementType.Text}]};
+        const definition = {...root, children: [{...rows, children: []}]} as AnyElement;
+        const elementStates = {
+            rows: {
+                override: {...rows, children: [{id: 'details', type: ElementType.GroupLayout, children: []}]} as unknown as AnyElement,
+                subStates: [{id: 'row-1', states: {
+                    details: {override: {id: 'details', type: ElementType.GroupLayout, children: [frame]} as unknown as AnyElement},
+                    'choice-city': {error: 'Bewertung fehlt.'},
+                }}],
+            },
+        };
+        const previousValues = {rows: literalAuthoredValue([{id: 'row-1', values: {}}])};
+        const nextValues = {rows: literalAuthoredValue([{id: 'row-1', values: {'choice-city': literalAuthoredValue('correct')}}])};
+
+        const targets = collectChangedElementErrorSuppressionTargets(definition, previousValues, nextValues, elementStates);
+
+        const suppressed = applyElementErrorSuppressions(createDerivedRuntimeElementData({elementStates}), targets);
+        expect(resolveComputedElementSubStateStates(suppressed.elementStates.rows!.subStates![0])['choice-city']!.error).toBeNull();
     });
 
     it('should treat a deleted row as a container change without suppressing remaining row children', () => {

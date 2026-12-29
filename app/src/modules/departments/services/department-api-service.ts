@@ -6,6 +6,11 @@ import {PublicDepartmentResponseDTO} from '../entities/v-department-shadowed-ent
 // once, often the same one; they share the request while it is pending.
 const pendingPublicRequests = new Map<number, Promise<PublicDepartmentResponseDTO>>();
 
+export interface DepartmentDeletionCheck {
+    /** Includes the processes the current account may not read. */
+    managedProcessCount: number;
+}
+
 interface DepartmentFilter {
     id: number;
     ids: number[];
@@ -43,6 +48,10 @@ export class DepartmentApiService extends BaseCrudApiService<DepartmentEntity, D
             themeId: undefined,
             updated: new Date().toISOString(),
         };
+    }
+
+    public retrieveDeletionCheck(id: number): Promise<DepartmentDeletionCheck> {
+        return this.get<DepartmentDeletionCheck>(`/api/departments/${id}/deletion-check/`);
     }
 
     public retrievePublic(id: number): Promise<PublicDepartmentResponseDTO> {

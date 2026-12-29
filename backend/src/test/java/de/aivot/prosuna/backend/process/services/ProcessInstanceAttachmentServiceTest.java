@@ -153,7 +153,11 @@ class ProcessInstanceAttachmentServiceTest {
         var event = eventCaptor.getValue();
 
         // The access key grants customers access to the instance and must not appear in storage paths.
-        verify(storageService).createFolder(5, "/proc-7/42/attachments");
+        // WebDAV only creates a folder inside an existing parent, so every level is requested in order.
+        var folderOrder = inOrder(storageService);
+        folderOrder.verify(storageService).createFolder(5, "/proc-7");
+        folderOrder.verify(storageService).createFolder(5, "/proc-7/42");
+        folderOrder.verify(storageService).createFolder(5, "/proc-7/42/attachments");
         var storedPathCaptor = ArgumentCaptor.forClass(String.class);
         verify(storageService).storeDocument(eq(5), storedPathCaptor.capture(), any(byte[].class), any(StorageItemMetadata.class));
         assertFalse(storedPathCaptor.getValue().contains(processAccessKey.toString()));
@@ -418,6 +422,29 @@ class ProcessInstanceAttachmentServiceTest {
         assertFalse(due.getRetained());
         assertNull(otherInstance.getRemovedAt());
         verify(attachmentRepository, times(2)).save(any());
+    }
+
+    @Test
+    void settleUploadsOfTask_RemovesAndMovesOnlyUploadsOfTheTask() {
+        var removed = uploadedAttachment(1, 1).setProcessInstanceId(42L);
+        var moved = uploadedAttachment(2, 1).setProcessInstanceId(42L).setAttachmentSetId(3);
+        var foreign = uploadedAttachment(3, 1).setProcessInstanceId(42L).setProcessInstanceTaskId(77L).setAttachmentSetId(4);
+        when(attachmentRepository.findAllById(any())).thenAnswer(invocation -> {
+            var keys = List.copyOf(invocation.<java.util.Collection<UUID>>getArgument(0));
+            return java.util.stream.Stream.of(removed, moved, foreign).filter(attachment -> keys.contains(attachment.getKey())).toList();
+        });
+
+        service.settleUploadsOfTask(42L, 9L, Set.of(removed.getKey(), foreign.getKey()), Map.of(moved.getKey(), 8, foreign.getKey(), 8));
+
+        assertNotNull(removed.getRemovedAt());
+        assertNull(foreign.getRemovedAt());
+        assertEquals(8, moved.getAttachmentSetId());
+        assertEquals(4, foreign.getAttachmentSetId());
+        verify(attachmentSetRepository).deleteById(3);
+
+        when(attachmentRepository.existsByAttachmentSetId(8)).thenReturn(true);
+        service.settleUploadsOfTask(42L, 9L, Set.of(), Map.of(moved.getKey(), 5));
+        verify(attachmentSetRepository, never()).deleteById(8);
     }
 
     @Test

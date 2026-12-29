@@ -121,8 +121,8 @@ export function DataObjectItemDetailsPage() {
                     return `Datenobjekt: ${item?.id ?? 'Unbenannt'}`;
                 }}
                 parentLink={{
-                    label: 'Liste der Datenmodelle',
-                    to: `/data-objects/${dataObjectSchema.key}/items`,
+                    label: 'Liste der Datenobjekte',
+                    to: `/data-objects/${dataObjectSchema.key}`,
                 }}
                 entityType={ServerEntityType.DataObjectItems}
                 getSearchItemId={(item) => `${item.schemaKey},${item.id}`}

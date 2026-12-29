@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
@@ -18,6 +19,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -701,6 +703,81 @@ public class FileUploadMultipartInputService {
                 .stream()
                 .filter(key -> !currentKeys.contains(key))
                 .toList());
+    }
+
+    /**
+     * Adapts the uploads of a task to the output of its form when the form completes the task. A file whose field
+     * disappeared stays with a draft, so that it is there when the field comes back, but later steps must not find it.
+     * A file whose field has another data key by now joins the attachment set of this key.
+     *
+     * @param inputs  the last inputs, which can still reference the files of fields that disappeared
+     * @param derived the data that the form derives from these inputs
+     * @param result  the result of the task, which can keep files in its own way
+     */
+    public void settleUploads(@Nonnull BaseElement layout,
+                              @Nonnull AuthoredElementValues inputs,
+                              @Nonnull DerivedRuntimeElementData derived,
+                              @Nonnull ProcessNodeExecutionResultTaskCompleted result,
+                              @Nonnull Long processInstanceId,
+                              @Nonnull Long processInstanceTaskId) throws ResponseException {
+        var removedKeys = findAttachmentKeys(toJsonValue(inputs));
+        if (removedKeys.isEmpty()) {
+            return;
+        }
+        removedKeys.removeAll(findAttachmentKeys(toJsonValue(derived.getEffectiveValues())));
+        removedKeys.removeAll(findAttachmentKeys(toJsonValue(result.getNodeData())));
+        removedKeys.removeAll(findAttachmentKeys(toJsonValue(result.getProcessData())));
+
+        var uploadFields = new LinkedHashMap<UUID, List<FileUploadInputElement>>();
+        collectUploadFields(ElementStreamUtils.collectRuntimeInputs(layout, derived.getElementStates()).getChildren(),
+                toJsonValue(derived.getEffectiveValues()), uploadFields);
+        var dataKeysBySetId = processInstanceAttachmentSetService
+                .findAllByProcessInstanceIdAndTaskId(processInstanceId, processInstanceTaskId)
+                .stream()
+                .collect(Collectors.toMap(ProcessInstanceAttachmentSetEntity::getId, ProcessInstanceAttachmentSetEntity::getDataKey));
+        var attachmentSetIds = new HashMap<UUID, Integer>();
+        var attachmentSetsByDataKey = new HashMap<String, ProcessInstanceAttachmentSetEntity>();
+        for (var attachment : processInstanceAttachmentService.findAllUploadsOfTask(processInstanceTaskId, dataKeysBySetId.keySet())) {
+            FileUploadInputElement field = null;
+            for (var candidate : uploadFields.getOrDefault(attachment.getKey(), List.of())) {
+                if (resolveAttachmentSetDataKey(candidate).equals(dataKeysBySetId.get(attachment.getAttachmentSetId()))) {
+                    field = null;
+                    break;
+                }
+                field = field == null ? candidate : field;
+            }
+            if (field != null) {
+                attachmentSetIds.put(attachment.getKey(), resolveAttachmentSet(field, resolveAttachmentSetDataKey(field),
+                        processInstanceId, processInstanceTaskId, attachmentSetsByDataKey).getId());
+            }
+        }
+        processInstanceAttachmentService.settleUploadsOfTask(processInstanceId, processInstanceTaskId, removedKeys, attachmentSetIds);
+    }
+
+    @Nullable
+    private static Object toJsonValue(@Nullable Object value) {
+        return JsonMapperFactory.getInstance().convertValue(value, Object.class);
+    }
+
+    /** Finds the upload fields that reference each attachment in the effective values, which are given as JSON. */
+    private static void collectUploadFields(@Nonnull List<BaseFormElement> inputs,
+                                            @Nullable Object values,
+                                            @Nonnull Map<UUID, List<FileUploadInputElement>> uploadFields) {
+        if (!(values instanceof Map<?, ?> valuesById)) {
+            return;
+        }
+        for (var input : inputs) {
+            if (input instanceof FileUploadInputElement upload) {
+                findAttachmentKeys(valuesById.get(upload.getId()))
+                        .forEach(key -> uploadFields.computeIfAbsent(key, ignored -> new ArrayList<>()).add(upload));
+            } else if (input instanceof ReplicatingContainerLayoutElement list && valuesById.get(list.getId()) instanceof List<?> rows) {
+                for (var row : rows) {
+                    if (row instanceof Map<?, ?> rowMap) {
+                        collectUploadFields(list.getRowChildren(rowMap.get("id") instanceof String id ? id : null), rowMap.get("values"), uploadFields);
+                    }
+                }
+            }
+        }
     }
 
     /**

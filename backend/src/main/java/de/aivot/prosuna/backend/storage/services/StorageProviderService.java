@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachments
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -205,6 +206,58 @@ public class StorageProviderService implements EntityService<StorageProviderEnti
         return storageProviderRepository
                 .findById(id)
                 .orElseThrow(ResponseException::notFound);
+    }
+
+    /**
+     * Tests the connection to the storage of a provider and, if requested, whether the storage can be written to.
+     * A read-only provider is never written to, so the writable check is refused for it before the storage is
+     * contacted.
+     *
+     * @throws ResponseException if the requested test must not run for this provider
+     * @throws StorageException  if the storage failed the test
+     */
+    public <T> void testConnection(@Nonnull StorageProviderEntity provider,
+                                   @Nonnull StorageProviderDefinition<T> definition,
+                                   boolean checkWritable) throws ResponseException, StorageException {
+        if (checkWritable && Boolean.TRUE.equals(provider.getReadOnlyStorage())) {
+            throw ResponseException.badRequest(
+                    "Der Speicheranbieter %s (ID %d) ist schreibgeschützt. Die Beschreibbarkeit kann nicht getestet werden.",
+                    StringUtils.quote(provider.getName()),
+                    provider.getId()
+            );
+        }
+
+        testStorage(provider, definition, checkWritable);
+    }
+
+    /**
+     * Tests the connection to the storage of a provider without changing the storage, as an unattended test has to.
+     * Whether the storage can be written to is only checked where the provider is meant to be written to and the
+     * check itself leaves no trace. A provider whose check writes a test object is therefore only tested for its
+     * connection.
+     *
+     * @throws StorageException if the storage failed the test
+     */
+    public <T> void testConnectionWithoutChanges(@Nonnull StorageProviderEntity provider,
+                                                 @Nonnull StorageProviderDefinition<T> definition) throws StorageException {
+        var checkWritable = !Boolean.TRUE.equals(provider.getReadOnlyStorage())
+                && definition.writableCheckLeavesStorageUnchanged();
+
+        testStorage(provider, definition, checkWritable);
+    }
+
+    private <T> void testStorage(@Nonnull StorageProviderEntity provider,
+                                 @Nonnull StorageProviderDefinition<T> definition,
+                                 boolean checkWritable) throws StorageException {
+        T config;
+        try {
+            config = storageProviderConfigurationService
+                    .mapToConfig(provider, definition);
+        } catch (ResponseException e) {
+            throw new StorageException(e, "Fehler beim Konvertieren der Speicheranbieter-Konfiguration.");
+        }
+
+        definition.testConnection(config, checkWritable);
     }
 
     private <T> boolean shouldResync(@Nonnull StorageProviderDefinition<T> def,

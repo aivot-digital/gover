@@ -104,10 +104,6 @@ export function DepartmentsDetailsPageMembers() {
                 filters.deletedUser = false;
                 filters.enabledUser = false;
                 break;
-            case 'deleted':
-                filters.deletedUser = true;
-                filters.enabledUser = undefined;
-                break;
         }
 
         return new VDepartmentMembershipWithDetailsService()
@@ -422,10 +418,6 @@ const Filters = [
     {
         label: 'Inaktiv',
         value: 'inactive',
-    },
-    {
-        label: 'Gelöscht',
-        value: 'deleted',
     },
 ];
 

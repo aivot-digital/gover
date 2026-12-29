@@ -753,6 +753,47 @@ describe('ElementDerivationContext', () => {
         await waitFor(() => expect(onDerive).not.toHaveBeenCalled());
     });
 
+    it('takes over inputs that the server replaced and keeps what was entered meanwhile', async () => {
+        const initial = {field: literalAuthoredValue('A-1'), choice: literalAuthoredValue('correct')};
+        const replacedInputs = {field: literalAuthoredValue('B-2'), choice: null, stamp: literalAuthoredValue('new')};
+        const resolvers: Array<(result: DerivedRuntimeElementData) => void> = [];
+        const derive = vi.fn((_: AuthoredElementValues) => new Promise<DerivedRuntimeElementData>((resolve) => { resolvers.push(resolve); }));
+        const element = {id: 'root', type: ElementType.GroupLayout, children: [
+            {id: 'field', type: ElementType.Text},
+            {id: 'comment', type: ElementType.Text},
+        ]} as AnyElement;
+        let current: AuthoredElementValues = initial;
+        function Harness() {
+            const [values, setValues] = React.useState<AuthoredElementValues>(initial);
+            current = values;
+            return <ElementDerivationContext
+                element={element}
+                authoredElementValues={values}
+                onAuthoredElementValuesChange={setValues}
+                onDerive={derive}
+            />;
+        }
+        render(<Harness/>);
+        const edit = (id: string, value: string) => act(() => {
+            void observeViewProps.mock.lastCall![0].onAuthoredElementValuesChange({...current, [id]: literalAuthoredValue(value)}, [id]);
+        });
+
+        edit('field', 'Eingabe');
+        await act(async () => resolvers[0](createDerivedRuntimeElementData({replacedInputs})));
+        // The replaced input was edited meanwhile, so the server decides about the current inputs again.
+        expect(current.field).toEqual(literalAuthoredValue('Eingabe'));
+        expect(derive).toHaveBeenLastCalledWith(expect.objectContaining({field: literalAuthoredValue('Eingabe')}), expect.anything(), expect.anything());
+
+        edit('comment', 'Notiz');
+        await act(async () => resolvers[1](createDerivedRuntimeElementData({replacedInputs})));
+        expect(current).toEqual({
+            field: literalAuthoredValue('B-2'),
+            comment: literalAuthoredValue('Notiz'),
+            stamp: literalAuthoredValue('new'),
+        });
+        expect(derive).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps values without an element when an element changes', async () => {
         const onAuthoredElementValuesChange = vi.fn();
 

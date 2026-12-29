@@ -17,7 +17,7 @@ import {elementAnchorId, followElementAnchor} from '../../utils/element-anchor';
 import {stringOrDefault} from '../../utils/string-utils';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {IdentityCustomerInputKey} from '../../modules/identity/constants/identity-customer-input-key';
-import {resolveElementState, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
+import {resolveElementState, resolveOverride, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
 
 const noLinkKeys = [SummaryAttachmentsTooLargeKey];
 
@@ -72,11 +72,13 @@ export function collectErrors(
 }
 
 export function _collectErrors(
-    element: AnyElement,
+    definedElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
     derivedData: DerivedRuntimeElementData,
     rowKeys?: (string | number)[],
 ): CollectedError[] {
+    // A dynamic structure can contain other children than the definition, also in each row.
+    const element = resolveOverride(definedElement, derivedData);
     const elementState = resolveElementState(element, derivedData);
 
     if (elementState == null) {

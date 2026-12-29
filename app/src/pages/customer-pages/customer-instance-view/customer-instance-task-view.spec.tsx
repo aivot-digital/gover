@@ -553,14 +553,16 @@ describe('CustomerInstanceTaskView', () => {
 
     it.each([undefined, false])('opens stored attachments through the public task endpoint with download=%s', async (download) => {
         const blob = new Blob(['content']);
-        const getBlob = vi.spyOn(CustomerTaskViewApiService.prototype, 'getBlob').mockResolvedValue(blob);
+        const postBlob = vi.spyOn(CustomerTaskViewApiService.prototype, 'postBlob').mockResolvedValue(blob);
 
         render(<CustomerInstanceTaskView/>);
         await waitFor(() => expect(mocks.downloadAttachment).toBeDefined());
 
         await expect(mocks.downloadAttachment!('stored/key', download)).resolves.toBe(blob);
-        expect(getBlob).toHaveBeenCalledWith(
+        // The inputs tell the server which files the form displays after unsaved edits.
+        expect(postBlob).toHaveBeenCalledWith(
             `/api/public/processes/instance-key/tasks/task-key/attachments/stored%2Fkey/file/?download=${download ?? true}`,
+            createTaskView().data,
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     });
@@ -649,6 +651,26 @@ describe('CustomerInstanceTaskView', () => {
         expectSnackbar('Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.');
         expectActionTypeNotDispatched('shell/setErrorMessage');
         expect(mocks.refreshInstanceStatus).not.toHaveBeenCalled();
+    });
+
+    it('takes over the inputs that the server replaced when it rejects an event', async () => {
+        vi.mocked(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).mockRejectedValue({
+            status: 400,
+            message: 'Prüfen Sie die Angaben und wiederholen Sie die Aktion.',
+            displayableToUser: true,
+            details: {effectiveValues: {}, elementStates: {}, replacedInputs: {field: literalAuthoredValue('B-2')}},
+        });
+        const user = userEvent.setup();
+
+        render(<CustomerInstanceTaskView/>);
+        await user.click(await screen.findByRole('button', {name: 'Daten einreichen'}));
+
+        await waitFor(() => expect(mocks.elementDerivationProps.authoredElementValues).toEqual({field: literalAuthoredValue('B-2')}));
+        expectSnackbar('Prüfen Sie die Angaben und wiederholen Sie die Aktion.');
+        await user.click(await screen.findByRole('button', {name: 'Daten einreichen'}));
+        await waitFor(() => expect(ProcessInstanceTaskApiService.prototype.putCustomerTaskView).toHaveBeenLastCalledWith(
+            'instance-key', 'task-key', {field: literalAuthoredValue('B-2')}, [], 'submit',
+        ));
     });
 
     it('shows expiry and refreshes the task and instance after a late action', async () => {

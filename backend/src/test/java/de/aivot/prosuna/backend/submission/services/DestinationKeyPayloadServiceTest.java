@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
@@ -189,6 +190,50 @@ class DestinationKeyPayloadServiceTest {
 
             assertEquals(Map.of("children", List.of(Map.of("name", "Robin", "school", "B", "ref", 2))), updated);
         }
+    }
+
+    @Test
+    void shouldKeepANewRowThatOnlyOneOfTwoContainersHas() {
+        for (var containerKey : Arrays.asList("children", null)) {
+            var group = new GroupLayoutElement();
+            group.addChild(container("names", containerKey, "childName", (containerKey == null ? "children[*]." : "") + "name"));
+            group.addChild(container("schools", "children", "school", "school"));
+            var currentValues = new AuthoredElementValues()
+                    .putLiteral("names", List.of(row("n1", "childName", "Kim")))
+                    .putLiteral("schools", List.of(row("s1", "school", "A")));
+            var effectiveValues = new EffectiveElementValues();
+            effectiveValues.put("names", List.of(Map.of("id", "n1", "values", Map.of("childName", "Kim")), Map.of("id", "n2", "values", Map.of("childName", "Robin"))));
+            effectiveValues.put("schools", List.of(Map.of("id", "s1", "values", Map.of("school", "A"))));
+
+            var updated = service.buildUpdatedProcessData(List.of(createRoot(group)), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
+                    Map.of("children", List.of(Map.of("name", "Kim", "school", "A", "ref", 1))), currentValues);
+
+            assertEquals(Map.of("children", List.of(Map.of("name", "Kim", "school", "A", "ref", 1), Map.of("name", "Robin"))), updated);
+        }
+    }
+
+    @Test
+    void shouldNotMixTheItemsOfAnArrayThatRowsShowInASummary() {
+        var title = new TextInputElement();
+        title.setId("title");
+        title.setDestinationKey("jobs[*].title");
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(title));
+        var people = container("people", null, "firstName", "people[*].firstName");
+        people.setChildren(new LinkedList<>(List.of(people.getChildren().getFirst(), summary)));
+        var kim = new AuthoredElementValues().putLiteral("firstName", "Kim").putLiteral("title", "Bäckerin");
+        var robin = new AuthoredElementValues().putLiteral("firstName", "Robin").putLiteral("title", "Lehrer");
+        var effectiveValues = new EffectiveElementValues();
+        effectiveValues.put("people", List.of(Map.of("id", "p2", "values", Map.of("firstName", "Robin", "title", "Lehrer"))));
+
+        var updated = service.buildUpdatedProcessData(List.of(createRoot(people)), new DerivedRuntimeElementData().setEffectiveValues(effectiveValues),
+                Map.of("people", List.of(Map.of("firstName", "Kim"), Map.of("firstName", "Robin")),
+                        "jobs", List.of(Map.of("title", "Bäckerin", "ref", 1), Map.of("title", "Lehrer", "ref", 2))),
+                new AuthoredElementValues().putLiteral("people", List.of(new ReplicatingContainerLayoutElementValue().setId("p1").setValues(kim),
+                        new ReplicatingContainerLayoutElementValue().setId("p2").setValues(robin))));
+
+        assertEquals(Map.of("people", List.of(Map.of("firstName", "Robin")), "jobs", List.of(Map.of("title", "Lehrer", "ref", 2))), updated);
     }
 
     @Test

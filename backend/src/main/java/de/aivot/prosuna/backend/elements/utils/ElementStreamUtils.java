@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 public class ElementStreamUtils {
     public static void applyAction(BaseElement element, Consumer<BaseElement> action) {
@@ -109,7 +110,7 @@ public class ElementStreamUtils {
     public static GroupLayoutElement collectRuntimeInputs(@Nonnull BaseElement layout, @Nonnull ComputedElementStates states) {
         var group = new GroupLayoutElement();
         group.setId(layout.getId());
-        return group.setChildren(collectRuntimeInputs(List.of(layout), List.of(), states));
+        return group.setChildren(collectRuntimeInputs(List.of(layout), List.of(), states).all());
     }
 
     /**
@@ -118,18 +119,23 @@ public class ElementStreamUtils {
      * @param notDisplayed the elements that a dynamic structure leaves out
      */
     @Nonnull
-    private static List<BaseFormElement> collectRuntimeInputs(@Nonnull List<? extends BaseElement> elements,
-                                                              @Nonnull List<? extends BaseElement> notDisplayed,
-                                                              @Nonnull ComputedElementStates states) {
+    private static RuntimeInputs collectRuntimeInputs(@Nonnull List<? extends BaseElement> elements,
+                                                      @Nonnull List<? extends BaseElement> notDisplayed,
+                                                      @Nonnull ComputedElementStates states) {
         var inputs = new LinkedHashMap<String, BaseFormElement>();
         // Summaries and left out elements come last, so that they never replace an input with the same ID.
         var remaining = new LinkedList<BaseElement>();
         elements.forEach(element -> collectRuntimeInputs(element, states, inputs, remaining));
+        var writable = new ArrayList<>(inputs.values());
         remaining.addAll(notDisplayed);
         while (!remaining.isEmpty()) {
             collectRuntimeInputs(remaining.removeFirst(), states, inputs, remaining);
         }
-        return new ArrayList<>(inputs.values());
+        return new RuntimeInputs(new ArrayList<>(inputs.values()), writable);
+    }
+
+    /** @param writable the inputs that the form contains outside of summaries, so that it writes their values */
+    private record RuntimeInputs(@Nonnull List<BaseFormElement> all, @Nonnull List<BaseFormElement> writable) {
     }
 
     private static void collectRuntimeInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states,
@@ -159,6 +165,7 @@ public class ElementStreamUtils {
     /** A list with the inputs of each row. Its children are the inputs of all rows, in which an ID can occur several times. */
     private static final class RuntimeList extends ReplicatingContainerLayoutElement {
         private final Map<String, List<BaseFormElement>> rows = new HashMap<>();
+        private final List<BaseFormElement> writableChildren = new ArrayList<>();
 
         @Nonnull
         static RuntimeList of(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<? extends BaseElement> leftOutChildren,
@@ -167,11 +174,16 @@ public class ElementStreamUtils {
             var runtimeList = copyOf(list);
             for (var row : Objects.requireNonNullElse(state.getSubStates(), List.<ComputedElementSubState>of())) {
                 var rowChildren = collectRuntimeInputs(list.getChildren(), leftOutChildren, row.getStates());
-                runtimeList.rows.put(row.getId(), rowChildren);
-                rowChildren.forEach(child -> addChild(children, child));
+                runtimeList.rows.put(row.getId(), rowChildren.all());
+                rowChildren.all().forEach(child -> addChild(children, child));
+                rowChildren.writable().forEach(child -> addChild(runtimeList.writableChildren, child));
             }
             // A list without rows still contains the inputs of its definition.
-            collectRuntimeInputs(list.getChildren(), leftOutChildren, new ComputedElementStates()).forEach(child -> addChild(children, child));
+            var definedChildren = collectRuntimeInputs(list.getChildren(), leftOutChildren, new ComputedElementStates());
+            definedChildren.all().forEach(child -> addChild(children, child));
+            if (runtimeList.rows.isEmpty()) {
+                runtimeList.writableChildren.addAll(definedChildren.writable());
+            }
             runtimeList.setChildren(children);
             return runtimeList;
         }
@@ -200,6 +212,9 @@ public class ElementStreamUtils {
                     var mergedChildren = new ArrayList<>(knownList.getChildren());
                     list.getChildren().forEach(added -> addChild(mergedChildren, added));
                     merged.setChildren(mergedChildren);
+                    // Without rows, a list only knows the inputs of its definition.
+                    Stream.of(knownList, list).filter(part -> !part.rows.isEmpty() || merged.rows.isEmpty())
+                            .forEach(part -> part.writableChildren.forEach(added -> addChild(merged.writableChildren, added)));
                     children.set(index, merged);
                 }
                 return;
@@ -216,6 +231,12 @@ public class ElementStreamUtils {
         @Override
         public List<BaseFormElement> getRowChildren(@Nullable String rowId) {
             return rowId == null ? getChildren() : rows.getOrDefault(rowId, getChildren());
+        }
+
+        @Nonnull
+        @Override
+        public List<BaseFormElement> writableChildren() {
+            return writableChildren;
         }
     }
 

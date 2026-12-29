@@ -1,9 +1,10 @@
-import {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import Alert from '@mui/material/Alert';
 import {useBeforeUnload, useBlocker} from 'react-router-dom';
 import {deepEquals, shallowEquals} from '../utils/equality-utils';
 import {ConfirmDialog} from '../dialogs/confirm-dialog/confirm-dialog';
 import {AuthService} from '../services/auth-service';
+import {registerUnsavedChanges} from './unsaved-changes-registry';
 
 interface ChangeBlockerProps<T> {
     original: T;
@@ -59,6 +60,10 @@ export function useChangeBlocker<T>(props: ChangeBlockerProps<T>) {
 
         return !shallowEquals(original, edited);
     }, [original, edited, useDeepEquals, isActive]);
+
+    // Signing out ends the session before it leaves the page, so neither the handler below nor the route
+    // blocker can ask. The logout asks itself while a page is registered here.
+    useEffect(() => hasChanged ? registerUnsavedChanges() : undefined, [hasChanged]);
 
     useBeforeUnload(useCallback((event: BeforeUnloadEvent) => {
         if (!hasChanged || !AuthService.isAuthenticated()) {

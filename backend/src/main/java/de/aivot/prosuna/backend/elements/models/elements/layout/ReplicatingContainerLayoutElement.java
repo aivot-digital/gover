@@ -300,6 +300,15 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
         return getChildren();
     }
 
+    /**
+     * The elements whose values the rows can write, without those that the runtime inputs of a list only contain for
+     * finding values.
+     */
+    @Nonnull
+    public List<BaseFormElement> writableChildren() {
+        return getChildren();
+    }
+
     @Nonnull
     @Override
     public ReplicatingContainerLayoutElement setChildren(@Nullable List<BaseFormElement> children) {

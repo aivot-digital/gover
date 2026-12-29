@@ -69,9 +69,11 @@ import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -1607,6 +1609,83 @@ class DataChangeActionNodeV1Test {
 
         assertEquals(List.of(Map.of("name", "Bob", "age", 41), Map.of("name", "Dana")),
                 node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members"));
+    }
+
+    @Test
+    void aNewRowStaysIfTheOtherListForTheSameArrayDoesNotHaveIt() throws Exception {
+        var shownMembers = ListRowTestSupport.membersList();
+        shownMembers.setId("shownMembers");
+        shownMembers.getChildren().getFirst().setId("shownName");
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(shownMembers));
+        var withoutOwnKey = ListRowTestSupport.membersList();
+        withoutOwnKey.setDestinationKey(null);
+        ((TextInputElement) withoutOwnKey.getChildren().getFirst()).setDestinationKey("members[*].name");
+
+        for (var lists : List.<List<BaseFormElement>>of(
+                List.of(ListRowTestSupport.membersList(), ListRowTestSupport.rolesList()),
+                List.of(withoutOwnKey, ListRowTestSupport.rolesList()),
+                List.of(ListRowTestSupport.membersList(), summary),
+                List.of(summary, ListRowTestSupport.membersList()))) {
+            var context = staffContext(configuration(lists, null), ListRowTestSupport.PROCESS_DATA);
+            var inputs = node.getStaffTaskView(context).data();
+            inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(0, 1, -1), "memberName", "Dana"));
+
+            assertEquals(List.of(Map.of("name", "Ada", "age", 33), Map.of("name", "Bob", "age", 41), Map.of("name", "Dana")),
+                    withoutNulls(node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData().get("members")));
+        }
+    }
+
+    @Test
+    void aSummaryDoesNotDecideTheRowsOfAComputedList() throws Exception {
+        var shownMembers = ListRowTestSupport.membersList();
+        shownMembers.setId("shownMembers");
+        shownMembers.getChildren().getFirst().setId("shownName");
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(shownMembers));
+        var computed = ListRowTestSupport.computedMembersList("$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))");
+
+        for (var elements : List.of(List.of(summary, computed), List.of(computed, summary))) {
+            var context = staffContext(configuration(elements, null), ListRowTestSupport.PROCESS_DATA);
+            assertEquals(List.of(Map.of("name", "Bob", "age", 41)),
+                    node.onEventFromStaffTaskView(context, node.getStaffTaskView(context).data(), "complete").orElseThrow().getProcessData().get("members"));
+        }
+    }
+
+    /** Fields that nobody has filled in are stored without a value. */
+    private static List<Map<?, ?>> withoutNulls(Object rows) {
+        return ((List<?>) rows).stream().<Map<?, ?>>map(row -> {
+            var values = new HashMap<>((Map<?, ?>) row);
+            values.values().removeIf(Objects::isNull);
+            return values;
+        }).toList();
+    }
+
+    @Test
+    void rowsThatShowAnotherArrayInASummaryDoNotMixItsItems() throws Exception {
+        var name = new TextInputElement();
+        name.setId("memberName");
+        name.setDestinationKey("members[*].name");
+        var title = new TextInputElement();
+        title.setId("jobTitle");
+        title.setDestinationKey("jobs[*].title");
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.setChildren(List.of(title));
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId("membersList");
+        list.setChildren(List.of(name, summary));
+        var bakery = Map.of("title", "Bäckerei", "place", "Musterstadt");
+        var school = Map.of("title", "Schule", "place", "Neustadt");
+        var context = staffContext(configuration(List.of(list), null), Map.of("members", List.of(Map.of("name", "Ada"), Map.of("name", "Bob")), "jobs", List.of(bakery, school)));
+        var inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(1), "memberName", ""));
+
+        var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+        assertEquals(List.of(Map.of("name", "Bob")), processData.get("members"));
+        assertEquals(List.of(school), processData.get("jobs"));
     }
 
     @Test

@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.controllers;
 
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -682,6 +684,62 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void updateSettlesTheUploadsWhenAnEventCompletesTheTask() throws Exception {
+        var result = ProcessNodeExecutionResultTaskCompleted.of("done");
+        var fixture = createFixture(new InlineStaffTaskProcessNodeDefinition(null, result), new TestElementDerivationService(),
+                mock(ProcessNodeExecutionResultHandler.class));
+
+        // A draft can be restored, so saving it settles nothing.
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+        assertEquals(List.of(), fixture.fileUploadMultipartInputService().settledResults);
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "inline-complete", null);
+
+        assertEquals(List.of(result), fixture.fileUploadMultipartInputService().settledResults);
+    }
+
+    @Test
+    void derive_ReturnsTheInputsThatTheProviderReplaced() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var fixture = createFixture(provider, new TestElementDerivationService());
+        var rows = List.of(Map.of("id", "row-1", "values", Map.of()));
+        var inputs = new AuthoredElementValues().putLiteral("file", "A-1").putLiteral("obsolete", "x").putLiteral("same", "y").putLiteral("rows", rows);
+        assertNull(fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs.clone(), null).getReplacedInputs());
+
+        // Reading rows can turn them into objects without changing them.
+        provider.replacedInputs.putLiteral("file", "B-2").putLiteral("same", "y").putLiteral("rows", ReplicatingContainerLayoutElement._formatValue(rows));
+        var derived = fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null);
+
+        var mapper = JsonMapperTestUtils.createMapper();
+        assertEquals(mapper.readTree("""
+                {"file": {"type": "Literal", "value": "B-2"}, "obsolete": null}"""), mapper.valueToTree(derived).get("replacedInputs"));
+        assertFalse(mapper.valueToTree(new DerivedRuntimeElementData()).has("replacedInputs"));
+
+        // An event that is rejected tells the form the same.
+        provider.rejection = ResponseException.badRequest("Prüfen Sie die Angaben.");
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"obsolete\": {\"type\": \"Literal\", \"value\": \"x\"}}", null, null, "complete", null));
+        assertEquals("Prüfen Sie die Angaben.", error.getTitle());
+        assertEquals(Set.of("file", "obsolete", "same", "rows"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getReplacedInputs().keySet());
+    }
+
+    @Test
+    void update_ReturnsTheRowIdsThatItAdoptedWithARejectedEvent() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues())));
+        provider.rejection = ResponseException.badRequest(new DerivedRuntimeElementData());
+        var fixture = createFixture(provider, new TestElementDerivationService());
+
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"list\":{\"type\":\"Literal\",\"value\":[{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}]}}", null, null, "complete", null));
+
+        // The errors in the rows have these IDs, so the page only finds them after it took over the rows.
+        assertEquals(JsonMapperTestUtils.createMapper().readTree("""
+                {"list": {"type": "Literal", "value": [{"id": "first", "values": {}}]}}"""),
+                JsonMapperTestUtils.createMapper().valueToTree(error.getDetails()).get("replacedInputs"));
+    }
+
+    @Test
     void completionForwardsTheConfigurationUsedByTheStaffEvent() throws Exception {
         var result = new ProcessNodeExecutionResultInstanceCompleted();
         var provider = new InlineStaffTaskProcessNodeDefinition(null, result);
@@ -1100,6 +1158,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         private ComputedElementStates receivedElementStates;
         private AuthoredElementValues receivedTrustedData;
         private AuthoredElementValues normalizedInputs;
+        private final List<ProcessNodeExecutionResultTaskCompleted> settledResults = new java.util.ArrayList<>();
         private List<UUID> removableAttachmentKeys = List.of();
         private Long removableAttachmentsTaskId;
 
@@ -1129,6 +1188,17 @@ class StaffProcessInstanceTaskViewControllerTest {
         }
 
         @Override
+        public void settleUploads(BaseElement layout,
+                                  AuthoredElementValues inputs,
+                                  DerivedRuntimeElementData derived,
+                                  ProcessNodeExecutionResultTaskCompleted result,
+                                  Long processInstanceId,
+                                  Long processInstanceTaskId) {
+            assertEquals(List.of(42L, 9L), List.of(processInstanceId, processInstanceTaskId));
+            settledResults.add(result);
+        }
+
+        @Override
         public List<UUID> findRemovableAttachmentKeys(BaseElement layout,
                                                       Long processInstanceId,
                                                       Long processInstanceTaskId) {
@@ -1154,18 +1224,24 @@ class StaffProcessInstanceTaskViewControllerTest {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
         private boolean acceptsInvalidInputs;
+        private ResponseException rejection;
         private boolean retiresReplacedFiles;
         private AuthoredElementValues prefilledValues;
         private ReplicatingContainerLayoutElement nestedList;
         private List<FileUploadInputElement> uploads = List.of();
         private final AuthoredElementValues data = new AuthoredElementValues();
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
+        private final AuthoredElementValues replacedInputs = new AuthoredElementValues();
 
         @Override
         public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
                                                    @Nonnull AuthoredElementValues inputs,
                                                    @Nonnull ElementDerivationOptions options) {
             options.setLockedElementIds(inputs.keySet()).setTrustedAuthoredValues(trustedData);
+            if (!replacedInputs.isEmpty()) {
+                inputs.remove("obsolete");
+                inputs.putAll(replacedInputs);
+            }
         }
 
         @Override
@@ -1178,6 +1254,9 @@ class StaffProcessInstanceTaskViewControllerTest {
                                                @Nonnull AuthoredElementValues update,
                                                @Nonnull DerivedRuntimeElementData derived,
                                                @Nonnull String event) throws ResponseException {
+            if (rejection != null) {
+                throw rejection;
+            }
             if (!acceptsInvalidInputs) {
                 ProcessNodeDefinition.super.validateStaffTaskViewEvent(context, update, derived, event);
             }

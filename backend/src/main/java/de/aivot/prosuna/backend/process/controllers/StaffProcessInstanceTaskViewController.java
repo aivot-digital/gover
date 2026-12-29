@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -234,6 +235,7 @@ public class StaffProcessInstanceTaskViewController {
         }
 
         var inputs = parseInputs(rawInputs);
+        var sentInputs = inputs.clone();
         var cleanEvent = resolveValidStaffEvent(rootLayout, staffView.events(), rawEvent);
         if (rawEvent != null && cleanEvent == null) {
             throw taskViewData.provider.unavailableStaffTaskEvent(rawEvent, inputs);
@@ -260,7 +262,11 @@ public class StaffProcessInstanceTaskViewController {
         var derivedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, derivationOptions);
 
         if (cleanEvent != null) {
-            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
+            try {
+                taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
+            } catch (ResponseException e) {
+                throw e.withReplacedInputs(sentInputs, inputs);
+            }
         }
 
         fileUploadMultipartInputService.validateFiles(files);
@@ -278,9 +284,9 @@ public class StaffProcessInstanceTaskViewController {
 
         if (cleanEvent != null) {
             // The stored files can have other names, and other fields can depend on them.
-            var normalizedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, new ElementDerivationOptions());
-            FileUploadMultipartInputService.requireStoredFiles(normalizedElementData);
-            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, normalizedElementData, cleanEvent);
+            derivedElementData = deriveStaffInputs(taskViewData, context, staffView, inputs, new ElementDerivationOptions());
+            FileUploadMultipartInputService.requireStoredFiles(derivedElementData);
+            taskViewData.provider.validateStaffTaskViewEvent(context, inputs, derivedElementData, cleanEvent);
         }
 
         Optional<ProcessNodeExecutionResult> res;
@@ -302,6 +308,11 @@ public class StaffProcessInstanceTaskViewController {
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
+        }
+
+        if (cleanEvent != null && res.orElse(null) instanceof ProcessNodeExecutionResultTaskCompleted completed && !taskViewData.provider.retiresReplacedFiles()) {
+            fileUploadMultipartInputService.settleUploads(rootLayout, inputs, derivedElementData, completed,
+                    taskViewData.instance().getId(), taskViewData.task().getId());
         }
 
         if(res.isPresent()) {
@@ -480,7 +491,9 @@ public class StaffProcessInstanceTaskViewController {
 
         var derivationOptions = new ElementDerivationOptions()
                 .setSkipErrorsForElementIds(skipErrorsFor);
-        return deriveStaffInputs(taskViewData, context, staffTaskView, authoredElementValues, derivationOptions);
+        var sentInputs = authoredElementValues.clone();
+        return deriveStaffInputs(taskViewData, context, staffTaskView, authoredElementValues, derivationOptions)
+                .setReplacedInputs(sentInputs, authoredElementValues);
     }
 
     private <NodeConfig> TaskViewData<NodeConfig> fetchTaskViewData(
