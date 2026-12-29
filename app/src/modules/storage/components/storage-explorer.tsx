@@ -302,6 +302,13 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         setTablePreferences((kept) => (areSameTablePreferences(kept, preferences) ? kept : preferences));
     }, []);
 
+    // How often the explorer was started anew on request. Every start gets an explorer of its own, as every provider
+    // does: it asks the server for everything again and takes nothing over from the attempt before.
+    const [startCount, setStartCount] = useState(0);
+    const startAnew = useCallback((): void => {
+        setStartCount((count) => count + 1);
+    }, []);
+
     // The notice belongs to the provider it was given for.
     if (withdrawn?.providerId === providerId) {
         return (
@@ -317,9 +324,10 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
     return (
         <StorageExplorerOfProvider
-            key={providerId}
+            key={`${providerId}/${startCount}`}
             {...props}
             onContentWithdrawn={handleContentWithdrawn}
+            onStartAnew={startAnew}
             initialTablePreferences={tablePreferences}
             onTablePreferencesChange={handleTablePreferencesChange}
         />
@@ -328,6 +336,11 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
 interface StorageExplorerOfProviderProps extends StorageExplorerProps {
     onContentWithdrawn: (withdrawal: ContentWithdrawal) => void;
+    /**
+     * Starts the explorer anew. A new attempt after the provider could not be loaded asks for it: the folder was
+     * asked for together with the provider, so its list is as old as the failed attempt or has failed as well.
+     */
+    onStartAnew: () => void;
     /** The settings the table starts with. Later values of this are not taken over: the table has its own by then. */
     initialTablePreferences: ExplorerTablePreferences;
     onTablePreferencesChange: (preferences: ExplorerTablePreferences) => void;
@@ -337,6 +350,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     const {
         providerId,
         onContentWithdrawn,
+        onStartAnew,
         initialTablePreferences,
         onTablePreferencesChange,
         filterMimeTypes,
@@ -386,7 +400,6 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
     const [provider, setProvider] = useState<StorageProviderEntity>();
     const [providerLoadError, setProviderLoadError] = useState(false);
-    const [providerReloadCount, setProviderReloadCount] = useState(0);
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
     const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
@@ -514,7 +527,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         return () => {
             isActive = false;
         };
-    }, [dispatch, providerId, providerReloadCount, reportWithdrawnContent]);
+    }, [dispatch, providerId, reportWithdrawnContent]);
 
     const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath)]);
 
@@ -1207,9 +1220,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                         <Button
                             color="inherit"
                             size="small"
-                            onClick={() => {
-                                setProviderReloadCount((count) => count + 1);
-                            }}
+                            onClick={onStartAnew}
                         >
                             Erneut versuchen
                         </Button>

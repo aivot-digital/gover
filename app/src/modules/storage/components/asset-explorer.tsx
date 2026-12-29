@@ -454,6 +454,13 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
         setTablePreferences((kept) => (areSameTablePreferences(kept, preferences) ? kept : preferences));
     }, []);
 
+    // How often the picker was started anew on request. Every start gets a picker of its own, as every provider
+    // does: it asks the server for everything again and takes nothing over from the attempt before.
+    const [startCount, setStartCount] = useState(0);
+    const startAnew = useCallback((): void => {
+        setStartCount((count) => count + 1);
+    }, []);
+
     // The notice belongs to the provider it was given for.
     if (withdrawn?.providerId === providerId) {
         return (
@@ -469,9 +476,10 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
 
     return (
         <AssetExplorerOfProvider
-            key={providerId}
+            key={`${providerId}/${startCount}`}
             {...props}
             onContentWithdrawn={handleContentWithdrawn}
+            onStartAnew={startAnew}
             initialTablePreferences={tablePreferences}
             onTablePreferencesChange={handleTablePreferencesChange}
         />
@@ -480,6 +488,11 @@ export function AssetExplorer(props: StorageExplorerProps): ReactNode {
 
 interface AssetExplorerOfProviderProps extends StorageExplorerProps {
     onContentWithdrawn: (withdrawal: ContentWithdrawal) => void;
+    /**
+     * Starts the picker anew. A new attempt after the provider could not be loaded asks for it: the folder was
+     * asked for together with the provider, so its list is as old as the failed attempt or has failed as well.
+     */
+    onStartAnew: () => void;
     /** The settings the table starts with. Later values of this are not taken over: the table has its own by then. */
     initialTablePreferences: ExplorerTablePreferences;
     onTablePreferencesChange: (preferences: ExplorerTablePreferences) => void;
@@ -489,6 +502,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const {
         providerId,
         onContentWithdrawn,
+        onStartAnew,
         initialTablePreferences,
         onTablePreferencesChange,
         filterMimeTypes,
@@ -549,7 +563,6 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const [hasProviderLoadError, setHasProviderLoadError] = useState(false);
     const [folderLoadError, setFolderLoadError] = useState(false);
     const [searchLoadError, setSearchLoadError] = useState(false);
-    const [providerReloadCount, setProviderReloadCount] = useState(0);
     const [folderReloadCount, setFolderReloadCount] = useState(0);
     const [searchRetryCount, setSearchRetryCount] = useState(0);
     const [isDownloading, setIsDownloading] = useState(false);
@@ -691,7 +704,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         return () => {
             isActive = false;
         };
-    }, [dispatch, providerId, providerReloadCount]);
+    }, [dispatch, providerId]);
 
     const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath), filterMimeTypes, filterVisibility]);
 
@@ -1441,9 +1454,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                         <Button
                             color="inherit"
                             size="small"
-                            onClick={() => {
-                                setProviderReloadCount((count) => count + 1);
-                            }}
+                            onClick={onStartAnew}
                         >
                             Erneut versuchen
                         </Button>

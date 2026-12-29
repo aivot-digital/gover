@@ -1161,6 +1161,57 @@ describe('AssetExplorer when the server withdraws the content of the storage pro
     });
 });
 
+describe('AssetExplorer when its storage provider cannot be loaded', () => {
+    const providerError = () => screen.findByText('Der Speicheranbieter konnte nicht geladen werden.');
+    const tryAgain = () => within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'});
+    const explorer = (
+        <ThemeProvider theme={theme}>
+            <AssetExplorer providerId={7}/>
+        </ThemeProvider>
+    );
+
+    beforeEach(() => {
+        // The picker logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    it('loads the folder again together with the provider when both could not be loaded', async () => {
+        const user = userEvent.setup();
+        mocks.retrieveStorageProvider.mockRejectedValueOnce(new Error('offline'));
+        mocks.listFolderContent.mockRejectedValueOnce(new Error('offline'));
+        render(explorer);
+        await providerError();
+
+        await user.click(tryAgain());
+
+        // One new attempt is enough: no second failure shows up once the provider is there.
+        expect(await screen.findByText('1 Ordner, 2 Dateien')).toBeVisible();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(mocks.listFolderContent).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows what the folder holds by then, not the list of the attempt that failed', async () => {
+        const user = userEvent.setup();
+        mocks.retrieveStorageProvider.mockRejectedValueOnce(new Error('offline'));
+        // Only the provider could not be loaded; the list of its folder arrived.
+        serveFolders({'/': [folder('Alt'), file('alt.txt')]});
+        render(explorer);
+        await providerError();
+        await waitFor(() => expect(mocks.listFolderContent).toHaveBeenCalledTimes(1));
+        serveFolders({'/': [folder('Neu'), file('neu.txt')]});
+
+        await user.click(tryAgain());
+
+        expect(await screen.findByText('1 Ordner, 1 Datei')).toBeVisible();
+        await showsNames(['Neu', 'neu.txt']);
+        expect(screen.queryByText('alt.txt')).not.toBeInTheDocument();
+        // The folder tree shows the folders of the new list as well.
+        expect(screen.getByRole('button', {name: /Neu/})).toBeVisible();
+        expect(screen.queryByRole('button', {name: /Alt/})).not.toBeInTheDocument();
+        expect(mocks.listFolderContent).toHaveBeenCalledTimes(2);
+    });
+});
+
 describe('AssetExplorer when a folder is opened', () => {
     const rootFolder = [folder('Archiv'), file('urlaub-01.txt'), file('urlaub-02.txt')];
     const archive = [file('rechnung-01.txt', '/Archiv/'), file('rechnung-02.txt', '/Archiv/')];

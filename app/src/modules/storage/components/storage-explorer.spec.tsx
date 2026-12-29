@@ -1078,6 +1078,72 @@ describe('StorageExplorer when its storage provider cannot be loaded', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(mocks.retrieve).toHaveBeenCalledTimes(2);
     });
+
+    const providerError = () => screen.findByText('Der Speicheranbieter konnte nicht geladen werden.');
+    const tryAgain = () => within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'});
+
+    it('loads the folder again together with the provider when both could not be loaded', async () => {
+        const user = userEvent.setup();
+        mocks.retrieve.mockRejectedValueOnce(new Error('offline'));
+        mocks.getFolder.mockRejectedValueOnce(new Error('offline'));
+        render(
+            <ThemeProvider theme={theme}>
+                <StorageExplorer providerId={7}/>
+            </ThemeProvider>,
+        );
+        await providerError();
+
+        await user.click(tryAgain());
+
+        // One new attempt is enough: no second failure shows up once the provider is there.
+        expect(await screen.findByText('1 Ordner, 2 Dateien')).toBeVisible();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(mocks.getFolder).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows what the folder holds by then, not the list of the attempt that failed', async () => {
+        const user = userEvent.setup();
+        mocks.retrieve.mockRejectedValueOnce(new Error('offline'));
+        // Only the provider could not be loaded; the list of its folder arrived.
+        serveFolders({'/': [file('alt.txt')]});
+        render(
+            <ThemeProvider theme={theme}>
+                <StorageExplorer providerId={7}/>
+            </ThemeProvider>,
+        );
+        await providerError();
+        await waitFor(() => expect(mocks.getFolder).toHaveBeenCalledTimes(1));
+        serveFolders({'/': [file('neu.txt')]});
+
+        await user.click(tryAgain());
+
+        expect(await screen.findByText('0 Ordner, 1 Dateien')).toBeVisible();
+        await showsNames(['neu.txt']);
+        expect(screen.queryByText('alt.txt')).not.toBeInTheDocument();
+        expect(mocks.getFolder).toHaveBeenCalledTimes(2);
+    });
+
+    it('fills the folder tree anew as well when the explorer was started in a folder', async () => {
+        const user = userEvent.setup();
+        mocks.retrieve.mockRejectedValueOnce(new Error('offline'));
+        serveFolders({'/': [folder('Alt'), folder('exports')], '/exports/': []});
+        render(
+            <ThemeProvider theme={theme}>
+                <StorageExplorer
+                    providerId={7}
+                    initialPath="/exports/"
+                />
+            </ThemeProvider>,
+        );
+        await providerError();
+        serveFolders({'/': [folder('Neu'), folder('exports')], '/exports/': [file('bericht.txt', '/exports/')]});
+
+        await user.click(tryAgain());
+
+        expect(await screen.findByText('0 Ordner, 1 Dateien')).toBeVisible();
+        expect(screen.getByRole('button', {name: /Neu/})).toBeVisible();
+        expect(screen.queryByRole('button', {name: /Alt/})).not.toBeInTheDocument();
+    });
 });
 
 describe('StorageExplorer when a folder is opened', () => {
