@@ -301,6 +301,30 @@ class AssetControllerTest {
     }
 
     @Test
+    void updateFile_RejectsAVisibilityChangeBasedOnAnOutdatedFile() throws Exception {
+        // The file picker publishes a file in the state the user confirmed. Another file under the same path has
+        // another state.
+        mockStoredPdf(Instant.parse("2030-05-01T12:00:00.000123Z"));
+
+        var exception = assertThrows(ResponseException.class, () -> assetController.updateFile(
+                jwt, 42, null, new AssetRequestDTO(false, null), "2030-05-01T11:00:00Z", request));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals(LockVersioned.CONFLICT_DETAILS, exception.getDetails());
+        verify(assetRepository, never()).save(any());
+    }
+
+    @Test
+    void updateFile_ChangesTheVisibilityBasedOnTheCurrentState() throws Exception {
+        mockStoredPdf(Instant.parse("2030-05-01T12:00:00.000123Z"));
+
+        assetController.updateFile(jwt, 42, null, new AssetRequestDTO(true, null), "2030-05-01T12:00:00.000123Z", request);
+
+        verify(assetRepository).save(any());
+        verify(storageService, never()).storeDocument(anyInt(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
+    }
+
+    @Test
     void updateFileMetadata_RejectsMetadataBasedOnAnOutdatedFile() throws Exception {
         mockStoredPdf(Instant.parse("2030-05-01T12:00:00Z"));
         when(request.getRequestURL()).thenReturn(new StringBuffer("http://localhost/api/assets/42/files-metadata/images/existing.pdf"));

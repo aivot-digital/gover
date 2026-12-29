@@ -15,6 +15,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
@@ -146,6 +147,58 @@ class ProcessTaskExecutionServiceTest {
         assertFalse(execution.executeBackground(1L, 2L, () -> fail("blocked")));
         assertEquals("AwaitingStaff", jdbc.queryForObject("select status from tasks where id = 2", String.class));
         verifyNoInteractions(workRequests, rabbit, logger);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Running, Paused", "Failed, AwaitingCustomer", "Failed, AwaitingPayment", "Failed, AwaitingStaff",
+            "Failed, InProgress", "Failed, Paused", "Paused, AwaitingStaff", "Completed, AwaitingStaff"})
+    void openTasksThatCannotBeProcessedCanStillBeReassigned(ProcessInstanceStatus instanceStatus, ProcessTaskStatus taskStatus) throws Exception {
+        now.set(DEADLINE.minusSeconds(1));
+        when(instances.findById(1L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(instanceStatus)));
+        jdbc.update("update tasks set status = ? where id = 2", taskStatus.name());
+
+        assertEquals("reassigned", execution.executeOnOpenTask(1L, 2L, () -> {}, () -> "reassigned"));
+        assertThrows(ResponseException.class, () -> execution.execute(1L, 2L, () -> {}, () -> fail("cannot be processed")));
+        assertFalse(execution.executeBackground(1L, 2L, () -> fail("cannot be processed")));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessInstanceStatus.class, names = {"Locked", "Aborted"})
+    void tasksOfBlockedInstancesCannotBeReassigned(ProcessInstanceStatus status) {
+        when(instances.findById(1L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(status)));
+
+        var exception = assertThrows(ResponseException.class,
+                () -> execution.executeOnOpenTask(1L, 2L, () -> {}, () -> fail("blocked")));
+
+        assertTrue(ProcessTaskExecutionService.isInstanceBlocked(exception));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Completed", "Aborted", "Failed", "Restarted", "DeadlineExceeded", "Executing"})
+    void finishedAndAutomaticallyExecutingTasksCannotBeReassigned(ProcessTaskStatus status) {
+        jdbc.update("update tasks set status = ? where id = 2", status.name());
+
+        var exception = assertThrows(ResponseException.class,
+                () -> execution.executeOnOpenTask(1L, 2L, () -> {}, () -> fail("finished or executing")));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+    }
+
+    @Test
+    void overdueTasksOfFailedInstancesStayOpenAndCanBeReassigned() throws Exception {
+        when(instances.findById(1L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(1L).setStatus(ProcessInstanceStatus.Failed)));
+
+        assertEquals("reassigned", execution.executeOnOpenTask(1L, 2L, () -> {}, () -> "reassigned"));
+        assertEquals("AwaitingCustomer", jdbc.queryForObject("select status from tasks where id = 2", String.class));
+    }
+
+    @Test
+    void lateReassignmentExpiresTheTaskInstead() {
+        var exception = assertThrows(ResponseException.class,
+                () -> execution.executeOnOpenTask(1L, 2L, () -> {}, () -> fail("expired")));
+
+        assertTrue(ProcessTaskExecutionService.isTaskDeadlineExceeded(exception));
+        assertEquals("DeadlineExceeded", jdbc.queryForObject("select status from tasks where id = 2", String.class));
     }
 
     @Test

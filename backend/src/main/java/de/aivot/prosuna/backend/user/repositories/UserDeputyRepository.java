@@ -44,7 +44,7 @@ public interface UserDeputyRepository extends JpaRepository<UserDeputyEntity, In
             """, nativeQuery = true)
     List<ActiveDeputyProjection> findActiveDeputies(@Nonnull @Param("originalUserIds") Collection<String> originalUserIds);
 
-    void deleteAllByOriginalUserIdOrDeputyUserId(@Nonnull String originalUserId, @Nonnull String deputyUserId);
+    int deleteAllByOriginalUserIdOrDeputyUserId(@Nonnull String originalUserId, @Nonnull String deputyUserId);
 
     interface ActiveDeputyProjection {
         String getOriginalUserId();

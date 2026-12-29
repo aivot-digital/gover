@@ -248,7 +248,11 @@ public class ProcessListService {
         if (Boolean.FALSE.equals(filter.includeTests())) result.add(cb.isNull(r.instance.get("createdForTestClaimId")));
         if (Boolean.FALSE.equals(filter.includeLocked())) result.add(cb.notEqual(r.instance.get("status"), ProcessInstanceStatus.Locked));
         var assignee = nonBlank(filter.assignee(), "all");
-        if (assignee.equals("unassigned")) result.add(cb.isNull(r.owner().get("assignedUserId")));
+        if (assignee.equals("unassigned")) {
+            result.add(cb.isNull(r.owner().get("assignedUserId")));
+            // Tasks handed over to participants have no staff assignment, but the list shows their identity as assignee.
+            if (r.task != null) result.add(cb.isNull(r.task.get("assignedCustomerIdentityId")));
+        }
         // Deputies take over the tasks of the people they represent, while the assignment stays unchanged. Cases are
         // not taken over, so their filter keeps showing only the user's own assignments.
         else if (assignee.equals("mine") && r.task != null) result.add(r.task.get("assignedUserId").in(

@@ -61,7 +61,22 @@ public class ProcessTaskExecutionService {
     @Nullable
     public <T> T execute(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Authorization authorization,
                          @Nonnull Operation<T> operation) throws ResponseException {
-        var outcome = inspectAndExecute(instanceId, taskId, authorization, operation);
+        return valueOrThrow(inspectAndExecute(instanceId, taskId, true, authorization, operation));
+    }
+
+    /**
+     * Runs an operation that changes an open task without processing it, such as a reassignment. Paused tasks and open
+     * tasks of instances that are not running, e.g. failed ones, cannot be processed, but still block deleting their
+     * assignee's account. Deadlines only expire while the instance is running, so overdue tasks can be open as well.
+     */
+    @Nullable
+    public <T> T executeOnOpenTask(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Authorization authorization,
+                                   @Nonnull Operation<T> operation) throws ResponseException {
+        return valueOrThrow(inspectAndExecute(instanceId, taskId, false, authorization, operation));
+    }
+
+    @Nullable
+    private static <T> T valueOrThrow(@Nonnull Outcome<T> outcome) throws ResponseException {
         // Throw only after committing expiry, so a rejected late HTTP request cannot undo the transition.
         if (outcome.failure != null) throw outcome.failure;
         return outcome.value;
@@ -70,7 +85,7 @@ public class ProcessTaskExecutionService {
     /** Returns whether the operation ran; it is skipped when the task has expired or cannot be processed now. */
     public boolean executeBackground(@Nonnull Long instanceId, @Nonnull Long taskId,
                                      @Nonnull Operation<Void> operation) throws ResponseException {
-        return inspectAndExecute(instanceId, taskId, () -> {}, operation).failure == null;
+        return inspectAndExecute(instanceId, taskId, true, () -> {}, operation).failure == null;
     }
 
     /** Records a failed attempt after the action rolled back, provided the same assignment is still active. */
@@ -107,8 +122,8 @@ public class ProcessTaskExecutionService {
     }
 
     @Nonnull
-    private <T> Outcome<T> inspectAndExecute(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Authorization authorization,
-                                             @Nonnull Operation<T> operation) throws ResponseException {
+    private <T> Outcome<T> inspectAndExecute(@Nonnull Long instanceId, @Nonnull Long taskId, boolean processing,
+                                             @Nonnull Authorization authorization, @Nonnull Operation<T> operation) throws ResponseException {
         return inInstance(instanceId, () -> {
             var instance = instances.findById(instanceId).orElseThrow(ResponseException::notFound);
             var task = tasks.findById(taskId).orElseThrow(ResponseException::notFound);
@@ -123,8 +138,10 @@ public class ProcessTaskExecutionService {
                         "Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen. Eine Bearbeitung ist nicht mehr möglich.",
                         Map.of("reason", TASK_DEADLINE_EXCEEDED_REASON)));
             }
-            if (instance.getStatus() != ProcessInstanceStatus.Running || task.getStatus().isTerminal()
-                    || task.getStatus() == ProcessTaskStatus.Paused || task.getStatus() == ProcessTaskStatus.Executing) {
+            // Automatic executions have no assignee yet and only accept their own outcome, so nothing may change them.
+            if (task.getStatus().isTerminal() || task.getStatus() == ProcessTaskStatus.Executing
+                    || processing && (instance.getStatus() != ProcessInstanceStatus.Running
+                    || task.getStatus() == ProcessTaskStatus.Paused)) {
                 return new Outcome<>(null, ResponseException.conflict("Diese Aufgabe kann derzeit nicht bearbeitet werden."));
             }
             return new Outcome<>(operation.run(), null);
