@@ -40,6 +40,10 @@ import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 
 type ProviderLoadError = 'permission' | 'generic';
 
+/** Said when a click finds the row of its file to be outdated and the file cannot be used as that row states it. */
+const CHANGED_SINCE_LISTED_MESSAGE = 'Die ausgewählte Datei wurde geändert, seit die Einträge geladen wurden. '
+    + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.';
+
 /** The key the row of the table states for its file. It is empty for a row that states none. */
 function getListedKey(item: StorageIndexItem): string {
     return typeof item.assetKey === 'string' ? item.assetKey.trim() : '';
@@ -285,6 +289,16 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         lockAndReloadEntries('Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.', reportMissing);
     }, [lockAndReloadEntries]);
 
+    // A click can find out that the file of its row lies elsewhere by now or is gone, and then learn nothing about
+    // the path of the row: the request for the file under the path fails, or its address cannot name the file.
+    // Nothing more can be done with that row, and every further click on it would end the same way. So the
+    // entries are loaded again: their rows state the keys the files have now, and by its key a file is found
+    // whatever it is called.
+    const reloadOutdatedEntries = useCallback((): void => {
+        dispatch(showErrorSnackbar(CHANGED_SINCE_LISTED_MESSAGE));
+        setExplorerReloadToken((token) => token + 1);
+    }, [dispatch]);
+
     /**
      * Loads the file that lies under the path of a row now. Nothing is returned for a file that cannot be taken
      * over, which is reported here, and for a selection that was discarded meanwhile, see `discardSelection`.
@@ -307,6 +321,8 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         // renewal of the session: the dialog cannot be closed while a file is being checked.
         const untilDiscarded = {abort: selection};
         const listedKey = getListedKey(item);
+        // Whether the server has stated that the file of the row does not lie under the path of the row any more.
+        let hasListedFileLeftPath = false;
 
         try {
             let asset: Asset | null = null;
@@ -326,6 +342,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     && listedAsset.storageProviderId === item.storageProviderId
                     && listedAsset.storagePathFromRoot === item.pathFromRoot;
                 asset = liesWhereListed ? listedAsset : null;
+                hasListedFileLeftPath = !liesWhereListed;
             }
             asset ??= await service.retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId, untilDiscarded);
             if (selection.aborted) {
@@ -335,6 +352,11 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 // The server has answered with another file than the one that was clicked: the path lost on its
                 // way what tells the two apart. What the answer says holds for that other file, so nothing of it
                 // is taken over or said about the file that was clicked.
+                if (hasListedFileLeftPath) {
+                    // The row is outdated on top of that, so the file is looked for in entries loaded again.
+                    reloadOutdatedEntries();
+                    return null;
+                }
                 dispatch(showErrorSnackbar(
                     'Die ausgewählte Datei kann nicht verwendet werden, weil Prosuna unter ihrem Pfad eine andere '
                     + 'Datei abgerufen hat. Prüfen Sie den Namen der Datei direkt im Speicher.',
@@ -371,11 +393,16 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     // The rights known in the browser no longer match those on the server.
                     refreshPermissionSet().catch(() => undefined);
                 }
+            } else if (hasListedFileLeftPath) {
+                // This is known once the request by the key was answered, so the request for the file under the
+                // path is the one that failed.
+                reloadOutdatedEntries();
+                return null;
             }
             dispatch(showApiErrorSnackbar(err, 'Die ausgewählte Datei konnte nicht geladen werden.'));
             return null;
         }
-    }, [api, dispatch, lockAndReloadEntries, refreshPermissionSet, reportVanishedFile]);
+    }, [api, dispatch, lockAndReloadEntries, refreshPermissionSet, reloadOutdatedEntries, reportVanishedFile]);
 
     const handleSelectFile = useCallback(async (item: StorageIndexItem, report: SelectedFileReport) => {
         if (item.directory || isProcessingSelectionRef.current) {
@@ -435,10 +462,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     // The question names the file by its name and path, which are the same as in the list. The
                     // person would confirm the publication of a file other than the one the list showed, without
                     // a sign of the change. They select the file again from entries that state it as it is now.
-                    dispatch(showErrorSnackbar(
-                        'Die ausgewählte Datei wurde geändert, seit die Einträge geladen wurden. '
-                        + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.',
-                    ));
+                    dispatch(showErrorSnackbar(CHANGED_SINCE_LISTED_MESSAGE));
                     return;
                 }
 

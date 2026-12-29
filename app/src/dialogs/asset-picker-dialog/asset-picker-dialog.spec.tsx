@@ -66,6 +66,8 @@ describe('AssetPickerDialog', () => {
         + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
     const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
+    /** What a request ends with whose address the server rejects, as for a path with a semicolon in it. */
+    const rejectedAddress = {status: 400, message: 'Bad Request', details: null, displayableToUser: false};
     /** The dialog reads a file with the signal of its selection, so that the read can be cancelled and ends in time. */
     const withSignal = {abort: expect.any(AbortSignal)};
     /** The publication is not sent any more once the selection it belongs to was discarded. */
@@ -442,6 +444,24 @@ describe('AssetPickerDialog', () => {
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
+        it('loads the entries again when the confirmed file lies elsewhere and its path gives no answer', async () => {
+            const onSelectAsset = vi.fn();
+            // While the question was open, the file was renamed. Which file lies under its former path cannot be
+            // learned: the server rejects the address of that request.
+            afterTheQuestion(() => Promise.resolve({...privateAsset, storagePathFromRoot: '/branding/logo-alt.png'}));
+            retrieveAssetSpy.mockRejectedValue(rejectedAddress);
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(confirmSpy).toHaveBeenCalledOnce();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedSinceListedMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
         it('loads the entries again when the confirmed file is gone in the last moment', async () => {
             const onSelectAsset = vi.fn();
             retrieveAssetByKeySpy.mockResolvedValue(privateAsset);
@@ -553,7 +573,6 @@ describe('AssetPickerDialog', () => {
                 assetKey: codeList.key,
                 assetIsPrivate: false,
             };
-            const rejectedAddress = {status: 400, message: 'Bad Request', details: null, displayableToUser: false};
 
             it('takes over a file without asking for it by a path the server would reject', async () => {
                 const onSelectAsset = vi.fn();
@@ -650,6 +669,89 @@ describe('AssetPickerDialog', () => {
                 expect(retrieveAssetByKeySpy).not.toHaveBeenCalled();
                 expect(retrieveAssetSpy).toHaveBeenCalledExactlyOnceWith('/branding/logo.png', 7, withSignal);
                 expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
+            });
+
+            describe('when the file of the row lies elsewhere by now and its path gives no answer', () => {
+                const renamedCodeList = {
+                    ...codeList,
+                    storagePathFromRoot: '/listen/Gemeinden; Stand 2027.csv',
+                    filename: 'Gemeinden; Stand 2027.csv',
+                };
+
+                it('loads the entries again when the server rejects the address of the path', async () => {
+                    const onSelectAsset = vi.fn();
+                    // The file was renamed since its list was loaded, so the server has to be asked which file lies
+                    // under the path of the row. It rejects the address of that request for the semicolon.
+                    retrieveAssetByKeySpy.mockResolvedValue(renamedCodeList);
+                    retrieveAssetSpy.mockRejectedValue(rejectedAddress);
+
+                    const explorerProps = await selectFile(onSelectAsset, codeListRow);
+
+                    expect(onSelectAsset).not.toHaveBeenCalled();
+                    // Before, the failure was all the person saw, and every further click on the row ended the
+                    // same way. The row is known to be outdated: the entries loaded again state the key the file
+                    // has now, and by that key the file is found whatever it is called.
+                    expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        payload: expect.objectContaining({message: changedSinceListedMessage}),
+                    }));
+                    expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+                    // Nothing says that the storage no longer has a file under the path.
+                    expect(reportMissing).not.toHaveBeenCalled();
+                });
+
+                it('loads the entries again as well when no file has the key any more', async () => {
+                    retrieveAssetByKeySpy.mockRejectedValue(notFound);
+                    retrieveAssetSpy.mockRejectedValue(rejectedAddress);
+
+                    const explorerProps = await selectFile(vi.fn(), codeListRow);
+
+                    expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        payload: expect.objectContaining({message: changedSinceListedMessage}),
+                    }));
+                    expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+                });
+
+                it('loads the entries again when the file under the path cannot be loaded for another reason', async () => {
+                    retrieveAssetByKeySpy.mockResolvedValue(listedFileRenamed);
+                    retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});
+
+                    const explorerProps = await selectFile(vi.fn(), listed);
+
+                    expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        payload: expect.objectContaining({message: changedSinceListedMessage}),
+                    }));
+                    expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+                });
+
+                it('loads the entries again when the server answers for the path with another file', async () => {
+                    const onSelectAsset = vi.fn();
+                    retrieveAssetByKeySpy.mockRejectedValue(notFound);
+                    // The path lost on its way what tells the file apart from another one.
+                    retrieveAssetSpy.mockResolvedValue({...fileThereNow, storagePathFromRoot: '/branding/anderes-logo.png'});
+
+                    const explorerProps = await selectFile(onSelectAsset, listed);
+
+                    expect(onSelectAsset).not.toHaveBeenCalled();
+                    expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        payload: expect.objectContaining({message: changedSinceListedMessage}),
+                    }));
+                    expect(reportMissing).not.toHaveBeenCalled();
+                    expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+                });
+
+                it('leaves it to the picker when the server refuses to read the file under the path', async () => {
+                    retrieveAssetByKeySpy.mockResolvedValue(listedFileRenamed);
+                    retrieveAssetSpy.mockRejectedValue(refused);
+
+                    const explorerProps = await selectFile(vi.fn(), listed);
+
+                    // The picker shows its notice in the place of the entries, so there is nothing to load again.
+                    expect(reportAccessRefused).toHaveBeenCalledOnce();
+                    expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                        payload: expect.objectContaining({message: changedSinceListedMessage}),
+                    }));
+                    expect(reloadToken()).toBe(explorerProps.reloadToken);
+                });
             });
         });
 
