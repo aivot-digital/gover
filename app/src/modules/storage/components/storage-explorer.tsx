@@ -103,6 +103,13 @@ interface SearchHits {
     sortModel: GridSortModel;
 }
 
+/** The subfolders the folder tree shows below a folder, together with the request they answer. */
+interface TreeFolders {
+    folders: StorageIndexItem[];
+    /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
+    asOf: number;
+}
+
 const ROOT_PATH = '/';
 const NO_ITEMS: StorageIndexItem[] = [];
 const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
@@ -129,6 +136,26 @@ function isDirectory(item: StorageIndexItem): boolean {
         return item.directory;
     }
     return item.pathFromRoot.endsWith('/');
+}
+
+/**
+ * Takes over the subfolders an answer of the server lists for a folder. A folder is asked for more than once, for
+ * the table and for the folder tree, and the answers can arrive in another order than their requests were sent. For
+ * every folder the answer to the latest request counts: one that was asked for earlier and arrives later does not
+ * bring back the subfolders the tree showed before.
+ */
+function withSubfolders(
+    known: Record<string, TreeFolders>,
+    folderPath: string,
+    items: StorageIndexItem[],
+    asOf: number,
+): Record<string, TreeFolders> {
+    const shown = known[folderPath];
+    if (shown != null && shown.asOf > asOf) {
+        return known;
+    }
+
+    return {...known, [folderPath]: {folders: items.filter((item) => isDirectory(item)), asOf}};
 }
 
 function formatDateTime(dateString: string): string {
@@ -383,10 +410,11 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     const [dialogItem, setDialogItem] = useState<StorageIndexItem>();
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
-    const [folderCache, setFolderCache] = useState<Record<string, StorageIndexItem[]>>({});
+    const [folderCache, setFolderCache] = useState<Record<string, TreeFolders>>({});
+    // The number of the request for a folder sent last, see `TreeFolders.asOf`.
+    const requestCountRef = useRef(0);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
-    const [probedPaths, setProbedPaths] = useState<Record<string, boolean>>({});
     const treeItemGapPx = 5;
     const treeItemHeightPx = 40;
     const isRootPath = currentPath === ROOT_PATH;
@@ -415,27 +443,24 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             [normalizedPath]: true,
         }));
 
-        setProbedPaths((prev) => ({
-            ...prev,
-            [normalizedPath]: true,
-        }));
-
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
         void fetchFolderItems(normalizedPath)
             .then((items) => {
                 if (!isOnScreenRef.current) {
                     return;
                 }
 
-                setFolderCache((prev) => ({
-                    ...prev,
-                    [normalizedPath]: items.filter((item) => isDirectory(item)),
-                }));
+                setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
             })
             .catch((err) => {
                 if (!isOnScreenRef.current) {
                     return;
                 }
 
+                // Nothing is known about the subfolders of the folder. It is closed again: the tree does not
+                // state that it has none, and opening it once more asks for them again.
+                setExpandedPaths((prev) => prev.filter((entry) => entry !== normalizedPath));
                 reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.'));
             })
@@ -456,7 +481,6 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         setDialogItem(undefined);
         setFolderCache({});
         setExpandedPaths([ROOT_PATH]);
-        setProbedPaths({});
         setSearch('');
         setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
         setSearchPage(0);
@@ -500,6 +524,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         let isActive = true;
         setIsLoading(true);
         setFolderLoadError(false);
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
@@ -508,10 +534,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                 // the tree has its top level from the list of the root folder alone. Every provider has an
                 // explorer of its own, so no list of another provider arrives here.
                 if (isOnScreenRef.current) {
-                    setFolderCache((prev) => ({
-                        ...prev,
-                        [normalizedPath]: items.filter((item) => isDirectory(item)),
-                    }));
+                    setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
                 }
 
                 if (!isActive) {
@@ -1012,8 +1035,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         const normalizedPath = normalizeDirectoryPath(path);
         const isLoadingPath = treeLoadingPaths[normalizedPath] === true;
         const cachedChildren = folderCache[normalizedPath];
-        const hasChildren = (cachedChildren?.length ?? 0) > 0;
-        const wasProbed = probedPaths[normalizedPath] === true;
+        const hasChildren = (cachedChildren?.folders.length ?? 0) > 0;
 
         return (
             <Box
@@ -1027,7 +1049,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             >
                 {isLoadingPath ? (
                     <CircularProgress size={13}/>
-                ) : ((cachedChildren != null || wasProbed) && !hasChildren) ? (
+                ) : (cachedChildren != null && !hasChildren) ? (
                     <Tooltip
                         title="Keine Unterordner gefunden"
                         arrow={true}
@@ -1066,7 +1088,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     };
 
     const renderTree = (path: string, depth: number): ReactNode => {
-        const children = folderCache[normalizeDirectoryPath(path)] ?? [];
+        const children = folderCache[normalizeDirectoryPath(path)]?.folders ?? [];
         if (children.length === 0) {
             return null;
         }

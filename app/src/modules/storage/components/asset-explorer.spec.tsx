@@ -1199,6 +1199,79 @@ describe('AssetExplorer when a folder is opened', () => {
     });
 });
 
+describe('AssetExplorer folder tree', () => {
+    const treeEntry = (name: string) => screen.queryByRole('button', {name: new RegExp(name)});
+    const loadSubfolders = () => screen.getByRole('button', {name: 'Unterordner laden'});
+
+    beforeEach(() => {
+        // The explorer logs the failed request.
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    it('shows the subfolders of the list asked for last when an earlier list arrives after it', async () => {
+        const user = userEvent.setup();
+        const earlier = Promise.withResolvers<StorageIndexItem[]>();
+        let archiveRequests = 0;
+        // Opening a folder from the table asks for it twice: first for the folder tree, then for the table.
+        mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => {
+            if (path === '/') {
+                return [folder('Archiv')];
+            }
+            archiveRequests += 1;
+            return archiveRequests === 1 ? await earlier.promise : [folder('Neu', '/Archiv/')];
+        });
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 0 Dateien');
+        await user.click(within(table()).getByText('Archiv'));
+        await showsNames(['Neu']);
+        expect(treeEntry('Neu')).toBeVisible();
+
+        // The answer to the first request arrives last. It lists the subfolder under the name it had before.
+        await act(async () => earlier.resolve([folder('Alt', '/Archiv/')]));
+        await tableHasSettled();
+
+        // The tree and the table show the same state of the folder: the one that was asked for last.
+        expect(treeEntry('Neu')).toBeVisible();
+        expect(treeEntry('Alt')).not.toBeInTheDocument();
+        expect(names()).toEqual(['Neu']);
+    });
+
+    it('does not take a folder whose subfolders could not be loaded for one without subfolders', async () => {
+        const user = userEvent.setup();
+        mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? [folder('Archiv')] : await Promise.reject(new Error('offline'));
+        });
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 0 Dateien');
+
+        await user.click(loadSubfolders());
+        await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({message: 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.'}),
+        })));
+        await tableHasSettled();
+
+        // Nothing is known about the subfolders, so the tree does not state that there are none.
+        expect(screen.queryByLabelText('Keine Unterordner gefunden')).not.toBeInTheDocument();
+
+        // The folder can be opened for another attempt, which loads the subfolders.
+        serveFolders({'/': [folder('Archiv')], '/Archiv/': [folder('Neu', '/Archiv/')]});
+        await user.click(loadSubfolders());
+
+        await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+    });
+
+    it('still states that a folder has no subfolders once the server answered so', async () => {
+        const user = userEvent.setup();
+        serveFolders({'/': [folder('Archiv')], '/Archiv/': [file('bericht.txt', '/Archiv/')]});
+        await renderExplorer();
+        await screen.findByText('1 Ordner, 0 Dateien');
+
+        await user.click(loadSubfolders());
+
+        expect(await screen.findByLabelText('Keine Unterordner gefunden')).toBeVisible();
+    });
+});
+
 describe('AssetExplorer when its entries are to be loaded again', () => {
     const explorer = (reloadToken: number) => (
         <ThemeProvider theme={theme}>
