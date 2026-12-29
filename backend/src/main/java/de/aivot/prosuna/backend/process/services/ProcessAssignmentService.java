@@ -37,15 +37,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.*;
 
 @Service
 public class ProcessAssignmentService {
-    private static final Set<ProcessTaskStatus> ACTIVE_TASK_STATUSES = Set.of(ProcessTaskStatus.Running, ProcessTaskStatus.InProgress,
-            ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
     private static final List<String> INSTANCE_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ);
     private static final List<String> TASK_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final PermissionService permissions;
@@ -500,7 +497,8 @@ public class ProcessAssignmentService {
         if (instances.existsByIdAndStatus(task.getProcessInstanceId(), ProcessInstanceStatus.Locked)) {
             throw ResponseException.conflict("Während der Sperre des Vorgangs können Aufgaben nicht neu zugewiesen werden.");
         }
-        if (!ACTIVE_TASK_STATUSES.contains(task.getStatus())) {
+        // Open tasks also block deleting their assignee's account, so every one of them must be reassignable.
+        if (!ProcessListService.OPEN_TASK_STATUSES.contains(task.getStatus())) {
             throw ResponseException.badRequest("Nur aktive Aufgaben können neu zugewiesen werden.");
         }
         return task;
