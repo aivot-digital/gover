@@ -1035,6 +1035,84 @@ describe('StorageExplorer when the server withdraws the content of the storage p
         expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
     });
 
+    describe('with a refusal for a request that is outdated by the time it is answered', () => {
+        const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));
+
+        /**
+         * Opens "Archiv" from the table, which asks for the folder twice: first for the folder tree, then for the
+         * table. The first request stays open; the second one is answered the given way.
+         */
+        async function openArchive(laterAnswer: () => Promise<StorageIndexItem[]>) {
+            const user = userEvent.setup();
+            const earlier = Promise.withResolvers<StorageIndexItem[]>();
+            let archiveRequests = 0;
+            mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+                if (path === '/') {
+                    return rootFolder;
+                }
+                archiveRequests += 1;
+                return archiveRequests === 1 ? await earlier.promise : await laterAnswer();
+            });
+            await renderExplorer();
+            await screen.findByText('1 Ordner, 1 Dateien');
+            await user.click(within(table()).getByText('Archiv'));
+            return earlier;
+        }
+
+        it('shows nothing loaded before when the later request has only failed for another reason', async () => {
+            const earlier = await openArchive(() => Promise.reject(new Error('offline')));
+            expect(await screen.findByRole('alert')).toHaveTextContent('Der Ordner konnte nicht geladen werden.');
+
+            await act(async () => earlier.reject(refused));
+
+            // A refusal is no passing failure: it says that what was loaded before may not be seen any more. No
+            // answer to a later request says otherwise, so it holds although its request is outdated.
+            expect(await screen.findByText(refusal)).toBeVisible();
+            expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+            expect(screen.queryByText('Archiv')).not.toBeInTheDocument();
+            expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps what is shown when a request that was sent later has been answered since', async () => {
+            const earlier = await openArchive(() => Promise.resolve(archive));
+            await showsNames(['rechnung-01.txt']);
+
+            await act(async () => earlier.reject(refused));
+            await tableHasSettled();
+
+            // The server answered a request that was sent after the refused one: the access was there then.
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(names()).toEqual(['rechnung-01.txt']);
+            expect(mocks.refreshPermissionSet).not.toHaveBeenCalled();
+        });
+
+        it('shows nothing loaded before when the folder of the refused request was left and nothing was answered since', async () => {
+            const user = userEvent.setup();
+            const late = Promise.withResolvers<StorageIndexItem[]>();
+            let rootRequests = 0;
+            mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+                if (path !== '/') {
+                    return await late.promise;
+                }
+                rootRequests += 1;
+                return rootRequests === 1 ? rootFolder : await Promise.reject(new Error('offline'));
+            });
+            await renderExplorer();
+            await screen.findByText('1 Ordner, 1 Dateien');
+            // At this point the entry of the folder tree is the only button named after the folder. Opening the
+            // folder from there asks for it once, for the table.
+            await user.click(screen.getByRole('button', {name: /Archiv/}));
+            await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+            await screen.findByText('Der Ordner konnte nicht geladen werden.');
+
+            await act(async () => late.reject(refused));
+
+            expect(await screen.findByText(refusal)).toBeVisible();
+            expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+            expect(mocks.refreshPermissionSet).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('shows the explorer of another storage provider instead of the notice', async () => {
         const user = userEvent.setup();
         serveHits(numbered(37));

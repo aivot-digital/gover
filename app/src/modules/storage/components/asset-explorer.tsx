@@ -581,6 +581,27 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
     const requestCountRef = useRef(0);
     // The number of the latest request sent for each folder. For a folder the outcome of that request counts.
     const latestRequestByFolderRef = useRef<Record<string, number>>({});
+    // The number of the latest request the server has answered with content. Such an answer confirms that the
+    // account had access when that request was sent.
+    const confirmedAsOfRef = useRef(0);
+    const confirmAccessAsOf = useCallback((asOf: number): void => {
+        confirmedAsOfRef.current = Math.max(confirmedAsOfRef.current, asOf);
+    }, []);
+
+    /**
+     * Reports an answer that withdraws the content, see `ContentWithdrawal`, although its request is outdated by
+     * now. A passing failure of such a request is dropped, because a later request decides what is shown. A
+     * refusal says more than that: what was loaded before may not be seen any more. It only does not hold once the
+     * server has answered a request that was sent later, for then the access was still there afterwards.
+     */
+    const reportOutdatedWithdrawal = useCallback((err: unknown, asOf: number, defaultMessage: string): void => {
+        if (getContentWithdrawal(err) == null || confirmedAsOfRef.current > asOf) {
+            return;
+        }
+
+        reportWithdrawnContent(err);
+        dispatch(showApiErrorSnackbar(err, defaultMessage));
+    }, [dispatch, reportWithdrawnContent]);
     /**
      * Whether the storage no longer has the entry with this path, as far as the answers of the server say by now.
      * `listedAsMissing` is what the list says the entry is taken from; a path that is taken from no list has none.
@@ -647,6 +668,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     return;
                 }
 
+                confirmAccessAsOf(asOf);
                 setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
                 setEntryStates((known) => withAnswerAbout(known, items, asOf));
             })
@@ -657,7 +679,9 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                 if (latestRequestByFolderRef.current[normalizedPath] !== asOf) {
                     // The folder was asked for again since. The outcome of that later request decides what the
                     // tree shows, as it does for answers that arrive in another order: an earlier request that
-                    // fails late neither closes the folder again nor is it reported.
+                    // fails late neither closes the folder again nor is it reported, unless its answer withdraws
+                    // the content.
+                    reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.');
                     return;
                 }
 
@@ -677,7 +701,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     [normalizedPath]: false,
                 }));
             });
-    }, [fetchFolderItems, folderCache, reportWithdrawnContent, treeLoadingPaths]);
+    }, [confirmAccessAsOf, fetchFolderItems, folderCache, reportOutdatedWithdrawal, reportWithdrawnContent, treeLoadingPaths]);
 
     useEffect(() => {
         setCurrentPath(ROOT_PATH);
@@ -728,6 +752,9 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
+                if (isOnScreenRef.current) {
+                    confirmAccessAsOf(asOf);
+                }
                 if (!isActive) {
                     return;
                 }
@@ -738,6 +765,11 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             })
             .catch((err) => {
                 if (!isActive) {
+                    // The table has no use for the failure of a request it no longer waits for. An answer that
+                    // withdraws the content is another matter.
+                    if (isOnScreenRef.current) {
+                        reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.');
+                    }
                     return;
                 }
 
@@ -755,7 +787,16 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         return () => {
             isActive = false;
         };
-    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reloadToken, reportWithdrawnContent]);
+    }, [
+        confirmAccessAsOf,
+        currentPath,
+        fetchFolderItems,
+        folderKey,
+        folderReloadCount,
+        reloadToken,
+        reportOutdatedWithdrawal,
+        reportWithdrawnContent,
+    ]);
 
     // The list of the opened folder states what the folder held when it was loaded. Once the storage has a folder
     // under that path again after it was missing, the list is loaded anew, so that the table shows what the
@@ -821,6 +862,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                     return;
                 }
 
+                confirmAccessAsOf(asOf);
                 setSearchResults({
                     searchKey,
                     rows: page.content,
@@ -857,6 +899,7 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             abortController.abort();
         };
     }, [
+        confirmAccessAsOf,
         dispatch,
         filterMimeTypes,
         filterVisibility,

@@ -431,10 +431,31 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
     const [folderCache, setFolderCache] = useState<Record<string, TreeFolders>>({});
-    // The number of the request for a folder sent last, see `TreeFolders.asOf`.
+    // The number of the request sent last, see `TreeFolders.asOf`. Requests are numbered in the order they are sent.
     const requestCountRef = useRef(0);
     // The number of the latest request sent for each folder. For a folder the outcome of that request counts.
     const latestRequestByFolderRef = useRef<Record<string, number>>({});
+    // The number of the latest request the server has answered with content. Such an answer confirms that the
+    // account had access when that request was sent.
+    const confirmedAsOfRef = useRef(0);
+    const confirmAccessAsOf = useCallback((asOf: number): void => {
+        confirmedAsOfRef.current = Math.max(confirmedAsOfRef.current, asOf);
+    }, []);
+
+    /**
+     * Reports an answer that withdraws the content, see `ContentWithdrawal`, although its request is outdated by
+     * now. A passing failure of such a request is dropped, because a later request decides what is shown. A
+     * refusal says more than that: what was loaded before may not be seen any more. It only does not hold once the
+     * server has answered a request that was sent later, for then the access was still there afterwards.
+     */
+    const reportOutdatedWithdrawal = useCallback((err: unknown, asOf: number, defaultMessage: string): void => {
+        if (getContentWithdrawal(err) == null || confirmedAsOfRef.current > asOf) {
+            return;
+        }
+
+        reportWithdrawnContent(err);
+        dispatch(showApiErrorSnackbar(err, defaultMessage));
+    }, [dispatch, reportWithdrawnContent]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
     const treeItemGapPx = 5;
@@ -476,6 +497,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                     return;
                 }
 
+                confirmAccessAsOf(asOf);
                 setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
             })
             .catch((err) => {
@@ -485,7 +507,9 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                 if (latestRequestByFolderRef.current[normalizedPath] !== asOf) {
                     // The folder was asked for again since. The outcome of that later request decides what the
                     // tree shows, as it does for answers that arrive in another order: an earlier request that
-                    // fails late neither closes the folder again nor is it reported.
+                    // fails late neither closes the folder again nor is it reported, unless its answer withdraws
+                    // the content.
+                    reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.');
                     return;
                 }
 
@@ -505,7 +529,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                     [normalizedPath]: false,
                 }));
             });
-    }, [fetchFolderItems, folderCache, reportWithdrawnContent, treeLoadingPaths]);
+    }, [confirmAccessAsOf, fetchFolderItems, folderCache, reportOutdatedWithdrawal, reportWithdrawnContent, treeLoadingPaths]);
 
     useEffect(() => {
         setCurrentPath(normalizeDirectoryPath(initialPath ?? ROOT_PATH));
@@ -567,6 +591,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                 // explorer of its own, so no list of another provider arrives here. What an outdated list says
                 // is only preliminary for the tree.
                 if (isOnScreenRef.current) {
+                    confirmAccessAsOf(asOf);
                     setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf, !isActive));
                 }
 
@@ -578,6 +603,11 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             })
             .catch((err) => {
                 if (!isActive) {
+                    // The table has no use for the failure of a request it no longer waits for. An answer that
+                    // withdraws the content is another matter.
+                    if (isOnScreenRef.current) {
+                        reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.');
+                    }
                     return;
                 }
 
@@ -595,7 +625,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         return () => {
             isActive = false;
         };
-    }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reportWithdrawnContent]);
+    }, [confirmAccessAsOf, currentPath, fetchFolderItems, folderKey, folderReloadCount, reportOutdatedWithdrawal, reportWithdrawnContent]);
 
     // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
     // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
@@ -650,6 +680,8 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
         const abortController = new AbortController();
         setIsSearching(true);
         setSearchLoadError(false);
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
 
         // The search answers page by page. Each page is requested in the size and order the table shows.
         new StorageProvidersApiService()
@@ -666,6 +698,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
                     return;
                 }
 
+                confirmAccessAsOf(asOf);
                 setSearchResults({
                     searchKey,
                     rows: page.content,
@@ -701,6 +734,7 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
             abortController.abort();
         };
     }, [
+        confirmAccessAsOf,
         dispatch,
         pageSize,
         providerId,
