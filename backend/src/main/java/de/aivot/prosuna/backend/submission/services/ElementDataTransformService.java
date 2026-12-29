@@ -278,6 +278,9 @@ public class ElementDataTransformService {
 
         var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
         var alignedItems = resolveExistingReplicatingContainerItems(payload, replicatingContainer, replicationIndices);
+        if (!hasOwnRows) {
+            removeMissingValues(replicatingContainer, elementState, rows, currentRows, currentIndices, payload, replicationIndices);
+        }
         for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
             if (rowValues == null) {
@@ -288,10 +291,6 @@ public class ElementDataTransformService {
             // A shared array can have more rows than the values of this container.
             var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
             var currentRowValues = currentRow == null ? null : currentRow.getValues();
-            if (!hasOwnRows) {
-                removeMissingValues(replicatingContainer, resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
-                        rowValues, payload, appendReplicationIndex(replicationIndices, rowIndex), rowIndex, currentRow != null);
-            }
             for (var child : replicatingContainer.getChildren()) {
                 alignRows(
                         child,
@@ -312,33 +311,42 @@ public class ElementDataTransformService {
 
     /**
      * The rows of a form without own array can belong to several arrays, of which some are shorter. Without a value, a row
-     * must not extend an array that does not contain it.
-     *
-     * @param isCurrentRow whether the row was there before. A new row without any value stays as an empty one.
+     * must not extend an array that did not contain it, unless a later row extends the array anyway. A new row without any
+     * value stays as an empty one.
      */
     private void removeMissingValues(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                     @Nonnull ComputedElementStates rowStates,
-                                     @Nonnull Map<String, Object> rowValues,
+                                     @Nullable ComputedElementState containerState,
+                                     @Nonnull List<?> rows,
+                                     @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                     @Nonnull List<Integer> currentIndices,
                                      @Nonnull Map<String, Object> payload,
-                                     @Nonnull List<Integer> rowIndices,
-                                     int rowIndex,
-                                     boolean isCurrentRow) {
-        var idsBySegments = new LinkedHashMap<List<String>, List<String>>();
-        // The last index belongs to the row itself, so its wildcard stays.
-        var surroundingIndices = rowIndices.subList(0, rowIndices.size() - 1);
-        for (var child : replicatingContainer.getChildren()) {
-            collectWildcardListSegments(child, rowStates, surroundingIndices,
-                    (segments, id) -> idsBySegments.computeIfAbsent(segments, key -> new ArrayList<>()).add(id));
-        }
-        if (!isCurrentRow && idsBySegments.values().stream().flatMap(List::stream).allMatch(id -> rowValues.get(id) == null)) {
-            return;
-        }
-        idsBySegments.forEach((segments, ids) -> {
-            var isMissing = !(readPayloadValue(payload, segments, 0) instanceof List<?> items) || items.size() <= rowIndex;
-            if (isMissing && ids.stream().allMatch(id -> rowValues.get(id) == null)) {
-                ids.forEach(rowValues::remove);
+                                     @Nonnull List<Integer> replicationIndices) {
+        var extendedSegments = new HashSet<List<String>>();
+        for (var rowIndex = rows.size() - 1; rowIndex >= 0; rowIndex--) {
+            var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
+            if (rowValues == null) {
+                continue;
             }
-        });
+            var idsBySegments = new LinkedHashMap<List<String>, List<String>>();
+            var rowStates = resolveReplicatingContainerItemStates(containerState, rows.get(rowIndex), rowIndex);
+            for (var child : replicatingContainer.getChildren()) {
+                collectWildcardListSegments(child, rowStates, replicationIndices,
+                        (segments, id) -> idsBySegments.computeIfAbsent(segments, key -> new ArrayList<>()).add(id));
+            }
+            var currentIndex = currentIndices.get(rowIndex);
+            var isNewEmptyRow = currentIndex < 0 && idsBySegments.values().stream().flatMap(List::stream).allMatch(id -> rowValues.get(id) == null);
+            var currentRowValues = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex).getValues() : null;
+            for (var entry : idsBySegments.entrySet()) {
+                var ids = entry.getValue();
+                var isMissing = (!(readPayloadValue(payload, entry.getKey(), 0) instanceof List<?> items) || items.size() <= rowIndex)
+                        && (currentRowValues == null || ids.stream().noneMatch(currentRowValues::containsKey));
+                if (isMissing && !isNewEmptyRow && !extendedSegments.contains(entry.getKey()) && ids.stream().allMatch(id -> rowValues.get(id) == null)) {
+                    ids.forEach(rowValues::remove);
+                } else if (ids.stream().anyMatch(rowValues::containsKey)) {
+                    extendedSegments.add(entry.getKey());
+                }
+            }
+        }
     }
 
     /**

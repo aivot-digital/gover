@@ -1950,6 +1950,33 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void rowsWithoutAValueLeaveNoGapsInArrays() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("name", "Name", "people[*].name"), text("street", "Straße", "addresses[*].street")));
+        configuration.dataDefinition = group("data", rows);
+        task.setProcessData(new HashMap<>(Map.of(
+                "people", List.of(Map.of("name", "Ada"), Map.of("name", "Kim"), Map.of("name", "Robin")),
+                "addresses", List.of(Map.of("street", "Weg 1")))));
+        var update = staffView().data().putLiteral(choice("children"), "correct");
+        rows(update).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+        putInRow(update, 1, "name", null);
+        putInRow(update, 2, "street", "Weg 3");
+        Map.of(1, "name", 2, "street").forEach((index, id) -> {
+            putInRow(update, index, choice(id), "corrected");
+            putInRow(update, index, note(id), "Laut Register");
+        });
+        staffEvent(EVENT_ACCEPT, update);
+
+        // Scripts read the fields of each record, so an array must not contain null instead of a record.
+        var people = List.of(Map.of("name", "Ada"), Collections.singletonMap("name", null), Map.of("name", "Robin"));
+        var addresses = List.of(Map.of("street", "Weg 1"), Collections.singletonMap("street", null), Map.of("street", "Weg 3"));
+        assertEquals(Map.of("people", people, "addresses", addresses), task.getProcessData());
+        assertEquals(Map.of("people", people, "addresses", addresses), task.getNodeData().get("data"));
+    }
+
+    @Test
     void ratingsAndHistoryStayWithTheirRow() throws Exception {
         useChildren();
         var update = staffView().data().putLiteral(choice("name"), "correct")
