@@ -887,7 +887,10 @@ class DataChangeActionNodeV1Test {
     }
 
     private void assertAmbiguousRows(String code, List<?> members) throws Exception {
-        var error = assertThrows(ResponseException.class, () -> complete(ListRowTestSupport.computedMembersList(code), Map.of("members", members)));
+        assertAmbiguous(assertThrows(ResponseException.class, () -> complete(ListRowTestSupport.computedMembersList(code), Map.of("members", members))));
+    }
+
+    private static void assertAmbiguous(ResponseException error) {
         var details = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails());
         assertTrue(details.getElementStates().get("membersList").getError().startsWith("Die Datensätze dieser Liste"));
     }
@@ -1150,17 +1153,13 @@ class DataChangeActionNodeV1Test {
         for (var pets : List.of(
                 "member.pets.map((pet, index) => ({id: index + 1, values: {petName: pet.name}}))",
                 "member.pets.map((pet, index) => ({'id': index + 1, petName: pet.name + ''}))",
-                "[...member.pets.map((pet, index) => ({petName: ['(', pet.name].at(1), id: index + 1}))]")) {
+                "[...member.pets.map((pet, index) => ({petName: ['(', pet.name].at(1), id: index + 1}))]",
+                "member.pets.map((pet, index) => ({petName: `${pet.name}`, note: `${pet.name}'s {`, id: index + 1}))",
+                "member.pets.map((pet, index) => ({petName: pet.name.replace(/'/g, ''), note: pet.name.split(/[({]/)[0], id: index + 1}))")) {
             assertEquals(List.of(Map.of("id", 1, "name", "Bob", "age", 33, "pets", ada.get("pets"))), completeMembersWithPets(asBob + pets + "}}))", List.of(ada, bob)), pets);
         }
-        for (var functions : List.of(
-                "const toPet = (pet, index) => ({id: index + 1, petName: pet.name}); ",
-                "const toValues = pet => ({petName: pet.name}); const toPet = (pet, index) => ({id: index + 1, values: toValues(pet)}); ",
-                "function toValues(pet) { return {petName: pet.name}; }\nconst toPet = (pet, index) => ({id: index + 1, values: toValues(pet)})\n",
-                "const toPet = (pet, index) => { const values = {petName: pet.name}; return {id: index + 1, values}; }; ")) {
-            assertEquals(List.of(Map.of("id", 1, "name", "Bob", "age", 33, "pets", ada.get("pets"))),
-                    completeMembersWithPets(functions + asBob + "member.pets.map(toPet)}}))", List.of(ada, bob)), functions);
-        }
+        assertEquals(List.of(Map.of("id", 1, "name", "Bob", "age", 33, "pets", ada.get("pets"))), completeMembersWithPets(
+                "const toPet = (pet, index) => ({id: index + 1, petName: pet.name}); " + asBob + "member.pets.map(toPet)}}))", List.of(ada, bob)));
 
         // Only the rows of the outer list are numbered.
         var rexAsMia = List.of(Map.of("id", 1, "name", "Mia", "chip", 1));
@@ -1173,9 +1172,33 @@ class DataChangeActionNodeV1Test {
                 List.of(ada, Map.of("id", 2, "name", "Bob", "age", 41, "pets", List.of(Map.of("id", 1, "name", "Kim", "chip", 7), Map.of("id", 2, "name", "Rex", "chip", 8))))));
 
         // Nothing shows which list has the numbers, and the ID contradicts the name.
-        var numbered = "const numbered = (rows, toValues) => rows.map((row, index) => ({id: index + 1, values: toValues(row)})); ";
-        assertThrows(ResponseException.class, () -> completeMembersWithPets(numbered + "const toMember = member => ({memberName: 'Bob', petsList: numbered(member.pets, pet => ({petName: pet.name}))}); "
-                + "$.members.filter(member => member.id === 1).map(member => ({id: member.id, values: toMember(member)}))", List.of(ada, bob)));
+        for (var pets : List.of(
+                "member.pets.map((pet, index) => ({id: index + 1, values: toValues(pet)}))",
+                "member.pets.map((pet, index) => Object.assign(toValues(pet), {id: index + 1}))",
+                "member.pets.map((pet, index) => ({...pet, id: index + 1})).map(pet => ({id: pet.id, petName: pet.name}))",
+                "member.pets.map((pet, index) => { const row = {id: index + 1}; row.petName = pet.name; return row; })")) {
+            var code = "const toValues = pet => ({petName: pet.name}); " + asBob + pets + "}}))";
+            assertAmbiguousPets(code, List.of(ada, bob));
+            assertAmbiguousPets(code.replace("{id: member.id, values: {memberName: 'Bob'", "{id, values: {memberName: 'Bob'")
+                    .replace("map(member => (", "map(({id, ...member}) => ("), List.of(ada, bob));
+        }
+    }
+
+    @Test
+    void sortedRowsOfOtherDataAreNotMatchedByPositionIfTheirIdsShowOtherRows() throws Exception {
+        var cem = Map.<String, Object>of("id", 3, "name", "Cem", "age", 52, "pets", List.of(Map.of("id", 1, "name", "Mia", "chip", 1)));
+        var ada = Map.<String, Object>of("id", 1, "name", "Ada", "age", 33, "pets", List.of());
+        var bob = Map.<String, Object>of("id", 2, "name", "Bob", "age", 41, "pets", List.of());
+        var code = "const toValues = pet => ({petName: pet.name}); [...$.application.persons].sort((a, b) => a.id - b.id)"
+                + ".map(member => ({id: member.id, values: {memberName: member.name + ' L.', petsList: member.pets.map((pet, index) => PET)}}))";
+        var persons = List.of(cem, bob, ada);
+
+        assertEquals(List.of(33, 41, 52), agesOf(completeMembersWithPets(code.replace("PET", "({id: index + 1, petName: pet.name})"), persons)));
+        assertAmbiguousPets(code.replace("PET", "({id: index + 1, values: toValues(pet)})"), persons);
+    }
+
+    private static List<?> agesOf(Object members) {
+        return ((List<?>) members).stream().map(member -> ((Map<?, ?>) member).get("age")).toList();
     }
 
     @Test
@@ -1185,9 +1208,9 @@ class DataChangeActionNodeV1Test {
         var numbered = "$.members.filter(member => member.age > 40).map((member, index) => ({...member, id: index + 1})).map(member => ({id: member.id, values: {memberName: member.name";
 
         assertEquals(List.of(bob), completeMembers(numbered + "}}))", List.of(ada, bob)));
-        // The numbers can come from a function whose name says nothing, or from the rows of the nested list.
+        // With a nested list, the numbers can be its own, and the ID of the member can be the one of the process data.
         for (var pets : List.of("({id: pet.id, petName: pet.name})", "({petName: pet.name})", "{ const values = {petName: pet.name}; return {id: index + 1, values}; }")) {
-            assertEquals(List.of(bob), completeMembersWithPets(numbered + ", petsList: member.pets.map((pet, index) => " + pets + ")}}))", List.of(ada, bob)), pets);
+            assertAmbiguousPets(numbered + ", petsList: member.pets.map((pet, index) => " + pets + ")}}))", List.of(ada, bob));
         }
     }
 
@@ -1195,7 +1218,11 @@ class DataChangeActionNodeV1Test {
         var list = ListRowTestSupport.membersListWithPets();
         list.setDisabled(true);
         list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
-        return complete(list, Map.of("members", members)).getProcessData().get("members");
+        return complete(list, Map.of("members", members, "application", Map.of("persons", members))).getProcessData().get("members");
+    }
+
+    private void assertAmbiguousPets(String code, List<?> members) {
+        assertAmbiguous(assertThrows(ResponseException.class, () -> completeMembersWithPets(code, members), code));
     }
 
     @Test

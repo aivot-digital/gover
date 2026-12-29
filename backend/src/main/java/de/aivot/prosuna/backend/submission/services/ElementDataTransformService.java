@@ -26,7 +26,6 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -69,14 +68,10 @@ public class ElementDataTransformService {
     private static final Pattern ADDS_ROWS = Pattern.compile("\\.\\s*(concat|unshift|splice|toSpliced)\\s*\\(|\\[\\s*\\.\\.\\.");
     // Such as id: index + 1, but not id: member.id or id: 1.
     private static final Pattern NUMBERS_ROWS = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?!\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))");
-    private static final Pattern SETS_ID = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:");
-    private static final Pattern DEFINITION = Pattern.compile("(?U)(?<![\\w$.])(?:(?:const|let|var)\\s+(?=[\\w$]+\\s*=)|function\\s+)([\\w$]+)\\s*=?");
-    private static final Pattern NAME = Pattern.compile("(?U)(?<![\\w$.])[\\w$]+");
-    private static final Pattern PARAMETERS = Pattern.compile("(?U)(?<![\\w$.])[\\w$]+\\s*=>|\\([^()]*\\)\\s*(=>|\\{)");
-    private static final Pattern STATEMENT_START = Pattern.compile("(?<![\\w$.])(const|let|var|function|return|for|if)(?![\\w$])");
+    // Such as id: member.id, id: 1 or only id.
+    private static final Pattern READS_ID = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?=\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))|(?<=[{,]\\s{0,9})id\\s*[,}]");
     private static final String UNKNOWN_LIST = "";
-    private static final String NOT_A_ROW = " ";
-    private static final Pattern STRING_OR_COMMENT = Pattern.compile("'(?:[^'\\\\\\n]++|\\\\.)*+'|\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|//[^\\n]*|/\\*(?s:.*?)\\*/");
+    private static final Pattern STRING_OR_COMMENT = Pattern.compile("'(?:[^'\\\\\\n]++|\\\\.)*+'|\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|`(?:[^`\\\\]++|\\\\.)*+`|(?<=[(,=:]\\s?)/(?![/*])(?:[^/\\\\\\n]++|\\\\.)++/|//[^\\n]*|/\\*(?s:.*?)\\*/");
 
     /**
      * Creates a payload map for the given form tree.
@@ -761,28 +756,31 @@ public class ElementDataTransformService {
      * computed have the IDs of the data that they come from.
      */
     private boolean areNumbered(@Nonnull ScopedList list, @Nonnull List<String> rowIds) {
-        return areRunningNumbers(rowIds) && list.computedBy() != null
-                && findIdOwners(list, NUMBERS_ROWS).stream().anyMatch(owner -> Set.of(list.element().getId(), UNKNOWN_LIST, NOT_A_ROW).contains(owner));
+        return areRunningNumbers(rowIds) && list.computedBy() != null && canSetIds(list, NUMBERS_ROWS);
     }
 
     /**
-     * Whether a row was matched with another original row than the one that has the ID, although the computation returns IDs
-     * of the process data for the list. It then numbers rows only in code that shows no fields, which can be those of a
-     * nested list. If all rows are in their place, the ID is only a number.
+     * Whether a row was matched with another original row than the one that has the ID, although nothing shows that this ID
+     * is a number: the computation returns nested lists as well, reads IDs of the process data and numbers rows in code
+     * that names no field of a list. If the computation leaves all rows of the array in their place, the ID is only a number.
      */
     private boolean haveOtherRowsThanTheirIds(@Nonnull ScopedList list, @Nonnull List<?> rows, @Nonnull List<?> originalRows, @Nonnull List<Integer> indices) {
         var rowIds = rows.stream().map(this::resolveReplicatingContainerItemId).toList();
         var sourceIds = originalRows.stream().map(this::resolveSourceId).toList();
-        if (!areNumbered(list, rowIds) || indices.equals(IntStream.range(0, originalRows.size()).boxed().toList())
+        if (!areNumbered(list, rowIds) || computationReadsRows(list) && indices.equals(IntStream.range(0, originalRows.size()).boxed().toList())
                 || IntStream.range(0, rows.size()).noneMatch(index -> indices.get(index) >= 0
                         && sourceIds.contains(rowIds.get(index)) && !rowIds.get(index).equals(sourceIds.get(indices.get(index))))) {
             return false;
         }
 
-        var id = list.element().getId();
         return findComputedLists(list).size() > 1
-                && findIdOwners(list, SETS_ID).contains(id)
-                && findIdOwners(list, NUMBERS_ROWS).stream().noneMatch(owner -> owner.equals(id) || owner.equals(NOT_A_ROW));
+                && !findIdOwners(list, NUMBERS_ROWS).contains(list.element().getId())
+                && canSetIds(list, READS_ID);
+    }
+
+    /** Whether the pattern finds an ID that can be one for the rows of the list. */
+    private static boolean canSetIds(@Nonnull ScopedList list, @Nonnull Pattern pattern) {
+        return findIdOwners(list, pattern).stream().anyMatch(owner -> owner.equals(UNKNOWN_LIST) || owner.equals(list.element().getId()));
     }
 
     /** All lists whose rows the computation returns, with the outer ones first. */
@@ -800,8 +798,8 @@ public class ElementDataTransformService {
     /**
      * Finds the lists for whose rows the computation sets IDs, because it can compute nested lists as well.
      *
-     * @return for each place that the pattern finds, the ID of the list whose fields the object there has. Without such
-     *         fields, it is {@link #UNKNOWN_LIST} for a row with values and {@link #NOT_A_ROW} for any other object.
+     * @return for each place that the pattern finds, the ID of the list whose fields the object there names, or
+     *         {@link #UNKNOWN_LIST} if it names none, such as {@code {id: 1, values: toPet(pet)}}
      */
     @Nonnull
     private static List<String> findIdOwners(@Nonnull ScopedList list, @Nonnull Pattern pattern) {
@@ -812,11 +810,7 @@ public class ElementDataTransformService {
         return pattern.matcher(code).results().map(match -> {
             var object = findSurroundingObject(code, brackets, match.start());
             // The object of an outer row also contains the fields of the rows in it.
-            return Stream.of(object, findDefinitions(code, brackets, object))
-                    .flatMap(part -> computedLists.stream().filter(computedList -> hasFieldOf(computedList, part)))
-                    .findFirst()
-                    .map(BaseElement::getId)
-                    .orElse(hasKey(object, "values") ? UNKNOWN_LIST : NOT_A_ROW);
+            return computedLists.stream().filter(computedList -> hasFieldOf(computedList, object)).findFirst().map(BaseElement::getId).orElse(UNKNOWN_LIST);
         }).toList();
     }
 
@@ -829,34 +823,6 @@ public class ElementDataTransformService {
         }
         var end = start < 0 ? -1 : findClosingBracket(brackets, start);
         return end < 0 ? "" : code.substring(start, end + 1);
-    }
-
-    /** The code of the functions and variables that an object uses, such as {@code toPet} in {@code {id: 1, values: toPet(pet)}}. */
-    @Nonnull
-    private static String findDefinitions(@Nonnull String code, @Nonnull String brackets, @Nonnull String object) {
-        var names = NAME.matcher(object).results().map(MatchResult::group).collect(Collectors.toSet());
-        // A parameter with the same name can have any value.
-        PARAMETERS.matcher(brackets).results().flatMap(match -> NAME.matcher(match.group()).results()).map(MatchResult::group).forEach(names::remove);
-        return DEFINITION.matcher(brackets).results()
-                .filter(match -> names.contains(match.group(1)))
-                // Several definitions of a name belong to different places in the code.
-                .collect(Collectors.groupingBy(match -> match.group(1))).values().stream()
-                .filter(matches -> matches.size() == 1)
-                .map(matches -> code.substring(matches.getFirst().end(), findEndOfStatement(brackets, matches.getFirst().end())))
-                .collect(Collectors.joining("\n"));
-    }
-
-    private static int findEndOfStatement(@Nonnull String brackets, int start) {
-        var statementStart = STATEMENT_START.matcher(brackets).useTransparentBounds(true);
-        var index = start;
-        while (index < brackets.length() && ";)]}".indexOf(brackets.charAt(index)) < 0 && !statementStart.region(index, brackets.length()).lookingAt()) {
-            var end = "([{".indexOf(brackets.charAt(index)) < 0 ? index : findClosingBracket(brackets, index);
-            if (end < 0) {
-                return start;
-            }
-            index = end + 1;
-        }
-        return index;
     }
 
     /** Whether the code sets a field of the rows of the list, and not only one of the lists in them. */
