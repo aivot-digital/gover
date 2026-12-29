@@ -1220,6 +1220,43 @@ describe('StorageExplorer when a folder is opened', () => {
     });
 });
 
+describe('StorageExplorer started in a folder other than the root folder', () => {
+    const exportsFolder = [file('bericht.txt', '/exports/')];
+    /** An entry of the folder tree. "Archiv" is no part of the opened path, so the path bar has no button of that name. */
+    const archiveInTree = () => screen.getByRole('button', {name: /Archiv/});
+
+    it('fills the folder tree with the folders of the root folder', async () => {
+        serveFolders({'/': [folder('Archiv'), folder('exports'), file('eins.txt')], '/exports/': exportsFolder});
+
+        await renderExplorer({initialPath: '/exports/'});
+
+        // The table shows the folder the explorer was started in.
+        expect(await screen.findByText('0 Ordner, 1 Dateien')).toBeVisible();
+        await showsNames(['bericht.txt']);
+        // The explorer asked for the root folder first. That list is outdated for the table by now, but the folder
+        // tree has its top level from nowhere else.
+        expect(mocks.getFolder.mock.calls.map((call) => call[1])).toEqual(['/', '/exports/']);
+        expect(archiveInTree()).toBeVisible();
+    });
+
+    it('takes a list of the root folder that arrives late for the folder tree, not for the table', async () => {
+        const late = Promise.withResolvers<StorageIndexItem[]>();
+        mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+            return path === '/' ? await late.promise : exportsFolder;
+        });
+        await renderExplorer({initialPath: '/exports/'});
+        await screen.findByText('0 Ordner, 1 Dateien');
+        expect(screen.queryByRole('button', {name: /Archiv/})).not.toBeInTheDocument();
+
+        await act(async () => late.resolve([folder('Archiv'), file('eins.txt')]));
+        await tableHasSettled();
+
+        expect(archiveInTree()).toBeVisible();
+        expect(names()).toEqual(['bericht.txt']);
+        expect(screen.getByText('0 Ordner, 1 Dateien')).toBeVisible();
+    });
+});
+
 describe('StorageExplorer folders the host does not take', () => {
     const reason = 'Dieser Ordner kann nicht ausgewählt werden.';
     const pathBar = () => within(screen.getByRole('navigation', {name: 'Ordnerpfad'}));

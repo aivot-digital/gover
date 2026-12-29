@@ -503,15 +503,22 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
+                // The folder tree takes the subfolders from every list, also from one that is outdated for the
+                // table. The explorer starts in the root folder and opens the folder it was given right after:
+                // the tree has its top level from the list of the root folder alone. Every provider has an
+                // explorer of its own, so no list of another provider arrives here.
+                if (isOnScreenRef.current) {
+                    setFolderCache((prev) => ({
+                        ...prev,
+                        [normalizedPath]: items.filter((item) => isDirectory(item)),
+                    }));
+                }
+
                 if (!isActive) {
                     return;
                 }
 
                 setLoadedFolder({folderKey, items});
-                setFolderCache((prev) => ({
-                    ...prev,
-                    [normalizedPath]: items.filter((item) => isDirectory(item)),
-                }));
             })
             .catch((err) => {
                 if (!isActive) {
