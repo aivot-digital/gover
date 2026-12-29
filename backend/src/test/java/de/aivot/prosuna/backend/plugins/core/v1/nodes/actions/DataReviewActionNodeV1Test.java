@@ -1927,12 +1927,26 @@ class DataReviewActionNodeV1Test {
                 "people", List.of(Map.of("name", "Kim"), Map.of("name", "Robin")),
                 "addresses", List.of(Map.of("street", "Weg 1", "ref", 1)))));
 
-        var data = staffView().data().putLiteral(choice("children"), "correct");
-        rows(data).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
-        staffEvent(EVENT_ACCEPT, data);
+        var earlierData = new HashMap<>(task.getProcessData());
+        var internalInformation = configuration.internalInformation;
+        for (var internal : new GroupLayoutElement[]{null, internalInformation}) {
+            configuration.internalInformation = internal;
+            task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+            var data = staffView().data().putLiteral(choice("children"), "correct");
+            rows(data).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+            staffEvent(EVENT_ACCEPT, data);
+            assertEquals(earlierData, task.getProcessData());
+        }
 
-        assertEquals(List.of(Map.of("name", "Kim"), Map.of("name", "Robin")), task.getProcessData().get("people"));
-        assertEquals(Map.of("street", "Weg 1", "ref", 1), ((List<?>) task.getProcessData().get("addresses")).getFirst());
+        // A value extends the array.
+        task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+        var update = staffView().data().putLiteral(choice("children"), "correct");
+        rows(update).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+        putInRow(update, 1, "street", "Weg 2");
+        putInRow(update, 1, choice("street"), "corrected");
+        putInRow(update, 1, note("street"), "Laut Register");
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of(Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 2")), task.getProcessData().get("addresses"));
     }
 
     @Test
@@ -2513,6 +2527,36 @@ class DataReviewActionNodeV1Test {
         assertEquals(Map.of("name", "Neu", "oldFile", "A-1", "newFile", "B-2", "children", List.of(
                         Map.of("kind", "school", "school", "ABC", "employer", "DEF"), Map.of("kind", "employer", "school", "GHI", "employer", "JKL"))),
                 staffEvent(EVENT_ACCEPT, accept).getProcessData());
+    }
+
+    @Test
+    void removedRowsOnlyLeaveListsThatTheirFieldsWrite() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(text("shown", "Angezeigt", "unrelated[*].title"));
+        var placeholder = dynamic("details", "[{...element.children[0], id: 'title', destinationKey: 'jobs[*].title'}]", text("placeholder", "Platzhalter", "unrelated[*].title"));
+        var people = List.of(Map.of("name", "Kim"), Map.of("name", "Robin"));
+        var jobs = List.of(Map.of("title", "Bäckerei"), Map.of("title", "Schule"));
+        var unrelated = List.of(Map.of("title", "Erster"), Map.of("title", "Zweiter"));
+
+        for (var other : List.of(summary, placeholder)) {
+            rows.setChildren(List.of(text("name", "Name", "people[*].name"), other));
+            configuration.dataDefinition = group("data", rows);
+            for (var kept : List.of(List.of(1), List.<Integer>of())) {
+                task.setProcessData(new HashMap<>(Map.of("people", people, "jobs", jobs, "unrelated", unrelated))).setNodeData(new HashMap<>());
+                var update = staffView().data().putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Nicht im Haushalt");
+                var keptRows = kept.stream().map(rows(update)::get).toList();
+                update.putLiteral("children", keptRows.isEmpty() ? null : keptRows);
+                keptRows.forEach(row -> List.of("name", "details").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+                staffEvent(EVENT_ACCEPT, update);
+
+                assertEquals(Map.of("people", kept.stream().map(people::get).toList(), "unrelated", unrelated,
+                        "jobs", other == summary ? jobs : kept.stream().map(jobs::get).toList()), task.getProcessData());
+            }
+        }
     }
 
     private static AuthoredElementValues rateRow(int index, AuthoredElementValues data) {
