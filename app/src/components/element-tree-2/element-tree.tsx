@@ -159,19 +159,22 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     /**
      * No-Code compares with option values, so changed values would silently stop it from matching. The editor asks before
      * it applies an edit, so that hosts which save every change immediately save the edit and the adapted No-Code at once.
+     * Returns false if the question was dismissed, so the edit must not be applied.
      */
-    const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme) => {
+    const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme): Promise<boolean> => {
         adaptNoCode.current = false;
         const updated = base.id === value.id ? updatedElement : updatePanelDescendants(value, new Map([[base.id, updatedElement]]));
         const changes = findOptionValueChanges(value, updated);
         const {affected} = replaceOptionValues(updated, changes);
-        if (affected.length === 0) return;
+        if (affected.length === 0) return true;
 
-        adaptNoCode.current = await showConfirm({
+        let adapt = true;
+        const confirmed = await showConfirm({
             theme,
             title: 'No-Code-Ausdrücke anpassen?',
             confirmButtonText: 'Ausdrücke anpassen',
-            cancelButtonText: 'Nicht anpassen',
+            alternativeButtonText: 'Ohne Anpassung übernehmen',
+            onConfirmAlternative: () => { adapt = false; },
             children: (
                 <>
                     <Typography>Sie haben Werte von Optionen geändert:</Typography>
@@ -193,6 +196,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                 </>
             ),
         });
+        adaptNoCode.current = confirmed && adapt;
+        return confirmed;
     };
 
     const applyEdit = (updated: T) => {

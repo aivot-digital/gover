@@ -158,15 +158,41 @@ it('asks above the open editor when the tree is part of a dialog', async () => {
     expect(zIndex((await findDialog()).closest('.MuiDialog-root'))).toBeGreaterThan(zIndex(editor));
 });
 
-it('keeps the No-Code when the adjustment is declined', async () => {
+it('keeps the No-Code when the edit is applied without the adjustment', async () => {
     const {onChange} = renderTree();
 
     await applyOptions('Hund|hund\nSonstiges|sonstige');
-    fireEvent.click(within(await findDialog()).getByRole('button', {name: 'Nicht anpassen'}));
+    fireEvent.click(within(await findDialog()).getByRole('button', {name: 'Ohne Anpassung übernehmen'}));
 
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'})).not.toBeInTheDocument();
     expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'sonstige'], rule: 'sonstiges'});
+});
+
+it.each([
+    ['the form editor', {hostKeepsDraft: true}],
+    ['editors that keep changes locally', {}],
+    ['editors that save every change immediately', {saving: true}],
+])('returns to the edit without applying it when the question is closed in %s', async (_, host) => {
+    const {onChange} = renderTree(host);
+    const dismissals: ((dialog: HTMLElement) => void)[] = [
+        (dialog) => fireEvent.click(within(dialog).getByRole('button', {name: 'Abbrechen'})),
+        (dialog) => fireEvent.click(within(dialog).getByRole('button', {name: 'Schließen'})),
+        (dialog) => fireEvent.keyDown(dialog, {key: 'Escape'}),
+    ];
+
+    await applyOptions('Hund|hund\nSonstiges|sonstige');
+    for (const dismiss of dismissals) {
+        dismiss(await findDialog());
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'})).not.toBeInTheDocument());
+        expect(onChange).not.toHaveBeenCalled();
+        // The edit is still open and can be applied again.
+        fireEvent.click(await screen.findByRole('button', {name: 'Übernehmen'}));
+    }
+    fireEvent.click(within(await findDialog()).getByRole('button', {name: 'Ausdrücke anpassen'}));
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'sonstige'], rule: 'sonstige'});
 });
 
 it('does not ask when no expression uses the changed value', async () => {
