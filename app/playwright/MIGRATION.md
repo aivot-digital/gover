@@ -10,7 +10,7 @@ A fresh checkout contains the tests, their mapping and the information needed to
 
 ## Current progress
 
-The current mapping covers 649 original variants and 771 distinct checks, including existing regression
+The current mapping covers 651 original variants and 773 distinct checks, including existing regression
 tests. Two export variants share one audit check. Other variants cover several independent outcomes.
 Each of the 18 assignment states has a dialog check, a manual deletion check and a synchronization check.
 All 11 task states also have an isolated handover or rejection scenario.
@@ -24,15 +24,15 @@ The five pre-existing live E2E tests and ten desktop/mobile browser integration 
 | `process-interventions` | 86 | 28 | 59 | 3 | 6 | D | Partially verified. Check real decisions, evidence and deadlines. |
 | `process-export` | 36 | 36 | 10 | 3 | 1 | D | Partially verified. Check generated files, history, redaction and recovery. |
 | `user-deletion` | 40 | 4 | 29 | 18 | 36 | D | Partially verified. Recheck the 17 differences below and run handover and identity flows. |
-| `k1-findings` | 239 | 29 | 194 | 12 | 4 | D | Partially verified. All mapped unit checks passed. Use the directory filters below for the browser flows. |
-| **Total** | **649** | **263** | **424** | **37** | **47** | | |
+| `k1-findings` | 241 | 29 | 196 | 12 | 4 | E | Partially verified. All mapped unit checks passed. Use the directory filters below for the browser flows. |
+| **Total** | **651** | **263** | **426** | **37** | **47** | | |
 
 The table groups checks by original area. For isolated runs, select `data-history/` separately.
 It contains 14 checks from `automatic-tasks` and two from `process-export`, leaving 60 and eight
 respectively in the original isolated directories.
 
 The source area `k1-findings` includes K1 and K2 scenarios. It has no matching test directory.
-Use these filters for the 239 variants. Select each directory separately in the indicated suites.
+Use these filters for the 241 variants. Select each directory separately in the indicated suites.
 
 | Directory filter | Live E2E | Isolated E2E | Other checks |
 | --- | ---: | ---: | --- |
@@ -47,7 +47,7 @@ Use these filters for the 239 variants. Select each directory separately in the 
 | `assignment-mails/` | — | 20 | |
 | `user-sync/` | — | 3 | |
 | `storage/` | — | 41 | |
-| `file-search/` | — | 84 | |
+| `file-search/` | — | 86 | |
 
 ### Verification history
 
@@ -119,6 +119,14 @@ still lacks `EXECUTION_QUEUE`, `PendingExecution` and `checkExecutions` on this 
 Run history independently of the AI launcher. Recheck assignment permissions, history snapshots and
 the public directory on a matching build. See the observations below before running the new areas.
 
+**E · 2026-12-29** — Test revision `a0a4868cd` with local changes, same milestone as D.
+Reviewed the file picker changes in `a92857c12` and `f13f3ec4e`. The picker on this branch still uses
+the earlier lookup. Updated seven image scenarios and added two file selections, bringing
+`file-search/` to 86 scenarios. The Playwright type check, 22 QA checks, both mapping checks and
+all ten desktop/mobile browser integration checks passed. Discovery found 268 live and 426 isolated
+tests. Neither E2E suite ran against an installation. Verify the nine cases below on a matching
+disposable build. Unit results and other areas retain the evidence from D.
+
 ## Run a review
 
 ### 1. Identify what changed
@@ -151,7 +159,7 @@ npm run test:integration
 The permanent QA checks cover discovery, titles, tags, isolation and reporting. Run the separate
 mapping check explicitly after every merge. It compares all entries in [coverage.json](migration/coverage.json)
 with discovered Playwright titles, Vitest and JUnit declarations and the corresponding unit report guides.
-It flags a drop below 771 distinct checks. Also review changes to the mapping in Git.
+It flags a drop below 773 distinct checks. Also review changes to the mapping in Git.
 Source inspection can run even when product dependencies prevent compilation.
 Only an executed test provides a product result.
 
@@ -371,11 +379,26 @@ and requirement tags for Playwright selection.
   paged search with sorting. The explorer in D still requests a single result set. Recheck changing
   permissions, late responses, path names, folder selection and image publication independently.
 
+After the file picker changes arrive, preview both affected files from `app/`. Use the same filter
+with the disposable runner in section 4 and `--repeat-each=2` after provisioning is approved.
+
+```sh
+npm run test:e2e:isolated -- file-search/ --grep 'file-selection\.spec\.ts|images-and-destinations\.spec\.ts' --list
+```
+
+- For `K1-30-44`, `K1-30-58`, `K1-30-59` and `K1-30-60`, deny or delay the read by key after
+  confirmation. For `K1-30-68`, delay the initial read on selection. For `K1-30-66`, trigger renewal
+  on the second read and check that cancelling prevents publication by path. For `K1-30-65`,
+  a trailing space must prevent both lookups.
+- For `K1-30-78` and `K1-30-79`, synchronize a file with a semicolon in its name from local storage.
+  Selecting a current row must work without reading by path. Rename the file while the list is open.
+  A stale row may trigger a path lookup. Verify the warning, refreshed list and successful second click.
+
 Earlier observations require a fresh execution on the relevant product build.
 
 1. `K1-28-08` was the only failure in an earlier run of 169 variants. A manual task reassignment
    succeeded despite mail delivery failing. The event log recorded the error but “Verlauf des Vorgangs”
-   did not show it under the task. Keep both checks. The expanded set of 239 has no joint E2E result yet.
+   did not show it under the task. Keep both checks. The expanded set of 241 has no joint E2E result yet.
 2. `K1-30-36` checks a different file identifier during confirmation. A separate review of `77a0bea05`
    reported publication of replacement content when the identifier and modification time stayed
    unchanged but the size changed. Manually repeat that additional condition with synthetic images before

@@ -8,7 +8,7 @@ import {junitGuide, vitestGuide} from '../reporting/unit-guides.mjs';
 const repo = resolve(import.meta.dirname, '../../..');
 const coverage = JSON.parse(readFileSync(new URL('./coverage.json', import.meta.url), 'utf8'));
 
-test('all 649 original variants retain their mapped checks', () => {
+test('all 651 original variants retain their mapped checks', () => {
     const sources = new Set();
     const mapped = new Set();
     const counts = {};
@@ -30,10 +30,10 @@ test('all 649 original variants retain their mapped checks', () => {
         for (const key of keys) mapped.add(key);
     }
     assert.deepEqual(counts, {'automatic-tasks': 75, 'data-review': 78, 'dynamic-assignment': 95,
-        'process-export': 36, 'process-interventions': 86, 'user-deletion': 40, 'k1-findings': 239});
+        'process-export': 36, 'process-interventions': 86, 'user-deletion': 40, 'k1-findings': 241});
     // A merge can drop one reference from a split scenario while leaving every source entry present.
     // Further splits may add checks. One export audit check already serves two variants.
-    assert.ok(mapped.size >= 771, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
+    assert.ok(mapped.size >= 773, `Only ${mapped.size} distinct checks remain. Review the mapping diff for lost targets.`);
 });
 
 // Inspect the mapped declarations even when the corresponding product imports cannot load yet.

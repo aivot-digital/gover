@@ -7,6 +7,7 @@ import {openStaff, snackbar, test, type AssignmentFixture} from '../../fixtures/
 import {isolatedQuery as sql, requireIsolated} from '../../fixtures/isolation';
 import {createProvider, localStorageRoot, ownedStorageId, storageIndexOwner, sendAsset, storageTags, waitUntilSynchronized} from '../../fixtures/storage';
 import {
+    isReadByKey,
     searchPath,
     serverUnavailable,
     numbered,
@@ -220,31 +221,13 @@ const refusal = {
 };
 
 test('A denied image read clears previously loaded content', {tag: [...storageTags, '@fault-injection']}, async ({fixture}) => {
-    const {provider} = await mediaProvider(fixture, 'Bildauswahl Lesen verweigert');
-    await uploadImage(fixture, provider.id, 'privat.png', image('first'));
-    await uploadImage(fixture, provider.id, 'oeffentlich.png', image('second'), false);
-    const page = fixture.staff;
-    const privateFile = () => fixture.api.get<{assetIsPrivate: boolean}>(`/api/assets/${provider.id}/files/privat.png`);
-    const {dialog, table, question} = await openImagePicker(page, provider.name);
-    await table.showsFolder(['/oeffentlich.png', '/privat.png']);
-    await selectControl(table.row('/privat.png'), 'Select “/privat.png”');
-    await expect(question).toBeVisible({timeout: 30_000});
-    // After the answer the picker reads the file once more. The server refuses that.
-    requireIsolated('@fault-injection');
-    await page.route(url => /^\/api\/assets\/\d+\/files\/privat\.png$/.test(url.pathname), route => {
-        return route.request().method() === 'GET' ? route.fulfill(refusal) : route.continue();
-    }, {times: 1});
-
-    await press(question, 'Öffentlich schalten und auswählen');
-
-    const notice = dialog.getByRole('alert').filter({hasText: 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt.'});
-    await expect(notice).toBeVisible({timeout: 30_000});
-    await settled(page);
+    const {provider, page, dialog, table, notice} = await afterRefusedRead(fixture, 'Bildauswahl Lesen verweigert');
+    const privateFile = await fixture.api.get<{assetIsPrivate: boolean}>(`/api/assets/${provider.id}/files/privat.png`);
     // Before, both images stayed in the table, and the public one could still be selected without a request.
     await expect(table.grid, 'No entry loaded before stays').toBeHidden();
     await expect(dialog.getByText('oeffentlich.png')).toBeHidden();
-    expect((await privateFile()).assetIsPrivate, 'The private file is not published').toBe(true);
-    await checkStep(page, 'Check that a denied image read clears previously loaded content', dialog.getByRole('alert'));
+    expect(privateFile.assetIsPrivate, 'The private file is not published').toBe(true);
+    await checkStep(page, 'Check that the access warning replaces both images', notice);
 
     // Only a picker started anew shows entries again: what the server answers then.
     await press(notice, 'Erneut versuchen');
@@ -425,24 +408,16 @@ test('Publishing a replacement file requires a new selection and confirmation', 
 });
 
 test('A denied request during an image check prevents selection', {tag: [...storageTags, '@fault-injection']}, async ({fixture}) => {
-    const {provider, files} = await mediaProvider(fixture, 'Bildauswahl Sperre und Auswahl');
-    await files.createFolder('ablage');
-    await uploadImage(fixture, provider.id, 'logo.png', image('first'));
-    const page = fixture.staff;
-    const file = () => fixture.api.get<{assetIsPrivate: boolean}>(`/api/assets/${provider.id}/files/logo.png`);
-    const {dialog, table, question} = await openImagePicker(page, provider.name);
-    await table.showsFolder(['/ablage/', '/logo.png']);
+    const {page, dialog, table, question, file, notice} = await pickerWithFolderAndPrivateImage(fixture, 'Bildauswahl Sperre und Auswahl');
     // The folder tree asks for the subfolders of "ablage"; that answer is held back. After the question the
     // picker reads the image once more; that answer is held back as well. Both are held by one handler:
     // registering another one lets a held request go on.
     const heldForTree: Route[] = [];
     const heldReads: Route[] = [];
     let holdsReads = false;
-    const isTreeRequest = (url: URL) => /^\/api\/assets\/\d+\/folders\/ablage\/$/.test(url.pathname);
-    const isImage = (url: URL) => /^\/api\/assets\/\d+\/files\/logo\.png$/.test(url.pathname);
     requireIsolated('@fault-injection');
-    await page.route(url => isTreeRequest(url) || isImage(url), route => {
-        if (isTreeRequest(new URL(route.request().url()))) {
+    await page.route(url => isTreeRequestForFolder(url) || isReadByKey(url), route => {
+        if (isTreeRequestForFolder(new URL(route.request().url()))) {
             heldForTree.push(route);
             return;
         }
@@ -455,12 +430,12 @@ test('A denied request during an image check prevents selection', {tag: [...stor
     await expect(question).toBeVisible({timeout: 30_000});
     holdsReads = true;
     await press(question, 'Öffentlich schalten und auswählen');
-    await expect.poll(() => heldReads.length, {message: 'The picker reads the image once more'}).toBe(1);
+    await expect.poll(() => heldReads.length, {message: 'The picker checks the image by key after confirmation'}).toBe(1);
     await expect(dialog.getByText('Datei wird veröffentlicht…')).toBeVisible();
 
     // The server refuses the request of the folder tree, so the picker withdraws its content.
-    await heldForTree[0].fulfill(refusal);
-    const notice = dialog.getByRole('alert').filter({hasText: 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt.'});
+    await test.step('Deny access to the folder while the confirmed image is still being checked', () =>
+        heldForTree[0].fulfill(refusal));
     await expect(notice).toBeVisible({timeout: 30_000});
     // The answer for the image arrives after that. By now the picker has cancelled that request.
     await heldReads[0].continue().catch(() => undefined);
@@ -492,9 +467,11 @@ async function afterRefusedRead(fixture: AssignmentFixture, label: string, prepa
     await selectControl(picker.table.row('/privat.png'), 'Select “/privat.png”');
     await expect(picker.question).toBeVisible({timeout: 30_000});
     requireIsolated('@fault-injection');
-    await page.route(url => /^\/api\/assets\/\d+\/files\/privat\.png$/.test(url.pathname), route => {
-        return route.request().method() === 'GET' ? route.fulfill(refusal) : route.continue();
-    }, {times: 1});
+    await test.step('Have the operator deny the next file check after confirmation', async () => {
+        await page.route(isReadByKey, route => {
+            return route.request().method() === 'GET' ? route.fulfill(refusal) : route.continue();
+        }, {times: 1});
+    });
     await press(picker.question, 'Öffentlich schalten und auswählen');
     const notice = picker.dialog.getByRole('alert').filter({hasText: 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt.'});
     await expect(notice).toBeVisible({timeout: 30_000});
@@ -624,10 +601,11 @@ test('The image picker distinguishes a trailing space from the adjacent file nam
         const neighbour = entries.find(entry => entry.pathFromRoot === '/Plan.png');
         await route.fulfill({response, json: [...entries, {...neighbour, pathFromRoot: '/Plan.png ', filename: 'Plan.png ', assetKey: randomUUID()}]});
     });
-    const askedFor: string[] = [];
+    const lookups: ('path' | 'key')[] = [];
     page.on('request', request => {
-        const path = new URL(request.url()).pathname;
-        if (path.startsWith(`/api/assets/${provider.id}/files/`)) askedFor.push(path);
+        const url = new URL(request.url());
+        if (url.pathname.startsWith(`/api/assets/${provider.id}/files/`)) lookups.push('path');
+        if (isReadByKey(url)) lookups.push('key');
     });
     const {dialog, table} = await openImagePicker(page, provider.name);
     await table.showsFolder(['/Plan.png', '/Plan.png ']);
@@ -636,10 +614,12 @@ test('The image picker distinguishes a trailing space from the adjacent file nam
 
     // Before, the request left the blank out, the server answered with "Plan.png", and that image was taken
     // over in the place of the one that was clicked.
-    await expect(snackbar(page, 'Der Name der Datei endet mit einem Leerzeichen.')).toBeVisible();
+    const warning = snackbar(page, 'Der Name der Datei endet mit einem Leerzeichen.');
+    await expect(warning).toBeVisible();
+    await checkStep(page, 'Check the warning about the space at the end of the file name', warning);
     await settled(page);
     await expect(dialog, 'Nothing was taken over').toBeVisible();
-    expect(askedFor, 'No file is asked for under another name').toEqual([]);
+    expect(lookups, 'The picker requests no file by path or by key').toEqual([]);
     await checkStep(page, 'Check that the image picker distinguishes a trailing space from the adjacent file name', table.grid);
     await page.unrouteAll({behavior: 'ignoreErrors'});
 });
@@ -674,7 +654,7 @@ test('Cancelling a pending selection prevents publication after session renewal'
     let holdsRenewals = true;
     const isRenewal = (url: URL) => url.pathname === '/api/auth/refresh';
     requireIsolated('@fault-injection');
-    await page.route(url => isTreeRequestForFolder(url) || isImageRequest(url) || isRenewal(url), async route => {
+    await page.route(url => isTreeRequestForFolder(url) || isImageRequest(url) || isReadByKey(url) || isRenewal(url), async route => {
         const url = new URL(route.request().url());
         if (isTreeRequestForFolder(url)) {
             heldForTree.push(route);
@@ -685,8 +665,8 @@ test('Cancelling a pending selection prevents publication after session renewal'
             heldRenewals.push(route);
             return;
         }
-        if (route.request().method() === 'PUT') publications.push(url.pathname);
-        if (route.request().method() === 'GET' && expiresAfterNextRead) {
+        if (isImageRequest(url) && route.request().method() === 'PUT') publications.push(url.pathname);
+        if (expiresAfterNextRead && isReadByKey(url) && route.request().method() === 'GET') {
             // The picker reads the image once more. Before it sends the publication, the session expires in
             // the browser, and its renewal is not answered.
             expiresAfterNextRead = false;
@@ -704,14 +684,14 @@ test('Cancelling a pending selection prevents publication after session renewal'
     await expect(dialog.getByText('Datei wird veröffentlicht…')).toBeVisible();
     expect(publications, 'The publication is not sent yet').toEqual([]);
 
-    // Meanwhile the server refuses the request of the folder tree, so the picker withdraws its content.
-    await heldForTree[0].fulfill(refusal);
+    await test.step('Deny access to the folder while publication waits for the session to renew', () =>
+        heldForTree[0].fulfill(refusal));
     await expect(notice).toBeVisible({timeout: 30_000});
 
     // The renewal of the session is answered after that.
     holdsRenewals = false;
     await page.clock.setFixedTime(new Date());
-        for (const route of heldRenewals) await route.continue().catch(() => undefined);
+    for (const route of heldRenewals) await route.continue().catch(() => undefined);
     await settled(page);
 
     // Before, the publication was sent now, after its selection had been discarded.
@@ -758,8 +738,9 @@ test('Losing read permission during an image check prevents selection', {tag: [.
     let mayReadFiles = true;
     const isOwnRights = (url: URL) => url.pathname === '/api/permissions/self/';
     requireIsolated('@fault-injection');
-    await page.route(url => isImageRequest(url) || isOwnRights(url), async route => {
-        if (isImageRequest(new URL(route.request().url()))) {
+    await page.route(url => isReadByKey(url) || isOwnRights(url), async route => {
+        if (isReadByKey(new URL(route.request().url()))) {
+            if (route.request().method() !== 'GET') return route.continue();
             heldReads.push(route);
             return;
         }
@@ -773,7 +754,7 @@ test('Losing read permission during an image check prevents selection', {tag: [.
         await route.fulfill({response, json: rights});
     });
     await selectControl(table.row('/logo.png'), 'Select “/logo.png”');
-    await expect.poll(() => heldReads.length, {message: 'The picker reads the image'}).toBe(1);
+    await expect.poll(() => heldReads.length, {message: 'The picker checks the selected image by key'}).toBe(1);
     await expect(dialog.getByText('Datei wird geprüft…')).toBeVisible();
 
     // The rights of the account are changed in another tab, which makes this one load them again.
@@ -797,6 +778,7 @@ test('Losing read permission during an image check prevents selection', {tag: [.
     // Before, the image was taken over into the form all the same.
     await expect(dialog, 'Nothing was taken over').toBeVisible();
     await expect(denied).toBeVisible();
+    await checkStep(page, 'Check that the permission warning remains visible and no image was selected', denied);
     await expect(dialog.getByText('Datei wird geprüft…'), 'The dialog is not kept waiting').toBeHidden();
     await page.unrouteAll({behavior: 'ignoreErrors'});
 });

@@ -11,6 +11,9 @@ export interface SearchPage {content: {pathFromRoot: string}[]; page: {size: num
 
 export const searchPath = /^\/api\/(storage-providers|assets)\/\d+\/search\/$/;
 
+// The picker checks the listed file by key. Publishing the image still uses its path.
+export const isReadByKey = (url: URL) => /^\/api\/assets-by-key\/[^/]+\/$/.test(url.pathname);
+
 /** The answer of a server that cannot be reached for a moment. Unlike a refusal it withdraws nothing. */
 export const serverUnavailable = {
     status: 503,
@@ -110,7 +113,8 @@ export function watchFiles(page: Page) {
     const active = new Set<Request>();
     pending.set(page, active);
     page.on('request', request => {
-        if (/^\/api\/(assets|storage-providers)\//.test(new URL(request.url()).pathname)) active.add(request);
+        const url = new URL(request.url());
+        if (isReadByKey(url) || /^\/api\/(assets|storage-providers)\//.test(url.pathname)) active.add(request);
     });
     page.on('requestfinished', request => active.delete(request));
     page.on('requestfailed', request => active.delete(request));
