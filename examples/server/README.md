@@ -128,6 +128,13 @@ such as `192.0.2.10/32`. Otherwise everyone behind that proxy shares one limit. 
 in front of Caddy, also set `trusted_proxies` in the Caddyfile, because Caddy otherwise
 replaces the header with the address of that proxy.
 
+The first trusted proxy that receives a request must discard all forwarding headers sent by the
+client, such as `X-Forwarded-For`, and start the chain with the address of the connection.
+Otherwise a client with a private address, which looks like a trusted proxy, can claim any other
+address. The captcha limit and the audit log also rely on this, because they use the first entry
+of the header. Caddy does this by default as long as it is the first proxy. In custom ingress
+setups, configure the outermost proxy accordingly.
+
 ### HTTP calls from processes
 
 Process authors choose the targets of the HTTP process element and of the Low-Code `http`
