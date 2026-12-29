@@ -57,7 +57,7 @@ class ProcessStatisticsPostgresTest {
                 insert into process_instances (case_number, access_key, process_id, initial_process_version, initial_node_id,
                                                status, started, finished, created_for_test_claim_id) values
                     ('a', 'a', 1, 1, 1, 3, '2026-03-27', '2026-03-29 21:59:59Z', null),
-                    ('b', 'b', 1, 2, 2, 4, '2026-03-28 23:00Z', '2026-03-29 12:00Z', null),
+                    ('b', 'b', 1, 2, 2, 4, '2026-03-28 23:00Z', '2026-03-28 23:30Z', null),
                     ('c', 'c', 1, 2, 2, 1, '2026-03-29 22:00Z', null, null),
                     ('d', 'd', 1, 2, 2, 3, '2026-03-29', '2026-03-29', 1),
                     ('e', 'e', 2, 1, 3, 5, '2026-03-29', null, null)
@@ -82,6 +82,7 @@ class ProcessStatisticsPostgresTest {
         assertEquals(date, month.getPeriodStart());
         assertEquals(date, month.getPeriodEnd());
         assertEquals(2, month.getStarted());
+        assertEquals(1, month.getAborted());
         assertEquals(0, month.getStillRunning());
 
         var nextDay = date.plusDays(1);

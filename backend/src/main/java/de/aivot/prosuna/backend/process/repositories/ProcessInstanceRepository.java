@@ -341,13 +341,13 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
                 FROM process_instances
                 WHERE created_for_test_claim_id IS NULL
                   AND (CAST(:processId AS integer) IS NULL OR process_id = :processId)
-                  AND started >= :firstDay AND started < CAST(:lastDay AS date) + 1
+                  AND started >= CAST(:firstDay AS date) AND started < CAST(:lastDay AS date) + 1
                 UNION ALL
                 SELECT finished, false, status
                 FROM process_instances
                 WHERE created_for_test_claim_id IS NULL
                   AND (CAST(:processId AS integer) IS NULL OR process_id = :processId)
-                  AND finished >= :firstDay AND finished < CAST(:lastDay AS date) + 1
+                  AND finished >= CAST(:firstDay AS date) AND finished < CAST(:lastDay AS date) + 1
                   AND status IN (:completed, :aborted)
             ), totals AS (
                 SELECT date_trunc(:unit, event_time)::date AS period,
