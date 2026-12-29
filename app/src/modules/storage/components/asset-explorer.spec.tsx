@@ -956,6 +956,14 @@ describe('AssetExplorer when the server withdraws the content of the storage pro
         expect(requestedPages()).toEqual([0, 1]);
     });
 
+    it('tells its host that it withdrew its content', async () => {
+        const onContentWithdrawn = vi.fn();
+        await afterSecondPageAnsweredWith(refused, {onContentWithdrawn});
+
+        // What the host is still doing with a file of the picker is based on entries that may not be seen any more.
+        expect(onContentWithdrawn).toHaveBeenCalledExactlyOnceWith('access-refused');
+    });
+
     it('starts anew on request and shows what the server answers then', async () => {
         const user = await afterSecondPageAnsweredWith(refused);
         const folderRequests = mocks.listFolderContent.mock.calls.length;

@@ -545,6 +545,185 @@ describe('AssetPickerDialog', () => {
         });
     });
 
+    describe('when the picker withdraws its content while a file is being selected', () => {
+        const publishedMessage = 'Die Datei wurde veröffentlicht und ausgewählt.';
+        const notSelectedMessage = 'Die Datei wurde veröffentlicht, aber nicht ausgewählt.';
+        const asset = {
+            key: 'asset-key',
+            storageProviderId: 7,
+            storagePathFromRoot: '/branding/logo.png',
+            updated: '2026-09-11T08:00:00Z',
+            isPrivate: false,
+        };
+        const row = {storageProviderId: 7, pathFromRoot: '/branding/logo.png', directory: false};
+        interface ExplorerProps {
+            onFileSelect: (item: object, reportMissing: () => void) => Promise<void>;
+            onContentWithdrawn: (withdrawal: string) => void;
+        }
+
+        /** Opens the dialog, for public files if stated, and returns what it hands to the picker. */
+        async function openDialog(onSelectAsset: () => void, visibility?: AssetVisibility) {
+            const onCancel = vi.fn();
+            render(
+                <AssetPickerDialog
+                    title="Datei auswählen"
+                    show
+                    visibility={visibility}
+                    onSelectAsset={onSelectAsset}
+                    onCancel={onCancel}
+                />,
+            );
+            await screen.findByText('Lokale Dokumente & Medien');
+            return {explorer: assetExplorerSpy.mock.lastCall![0] as ExplorerProps, onCancel};
+        }
+
+        it('takes over nothing of a file that was still being loaded', async () => {
+            const onSelectAsset = vi.fn();
+            const loaded = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValue(loaded.promise);
+            const {explorer} = await openDialog(onSelectAsset);
+            let selection!: Promise<void>;
+            act(() => {
+                selection = explorer.onFileSelect(row, reportMissing);
+            });
+
+            // The server refused another request of the picker meanwhile, so the picker shows its notice.
+            act(() => explorer.onContentWithdrawn('access-refused'));
+            await act(async () => {
+                loaded.resolve(asset);
+                await selection;
+            });
+
+            // The answer for the file comes too late: it was asked for from entries that may not be seen any more.
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).not.toHaveBeenCalled();
+        });
+
+        it('ends the check at once, so that the dialog can be closed', async () => {
+            retrieveAssetSpy.mockReturnValue(new Promise(() => undefined));
+            const {explorer, onCancel} = await openDialog(vi.fn());
+            act(() => {
+                void explorer.onFileSelect(row, reportMissing);
+            });
+            expect(screen.getByText('Datei wird geprüft…')).toBeVisible();
+            fireEvent.click(screen.getByRole('button', {name: 'Schließen'}));
+            expect(onCancel).not.toHaveBeenCalled();
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+
+            expect(screen.queryByText('Datei wird geprüft…')).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', {name: 'Schließen'}));
+            expect(onCancel).toHaveBeenCalledOnce();
+        });
+
+        it('reports no failure of a file that was still being loaded', async () => {
+            const onSelectAsset = vi.fn();
+            const loaded = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValue(loaded.promise);
+            const {explorer} = await openDialog(onSelectAsset);
+            let selection!: Promise<void>;
+            act(() => {
+                selection = explorer.onFileSelect(row, reportMissing);
+            });
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+            await act(async () => {
+                loaded.reject(notFound);
+                await selection;
+            });
+
+            // That the file is gone says nothing about a table that is no longer shown.
+            expect(dispatchSpy).not.toHaveBeenCalled();
+            expect(reportMissing).not.toHaveBeenCalled();
+        });
+
+        it('does not publish a file whose question was still open', async () => {
+            const onSelectAsset = vi.fn();
+            const answered = Promise.withResolvers<boolean>();
+            retrieveAssetSpy.mockResolvedValue({...asset, isPrivate: true});
+            confirmSpy.mockReturnValue(answered.promise);
+            const {explorer} = await openDialog(onSelectAsset, AssetVisibility.Public);
+            let selection!: Promise<void>;
+            await act(async () => {
+                selection = explorer.onFileSelect(row, reportMissing);
+            });
+            expect(confirmSpy).toHaveBeenCalledOnce();
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+            await act(async () => {
+                answered.resolve(true);
+                await selection;
+            });
+
+            expect(retrieveAssetSpy).toHaveBeenCalledOnce();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        it('says that a file was published whose publication was already on its way, and takes over nothing', async () => {
+            const onSelectAsset = vi.fn();
+            const published = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockResolvedValue({...asset, isPrivate: true});
+            updateAssetSpy.mockReturnValue(published.promise);
+            const {explorer} = await openDialog(onSelectAsset, AssetVisibility.Public);
+            let selection!: Promise<void>;
+            await act(async () => {
+                selection = explorer.onFileSelect(row, reportMissing);
+            });
+            expect(updateAssetSpy).toHaveBeenCalledOnce();
+
+            act(() => explorer.onContentWithdrawn('access-refused'));
+            await act(async () => {
+                published.resolve(asset);
+                await selection;
+            });
+
+            // The server has published the file by then, which cannot be taken back. The person has to learn it.
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: notSelectedMessage}),
+            }));
+            expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: publishedMessage}),
+            }));
+        });
+
+        it('takes over a file that is selected afterwards, whatever is still answered for the discarded one', async () => {
+            const onSelectAsset = vi.fn();
+            const loadedLate = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValueOnce(loadedLate.promise);
+            const {explorer} = await openDialog(onSelectAsset);
+            let discarded!: Promise<void>;
+            act(() => {
+                discarded = explorer.onFileSelect(row, reportMissing);
+            });
+            act(() => explorer.onContentWithdrawn('access-refused'));
+
+            // The picker was started anew, and another file is selected in it. Its check takes a moment.
+            const loaded = Promise.withResolvers<unknown>();
+            retrieveAssetSpy.mockReturnValueOnce(loaded.promise);
+            let selection!: Promise<void>;
+            act(() => {
+                selection = explorer.onFileSelect({...row, pathFromRoot: '/branding/neu.png'}, reportMissing);
+            });
+            await act(async () => {
+                loadedLate.resolve(asset);
+                await discarded;
+            });
+
+            // The end of the discarded selection does not end the check of the one in progress.
+            expect(screen.getByText('Datei wird geprüft…')).toBeVisible();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+
+            await act(async () => {
+                loaded.resolve({...asset, key: 'new-asset-key', storagePathFromRoot: '/branding/neu.png'});
+                await selection;
+            });
+
+            expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('new-asset-key', '/branding/neu.png', 7);
+        });
+    });
+
     it('reloads providers and remounts the asset explorer whenever it is reopened', async () => {
         const props = {
             title: 'Zertifikat auswählen',

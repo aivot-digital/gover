@@ -83,6 +83,11 @@ interface StorageExplorerProps {
     disableMissingFiles?: boolean;
     /** Loads the entries shown again whenever it changes, for example after a file turned out to be replaced. */
     reloadToken?: number;
+    /**
+     * Called when the picker makes way for the notice about withdrawn content, see `ContentWithdrawal`. Whatever its
+     * host is still doing with a file of the picker then started from entries that may not be seen any more.
+     */
+    onContentWithdrawn?: (withdrawal: ContentWithdrawal) => void;
     sx?: SxProps<Theme>;
 }
 
@@ -428,11 +433,12 @@ function AssetExplorerSkeleton(props: {
  * there only shows what the server answers from then on.
  */
 export function AssetExplorer(props: StorageExplorerProps): ReactNode {
-    const {providerId} = props;
+    const {providerId, onContentWithdrawn} = props;
     const [withdrawn, setWithdrawn] = useState<{providerId: number; withdrawal: ContentWithdrawal}>();
     const handleContentWithdrawn = useCallback((withdrawal: ContentWithdrawal): void => {
         setWithdrawn({providerId, withdrawal});
-    }, [providerId]);
+        onContentWithdrawn?.(withdrawal);
+    }, [onContentWithdrawn, providerId]);
     // What the person set at the table is kept here, outside the picker of a provider, so that the next one starts
     // with it, see `ExplorerTablePreferences`. Its content is not kept: the folder, the page and the search term.
     const [tablePreferences, setTablePreferences] = useState(DEFAULT_EXPLORER_TABLE_PREFERENCES);

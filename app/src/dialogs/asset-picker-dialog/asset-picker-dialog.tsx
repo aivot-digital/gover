@@ -15,7 +15,12 @@ import {Link} from 'react-router-dom';
 import {DialogTitleWithClose} from '../../components/dialog-title-with-close/dialog-title-with-close';
 import {useApi} from '../../hooks/use-api';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
-import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../slices/snackbar-slice';
+import {
+    showApiErrorSnackbar,
+    showErrorSnackbar,
+    showSuccessSnackbar,
+    showWarningSnackbar,
+} from '../../slices/snackbar-slice';
 import {type StorageIndexItem} from '../../modules/storage/entities/storage-index-item-entity';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
 import {type Asset} from '../../modules/assets/models/asset';
@@ -76,6 +81,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
     const [refusedProviderId, setRefusedProviderId] = useState<number>();
     const [selectionProcessingMessage, setSelectionProcessingMessage] = useState<string>();
     const isProcessingSelectionRef = useRef(false);
+    // The selection in progress, if there is one. It is aborted once the picker withdraws its content, see
+    // `discardSelection`.
+    const selectionRef = useRef<AbortController | null>(null);
     const providerLoadRequestRef = useRef(0);
     const providerRestrictionRef = useRef(storageProviderId);
     providerRestrictionRef.current = storageProviderId;
@@ -213,6 +221,18 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         setSelectionProcessingMessage(undefined);
     }, []);
 
+    // Once the picker withdraws its content, the entries a selection in progress started from may not be seen any
+    // more. Whatever the server still answers for that selection comes too late: nothing of it is taken over.
+    const discardSelection = useCallback((): void => {
+        if (selectionRef.current == null) {
+            return;
+        }
+
+        selectionRef.current.abort();
+        // The dialog is not kept waiting for those answers.
+        stopSelectionProcessing();
+    }, [stopSelectionProcessing]);
+
     // The table shows the entries it loaded. A file the storage no longer has can still have its row there. The
     // picker is told so that it locks the entry at once: the entries are loaded again, but that can fail, and
     // until then the file must not be offered for selection once more.
@@ -226,9 +246,20 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         lockAndReloadEntries('Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.', reportMissing);
     }, [lockAndReloadEntries]);
 
-    const loadAssetForSelection = useCallback(async (item: StorageIndexItem, reportMissing: () => void): Promise<Asset | null> => {
+    /**
+     * Loads the file of a selection. Nothing is returned for a file that cannot be taken over, which is reported
+     * here, and for a selection that was discarded meanwhile, see `discardSelection`.
+     */
+    const loadAssetForSelection = useCallback(async (
+        item: StorageIndexItem,
+        reportMissing: () => void,
+        selection: AbortSignal,
+    ): Promise<Asset | null> => {
         try {
             const asset = await new AssetsApiService(api).retrieveInStorageProvider(item.pathFromRoot, item.storageProviderId);
+            if (selection.aborted) {
+                return null;
+            }
             if (asset.missing === true) {
                 // After a synchronization the server knows that the storage no longer has the file. Such a file has
                 // also lost its key, which is no sign of an incomplete registration then.
@@ -242,6 +273,10 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
             return asset;
         } catch (err) {
+            if (selection.aborted) {
+                // A failure says nothing about entries that are no longer shown either.
+                return null;
+            }
             if (isApiError(err) && err.status === 404) {
                 reportVanishedFile(reportMissing);
                 return null;
@@ -270,6 +305,9 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             return;
         }
 
+        const selection = new AbortController();
+        selectionRef.current = selection;
+
         try {
             startSelectionProcessing('Datei wird geprüft…');
 
@@ -277,7 +315,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             // path, or the file can have become private. Taken over as listed, the selection would be the
             // former file, or a file that is not public where only public ones may be used. So the server is
             // asked which file lies under the path now, and that file is taken over.
-            const asset = await loadAssetForSelection(item, reportMissing);
+            const asset = await loadAssetForSelection(item, reportMissing, selection.signal);
             if (asset == null) {
                 return;
             }
@@ -352,13 +390,14 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     ),
                 });
 
-                if (!confirmed) {
+                // A selection that was discarded while the question was open publishes nothing.
+                if (!confirmed || selection.signal.aborted) {
                     return;
                 }
 
                 startSelectionProcessing('Datei wird veröffentlicht…');
 
-                const assetToPublish = await loadAssetForSelection(item, reportMissing);
+                const assetToPublish = await loadAssetForSelection(item, reportMissing, selection.signal);
                 if (assetToPublish == null) {
                     return;
                 }
@@ -383,6 +422,13 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         // The server checks the state once more, for a change in the last moment.
                         {basedOnUpdated: confirmedUpdated},
                     );
+
+                    if (selection.signal.aborted) {
+                        // The publication was on its way when the selection was discarded, and the server has
+                        // carried it out. That cannot be taken back, so the person is told about it.
+                        dispatch(showWarningSnackbar('Die Datei wurde veröffentlicht, aber nicht ausgewählt.'));
+                        return;
+                    }
 
                     if (selectAsset(updatedAsset.key, updatedAsset.storagePathFromRoot, updatedAsset.storageProviderId)) {
                         dispatch(showSuccessSnackbar('Die Datei wurde veröffentlicht und ausgewählt.'));
@@ -415,7 +461,12 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
             selectAsset(asset.key, asset.storagePathFromRoot, asset.storageProviderId);
         } finally {
-            stopSelectionProcessing();
+            // A discarded selection has ended the waiting already. By the time its last answer arrives, another
+            // selection can be in progress, which is not ended with it.
+            if (selectionRef.current === selection) {
+                selectionRef.current = null;
+                stopSelectionProcessing();
+            }
         }
     }, [
         api,
@@ -634,6 +685,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                                     filterVisibility={explorerVisibility}
                                     disableMissingFiles={true}
                                     reloadToken={explorerReloadToken}
+                                    onContentWithdrawn={discardSelection}
                                     showTopNavigationBar={true}
                                     minGridHeight={460}
                                 />
