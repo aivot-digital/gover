@@ -1,9 +1,10 @@
-import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {AssetPickerDialog} from './asset-picker-dialog';
 import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 import {StorageProviderType} from '../../modules/storage/enums/storage-provider-type';
 import {type StorageIndexItem} from '../../modules/storage/entities/storage-index-item-entity';
+import {type SelectedFileReport} from '../../modules/storage/components/asset-explorer';
 
 const {
     dispatchSpy,
@@ -54,9 +55,11 @@ describe('AssetPickerDialog', () => {
     const missingFileMessage = 'Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
     const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
-    const refusal = 'Der Server hat den Zugriff auf diesen Speicheranbieter abgelehnt. Seine Inhalte werden deshalb nicht mehr angezeigt.';
     /** What the picker is told when its host found out that the storage no longer has the selected file. */
     const reportMissing = vi.fn();
+    /** What the picker is told when the server refused its host to read the selected file. */
+    const reportAccessRefused = vi.fn();
+    const report: SelectedFileReport = {missing: reportMissing, accessRefused: reportAccessRefused};
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -163,7 +166,7 @@ describe('AssetPickerDialog', () => {
             const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
                 filterVisibility: AssetVisibility;
                 reloadToken: number;
-                onFileSelect: (item: StorageIndexItem, reportMissing: () => void) => Promise<void>;
+                onFileSelect: (item: StorageIndexItem, report: SelectedFileReport) => Promise<void>;
             };
 
             await act(async () => explorerProps.onFileSelect({
@@ -181,7 +184,7 @@ describe('AssetPickerDialog', () => {
                 assetKey: privateAsset.key,
                 assetUploaderId: privateAsset.uploaderId,
                 assetIsPrivate: true,
-            }, reportMissing));
+            }, report));
 
             return explorerProps;
         }
@@ -269,7 +272,7 @@ describe('AssetPickerDialog', () => {
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
-        it('shows nothing loaded before once the server refuses to read the confirmed file', async () => {
+        it('tells the picker once the server refuses to read the confirmed file', async () => {
             const onSelectAsset = vi.fn();
             afterTheQuestion(() => Promise.reject(refused));
 
@@ -278,22 +281,40 @@ describe('AssetPickerDialog', () => {
             expect(confirmSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
-            // The entries loaded before may not be seen any more. Left in place, another file of them could still
-            // be selected: a public one is taken over without another request.
-            expect(screen.getByRole('alert')).toHaveTextContent(refusal);
-            expect(screen.queryByTestId('asset-explorer')).not.toBeInTheDocument();
+            // The entries loaded before may not be seen any more. The picker shows its notice in their place.
+            expect(reportAccessRefused).toHaveBeenCalledOnce();
+            expect(reportMissing).not.toHaveBeenCalled();
             // The rights known in the browser are outdated, so they are loaded again.
             expect(refreshPermissionSetSpy).toHaveBeenCalledOnce();
         });
 
-        it('starts the picker anew on request after the server refused to read a file', async () => {
+        it('leaves the notice to the picker, which stays in its place also while the dialog closes', async () => {
+            const props = {
+                title: 'Logo auswählen',
+                mimeType: 'image',
+                visibility: AssetVisibility.Public,
+                onSelectAsset: vi.fn(),
+                onCancel: vi.fn(),
+            };
+            const view = render(<AssetPickerDialog {...props} show/>);
+            const picker = await screen.findByTestId('asset-explorer');
+            const {onFileSelect} = assetExplorerSpy.mock.lastCall![0] as {
+                onFileSelect: (item: object, report: SelectedFileReport) => Promise<void>;
+            };
             afterTheQuestion(() => Promise.reject(refused));
-            await selectPrivateFile();
 
-            fireEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Erneut versuchen'}));
+            await act(async () => onFileSelect({storageProviderId: 7, pathFromRoot: privateAsset.storagePathFromRoot, directory: false}, report));
 
-            expect(await screen.findByTestId('asset-explorer')).toBeInTheDocument();
+            // The picker keeps what the person set at its table. A picker put in its place would start without it.
+            expect(reportAccessRefused).toHaveBeenCalledOnce();
+            expect(screen.getByTestId('asset-explorer')).toBe(picker);
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+            view.rerender(<AssetPickerDialog {...props} show={false}/>);
+
+            // No other picker is started while the dialog closes: it would ask the server once more.
+            const pickerWhileClosing = screen.queryByTestId('asset-explorer');
+            expect(pickerWhileClosing === null || pickerWhileClosing === picker).toBe(true);
         });
 
         it('keeps the entries when the server only refuses the publication', async () => {
@@ -402,7 +423,7 @@ describe('AssetPickerDialog', () => {
             await screen.findByText('Lokale Dokumente & Medien');
             const explorerProps = assetExplorerSpy.mock.calls.at(-1)?.[0] as {
                 reloadToken: number;
-                onFileSelect: (item: StorageIndexItem, reportMissing: () => void) => Promise<void>;
+                onFileSelect: (item: StorageIndexItem, report: SelectedFileReport) => Promise<void>;
             };
 
             await act(async () => explorerProps.onFileSelect({
@@ -418,7 +439,7 @@ describe('AssetPickerDialog', () => {
                 created: '2026-09-11T08:00:00Z',
                 updated: '2026-09-11T08:00:00Z',
                 ...row,
-            }, reportMissing));
+            }, report));
 
             return explorerProps;
         }
@@ -516,17 +537,25 @@ describe('AssetPickerDialog', () => {
             expect(reloadToken()).not.toBe(explorerProps.reloadToken);
         });
 
-        it('shows nothing loaded before once the server refuses to read the file', async () => {
+        it('tells the picker once the server refuses to read the file', async () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockRejectedValue(refused);
 
             await selectFile(onSelectAsset);
 
             expect(onSelectAsset).not.toHaveBeenCalled();
-            expect(screen.getByRole('alert')).toHaveTextContent(refusal);
-            expect(screen.queryByTestId('asset-explorer')).not.toBeInTheDocument();
+            expect(reportAccessRefused).toHaveBeenCalledOnce();
             expect(reportMissing).not.toHaveBeenCalled();
             expect(refreshPermissionSetSpy).toHaveBeenCalledOnce();
+        });
+
+        it('does not tell the picker to withdraw its content when the file cannot be loaded for another reason', async () => {
+            retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});
+
+            await selectFile();
+
+            expect(reportAccessRefused).not.toHaveBeenCalled();
+            expect(refreshPermissionSetSpy).not.toHaveBeenCalled();
         });
 
         it('keeps the entries when the file cannot be loaded for another reason', async () => {
@@ -557,7 +586,7 @@ describe('AssetPickerDialog', () => {
         };
         const row = {storageProviderId: 7, pathFromRoot: '/branding/logo.png', directory: false};
         interface ExplorerProps {
-            onFileSelect: (item: object, reportMissing: () => void) => Promise<void>;
+            onFileSelect: (item: object, report: SelectedFileReport) => Promise<void>;
             onContentWithdrawn: (withdrawal: string) => void;
         }
 
@@ -584,7 +613,7 @@ describe('AssetPickerDialog', () => {
             const {explorer} = await openDialog(onSelectAsset);
             let selection!: Promise<void>;
             act(() => {
-                selection = explorer.onFileSelect(row, reportMissing);
+                selection = explorer.onFileSelect(row, report);
             });
 
             // The server refused another request of the picker meanwhile, so the picker shows its notice.
@@ -603,7 +632,7 @@ describe('AssetPickerDialog', () => {
             retrieveAssetSpy.mockReturnValue(new Promise(() => undefined));
             const {explorer, onCancel} = await openDialog(vi.fn());
             act(() => {
-                void explorer.onFileSelect(row, reportMissing);
+                void explorer.onFileSelect(row, report);
             });
             expect(screen.getByText('Datei wird geprüft…')).toBeVisible();
             fireEvent.click(screen.getByRole('button', {name: 'Schließen'}));
@@ -623,7 +652,7 @@ describe('AssetPickerDialog', () => {
             const {explorer} = await openDialog(onSelectAsset);
             let selection!: Promise<void>;
             act(() => {
-                selection = explorer.onFileSelect(row, reportMissing);
+                selection = explorer.onFileSelect(row, report);
             });
 
             act(() => explorer.onContentWithdrawn('access-refused'));
@@ -645,7 +674,7 @@ describe('AssetPickerDialog', () => {
             const {explorer} = await openDialog(onSelectAsset, AssetVisibility.Public);
             let selection!: Promise<void>;
             await act(async () => {
-                selection = explorer.onFileSelect(row, reportMissing);
+                selection = explorer.onFileSelect(row, report);
             });
             expect(confirmSpy).toHaveBeenCalledOnce();
 
@@ -668,7 +697,7 @@ describe('AssetPickerDialog', () => {
             const {explorer} = await openDialog(onSelectAsset, AssetVisibility.Public);
             let selection!: Promise<void>;
             await act(async () => {
-                selection = explorer.onFileSelect(row, reportMissing);
+                selection = explorer.onFileSelect(row, report);
             });
             expect(updateAssetSpy).toHaveBeenCalledOnce();
 
@@ -695,7 +724,7 @@ describe('AssetPickerDialog', () => {
             const {explorer} = await openDialog(onSelectAsset);
             let discarded!: Promise<void>;
             act(() => {
-                discarded = explorer.onFileSelect(row, reportMissing);
+                discarded = explorer.onFileSelect(row, report);
             });
             act(() => explorer.onContentWithdrawn('access-refused'));
 
@@ -704,7 +733,7 @@ describe('AssetPickerDialog', () => {
             retrieveAssetSpy.mockReturnValueOnce(loaded.promise);
             let selection!: Promise<void>;
             act(() => {
-                selection = explorer.onFileSelect({...row, pathFromRoot: '/branding/neu.png'}, reportMissing);
+                selection = explorer.onFileSelect({...row, pathFromRoot: '/branding/neu.png'}, report);
             });
             await act(async () => {
                 loadedLate.resolve(asset);

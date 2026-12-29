@@ -67,15 +67,23 @@ import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../..
 import {FormFieldTokens} from '../../../theming/form-field-tokens';
 import {AssetVisibility} from '../../assets/models/asset-visibility';
 
+/** What the host of the file picker tells it about a file it was handed, as it found out when it loaded the file. */
+export interface SelectedFileReport {
+    /** The storage no longer has the file. The picker locks the entry at once. */
+    missing: () => void;
+    /**
+     * The server refused to read the file. Who may not read it may not see the other entries that were loaded before
+     * either, so the picker makes way for its notice, as it does when a request of its own is refused.
+     */
+    accessRefused: () => void;
+}
+
 interface StorageExplorerProps {
     providerId: number;
     filterMimeTypes?: string[];
     filterVisibility?: AssetVisibility;
-    /**
-     * Called for a file that was clicked. With `reportMissing` its host tells the picker that the storage no longer
-     * has the file, as it found out when it loaded the file. The picker then locks the entry at once.
-     */
-    onFileSelect?: (item: StorageIndexItem, reportMissing: () => void) => void;
+    /** Called for a file that was clicked. With `report` its host tells the picker what it found out about the file. */
+    onFileSelect?: (item: StorageIndexItem, report: SelectedFileReport) => void;
     allowFileDownload?: boolean;
     showContainerBorder?: boolean;
     showTopNavigationBar?: boolean;
@@ -1796,11 +1804,20 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
                                 }
 
                                 if (onFileSelect != null) {
-                                    onFileSelect(item, () => {
-                                        // What the host found out is the latest statement about the file.
-                                        requestCountRef.current += 1;
-                                        const asOf = requestCountRef.current;
-                                        setEntryStates((known) => withAnswerAbout(known, [{...item, missing: true}], asOf));
+                                    onFileSelect(item, {
+                                        missing: () => {
+                                            // What the host found out is the latest statement about the file.
+                                            requestCountRef.current += 1;
+                                            const asOf = requestCountRef.current;
+                                            setEntryStates((known) => withAnswerAbout(known, [{...item, missing: true}], asOf));
+                                        },
+                                        accessRefused: () => {
+                                            // The host reports late for a picker that was replaced since. That
+                                            // says nothing about its successor.
+                                            if (isOnScreenRef.current) {
+                                                onContentWithdrawn('access-refused');
+                                            }
+                                        },
                                     });
                                     return;
                                 }

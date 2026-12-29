@@ -24,8 +24,8 @@ import {
 import {type StorageIndexItem} from '../../modules/storage/entities/storage-index-item-entity';
 import {AssetsApiService} from '../../modules/assets/assets-api-service';
 import {type Asset} from '../../modules/assets/models/asset';
-import {AssetExplorer} from '../../modules/storage/components/asset-explorer';
-import {isAccessRefused, WithdrawnContentNotice} from '../../modules/storage/components/explorer-content-withdrawal';
+import {AssetExplorer, type SelectedFileReport} from '../../modules/storage/components/asset-explorer';
+import {isAccessRefused} from '../../modules/storage/components/explorer-content-withdrawal';
 import {useConfirm} from '../../providers/confirm-provider';
 import {getFileTypeFilterSummary} from '../../utils/file-type-label';
 import {type AssetStorageProvider} from '../../modules/assets/models/asset-storage-provider';
@@ -76,9 +76,6 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
     const [selectedProviderId, setSelectedProviderId] = useState<number>();
     const [isProcessingSelection, setIsProcessingSelection] = useState(false);
     const [explorerReloadToken, setExplorerReloadToken] = useState(0);
-    // The provider for whose file the server refused the access. The picker makes way for a notice then, as it
-    // does itself when a list of its own is refused: the entries it has loaded may not be seen any more either.
-    const [refusedProviderId, setRefusedProviderId] = useState<number>();
     const [selectionProcessingMessage, setSelectionProcessingMessage] = useState<string>();
     const isProcessingSelectionRef = useRef(false);
     // The selection in progress, if there is one. It is aborted once the picker withdraws its content, see
@@ -181,7 +178,6 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         setIsProcessingSelection(false);
         setSelectionProcessingMessage(undefined);
         isProcessingSelectionRef.current = false;
-        setRefusedProviderId(undefined);
     }, [show]);
 
     const normalizedMimeTypes = useMemo(() => {
@@ -252,7 +248,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
      */
     const loadAssetForSelection = useCallback(async (
         item: StorageIndexItem,
-        reportMissing: () => void,
+        report: SelectedFileReport,
         selection: AbortSignal,
     ): Promise<Asset | null> => {
         try {
@@ -263,7 +259,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             if (asset.missing === true) {
                 // After a synchronization the server knows that the storage no longer has the file. Such a file has
                 // also lost its key, which is no sign of an incomplete registration then.
-                lockAndReloadEntries('Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.', reportMissing);
+                lockAndReloadEntries('Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.', report.missing);
                 return null;
             }
             if (asset.key.trim().length === 0) {
@@ -278,12 +274,14 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                 return null;
             }
             if (isApiError(err) && err.status === 404) {
-                reportVanishedFile(reportMissing);
+                reportVanishedFile(report.missing);
                 return null;
             }
             if (isAccessRefused(err)) {
-                // Who may not read this file may not see the other entries that were loaded before either.
-                setRefusedProviderId(item.storageProviderId);
+                // Who may not read this file may not see the other entries that were loaded before either. The
+                // picker is told, so that it shows its notice in their place. The notice belongs to the picker:
+                // put in its place by the dialog, it would cost the picker what the person set at its table.
+                report.accessRefused();
                 if (isApiError(err) && err.status === 403) {
                     // The rights known in the browser no longer match those on the server.
                     refreshPermissionSet().catch(() => undefined);
@@ -294,7 +292,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
         }
     }, [api, dispatch, lockAndReloadEntries, refreshPermissionSet, reportVanishedFile]);
 
-    const handleSelectFile = useCallback(async (item: StorageIndexItem, reportMissing: () => void) => {
+    const handleSelectFile = useCallback(async (item: StorageIndexItem, report: SelectedFileReport) => {
         if (item.directory || isProcessingSelectionRef.current) {
             return;
         }
@@ -315,7 +313,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             // path, or the file can have become private. Taken over as listed, the selection would be the
             // former file, or a file that is not public where only public ones may be used. So the server is
             // asked which file lies under the path now, and that file is taken over.
-            const asset = await loadAssetForSelection(item, reportMissing, selection.signal);
+            const asset = await loadAssetForSelection(item, report, selection.signal);
             if (asset == null) {
                 return;
             }
@@ -397,7 +395,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
                 startSelectionProcessing('Datei wird veröffentlicht…');
 
-                const assetToPublish = await loadAssetForSelection(item, reportMissing, selection.signal);
+                const assetToPublish = await loadAssetForSelection(item, report, selection.signal);
                 if (assetToPublish == null) {
                     return;
                 }
@@ -441,7 +439,7 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     }
                     if (isApiError(err) && err.status === 404) {
                         // The file was removed in the last moment.
-                        reportVanishedFile(reportMissing);
+                        reportVanishedFile(report.missing);
                         return;
                     }
                     if (isApiError(err) && err.status === 403) {
@@ -669,27 +667,17 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     {!isLoadingProviders && selectedProviderId != null &&
                         (storageProviderId == null || selectedProviderId === storageProviderId) && (
                         <Box sx={{position: 'relative'}}>
-                            {/* The notice belongs to the provider the access was refused for. */}
-                            {refusedProviderId === selectedProviderId ? (
-                                <WithdrawnContentNotice
-                                    withdrawal="access-refused"
-                                    onRetry={() => {
-                                        setRefusedProviderId(undefined);
-                                    }}
-                                />
-                            ) : (
-                                <AssetExplorer
-                                    providerId={selectedProviderId}
-                                    onFileSelect={handleSelectFile}
-                                    filterMimeTypes={normalizedMimeTypes}
-                                    filterVisibility={explorerVisibility}
-                                    disableMissingFiles={true}
-                                    reloadToken={explorerReloadToken}
-                                    onContentWithdrawn={discardSelection}
-                                    showTopNavigationBar={true}
-                                    minGridHeight={460}
-                                />
-                            )}
+                            <AssetExplorer
+                                providerId={selectedProviderId}
+                                onFileSelect={handleSelectFile}
+                                filterMimeTypes={normalizedMimeTypes}
+                                filterVisibility={explorerVisibility}
+                                disableMissingFiles={true}
+                                reloadToken={explorerReloadToken}
+                                onContentWithdrawn={discardSelection}
+                                showTopNavigationBar={true}
+                                minGridHeight={460}
+                            />
 
                             {isProcessingSelection && (
                                 <Stack

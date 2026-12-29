@@ -5,7 +5,7 @@ import {createTheme, ThemeProvider} from '@mui/material/styles';
 import {deDE as coreDeDE} from '@mui/material/locale';
 import {deDE} from '@mui/x-data-grid/locales';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {AssetExplorer} from './asset-explorer';
+import {AssetExplorer, type SelectedFileReport} from './asset-explorer';
 import {AssetVisibility} from '../../assets/models/asset-visibility';
 import {type StorageIndexItem} from '../entities/storage-index-item-entity';
 import {StorageProviderType} from '../enums/storage-provider-type';
@@ -142,6 +142,9 @@ const failNextSearch = () => mocks.search.mockRejectedValueOnce(new Error('offli
 /** The message about a failed search above the table. */
 const searchError = () => screen.getByRole('alert');
 const retry = () => within(searchError()).getByRole('button', {name: 'Erneut versuchen'});
+
+/** What the picker hands over with a file, for its host to report what it finds out about that file. */
+const anyReport = expect.objectContaining({missing: expect.any(Function), accessRefused: expect.any(Function)});
 
 /** The pages the search was asked for so far. */
 const requestedPages = () => requests().map((request) => request.page);
@@ -964,6 +967,70 @@ describe('AssetExplorer when the server withdraws the content of the storage pro
         expect(onContentWithdrawn).toHaveBeenCalledExactlyOnceWith('access-refused');
     });
 
+    describe('because its host reports that the server refused to read a selected file', () => {
+        /** A host that loads the selected file and is refused. */
+        const refusedHost = () => vi.fn((_item: StorageIndexItem, report: SelectedFileReport) => report.accessRefused());
+
+        it('shows nothing loaded before', async () => {
+            const user = userEvent.setup();
+            await renderExplorer({onFileSelect: refusedHost()});
+            await screen.findByText('1 Ordner, 1 Datei');
+
+            await user.click(await findInTable('urlaub-01.txt'));
+
+            // Who may not read this file may not see the other entries that were loaded before either.
+            expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+            expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+            expect(screen.queryByText('urlaub-01.txt')).not.toBeInTheDocument();
+        });
+
+        it('keeps the rows per page and the order set at the table for the picker started anew', async () => {
+            const user = userEvent.setup();
+            mocks.listFolderContent.mockResolvedValue(numbered(30, 'datei'));
+            await renderExplorer({onFileSelect: refusedHost()});
+            await screen.findByText('1–12 von 30');
+            await user.click(rowsPerPage());
+            await user.click(screen.getByRole('option', {name: '24'}));
+            await screen.findByText('1–24 von 30');
+            await user.click(columnHeader('Aktualisiert'));
+            await waitFor(() => expect(columnHeader('Aktualisiert')).toHaveAttribute('aria-sort', 'ascending'));
+            await user.click(await findInTable('datei-01.txt'));
+            await screen.findByRole('alert');
+
+            await user.click(startAnew());
+            await screen.findByText('1–24 von 30');
+            await tableHasSettled();
+
+            // The notice stands in the place of the picker of a provider, where these settings are kept.
+            expect(rowsPerPage()).toHaveTextContent('24');
+            expect(columnHeader('Aktualisiert')).toHaveAttribute('aria-sort', 'ascending');
+        });
+
+        it('ignores such a report for a picker that was replaced since', async () => {
+            const user = userEvent.setup();
+            const reports: SelectedFileReport[] = [];
+            serveHits(numbered(37));
+            await renderExplorer({onFileSelect: (_item, report) => reports.push(report)});
+            await screen.findByText('1 Ordner, 1 Datei');
+            // The host is still loading the selected file when another request of the picker is refused.
+            await user.click(await findInTable('urlaub-01.txt'));
+            searchFor('treffer');
+            await screen.findByText('1–12 von 37');
+            mocks.search.mockRejectedValueOnce(refused);
+            await user.click(nextPage());
+            await screen.findByRole('alert');
+            await user.click(startAnew());
+            await screen.findByText('1 Ordner, 1 Datei');
+
+            act(() => reports[0].accessRefused());
+            await tableHasSettled();
+
+            // The refusal answers a request of the picker shown before. The one started since stays.
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+            expect(names()).toEqual(['Archiv', 'urlaub-01.txt']);
+        });
+    });
+
     it('starts anew on request and shows what the server answers then', async () => {
         const user = await afterSecondPageAnsweredWith(refused);
         const folderRequests = mocks.listFolderContent.mock.calls.length;
@@ -1605,7 +1672,7 @@ describe('AssetExplorer folders the storage no longer has', () => {
 
             expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({pathFromRoot: '/Alt-Archiv/akte-3.txt'}),
-                expect.any(Function),
+                anyReport,
             );
         });
 
@@ -1658,7 +1725,7 @@ describe('AssetExplorer folders the storage no longer has', () => {
                 await user.click(await findInTable('neu.txt'));
                 expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
                     expect.objectContaining({pathFromRoot: '/Alt-Archiv/neu.txt'}),
-                    expect.any(Function),
+                    anyReport,
                 );
             });
         });
@@ -1666,7 +1733,7 @@ describe('AssetExplorer folders the storage no longer has', () => {
 
     it('locks a file at once when its host reports that the storage no longer has it', async () => {
         const user = userEvent.setup();
-        const onFileSelect = vi.fn((_item: StorageIndexItem, reportMissing: () => void) => reportMissing());
+        const onFileSelect = vi.fn((_item: StorageIndexItem, report: SelectedFileReport) => report.missing());
         serveFolders({'/': [file('alt.txt'), file('eins.txt')]});
         await renderExplorer({onFileSelect, disableMissingFiles: true});
         await showsNames(['alt.txt', 'eins.txt']);
@@ -1802,7 +1869,7 @@ describe('AssetExplorer entries whose file was replaced', () => {
         await user.click(await findInTable('Logo.png'));
         expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({pathFromRoot: '/Logo.png', assetKey: 'key-of-the-replacement', assetIsPrivate: true}),
-            expect.any(Function),
+            anyReport,
         );
     });
 
@@ -1832,7 +1899,7 @@ describe('AssetExplorer entries whose file was replaced', () => {
         await user.click(await findInTable('Logo.png'));
         expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({assetKey: 'key-of-the-replacement'}),
-            expect.any(Function),
+            anyReport,
         );
     });
 
