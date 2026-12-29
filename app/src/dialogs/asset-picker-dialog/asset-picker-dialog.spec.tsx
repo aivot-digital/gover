@@ -53,6 +53,8 @@ vi.mock('../../modules/storage/components/asset-explorer', () => ({
 describe('AssetPickerDialog', () => {
     const goneFileMessage = 'Die ausgewählte Datei ist nicht mehr vorhanden. Die Einträge werden neu geladen.';
     const missingFileMessage = 'Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.';
+    const changedSinceListedMessage = 'Die ausgewählte Datei wurde geändert, seit die Einträge geladen wurden. '
+        + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.';
     const notFound = {status: 404, message: 'Nicht gefunden.', details: null, displayableToUser: true};
     const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
     /** The dialog reads a file with the signal of its selection, so that the read can be cancelled and ends in time. */
@@ -229,6 +231,40 @@ describe('AssetPickerDialog', () => {
             );
         });
 
+        it('does not ask about a private file another one took the place of since its list was loaded', async () => {
+            const onSelectAsset = vi.fn();
+            // The row still states the file that was checked. Another private file lies under its name by now.
+            retrieveAssetSpy.mockResolvedValue({...privateAsset, key: 'other-asset-key', updated: '2026-09-11T09:30:00Z'});
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            // The question would name the file by its name and path, which are the same as before. The person
+            // would confirm the publication of a file the list never showed.
+            expect(confirmSpy).not.toHaveBeenCalled();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedSinceListedMessage}),
+            }));
+            // The table loads its entries again, so that the file can be checked and selected as it is now.
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
+        it('does not ask about a private file whose content has changed since its list was loaded', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({...privateAsset, updated: '2026-09-11T09:30:00Z'});
+
+            const explorerProps = await selectPrivateFile(onSelectAsset);
+
+            expect(confirmSpy).not.toHaveBeenCalled();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedSinceListedMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
         it('does not publish another file that took the place of the confirmed one', async () => {
             const onSelectAsset = vi.fn();
             // While the question was open, the file was deleted and another one stored under its name.
@@ -305,7 +341,12 @@ describe('AssetPickerDialog', () => {
             };
             afterTheQuestion(() => Promise.reject(refused));
 
-            await act(async () => onFileSelect({storageProviderId: 7, pathFromRoot: privateAsset.storagePathFromRoot, directory: false}, report));
+            await act(async () => onFileSelect({
+                storageProviderId: 7,
+                pathFromRoot: privateAsset.storagePathFromRoot,
+                directory: false,
+                updated: privateAsset.updated,
+            }, report));
 
             // The picker keeps what the person set at its table. A picker put in its place would start without it.
             expect(reportAccessRefused).toHaveBeenCalledOnce();
@@ -457,15 +498,19 @@ describe('AssetPickerDialog', () => {
             expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
         });
 
-        it('asks before it publishes a file that is private by now although its row states it as public', async () => {
+        /** The row of the file that lies there now, as its list stated it while the file was still public. */
+        const listedAsPublic = {assetKey: fileThereNow.key, assetIsPrivate: false, updated: fileThereNow.updated};
+
+        it('asks before it publishes a file that has become private since its list was loaded', async () => {
             const onSelectAsset = vi.fn();
             const privateByNow = {...fileThereNow, isPrivate: true};
             retrieveAssetSpy.mockResolvedValue(privateByNow);
             updateAssetSpy.mockResolvedValue(fileThereNow);
 
-            await selectFile(onSelectAsset, listed, AssetVisibility.Public);
+            await selectFile(onSelectAsset, listedAsPublic, AssetVisibility.Public);
 
-            // Taken over as listed, the private file would end up where only public ones may be used.
+            // Taken over as listed, the private file would end up where only public ones may be used. It is the
+            // file the list showed, so the question about it names what the person has seen.
             expect(confirmSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({title: 'Datei öffentlich schalten?'}));
             expect(updateAssetSpy).toHaveBeenCalledExactlyOnceWith(
                 '/branding/logo.png',
@@ -477,13 +522,30 @@ describe('AssetPickerDialog', () => {
             expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
         });
 
+        it('does not ask to publish a private file that took the place of a public one', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({...fileThereNow, isPrivate: true});
+
+            const explorerProps = await selectFile(onSelectAsset, listed, AssetVisibility.Public);
+
+            // The person clicked a public file. The question would ask them to publish one they have not seen.
+            expect(confirmSpy).not.toHaveBeenCalled();
+            expect(updateAssetSpy).not.toHaveBeenCalled();
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({message: changedSinceListedMessage}),
+            }));
+            expect(reloadToken()).not.toBe(explorerProps.reloadToken);
+        });
+
         it('takes over nothing when the person does not want the file to be published', async () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockResolvedValue({...fileThereNow, isPrivate: true});
             confirmSpy.mockResolvedValue(false);
 
-            await selectFile(onSelectAsset, listed, AssetVisibility.Public);
+            await selectFile(onSelectAsset, listedAsPublic, AssetVisibility.Public);
 
+            expect(confirmSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
         });
@@ -586,7 +648,8 @@ describe('AssetPickerDialog', () => {
             updated: '2026-09-11T08:00:00Z',
             isPrivate: false,
         };
-        const row = {storageProviderId: 7, pathFromRoot: '/branding/logo.png', directory: false};
+        /** The row of the file, as its list states it: in the state the server gives for the file as well. */
+        const row = {storageProviderId: 7, pathFromRoot: '/branding/logo.png', directory: false, updated: asset.updated};
         interface ExplorerProps {
             onFileSelect: (item: object, report: SelectedFileReport) => Promise<void>;
             onContentWithdrawn: (withdrawal: string) => void;

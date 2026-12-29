@@ -40,6 +40,15 @@ import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 
 type ProviderLoadError = 'permission' | 'generic';
 
+/**
+ * Whether the file the server states is another one than the row of the table stated: another file that lies under
+ * the path by now, or another version of the same file. A row that does not state a key cannot tell files apart.
+ */
+function isAnotherFileThanListed(item: StorageIndexItem, asset: Asset): boolean {
+    const listedKey = typeof item.assetKey === 'string' ? item.assetKey.trim() : '';
+    return (listedKey.length > 0 && listedKey !== asset.key.trim()) || item.updated !== asset.updated;
+}
+
 export interface AssetPickerDialogProps {
     id?: string;
     storageProviderId?: number | null;
@@ -319,7 +328,8 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             // The row states the file as it was when its list was loaded. By now another file can lie under the
             // path, or the file can have become private. Taken over as listed, the selection would be the
             // former file, or a file that is not public where only public ones may be used. So the server is
-            // asked which file lies under the path now, and that file is taken over.
+            // asked which file lies under the path now, and that file is taken over. A file that has to be
+            // published first is only taken over if it is the one the list showed, see below.
             const asset = await loadAssetForSelection(item, report, selection.signal);
             if (asset == null) {
                 return;
@@ -332,6 +342,18 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     dispatch(showErrorSnackbar(
                         `Die Datei kann nicht ausgewählt werden, weil sie dafür veröffentlicht werden müsste. ${formatMissingPermissionTooltip(Permission.ASSET_UPDATE)}`,
                     ));
+                    return;
+                }
+
+                if (isAnotherFileThanListed(item, asset)) {
+                    // The question names the file by its name and path, which are the same as in the list. The
+                    // person would confirm the publication of a file other than the one the list showed, without
+                    // a sign of the change. They select the file again from entries that state it as it is now.
+                    dispatch(showErrorSnackbar(
+                        'Die ausgewählte Datei wurde geändert, seit die Einträge geladen wurden. '
+                        + 'Die Einträge werden neu geladen. Prüfen Sie die Datei und wählen Sie sie erneut aus.',
+                    ));
+                    setExplorerReloadToken((token) => token + 1);
                     return;
                 }
 
