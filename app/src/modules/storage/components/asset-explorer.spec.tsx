@@ -1600,6 +1600,60 @@ describe('AssetExplorer folders the storage no longer has', () => {
                 expect.any(Function),
             );
         });
+
+        describe('and a later search finds a folder under that path again', () => {
+            const archiveRequests = () => mocks.listFolderContent.mock.calls.filter((call) => call[1] === '/Alt-Archiv/').length;
+
+            /** Lets a search with another term state the folder as present, without a word about its files. */
+            async function searchFindsFolderAgain() {
+                serveHits([folder('Alt-Archiv')]);
+                searchFor('archiv');
+                await showsNames(['Alt-Archiv']);
+                expect(within(nameCells()[0]).queryByText('Fehlend')).not.toBeInTheDocument();
+                searchFor('');
+            }
+
+            it('keeps the entries of the older list locked', async () => {
+                const onFileSelect = vi.fn();
+                const {user} = await afterSearchStatedOpenedFolderAsMissing(onFileSelect);
+                // The list of the folder is asked for anew. That answer is still on its way.
+                const listedAnew = Promise.withResolvers<StorageIndexItem[]>();
+                mocks.listFolderContent.mockImplementation(async (_providerId: number, path: string) => {
+                    return path === '/' ? [folder('Alt-Archiv')] : await listedAnew.promise;
+                });
+
+                await searchFindsFolderAgain();
+                await showsNames(['akte-1.txt', 'akte-2.txt', 'akte-3.txt']);
+                await tableHasSettled();
+
+                // The search stated the folder, not what the older list says it holds: the folder can be a new one.
+                expect(within(nameCells()[2]).getByText('Fehlend')).toBeVisible();
+                await user.click(await findInTable('akte-3.txt'));
+                await tableHasSettled();
+                expect(onFileSelect).not.toHaveBeenCalled();
+                expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                    payload: expect.objectContaining({message: refusedFile}),
+                }));
+            });
+
+            it('loads the list of the folder anew and offers what it holds now', async () => {
+                const onFileSelect = vi.fn();
+                const {user} = await afterSearchStatedOpenedFolderAsMissing(onFileSelect);
+                const requestsBefore = archiveRequests();
+                serveFolders({'/': [folder('Alt-Archiv')], '/Alt-Archiv/': [file('neu.txt', '/Alt-Archiv/')]});
+
+                await searchFindsFolderAgain();
+
+                await showsNames(['neu.txt']);
+                expect(archiveRequests()).toBe(requestsBefore + 1);
+                expect(within(nameCells()[0]).queryByText('Fehlend')).not.toBeInTheDocument();
+                await user.click(await findInTable('neu.txt'));
+                expect(onFileSelect).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({pathFromRoot: '/Alt-Archiv/neu.txt'}),
+                    expect.any(Function),
+                );
+            });
+        });
     });
 
     it('locks a file at once when its host reports that the storage no longer has it', async () => {

@@ -169,6 +169,12 @@ interface EntryState {
     entry: StorageIndexItem;
     /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
     asOf: number;
+    /**
+     * The number of the latest request whose answer stated the entry as missing, if one did. It outlives an answer
+     * that states the entry as present again: for a folder it tells which statements about its content were made
+     * before the storage lost it.
+     */
+    lastMissingAsOf?: number;
 }
 
 const NOTHING_KNOWN: ReadonlyMap<string, EntryState> = new Map();
@@ -192,7 +198,11 @@ function withAnswerAbout(
         }
 
         next ??= new Map(known);
-        next.set(entry.pathFromRoot, {entry, asOf});
+        next.set(entry.pathFromRoot, {
+            entry,
+            asOf,
+            lastMissingAsOf: entry.missing === true ? asOf : state?.lastMissingAsOf,
+        });
     }
 
     return next ?? known;
@@ -550,10 +560,11 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
         const own = entryStates.get(pathFromRoot);
         // What lies in a folder the storage no longer has is missing as well. A search only states the entries
         // among its hits, so the others of such a folder would still pass for present. That holds until a later
-        // answer states the entry itself again.
+        // answer states the entry itself again, also once the storage has a folder under that path again: the
+        // answer that says so states the folder, not what an older list says it holds. It can be a new folder.
         for (const folderPath of getFolderPathsAbove(pathFromRoot)) {
-            const folder = entryStates.get(folderPath);
-            if (folder?.entry.missing === true && (own == null || folder.asOf > own.asOf)) {
+            const folderLastMissingAsOf = entryStates.get(folderPath)?.lastMissingAsOf;
+            if (folderLastMissingAsOf != null && (own == null || folderLastMissingAsOf > own.asOf)) {
                 return true;
             }
         }
@@ -708,6 +719,20 @@ function AssetExplorerOfProvider(props: AssetExplorerOfProviderProps): ReactNode
             isActive = false;
         };
     }, [currentPath, fetchFolderItems, folderKey, folderReloadCount, reloadToken, reportWithdrawnContent]);
+
+    // The list of the opened folder states what the folder held when it was loaded. Once the storage has a folder
+    // under that path again after it was missing, the list is loaded anew, so that the table shows what the
+    // folder holds now. Until that answer arrives the entries of the older list stay locked, see `isMissingAt`.
+    const isOpenedFolderMissing = isMissingAt(normalizeDirectoryPath(currentPath));
+    const openedFolderRef = useRef({path: currentPath, missing: isOpenedFolderMissing});
+    useEffect(() => {
+        const before = openedFolderRef.current;
+        openedFolderRef.current = {path: currentPath, missing: isOpenedFolderMissing};
+        // Another folder that was opened instead is loaded for that reason already.
+        if (before.path === currentPath && before.missing && !isOpenedFolderMissing) {
+            setFolderReloadCount((count) => count + 1);
+        }
+    }, [currentPath, isOpenedFolderMissing]);
 
     // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
     // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
