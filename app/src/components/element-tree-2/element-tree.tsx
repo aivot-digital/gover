@@ -159,20 +159,22 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     /**
      * No-Code and dependent selects compare with option values, so changed values would silently stop matching. The editor
      * asks before it applies an edit, so that hosts which save every change immediately save the edit and the adapted usages
-     * at once.
+     * at once. Returns false if the question was dismissed, so the edit must not be applied.
      */
-    const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme) => {
+    const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme): Promise<boolean> => {
         adaptUsages.current = false;
         const updated = base.id === value.id ? updatedElement : updatePanelDescendants(value, new Map([[base.id, updatedElement]]));
         const changes = findOptionValueChanges(value, updated);
         const {affected} = replaceOptionValues(updated, changes);
-        if (affected.length === 0) return;
+        if (affected.length === 0) return true;
 
-        adaptUsages.current = await showConfirm({
+        let adapt = true;
+        const confirmed = await showConfirm({
             theme,
             title: 'Verwendungen der Optionswerte anpassen?',
             confirmButtonText: 'Verwendungen anpassen',
-            cancelButtonText: 'Nicht anpassen',
+            alternativeButtonText: 'Ohne Anpassung übernehmen',
+            onConfirmAlternative: () => { adapt = false; },
             children: (
                 <>
                     <Typography>Sie haben Werte von Optionen geändert:</Typography>
@@ -201,6 +203,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                 </>
             ),
         });
+        adaptUsages.current = confirmed && adapt;
+        return confirmed;
     };
 
     const applyEdit = (updated: T) => {

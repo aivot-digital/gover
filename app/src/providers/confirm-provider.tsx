@@ -12,6 +12,9 @@ interface ConfirmDialogOptions {
     confirmButtonColor?: 'primary' | 'secondary' | 'success' | 'warning' | 'error';
     cancelButtonText?: string;
     hideCancelButton?: boolean;
+    /** Offers a second way to confirm. The promise then also resolves to true, after this has been called. */
+    onConfirmAlternative?: () => void;
+    alternativeButtonText?: string;
     children?: React.ReactNode;
     theme?: Theme;
     width?: 'sm' | 'md' | 'lg' | 'xl';
@@ -76,6 +79,10 @@ export const ConfirmProvider = ({children}: { children: ReactNode }): ReactNode 
                     <ConfirmDialog
                         {...dialogOptions}
                         onConfirm={handleConfirm}
+                        onConfirmAlternative={dialogOptions.onConfirmAlternative == null ? undefined : () => {
+                            dialogOptions.onConfirmAlternative?.();
+                            handleConfirm();
+                        }}
                         onCancel={handleCancel}
                     >
                         {dialogOptions.children}

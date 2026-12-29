@@ -54,6 +54,9 @@ describe('findOptionValueChanges', () => {
         ['a duplicate value of a deleted option', ['A|a', 'B|a'], ['B|b'], {}],
         ['a value that another option gives up', ['A|a', 'B|b'], ['A|b', 'B|c'], {a: 'b', b: 'c'}],
         ['an emptied value', ['A|a'], ['A|'], {}],
+        ['a value that differed only in case from another option', ['A|ja', 'B|Ja'], ['A|nein', 'B|Ja'], {}],
+        ['a value that differs only in case from another option', ['A|a', 'B|Ja'], ['A|ja', 'B|Ja'], {}],
+        ['a value with changed case', ['A|Ja'], ['A|ja'], {Ja: 'ja'}],
     ])('detects %s', (_, before, after, expected) => {
         const changes = findOptionValueChanges(select(before), select(after));
 
@@ -80,20 +83,20 @@ describe('findOptionValueChanges', () => {
 describe('replaceOptionValues', () => {
     const changes = new Map([['breed', new Map([['sonstiges', 'sonstige'], ['1', '2'], ['2', '3']])]]);
 
-    function replace(noCode: NoCodeOperand) {
+    function replace(noCode: NoCodeOperand, newValues?: Record<string, string>) {
         const element = {
             ...generateElementWithDefaultValues(ElementType.Text),
             id: 'details',
             visibility: {type: 'NoCode', noCode},
         } as AnyFormElement;
-        const {tree, affected} = replaceOptionValues(element, changes);
+        const {tree, affected} = replaceOptionValues(element, newValues == null ? changes : new Map([['breed', new Map(Object.entries(newValues))]]));
         return {noCode: tree.visibility?.noCode, affected: affected.map(({element: {id}}) => id)};
     }
 
     it.each<[string, NoCodeOperand, NoCodeOperand]>([
         ['next to the reference', expression(reference('breed'), fixed('sonstiges')), expression(reference('breed'), fixed('sonstige'))],
         ['in a nested expression', call('not', expression(fixed('sonstiges'), reference('breed'))), call('not', expression(fixed('sonstige'), reference('breed')))],
-        ['in a fixed list', expression(reference('breed'), fixed('["hund", "sonstiges"]')), expression(reference('breed'), fixed('["hund","sonstige"]'))],
+        ['in a fixed list', expression(reference('breed'), fixed('["hund", "sonstiges"]')), expression(reference('breed'), fixed('["hund", "sonstige"]'))],
         ['only once for shifted values', call('list-overlaps', reference('breed'), fixed('["1","2"]')), call('list-overlaps', reference('breed'), fixed('["2","3"]'))],
     ])('replaces values %s', (_, noCode, expected) => {
         expect(replace(noCode)).toEqual({noCode: expected, affected: ['details']});
@@ -127,33 +130,31 @@ describe('replaceOptionValues', () => {
         expect(replace(noCode)).toEqual({noCode, affected: []});
     });
 
-    it.each(['list-contains', 'list-count', 'list-contains-all', 'list-overlaps', 'list-intersection'])('replaces numbers in a fixed list that %s treats like the option value', (operator) => {
-        expect(replace(call(operator, fixed('[1, 1.0, 7, null, true]'), reference('breed'))).noCode)
-            .toEqual(call(operator, fixed('["2","2",7,null,true]'), reference('breed')));
+    it.each(['equals', 'not-equals', 'list-contains', 'list-count', 'list-contains-all', 'list-overlaps', 'list-intersection'])('only changes the text of the replaced entries in a fixed list of %s', (operator) => {
+        const list = (entry: string) => fixed(`[ ${entry},1234567890123456789, 1.0,1e3, null,"\\u0068und" ]`);
+
+        expect(replace(call(operator, list('"sonstiges"'), reference('breed'))).noCode).toEqual(call(operator, list('"sonstige"'), reference('breed')));
     });
 
-    it.each([['1,5', '[1.5]', '["neu"]'], [' 1 ', '[1]', '["neu"]'], ['true', '[true]', '["neu"]'], ['', '[0]', '[0]'], ['0x1', '[1]', '[1]']])(
-        'compares the option value "%s" with entries of a fixed list like the backend', (optionValue, list, expected) => {
-            const element = {
-                ...generateElementWithDefaultValues(ElementType.Text),
-                visibility: {type: 'NoCode', noCode: call('list-contains', fixed(list), reference('breed'))},
-            } as AnyFormElement;
+    it.each(['list-contains', 'list-count', 'list-contains-all', 'list-overlaps', 'list-intersection'])('keeps numbers and booleans in a fixed list of %s, because they can equal several options', (operator) => {
+        // The number 1 also equals the option "01". Some of the functions also treat true like the option "wahr".
+        const noCode = call(operator, fixed('[1,true]'), reference('breed'));
 
-            const {tree} = replaceOptionValues(element, new Map([['breed', new Map([[optionValue, 'neu']])]]));
+        expect(replace(noCode, {1: '20', true: 'ja'})).toEqual({noCode, affected: []});
+    });
 
-            expect(tree.visibility?.noCode).toEqual(call('list-contains', fixed(expected), reference('breed')));
-        });
+    it('replaces entries with special characters in a fixed list', () => {
+        const noCode = (entry: string) => call('list-contains', fixed(`["a\\"b", ${entry}]`), reference('breed'));
 
-    it('keeps numbers in a list that is compared as a whole, because they never equal text there', () => {
-        const noCode = expression(reference('breed'), fixed('[1]'));
-
-        expect(replace(noCode)).toEqual({noCode, affected: []});
+        expect(replace(noCode('"C:\\\\"'), {'C:\\': '$& "neu"'}).noCode).toEqual(noCode('"$& \\"neu\\""'));
     });
 
     it.each<[string, NoCodeOperand]>([
         ['compared with another element', expression(reference('other'), fixed('sonstiges'))],
         ['outside the expression with the reference', expression(expression(reference('breed'), fixed('hund')), fixed('sonstiges'))],
         ['containing the value as part of a text', expression(reference('breed'), fixed('[sonstiges'))],
+        ['in a nested list', call('list-overlaps', reference('breed'), fixed('[["sonstiges"]]'))],
+        ['in an object', call('list-overlaps', reference('breed'), fixed('{"sonstiges":1}'))],
     ])('keeps values %s', (_, noCode) => {
         expect(replace(noCode)).toEqual({noCode, affected: []});
     });

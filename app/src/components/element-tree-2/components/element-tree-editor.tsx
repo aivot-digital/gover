@@ -234,8 +234,12 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
             // If the calculation fails, keep the references already present on this element.
             const recalculated = await elementApi.recalculateReferencedIds(candidate).catch(() => candidate);
             if (generation !== editGeneration.current) return;
-            await confirmOptionValueChanges?.(value, candidate, drawerTheme);
+            const confirmed = await confirmOptionValueChanges?.(value, candidate, drawerTheme) ?? true;
             if (generation !== editGeneration.current) return;
+            if (!confirmed) {
+                setIsBusy(false);
+                return;
+            }
             const latest = currentTree.current;
             if (panel != null && latest.panel != null && !editorValuesEqual(candidate, latest.panel.mine)) {
                 // A form save rebased the open edit while its references were being calculated.
