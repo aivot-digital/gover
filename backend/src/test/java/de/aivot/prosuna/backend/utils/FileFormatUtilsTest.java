@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FileFormatUtilsTest {
@@ -133,6 +135,56 @@ class FileFormatUtilsTest {
                 "_rels/.rels", OfficeFileFixture.relationships("word/document.xml").replace(
                         "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships"),
                 "[Content_Types].xml", OfficeFileFixture.contentTypes("<Default Extension=\"xml\" ContentType=\"" + type + "\"/>"))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "word/document.xml, true",
+            "/word/document.xml, true",
+            "./word/document.xml, true",
+            "word/../word/./document.xml, true",
+            "/word/../word/document.xml, true",
+            "word//document.xml, true",
+            "word/%64ocument%2Exml, true",
+            // These targets are outside of the package or not valid.
+            "../word/document.xml, false",
+            "/../word/document.xml, false",
+            "word/../../word/document.xml, false",
+            "%2E%2E/word/document.xml, false",
+            "https://example.org/word/document.xml, false",
+            "//example.org/word/document.xml, false",
+            "file:///word/document.xml, false",
+            "file:word/document.xml, false",
+            "word/document.xml?version=1, false",
+            "word/%zz/document.xml, false",
+            "word\\document.xml, false",
+            "'', false",
+            "/, false",
+            ".., false"
+    })
+    void resolvesTheTargetOfTheMainOpenXmlPartInsideThePackage(String target, boolean expected) throws IOException {
+        var override = "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>";
+
+        assertEquals(expected, matches("docx", openXml(override, target, "word/document.xml")));
+        // An external target is not a part of the package, even if a part has the same name.
+        assertFalse(matches("docx", openXml(override, target + "\" TargetMode=\"External", "word/document.xml")));
+    }
+
+    @Test
+    void rejectsNamesOutsideOfTheOpenXmlPackage() throws IOException {
+        // The names in the archive do not make these targets valid.
+        for (var name : List.of("../document.xml", "https://example.org/document.xml", "")) {
+            var override = "<Override PartName=\"/" + name + "\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>";
+            assertFalse(matches("docx", openXml(override, name, name)), name);
+        }
+    }
+
+    @Test
+    void doesNotResolveEndlessTargets() throws IOException {
+        // Normalizing takes quadratic time, and the repeated text needs only a few kilobytes in the archive.
+        var file = openXml("", "a/".repeat(400_000) + "../".repeat(400_000) + "word/document.xml", "word/document.xml");
+
+        assertFalse(assertTimeoutPreemptively(Duration.ofSeconds(10), () -> matches("docx", file)));
     }
 
     @Test

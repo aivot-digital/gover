@@ -13,6 +13,7 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.zip.ZipException;
 
 /**
@@ -31,6 +33,10 @@ public final class FileFormatUtils {
     private static final int XML_HEADER_LENGTH = 65_536;
     // Enough for more than 10,000 parts of an Office Open XML package.
     private static final int MAX_PACKAGE_LIST_LENGTH = 2 * 1024 * 1024;
+    // Normalizing a path takes quadratic time. The main parts of Office files have short names such as "word/document.xml".
+    private static final int MAX_TARGET_LENGTH = 1024;
+    // Letters, digits, "-", ".", "_" and "~".
+    private static final Pattern ENCODED_UNRESERVED_CHARACTER = Pattern.compile("%(2[DE]|3\\d|[46][1-9A-F]|[57][\\dA]|5F|7E)", Pattern.CASE_INSENSITIVE);
     private static final int OLE_DIRECTORY_ENTRY_LENGTH = 128;
     private static final String OPEN_DOCUMENT_NAMESPACE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
     private static final String OPEN_DOCUMENT_TYPE_PREFIX = "application/vnd.oasis.opendocument.";
@@ -214,15 +220,14 @@ public final class FileFormatUtils {
         }
 
         try {
-            var target = findInXml(relationships, "Relationship", relationship ->
+            var mainPart = findInXml(relationships, "Relationship", relationship ->
                     getAttribute(relationship, "Type").endsWith("/relationships/officeDocument")
-                            ? getAttribute(relationship, "Target")
+                            ? resolveTarget(relationship)
                             : null);
-            if (target == null) {
+            if (StringUtils.isNullOrEmpty(mainPart)) {
                 return false;
             }
 
-            var mainPart = target.startsWith("/") ? target.substring(1) : target;
             var type = findInXml(contentTypes, "Override", override ->
                     getAttribute(override, "PartName").equalsIgnoreCase("/" + mainPart)
                             ? getAttribute(override, "ContentType")
@@ -238,6 +243,33 @@ public final class FileFormatUtils {
         } catch (XMLStreamException e) {
             // A list that is damaged or cut off at the limit can hide the type of the main part.
             return false;
+        }
+    }
+
+    /**
+     * Resolves the target of a package relationship, which is a URI reference relative to the package root.
+     *
+     * @return the name of the part in the archive, or an empty string if the target does not name a part of the package
+     */
+    @Nonnull
+    private static String resolveTarget(@Nonnull XMLStreamReader relationship) {
+        var target = getAttribute(relationship, "Target");
+        if ("External".equals(getAttribute(relationship, "TargetMode")) || target.length() > MAX_TARGET_LENGTH) {
+            return "";
+        }
+        try {
+            // An encoded unreserved character means the same as the character itself. Part names keep all others encoded.
+            var uri = URI.create(ENCODED_UNRESERVED_CHARACTER
+                    .matcher(target)
+                    .replaceAll(match -> Character.toString(Integer.parseInt(match.group(1), 16)))).normalize();
+            var path = uri.getRawPath();
+            // A scheme or host refers to another place, and a normalized path that leaves the package starts with "..".
+            if (!uri.toString().equals(path) || path.startsWith("..") || path.startsWith("/..")) {
+                return "";
+            }
+            return path.startsWith("/") ? path.substring(1) : path;
+        } catch (IllegalArgumentException e) {
+            return "";
         }
     }
 
