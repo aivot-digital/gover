@@ -620,6 +620,55 @@ describe('AssetPickerDialog', () => {
             });
         });
 
+        describe('when a request cannot name the file that was clicked', () => {
+            const blankMessage = 'Der Name der Datei endet mit einem Leerzeichen. Prosuna kann auf eine solche Datei nicht '
+                + 'zugreifen. Benennen Sie die Datei direkt im Speicher um.';
+            const otherFileMessage = 'Die ausgewählte Datei kann nicht verwendet werden, weil Prosuna unter ihrem Pfad eine andere '
+                + 'Datei abgerufen hat. Prüfen Sie den Namen der Datei direkt im Speicher.';
+
+            it('does not ask the server for a file whose name ends with a blank', async () => {
+                const onSelectAsset = vi.fn();
+                // The storage holds "logo.png" and a file with a blank behind that name. A request drops the blank,
+                // so the server would answer with the other file.
+                retrieveAssetSpy.mockResolvedValue(fileThereNow);
+
+                await selectFile(onSelectAsset, {...listed, pathFromRoot: '/branding/logo.png ', filename: 'logo.png '});
+
+                expect(retrieveAssetSpy).not.toHaveBeenCalled();
+                expect(onSelectAsset).not.toHaveBeenCalled();
+                expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    payload: expect.objectContaining({message: blankMessage}),
+                }));
+                expect(screen.queryByText('Datei wird geprüft…')).not.toBeInTheDocument();
+            });
+
+            it('takes over nothing when the server answers with another file than the one that was clicked', async () => {
+                const onSelectAsset = vi.fn();
+                retrieveAssetSpy.mockResolvedValue({...fileThereNow, storagePathFromRoot: '/branding/anderes-logo.png'});
+
+                const explorerProps = await selectFile(onSelectAsset, listed);
+
+                expect(onSelectAsset).not.toHaveBeenCalled();
+                expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    payload: expect.objectContaining({message: otherFileMessage}),
+                }));
+                // The answer says nothing about the file that was clicked, so its row stays as it is.
+                expect(reportMissing).not.toHaveBeenCalled();
+                expect(reloadToken()).toBe(explorerProps.reloadToken);
+            });
+
+            it('does not take the other file for a missing one either', async () => {
+                retrieveAssetSpy.mockResolvedValue({...fileThereNow, storagePathFromRoot: '/branding/anderes-logo.png', key: '', missing: true});
+
+                await selectFile(vi.fn(), listed);
+
+                expect(reportMissing).not.toHaveBeenCalled();
+                expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    payload: expect.objectContaining({message: otherFileMessage}),
+                }));
+            });
+        });
+
         it('takes over nothing when the file cannot be loaded, although its row states all the selection needs', async () => {
             const onSelectAsset = vi.fn();
             retrieveAssetSpy.mockRejectedValue({status: 503, message: 'Nicht erreichbar.', details: null, displayableToUser: true});

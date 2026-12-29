@@ -281,6 +281,16 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
             if (selection.aborted) {
                 return null;
             }
+            if (asset.storagePathFromRoot !== item.pathFromRoot) {
+                // The server has answered with another file than the one that was clicked: the path lost on its
+                // way what tells the two apart. What the answer says holds for that other file, so nothing of it
+                // is taken over or said about the file that was clicked.
+                dispatch(showErrorSnackbar(
+                    'Die ausgewählte Datei kann nicht verwendet werden, weil Prosuna unter ihrem Pfad eine andere '
+                    + 'Datei abgerufen hat. Prüfen Sie den Namen der Datei direkt im Speicher.',
+                ));
+                return null;
+            }
             if (asset.missing === true) {
                 // After a synchronization the server knows that the storage no longer has the file. Such a file has
                 // also lost its key, which is no sign of an incomplete registration then.
@@ -325,6 +335,17 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
 
         if (item.missing) {
             dispatch(showErrorSnackbar('Die ausgewählte Datei fehlt im Speicher und kann nicht ausgewählt werden.'));
+            return;
+        }
+
+        // A request names a file by its path without the blanks at its ends, which are meant to be slips in a path
+        // that was typed. A storage can hold a file whose name ends with a blank next to one without it: asked
+        // for the first, the server would answer with the second, and that one would be taken over.
+        if (item.pathFromRoot !== item.pathFromRoot.trim()) {
+            dispatch(showErrorSnackbar(
+                'Der Name der Datei endet mit einem Leerzeichen. Prosuna kann auf eine solche Datei nicht '
+                + 'zugreifen. Benennen Sie die Datei direkt im Speicher um.',
+            ));
             return;
         }
 
