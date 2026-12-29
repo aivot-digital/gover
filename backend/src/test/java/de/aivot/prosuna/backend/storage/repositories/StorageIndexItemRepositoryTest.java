@@ -71,6 +71,26 @@ class StorageIndexItemRepositoryTest {
     }
 
     @Test
+    void deletingAFolderTreeKeepsFoldersWhoseNamesOnlyMatchAsPattern() {
+        sql("""
+                insert into storage_index_items values
+                    (7, '/a_b/', true, false, '2030-04-01 10:00:00.123456+00'),
+                    (7, '/a_b/file.pdf', false, false, '2030-04-01 10:00:00.123456+00'),
+                    (7, '/a_b/sub/file.pdf', false, false, '2030-04-01 10:00:00.123456+00'),
+                    (7, '/a-b/', true, false, '2030-04-01 10:00:00.123456+00'),
+                    (7, '/a-b/file.pdf', false, false, '2030-04-01 10:00:00.123456+00'),
+                    (8, '/a_b/file.pdf', false, false, '2030-04-01 10:00:00.123456+00')
+                """);
+
+        // An underscore is a wildcard in a LIKE pattern, so "/a_b/" must not be matched against "/a-b/".
+        assertEquals(3, items.deleteFolderTree(7, "/a_b/"));
+
+        assertEquals(4L, sql("select count(*) from storage_index_items where storage_provider_id = 7"));
+        assertEquals(2L, sql("select count(*) from storage_index_items where storage_provider_id = 7 and path_from_root like '/a-b/%'"));
+        assertEquals(1L, sql("select count(*) from storage_index_items where storage_provider_id = 8 and path_from_root = '/a_b/file.pdf'"));
+    }
+
+    @Test
     void itemChangedSinceItWasReadIsKept() {
         // An upload during the run writes the item again.
         sql("update storage_index_items set updated = '2030-05-01 11:00:00+00' where path_from_root = '/a.pdf'");

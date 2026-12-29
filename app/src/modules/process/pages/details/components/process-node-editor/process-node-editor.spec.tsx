@@ -240,6 +240,8 @@ describe('ProcessNodeEditor metadata loading', () => {
         testState.save.mockImplementationOnce(async (node: ProcessNodeEntity) => ({...node, configuration: structuredClone(node.configuration)}));
         renderEditor({realConfiguration: true});
 
+        // The read-only preview has the same layout but no temporary IDs for legacy rows.
+        const name = await findReadyTextbox(/^Name des Elementes/);
         await waitFor(() => expect(ViewDispatcherComponent).toHaveBeenCalledWith(
             expect.objectContaining({element: expect.objectContaining({
                 id: 'no-code',
@@ -252,12 +254,15 @@ describe('ProcessNodeEditor metadata loading', () => {
             undefined,
         ));
         const dispatcherProps = () => vi.mocked(ViewDispatcherComponent).mock.lastCall![0];
-        const rows = getLiteralElementValue<ReplicatingContainerElementValues>(dispatcherProps().authoredElementValues, 'variables')!;
-        expect(rows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
+        // The layout is rendered before the draft check makes the editor editable, and only then do rows get their IDs.
+        const rows = await waitFor(() => {
+            const currentRows = getLiteralElementValue<ReplicatingContainerElementValues>(dispatcherProps().authoredElementValues, 'variables')!;
+            expect(currentRows).toEqual([{id: expect.any(String), values: legacyValues}, existingRow]);
+            return currentRows;
+        });
         const derivedRows = rows.map(({id}) => ({id, values: {targetType: 'any'}}));
         await waitFor(() => expect(dispatcherProps().derivedData.effectiveValues.variables).toEqual(derivedRows));
 
-        const name = await findReadyTextbox(/^Name des Elementes/);
         fireEvent.change(name, {target: {value: 'No-Code-Berechnung'}});
         const save = screen.getByRole('button', {name: 'Konfiguration speichern'});
         fireEvent.click(save);

@@ -187,14 +187,15 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
 
         // Storage paths are visible to everyone who may browse the storage provider. They must therefore never contain
         // secrets such as the access key of the process instance, which grants customers access to the instance.
-        var folderPath = String.format(
-                "/proc-%d/%d/attachments",
-                processInstance.getProcessId(),
-                processInstance.getId()
-        );
+        var processFolderPath = "/proc-" + processInstance.getProcessId();
+        var instanceFolderPath = processFolderPath + "/" + processInstance.getId();
 
+        // Providers such as WebDAV only create a folder inside an existing parent, so the path is created level by
+        // level. Creating an existing folder returns it unchanged.
+        storageService.createFolder(defaultStorageProviderId, processFolderPath);
+        storageService.createFolder(defaultStorageProviderId, instanceFolderPath);
         var folder = storageService
-                .createFolder(defaultStorageProviderId, folderPath);
+                .createFolder(defaultStorageProviderId, instanceFolderPath + "/attachments");
 
         var filePath = folder.resolvePath(String.format(
                 "%s.%s",

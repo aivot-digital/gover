@@ -31,6 +31,8 @@ export function ShellSearchDialog() {
     const [isRecentItemsBusy, setIsRecentItemsBusy] = useState(false);
     const [searchResults, setSearchResults] = useState<Page<SearchItemResponseDto> | undefined>(undefined);
     const [recentItems, setRecentItems] = useState<SearchItemResponseDto[]>([]);
+    const [hasSearchFailed, setHasSearchFailed] = useState(false);
+    const [hasRecentItemsFailed, setHasRecentItemsFailed] = useState(false);
     const [page, setPage] = useState(0);
     const [size] = useState(12);
 
@@ -52,11 +54,13 @@ export function ShellSearchDialog() {
         if (!show || debouncedSearch.length === 0) {
             setSearchResults(undefined);
             setIsSearchBusy(false);
+            setHasSearchFailed(false);
             return;
         }
 
         const ac = new AbortController();
         let canceled = false;
+        setHasSearchFailed(false);
 
         withAsyncWrapper({
             desiredMinRuntime: 400,
@@ -74,6 +78,13 @@ export function ShellSearchDialog() {
                 if (!canceled) setSearchResults(res);
             },
         }).catch(() => {
+            // A replaced or closed search is aborted on purpose. Only a failed request is reported, and its
+            // predecessor's results are removed so they are not read as results for the current term.
+            if (!canceled) {
+                setSearchResults(undefined);
+                setIsSearchBusy(false);
+                setHasSearchFailed(true);
+            }
         });
 
         return () => {
@@ -86,6 +97,7 @@ export function ShellSearchDialog() {
         if (!show) {
             setRecentItems([]);
             setIsRecentItemsBusy(false);
+            setHasRecentItemsFailed(false);
             return;
         }
 
@@ -97,6 +109,7 @@ export function ShellSearchDialog() {
         const ac = new AbortController();
         let canceled = false;
         setRecentItems([]);
+        setHasRecentItemsFailed(false);
 
         withAsyncWrapper({
             desiredMinRuntime: 400,
@@ -109,7 +122,11 @@ export function ShellSearchDialog() {
             // Apply the result after withAsyncWrapper resolves so the skeleton respects the minimum runtime.
             if (!canceled) setRecentItems(res);
         }).catch(() => {
-            if (!canceled) setRecentItems([]);
+            if (!canceled) {
+                setRecentItems([]);
+                setIsRecentItemsBusy(false);
+                setHasRecentItemsFailed(true);
+            }
         });
 
         return () => {
@@ -123,6 +140,8 @@ export function ShellSearchDialog() {
     const renderSearchResults = useRetainedDialogValue(show, searchResults);
     const renderRecentItems = useRetainedDialogValue(show, recentItems);
     const renderIsRecentItemsBusy = useRetainedDialogValue(show, isRecentItemsBusy);
+    const renderHasSearchFailed = useRetainedDialogValue(show, hasSearchFailed);
+    const renderHasRecentItemsFailed = useRetainedDialogValue(show, hasRecentItemsFailed);
     const renderPage = useRetainedDialogValue(show, page);
 
     const results = renderSearchResults?.content ?? [];
@@ -311,6 +330,26 @@ export function ShellSearchDialog() {
                             </Typography>
                         )}
 
+                    {/* Failed search */}
+                    {isStringNotNullOrEmpty(renderDebouncedSearch) && renderHasSearchFailed && (
+                        <Typography
+                            role="alert"
+                            variant="body1"
+                            sx={{
+                                position: 'absolute',
+                                top: '50%',
+                                left: '50%',
+                                transform: 'translate(-50%, -50%)',
+                                width: '50%',
+                                textAlign: 'center',
+                            }}
+                        >
+                            <b>Die Suche konnte nicht ausgeführt werden.</b>
+                            <br />
+                            Bitte versuchen Sie es erneut.
+                        </Typography>
+                    )}
+
                     {/* Recent items */}
                     {showRecentItemsSection && (
                         <>
@@ -340,6 +379,17 @@ export function ShellSearchDialog() {
                                 )}
                             </List>
                         </>
+                    )}
+
+                    {/* Failed recent items */}
+                    {isStringNullOrEmpty(renderDebouncedSearch) && renderHasRecentItemsFailed && (
+                        <Typography
+                            role="alert"
+                            variant="body2"
+                            sx={{mt: 2.5, color: 'text.secondary'}}
+                        >
+                            Die zuletzt verwendeten Einträge konnten nicht geladen werden.
+                        </Typography>
                     )}
 
                     {/* Empty State */}

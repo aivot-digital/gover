@@ -22,7 +22,7 @@ import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
 import {showApiErrorSnackbar} from '../../../../slices/snackbar-slice';
 
 export function IdentityProviderDetailsPageTest() {
-    const [urlSearchParams, _] = useSearchParams();
+    const [urlSearchParams, setUrlSearchParams] = useSearchParams();
     const dispatch = useAppDispatch();
     const canTestIdentityProvider = useHasSystemPermission(Permission.IDENTITY_PROVIDER_UPDATE);
 
@@ -35,14 +35,17 @@ export function IdentityProviderDetailsPageTest() {
     const [isStartingTest, setIsStartingTest] = useState(false);
 
     useEffect(() => {
-        if (identityProvider == null) {
+        const stateStr = urlSearchParams.get(IdentityStateQueryParam);
+
+        // Without a state, the page was opened normally and not by returning from a test.
+        if (identityProvider == null || stateStr == null) {
             return;
         }
 
-        const stateStr = urlSearchParams.get(IdentityStateQueryParam);
-        const state = stateStr != null ? parseInt(stateStr) : IdentityResultState.UnknownError;
+        // The identity can be fetched only once, so a reload or browser back must not evaluate the state again.
+        setUrlSearchParams({}, {replace: true});
 
-        switch (state) {
+        switch (parseInt(stateStr)) {
             case IdentityResultState.Success:
                 setIdentityError(undefined);
                 IdentityProvidersApiService
@@ -52,7 +55,7 @@ export function IdentityProviderDetailsPageTest() {
                             setIdentityData(res[identityProvider.key]);
                         } else {
                             const err: ApiError = {
-                                message: 'Nach der Anmeldung wurde keine Identität für diesen Identitätsanbieter übermittelt.',
+                                message: 'Die erwarteten Angaben zur Identität konnten nach der Anmeldung nicht geladen werden. Bitte starten Sie den Test erneut.',
                                 details: `In der Map der Identitäten ist keine Identität mit dem Provider-Key ${identityProvider.key} vorhanden.`,
                                 displayableToUser: true,
                                 status: 404,
@@ -65,7 +68,7 @@ export function IdentityProviderDetailsPageTest() {
                         if (isApiError(err) && err.displayableToUser) {
                             setIdentityError(err.message);
                         } else {
-                            setIdentityError('Beim Abruf der Identität ist ein Fehler aufgetreten');
+                            setIdentityError('Beim Abruf der Identität ist ein Fehler aufgetreten. Bitte starten Sie den Test erneut.');
                         }
                     });
                 break;
@@ -133,6 +136,15 @@ export function IdentityProviderDetailsPageTest() {
             </Box>
 
             {
+                identityError != null &&
+                <AlertComponent
+                    color="error"
+                    title="Fehler"
+                    text={identityError}
+                />
+            }
+
+            {
                 identityData != null &&
                 identityProvider != null &&
                 <Box
@@ -158,15 +170,6 @@ export function IdentityProviderDetailsPageTest() {
                         Hier sehen Sie die Daten, die von dem Identitätsanbieter an Prosuna übermittelt wurden.
                         Bitte beachten Sie, dass nur die Attribute angezeigt werden, die auch in der Konfiguration des Anbieters zugewiesen worden sind.
                     </Typography>
-
-                    {
-                        identityError != null &&
-                        <AlertComponent
-                            color="error"
-                            title="Fehler"
-                            text={identityError}
-                        />
-                    }
 
                     <TableContainer sx={{border: '1px solid rgba(224, 224, 224, 1)', borderRadius: '4px', my: 2}}>
                         <Table>

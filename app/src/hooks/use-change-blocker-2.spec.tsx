@@ -4,6 +4,7 @@ import {createMemoryRouter, RouterProvider} from 'react-router-dom';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {AuthService} from '../services/auth-service';
 import {useChangeBlocker} from './use-change-blocker-2';
+import {hasUnsavedChanges} from './unsaved-changes-registry';
 
 const Visit = createContext('first');
 
@@ -58,5 +59,31 @@ describe('useChangeBlocker editor visits', () => {
         editor.unmount();
         await act(async () => editor.pending.resolve());
         expect(editor.router.state.location.pathname).toBe('/');
+    });
+});
+
+describe('useChangeBlocker unsaved changes registry', () => {
+    function renderForm(edited: boolean) {
+        function Form({value}: {value: boolean}) {
+            return useChangeBlocker({original: false, edited: value}).dialog;
+        }
+        const view = (value: boolean) => {
+            const router = createMemoryRouter([{path: '/', element: <Form value={value}/>}]);
+            return <RouterProvider router={router}/>;
+        };
+        return render(view(edited));
+    }
+
+    it('reports unsaved changes only while a page holds them', () => {
+        expect(hasUnsavedChanges()).toBe(false);
+
+        const unchanged = renderForm(false);
+        expect(hasUnsavedChanges()).toBe(false);
+        unchanged.unmount();
+
+        const changed = renderForm(true);
+        expect(hasUnsavedChanges()).toBe(true);
+        changed.unmount();
+        expect(hasUnsavedChanges()).toBe(false);
     });
 });

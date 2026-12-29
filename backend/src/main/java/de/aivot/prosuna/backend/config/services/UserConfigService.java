@@ -58,8 +58,16 @@ public class UserConfigService {
                 ))
                 .toList();
 
+        // The stored values are read without the key of the filter and assigned to the matched definitions by their
+        // key. The filter itself compares the key exactly, while definitions also match by a part of their key and
+        // would then fall back to their default values.
+        var storedValuesFilter = UserConfigFilter
+                .create()
+                .setUserId(filter.getUserId())
+                .setPublicConfig(filter.getPublicConfig());
+
         var entities = configRepository
-                .findAll(filter.build())
+                .findAll(storedValuesFilter.build())
                 .stream()
                 .collect(Collectors.toMap(UserConfigEntity::getKey, entity -> entity));
 

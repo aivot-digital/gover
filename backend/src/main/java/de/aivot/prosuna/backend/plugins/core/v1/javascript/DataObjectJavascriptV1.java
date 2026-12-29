@@ -6,11 +6,13 @@ import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntityId;
 import de.aivot.prosuna.backend.dataObject.filters.DataObjectItemFilter;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
+import de.aivot.prosuna.backend.javascript.models.JavascriptResult;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.graalvm.polyglot.HostAccess;
@@ -31,6 +33,10 @@ import java.util.*;
 @Component
 public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
     private static final String LOCK_VERSION_FIELD_NAME = "$lockVersion";
+    private static final String FIELD_FILTER_PATH = "path";
+    private static final String FIELD_FILTER_OPERATOR = "operator";
+    private static final String FIELD_FILTER_VALUE = "value";
+    private static final Set<String> FIELD_FILTER_PROPERTIES = Set.of(FIELD_FILTER_PATH, FIELD_FILTER_OPERATOR, FIELD_FILTER_VALUE);
 
     private final DataObjectSchemaService dataObjectSchemaService;
     private final DataObjectItemService dataObjectItemService;
@@ -80,6 +86,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
                 Die Funktionsbibliothek stellt Funktionen zum Abrufen der Feldstruktur von Datenmodellen sowie zum Auflisten, Erstellen, Laden und Aktualisieren von Datenobjekten bereit. Mit Feldfiltern können Abfragen auf passende Datenobjekte eingegrenzt werden.
 
+                Ein Feldfilter vergleicht den Wert eines Feldes mit „eq“ (gleich) oder „ne“ (ungleich). Passt kein Datenobjekt, liefert die Abfrage eine leere Liste. Bei einem ungültigen Feldfilter oder einem unbekannten Datenmodell endet sie mit einer Fehlermeldung.
+
                 In der Konfiguration von KI-Elementen können Datenobjekte nur gelesen werden. Erstellen und aktualisieren Sie Datenobjekte dafür in einem vorherigen Prozesselement.
                 """;
     }
@@ -88,7 +96,7 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
     public String[] getMethodTypeDefinitions() {
         return new String[]{
                 "getSchema(schemaKey: string | null): Record<string, any> | null;",
-                "list(schemaKey: string | null, fieldFilter: Array<{path: string; operator: string; value: string}> | null): Array<Record<string, any>>;",
+                "list(schemaKey: string, fieldFilter: Array<{path: string; operator: 'eq' | 'ne'; value: string | number | boolean}> | null): Array<Record<string, any>>;",
                 "create(schemaKey: string | null, value: Record<string, any> | null): Record<string, any> | null;",
                 "retrieve(schemaKey: string | null, itemId: string | null): Record<string, any> | null;",
                 "update(schemaKey: string | null, itemId: string | null, value: Record<string, any> | null): Record<string, any> | null;"
@@ -116,29 +124,25 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
                 .mapToProxyObject(schemaMap);
     }
 
+    /**
+     * Lists the data objects of a data model. An empty list only ever means that no data object matches: whatever
+     * keeps the question from being answered fails with its reason instead, so a script cannot mistake a rejected
+     * request for "nothing found". The script can catch the failure, otherwise its step fails.
+     */
     @HostAccess.Export
     public ProxyArray list(@Nullable String dataObjectSchemaKey, @Nullable Value fieldFilterValue) {
-        if (dataObjectSchemaKey == null) {
-            return ProxyArray
-                    .fromList(List.of());
+        if (dataObjectSchemaKey == null || dataObjectSchemaKey.isBlank()) {
+            throw new IllegalArgumentException("Für die Abfrage von Datenobjekten muss der Schlüssel des Datenmodells übergeben werden.");
         }
 
         var filter = new DataObjectItemFilter()
-                .setSchemaKey(dataObjectSchemaKey);
+                .setSchemaKey(dataObjectSchemaKey)
+                .setDataFields(toFieldFilters(fieldFilterValue));
 
-        var fieldFilter = valueToListOfMaps(fieldFilterValue);
-        if (fieldFilter != null) {
-            var fields = new LinkedList<DataObjectItemFilter.DataObjectFilterField>();
-
-            for (var fieldMap : fieldFilter) {
-                var field = new DataObjectItemFilter.DataObjectFilterField();
-                field.setPath(valueToString(fieldMap.get("path")));
-                field.setOperator(valueToString(fieldMap.get("operator")));
-                field.setValue(valueToString(fieldMap.get("value")));
-                fields.add(field);
-            }
-
-            filter.setDataFields(fields);
+        if (!dataObjectSchemaService.exists(dataObjectSchemaKey)) {
+            throw new IllegalArgumentException(
+                    "Es gibt kein Datenmodell mit dem Schlüssel %s.".formatted(StringUtils.quote(dataObjectSchemaKey))
+            );
         }
 
         List<DataObjectItemEntity> page;
@@ -147,8 +151,9 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
                     .list(filter)
                     .getContent();
         } catch (ResponseException e) {
-            return ProxyArray
-                    .fromList(List.of());
+            throw e.getStatus() == HttpStatus.BAD_REQUEST
+                    ? new IllegalArgumentException(e.getTitle(), e)
+                    : new IllegalStateException(e.getTitle(), e);
         }
 
         var items = page
@@ -218,7 +223,9 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
             return null;
         }
 
-        if (item == null) {
+        // Deleted items stay in the database to keep their ID reserved. Like the list and the API, scripts no longer
+        // receive them.
+        if (item == null || item.getDeleted() != null) {
             return null;
         }
 
@@ -288,20 +295,91 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
         return data;
     }
 
+    /**
+     * Reads the field filters of a script. Only a missing argument and an empty list mean "no field filter".
+     * Anything else that is not a list of field filter objects is rejected and never skipped, because a skipped
+     * field filter returns more data objects than the script asked for. Missing parts of a field filter stay null
+     * here; {@link DataObjectItemFilter#validate()} names them before the list is read.
+     */
     @Nullable
-    private static List<Map<String, Object>> valueToListOfMaps(@Nullable Value value) {
-        if (isNullValue(value) || !value.hasArrayElements()) {
+    private static List<DataObjectItemFilter.DataObjectFilterField> toFieldFilters(@Nullable Value value) {
+        if (isNullValue(value)) {
             return null;
         }
 
-        var list = new ArrayList<Map<String, Object>>();
+        if (!value.hasArrayElements()) {
+            // The message names only the kind of the argument, because the argument itself can be process data.
+            throw new IllegalArgumentException(
+                    "Die Feldfilter müssen als Liste übergeben werden, zum Beispiel [{path: \"ort\", operator: \"eq\", value: \"Musterstadt\"}]. Übergeben wurde: %s."
+                            .formatted(new JavascriptResult(value, "", "").describeType())
+            );
+        }
+
+        var fields = new ArrayList<DataObjectItemFilter.DataObjectFilterField>();
         for (var i = 0L; i < value.getArraySize(); i++) {
-            var item = valueToMap(value.getArrayElement(i));
-            if (item != null) {
-                list.add(item);
+            fields.add(toFieldFilter(value.getArrayElement(i), i + 1));
+        }
+        return fields;
+    }
+
+    @Nonnull
+    private static DataObjectItemFilter.DataObjectFilterField toFieldFilter(@Nullable Value value, long position) {
+        if (isNullValue(value) || !value.hasMembers() || value.hasArrayElements() || value.canExecute()) {
+            throw new IllegalArgumentException(
+                    "Der Feldfilter an Position %d muss ein Objekt mit „path“, „operator“ und „value“ sein.".formatted(position)
+            );
+        }
+
+        // An unknown property is a typo or an option that does not exist. Ignoring it would apply another field
+        // filter than the one the script describes.
+        for (var property : value.getMemberKeys()) {
+            if (!FIELD_FILTER_PROPERTIES.contains(property)) {
+                throw new IllegalArgumentException(
+                        "Der Feldfilter an Position %d enthält die unbekannte Angabe %s. Unterstützt werden „path“, „operator“ und „value“."
+                                .formatted(position, StringUtils.quote(property))
+                );
             }
         }
-        return list;
+
+        var field = new DataObjectItemFilter.DataObjectFilterField();
+        field.setPath(fieldFilterText(value, FIELD_FILTER_PATH, position));
+        field.setOperator(fieldFilterText(value, FIELD_FILTER_OPERATOR, position));
+        field.setValue(fieldFilterComparisonValue(value, position));
+        return field;
+    }
+
+    @Nullable
+    private static String fieldFilterText(@Nonnull Value fieldFilter, @Nonnull String property, long position) {
+        var value = fieldFilter.getMember(property);
+        if (isNullValue(value)) {
+            return null;
+        }
+
+        if (!value.isString()) {
+            throw new IllegalArgumentException(
+                    "Im Feldfilter an Position %d muss %s ein Text sein.".formatted(position, StringUtils.quote(property))
+            );
+        }
+
+        return value.asString();
+    }
+
+    @Nullable
+    private static String fieldFilterComparisonValue(@Nonnull Value fieldFilter, long position) {
+        var value = fieldFilter.getMember(FIELD_FILTER_VALUE);
+        if (isNullValue(value)) {
+            return null;
+        }
+
+        // Field values are compared as text. The text of a list or an object equals no stored value, so such a
+        // comparison would find nothing without saying why.
+        if (!value.isString() && !value.isNumber() && !value.isBoolean()) {
+            throw new IllegalArgumentException(
+                    "Im Feldfilter an Position %d muss „value“ ein Text, eine Zahl oder ein Wahrheitswert sein.".formatted(position)
+            );
+        }
+
+        return valueToString(valueToJavaObject(value));
     }
 
     @Nullable

@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
+import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.audit.services.AuditService;
@@ -8,6 +11,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.VPotentialProcessInstanceAccessRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -65,7 +69,11 @@ class AssignmentContextAssigneeResolverServiceTest {
         var tasks = createProcessInstanceTaskRepository();
         var assignments = new ProcessAssignmentService(permissions, users, mock(ProcessInstanceRepository.class),
                 tasks, mock(AuditService.class), mock(ProcessNodeExecutionLoggerFactory.class), mock(UserService.class),
-                mock(AbstractConfigurableTemplateResolver.class));
+                mock(AbstractConfigurableTemplateResolver.class),
+                mock(ProcessNodeRepository.class),
+                mock(ProcessNodeDefinitionService.class),
+                mock(ProcessTaskMailService.class),
+                mock(ProcessInstanceMailService.class));
         service = new AssignmentContextAssigneeResolverService(
                 createPotentialAccessRepository(),
                 tasks,
