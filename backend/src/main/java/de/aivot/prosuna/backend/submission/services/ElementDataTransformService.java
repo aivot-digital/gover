@@ -494,7 +494,8 @@ public class ElementDataTransformService {
      */
     @Nonnull
     private List<ReplicatingContainerLayoutElementValue> findCurrentRows(@Nonnull ScopedList list, boolean redirected) {
-        if (!redirected) {
+        // A function reads the process data itself, so what nested lists were prefilled with from elsewhere shows nothing.
+        if (!redirected && (list.computedBy() == null || list.runtimeRows().isEmpty())) {
             return findShownRows(list);
         }
 

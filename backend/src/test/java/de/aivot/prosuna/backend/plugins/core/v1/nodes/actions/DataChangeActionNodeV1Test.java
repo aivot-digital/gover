@@ -1258,6 +1258,21 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void rowsWithTheSameNameKeepTheirNestedRowsIfTheirDataKeyIsSetAtRuntime() throws Exception {
+        var mia = List.of(Map.of("name", "Mia", "chip", 1));
+        var tom = List.of(Map.of("name", "Tom", "chip", 2));
+        var members = List.of(Map.of("name", "Ada", "age", 33, "pets", mia), Map.of("name", "Ada", "age", 41, "pets", tom));
+        var list = ListRowTestSupport.membersListWithPets();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "[...$.members].reverse().map(member => ({memberName: member.name, petsList: member.pets.map(pet => ({petName: pet.name}))}))")));
+
+        assertEquals(members.reversed(), complete(list, Map.of("members", members)).getProcessData().get("members"));
+        ((ReplicatingContainerLayoutElement) list.getChildren().getLast()).setDestinationKey("tiere");
+        assertEquals(members.reversed(), complete(redirected(list, ".replace('\"tiere\"', '\"pets\"')"), Map.of("members", members)).getProcessData().get("members"));
+    }
+
+    @Test
     void rowsWhoseDataKeyIsSetAtRuntimeBelongToTheRowsThatTheyShow() throws Exception {
         var ada = Map.<String, Object>of("name", "Ada", "age", 33);
         var bob = Map.<String, Object>of("name", "Bob", "age", 41);
