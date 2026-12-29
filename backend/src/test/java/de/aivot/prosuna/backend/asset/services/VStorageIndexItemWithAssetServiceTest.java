@@ -100,9 +100,39 @@ class VStorageIndexItemWithAssetServiceTest {
         assertEquals(Sort.Direction.DESC, effectivePageable.getSort().getOrderFor("updated").getDirection());
     }
 
+    @Test
+    void searchIndexItems_WithExplicitSort_AppendsThePathAsTieBreaker() {
+        when(repository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        service.searchIndexItems(3, "readme", null, null, PageRequest.of(1, 12, Sort.by(Sort.Order.desc("mimeType"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(repository).findAll(any(Specification.class), pageableCaptor.capture());
+
+        // Many files share a type. Without a unique last criterion a file could appear on two pages or on none.
+        assertEquals(
+                Sort.by(Sort.Order.desc("mimeType"), Sort.Order.asc("pathFromRoot")),
+                pageableCaptor.getValue().getSort()
+        );
+    }
+
+    @Test
+    void searchIndexItems_SortedByPath_KeepsTheRequestedDirection() {
+        when(repository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        service.searchIndexItems(3, "readme", null, null, PageRequest.of(0, 12, Sort.by(Sort.Order.desc("pathFromRoot"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(repository).findAll(any(Specification.class), pageableCaptor.capture());
+
+        assertEquals(Sort.by(Sort.Order.desc("pathFromRoot")), pageableCaptor.getValue().getSort());
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     @Test
-    void searchIndexItems_WithContentTypeFilter_AddsMimeTypePrefixPredicate() {
+    void searchIndexItems_WithContentTypeFilter_KeepsFoldersAndFilesOfThatType() {
         when(repository.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(Page.empty());
 
@@ -118,6 +148,7 @@ class VStorageIndexItemWithAssetServiceTest {
         CriteriaBuilder builder = mock(CriteriaBuilder.class);
 
         Path storageProviderIdPath = mock(Path.class);
+        Path directoryPath = mock(Path.class);
         Path mimeTypePath = mock(Path.class);
         Path filenamePath = mock(Path.class);
         Path pathFromRootPath = mock(Path.class);
@@ -126,6 +157,8 @@ class VStorageIndexItemWithAssetServiceTest {
         Expression lowerPathFromRoot = mock(Expression.class);
         Predicate providerPredicate = mock(Predicate.class);
         Predicate visibilityPredicate = mock(Predicate.class);
+        Predicate folderPredicate = mock(Predicate.class);
+        Predicate mimeTypePredicate = mock(Predicate.class);
         Predicate contentTypePredicate = mock(Predicate.class);
         Predicate filenamePredicate = mock(Predicate.class);
         Predicate pathPredicate = mock(Predicate.class);
@@ -133,11 +166,13 @@ class VStorageIndexItemWithAssetServiceTest {
         Predicate combinedPredicate = mock(Predicate.class);
 
         when(root.get("storageProviderId")).thenReturn(storageProviderIdPath);
+        when(root.get("directory")).thenReturn(directoryPath);
         when(root.get("mimeType")).thenReturn(mimeTypePath);
         when(root.get("filename")).thenReturn(filenamePath);
         when(root.get("pathFromRoot")).thenReturn(pathFromRootPath);
 
         when(storageProviderIdPath.as(Integer.class)).thenReturn(storageProviderIdPath);
+        when(directoryPath.as(Boolean.class)).thenReturn(directoryPath);
         when(mimeTypePath.as(String.class)).thenReturn(mimeTypePath);
         when(filenamePath.as(String.class)).thenReturn(filenamePath);
         when(pathFromRootPath.as(String.class)).thenReturn(pathFromRootPath);
@@ -147,7 +182,10 @@ class VStorageIndexItemWithAssetServiceTest {
         when(builder.lower(mimeTypePath)).thenReturn(lowerMimeType);
         when(builder.lower(filenamePath)).thenReturn(lowerFilename);
         when(builder.lower(pathFromRootPath)).thenReturn(lowerPathFromRoot);
-        when(builder.like(lowerMimeType, "image/%")).thenReturn(contentTypePredicate);
+        when(builder.isTrue(directoryPath)).thenReturn(folderPredicate);
+        when(builder.like(lowerMimeType, "image/%")).thenReturn(mimeTypePredicate);
+        // A folder has no content type. It passes the filter, as it does in the list of a folder.
+        when(builder.or(new Predicate[]{folderPredicate, mimeTypePredicate})).thenReturn(contentTypePredicate);
         when(builder.like(lowerFilename, "%readme%")).thenReturn(filenamePredicate);
         when(builder.like(lowerPathFromRoot, "%readme%")).thenReturn(pathPredicate);
         when(builder.or(filenamePredicate, pathPredicate)).thenReturn(searchPredicate);
@@ -156,6 +194,7 @@ class VStorageIndexItemWithAssetServiceTest {
         var result = specification.toPredicate(root, query, builder);
 
         assertSame(combinedPredicate, result);
+        verify(builder).isTrue(directoryPath);
         verify(builder).like(lowerMimeType, "image/%");
     }
 

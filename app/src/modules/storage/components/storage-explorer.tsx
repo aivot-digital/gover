@@ -1,5 +1,6 @@
 import React, {type ReactNode, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+    Alert,
     Box,
     Breadcrumbs,
     Button,
@@ -12,7 +13,6 @@ import {
     Divider,
     Grid,
     IconButton,
-    InputAdornment,
     List,
     ListItemButton,
     ListItemIcon,
@@ -20,20 +20,25 @@ import {
     Paper,
     Stack,
     type SxProps,
-    TextField,
     type Theme,
     Tooltip,
     Typography,
 } from '@mui/material';
 import {alpha} from '@mui/material/styles';
-import {DataGrid, type GridColDef, type GridRenderCellParams} from '@mui/x-data-grid';
+import {
+    DataGrid,
+    type GridColDef,
+    type GridColumnDimensions,
+    type GridInitialState,
+    type GridPaginationModel,
+    type GridRenderCellParams,
+    type GridSortModel,
+} from '@mui/x-data-grid';
 import SimpleBar from 'simplebar-react';
 import FolderOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Folder';
 import DownloadOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Download';
 import HomeOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Home';
 import ArrowUpwardOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ArrowUpward';
-import SearchOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Search';
-import ClearOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Close';
 import ChevronRightOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/ChevronRight';
 import ExpandMoreOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/KeyboardArrowDown';
 import InfoOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Info';
@@ -42,12 +47,21 @@ import ContentCopyOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outline
 import {StorageProvidersApiService} from '../storage-providers-api-service';
 import {type StorageIndexItem} from '../entities/storage-index-item-entity';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
+import {isApiError} from '../../../models/api-error';
+import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
+import {type ContentWithdrawal, getContentWithdrawal, WithdrawnContentNotice} from './explorer-content-withdrawal';
+import {
+    areSameTablePreferences,
+    DEFAULT_EXPLORER_TABLE_PREFERENCES,
+    type ExplorerTablePreferences,
+} from './explorer-table-preferences';
 import {showApiErrorSnackbar, showErrorSnackbar, showSuccessSnackbar} from '../../../slices/snackbar-slice';
 import {getFileTypeIcon} from '../../../utils/file-type-icon';
 import {type StorageProviderEntity} from '../entities/storage-provider-entity';
 import {humanizeFileSize} from '../../../utils/humanization-utils';
-import {Page} from '../../../models/dtos/page';
-import {formatInstantInApplicationTimeZone} from '../../../utils/temporal-utils';
+import {SearchInput} from '../../../components/search-input/search-input';
+import {DisabledTooltip} from '../../../components/disabled-tooltip/disabled-tooltip';
+import {formatInstantInApplicationTimeZone, instantToEpochMillis} from '../../../utils/temporal-utils';
 
 interface StorageExplorerProps {
     providerId: number;
@@ -57,6 +71,11 @@ interface StorageExplorerProps {
     initialPath?: string | null;
     onFolderSelect?: (path: string) => void;
     folderSelectLabel?: string;
+    /**
+     * Why the folder with this path cannot be selected, if it cannot. While such a folder is opened, the button that
+     * selects it is disabled and states the reason.
+     */
+    getFolderSelectDisabledReason?: (path: string) => string | undefined;
     onFileSelect?: (item: StorageIndexItem) => void;
     disableFileDialog?: boolean;
     allowFileDownload?: boolean;
@@ -66,7 +85,42 @@ interface StorageExplorerProps {
     sx?: SxProps<Theme>;
 }
 
+/** The entries of a folder, together with the folder they were loaded for. */
+interface LoadedFolder {
+    /** The folder they belong to: the storage provider and the path. */
+    folderKey: string;
+    items: StorageIndexItem[];
+    /** The number of the request they answer, see `TreeFolders.asOf`. */
+    asOf: number;
+}
+
+/** The search hits the table shows, together with what they were loaded for. */
+interface SearchHits {
+    /** The search they answer: the storage provider and the term. */
+    searchKey: string;
+    rows: StorageIndexItem[];
+    /** The number of all hits of the search; the rows are one page of them. */
+    total: number;
+    paginationModel: GridPaginationModel;
+    sortModel: GridSortModel;
+}
+
+/** The subfolders the folder tree shows below a folder, together with the request they answer. */
+interface TreeFolders {
+    folders: StorageIndexItem[];
+    /** The number of the request the answer belongs to. Requests are numbered in the order they are sent. */
+    asOf: number;
+    /**
+     * Whether the list they are taken from was outdated for the table when it arrived: the folder had been left
+     * again by then. The tree shows such subfolders, see the request for the opened folder, but nobody has looked
+     * at that folder since. So they only count until the folder is expanded, which asks for them anew.
+     */
+    isPreliminary: boolean;
+}
+
 const ROOT_PATH = '/';
+const NO_ITEMS: StorageIndexItem[] = [];
+const PAGE_SIZE_OPTIONS = [12, 24, 48, 96];
 
 function normalizeDirectoryPath(path: string): string {
     if (path.trim().length === 0 || path === ROOT_PATH) {
@@ -92,6 +146,27 @@ function isDirectory(item: StorageIndexItem): boolean {
     return item.pathFromRoot.endsWith('/');
 }
 
+/**
+ * Takes over the subfolders an answer of the server lists for a folder. A folder is asked for more than once, for
+ * the table and for the folder tree, and the answers can arrive in another order than their requests were sent. For
+ * every folder the answer to the latest request counts: one that was asked for earlier and arrives later does not
+ * bring back the subfolders the tree showed before.
+ */
+function withSubfolders(
+    known: Record<string, TreeFolders>,
+    folderPath: string,
+    items: StorageIndexItem[],
+    asOf: number,
+    isPreliminary = false,
+): Record<string, TreeFolders> {
+    const shown = known[folderPath];
+    if (shown != null && shown.asOf > asOf) {
+        return known;
+    }
+
+    return {...known, [folderPath]: {folders: items.filter((item) => isDirectory(item)), asOf, isPreliminary}};
+}
+
 function formatDateTime(dateString: string): string {
     if (dateString.trim().length === 0) {
         return 'Unbekannt';
@@ -114,6 +189,11 @@ function getFolderPath(pathFromRoot: string): string {
 
     const folder = normalized.slice(0, slashIndex + 1);
     return folder.length > 0 ? folder : ROOT_PATH;
+}
+
+/** The folder an entry lies in: "/Alt/" for the file "/Alt/logo.png" as well as for the folder "/Alt/Neu/". */
+function getContainingFolderPath(item: StorageIndexItem): string {
+    return getFolderPath(isDirectory(item) ? item.pathFromRoot.replace(/\/+$/, '') : item.pathFromRoot);
 }
 
 function matchesMimeTypeFilter(itemMimeType: string, filterMimeType: string): boolean {
@@ -209,15 +289,86 @@ function useSyncedColumnHeight(
     return height;
 }
 
+/**
+ * The file explorer of a storage provider. Everything it holds belongs to one provider: the opened folder, the
+ * folder tree, the search term and the answers that are still on their way. Another provider therefore gets an
+ * explorer of its own, so that nothing of the previous one is shown or asked for again.
+ *
+ * The same holds once the server withdraws the content of the provider, see `ContentWithdrawal`. Nothing the
+ * explorer has loaded may stay visible or selectable then, so the explorer makes way for a notice. An explorer
+ * started anew from there only shows what the server answers from then on.
+ */
 export function StorageExplorer(props: StorageExplorerProps): ReactNode {
+    const {providerId} = props;
+    const [withdrawn, setWithdrawn] = useState<{providerId: number; withdrawal: ContentWithdrawal}>();
+    const handleContentWithdrawn = useCallback((withdrawal: ContentWithdrawal): void => {
+        setWithdrawn({providerId, withdrawal});
+    }, [providerId]);
+    // What the person set at the table is kept here, outside the explorer of a provider, so that the next one starts
+    // with it, see `ExplorerTablePreferences`. Its content is not kept: the folder, the page and the search term.
+    const [tablePreferences, setTablePreferences] = useState(DEFAULT_EXPLORER_TABLE_PREFERENCES);
+    const handleTablePreferencesChange = useCallback((preferences: ExplorerTablePreferences): void => {
+        setTablePreferences((kept) => (areSameTablePreferences(kept, preferences) ? kept : preferences));
+    }, []);
+
+    // How often the explorer was started anew on request. Every start gets an explorer of its own, as every provider
+    // does: it asks the server for everything again and takes nothing over from the attempt before.
+    const [startCount, setStartCount] = useState(0);
+    const startAnew = useCallback((): void => {
+        setStartCount((count) => count + 1);
+    }, []);
+
+    // The notice belongs to the provider it was given for.
+    if (withdrawn?.providerId === providerId) {
+        return (
+            <WithdrawnContentNotice
+                withdrawal={withdrawn.withdrawal}
+                onRetry={() => {
+                    setWithdrawn(undefined);
+                }}
+                sx={props.sx}
+            />
+        );
+    }
+
+    return (
+        <StorageExplorerOfProvider
+            key={`${providerId}/${startCount}`}
+            {...props}
+            onContentWithdrawn={handleContentWithdrawn}
+            onStartAnew={startAnew}
+            initialTablePreferences={tablePreferences}
+            onTablePreferencesChange={handleTablePreferencesChange}
+        />
+    );
+}
+
+interface StorageExplorerOfProviderProps extends StorageExplorerProps {
+    onContentWithdrawn: (withdrawal: ContentWithdrawal) => void;
+    /**
+     * Starts the explorer anew. A new attempt after the provider could not be loaded asks for it: the folder was
+     * asked for together with the provider, so its list is as old as the failed attempt or has failed as well.
+     */
+    onStartAnew: () => void;
+    /** The settings the table starts with. Later values of this are not taken over: the table has its own by then. */
+    initialTablePreferences: ExplorerTablePreferences;
+    onTablePreferencesChange: (preferences: ExplorerTablePreferences) => void;
+}
+
+function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): ReactNode {
     const {
         providerId,
+        onContentWithdrawn,
+        onStartAnew,
+        initialTablePreferences,
+        onTablePreferencesChange,
         filterMimeTypes,
         filterItem,
         loadFolderItems,
         initialPath,
         onFolderSelect,
         folderSelectLabel,
+        getFolderSelectDisabledReason,
         onFileSelect,
         disableFileDialog = false,
         allowFileDownload = false,
@@ -228,23 +379,87 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     } = props;
 
     const dispatch = useAppDispatch();
+    const refreshPermissionSet = useRefreshPermissionSet();
+
+    // Hands a failed request over when its answer withdraws the content of the provider. The explorer is replaced
+    // by a notice then; every other failure is left to the place it occurred in.
+    const reportWithdrawnContent = useCallback((err: unknown): void => {
+        const withdrawal = getContentWithdrawal(err);
+        if (withdrawal == null) {
+            return;
+        }
+
+        if (isApiError(err) && err.status === 403) {
+            // The rights known in the browser no longer match those on the server.
+            refreshPermissionSet().catch(() => undefined);
+        }
+        onContentWithdrawn(withdrawal);
+    }, [onContentWithdrawn, refreshPermissionSet]);
+
+    // Whether this explorer is still the one on the screen. An answer that arrives after it was replaced, for
+    // example by one started anew, says nothing about its successor: a refusal among such answers must not take
+    // the successor off the screen again.
+    const isOnScreenRef = useRef(false);
+    useEffect(() => {
+        isOnScreenRef.current = true;
+        return () => {
+            isOnScreenRef.current = false;
+        };
+    }, []);
 
     const [provider, setProvider] = useState<StorageProviderEntity>();
+    const [providerLoadError, setProviderLoadError] = useState(false);
     const [currentPath, setCurrentPath] = useState<string>(ROOT_PATH);
-    const [currentFolder, setCurrentFolder] = useState<StorageIndexItem[]>([]);
+    const [loadedFolder, setLoadedFolder] = useState<LoadedFolder>();
 
     const [search, setSearch] = useState('');
+    const [paginationModel, setPaginationModel] = useState<GridPaginationModel>(() => {
+        return {page: 0, pageSize: initialTablePreferences.pageSize};
+    });
+    const [sortModel, setSortModel] = useState<GridSortModel>(initialTablePreferences.sortModel);
+    // The page of hits the search is asked for. The page of the pagination model belongs to the folder, so paging
+    // through a folder never asks the search.
+    const [searchPage, setSearchPage] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
+    const [isSearching, setIsSearching] = useState(false);
+    const [folderLoadError, setFolderLoadError] = useState(false);
+    const [folderReloadCount, setFolderReloadCount] = useState(0);
+    const [searchLoadError, setSearchLoadError] = useState(false);
+    const [searchRetryCount, setSearchRetryCount] = useState(0);
     const [isDownloading, setIsDownloading] = useState(false);
 
     // Keep content during close transition to avoid dialog flicker before unmount.
     const [dialogItem, setDialogItem] = useState<StorageIndexItem>();
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
-    const [folderCache, setFolderCache] = useState<Record<string, StorageIndexItem[]>>({});
+    const [folderCache, setFolderCache] = useState<Record<string, TreeFolders>>({});
+    // The number of the request sent last, see `TreeFolders.asOf`. Requests are numbered in the order they are sent.
+    const requestCountRef = useRef(0);
+    // The number of the latest request sent for each folder. For a folder the outcome of that request counts.
+    const latestRequestByFolderRef = useRef<Record<string, number>>({});
+    // The number of the latest request the server has answered with content. Such an answer confirms that the
+    // account had access when that request was sent.
+    const confirmedAsOfRef = useRef(0);
+    const confirmAccessAsOf = useCallback((asOf: number): void => {
+        confirmedAsOfRef.current = Math.max(confirmedAsOfRef.current, asOf);
+    }, []);
+
+    /**
+     * Reports an answer that withdraws the content, see `ContentWithdrawal`, although its request is outdated by
+     * now. A passing failure of such a request is dropped, because a later request decides what is shown. A
+     * refusal says more than that: what was loaded before may not be seen any more. It only does not hold once the
+     * server has answered a request that was sent later, for then the access was still there afterwards.
+     */
+    const reportOutdatedWithdrawal = useCallback((err: unknown, asOf: number, defaultMessage: string): void => {
+        if (getContentWithdrawal(err) == null || confirmedAsOfRef.current > asOf) {
+            return;
+        }
+
+        reportWithdrawnContent(err);
+        dispatch(showApiErrorSnackbar(err, defaultMessage));
+    }, [dispatch, reportWithdrawnContent]);
     const [expandedPaths, setExpandedPaths] = useState<string[]>([ROOT_PATH]);
     const [treeLoadingPaths, setTreeLoadingPaths] = useState<Record<string, boolean>>({});
-    const [probedPaths, setProbedPaths] = useState<Record<string, boolean>>({});
     const treeItemGapPx = 5;
     const treeItemHeightPx = 40;
     const isRootPath = currentPath === ROOT_PATH;
@@ -261,10 +476,12 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             .getFolder(providerId, normalizedPath);
     }, [loadFolderItems, providerId]);
 
-    // Tree is loaded on demand per expanded folder and cached to avoid repeat requests.
+    // Tree is loaded on demand per expanded folder and cached to avoid repeat requests. Preliminary subfolders
+    // are no reason to leave a request out, see `TreeFolders`.
     const loadTreeChildren = useCallback((path: string): void => {
         const normalizedPath = normalizeDirectoryPath(path);
-        if (treeLoadingPaths[normalizedPath] === true || folderCache[normalizedPath] != null) {
+        const shown = folderCache[normalizedPath];
+        if (treeLoadingPaths[normalizedPath] === true || (shown != null && !shown.isPreliminary)) {
             return;
         }
 
@@ -273,71 +490,157 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             [normalizedPath]: true,
         }));
 
-        setProbedPaths((prev) => ({
-            ...prev,
-            [normalizedPath]: true,
-        }));
-
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
         void fetchFolderItems(normalizedPath)
             .then((items) => {
-                setFolderCache((prev) => ({
-                    ...prev,
-                    [normalizedPath]: items.filter((item) => isDirectory(item)),
-                }));
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+
+                confirmAccessAsOf(asOf);
+                setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf));
             })
             .catch((err) => {
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+                if (latestRequestByFolderRef.current[normalizedPath] !== asOf) {
+                    // The folder was asked for again since. The outcome of that later request decides what the
+                    // tree shows, as it does for answers that arrive in another order: an earlier request that
+                    // fails late neither closes the folder again nor is it reported, unless its answer withdraws
+                    // the content.
+                    reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.');
+                    return;
+                }
+
+                // Nothing is known about the subfolders of the folder. It is closed again: the tree does not
+                // state that it has none, and opening it once more asks for them again.
+                setExpandedPaths((prev) => prev.filter((entry) => entry !== normalizedPath));
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen der Ordnerstruktur ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
+                if (!isOnScreenRef.current) {
+                    return;
+                }
+
                 setTreeLoadingPaths((prev) => ({
                     ...prev,
                     [normalizedPath]: false,
                 }));
             });
-    }, [fetchFolderItems, folderCache, treeLoadingPaths]);
+    }, [confirmAccessAsOf, fetchFolderItems, folderCache, reportOutdatedWithdrawal, reportWithdrawnContent, treeLoadingPaths]);
 
     useEffect(() => {
         setCurrentPath(normalizeDirectoryPath(initialPath ?? ROOT_PATH));
         setDialogItem(undefined);
         setFolderCache({});
         setExpandedPaths([ROOT_PATH]);
-        setProbedPaths({});
         setSearch('');
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+        setSearchPage(0);
+    }, [initialPath, providerId]);
+
+    // The explorer is only shown once its provider is known. A provider that cannot be loaded is reported in the
+    // place of the explorer: showing nothing would leave an empty frame without a word about the reason.
+    useEffect(() => {
+        let isActive = true;
+        setProviderLoadError(false);
 
         new StorageProvidersApiService()
             .retrieve(providerId)
             .then((loadedProvider) => {
-                setProvider(loadedProvider);
+                if (isActive) {
+                    setProvider(loadedProvider);
+                }
             })
             .catch((err) => {
+                if (!isActive) {
+                    return;
+                }
+
+                setProviderLoadError(true);
+                // A provider that is not found or may not be read has no content to show either. The list of its
+                // folder does not say so: it is answered without entries for a provider that does not exist.
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Der Speicheranbieter konnte nicht geladen werden.'));
             });
-    }, [initialPath, providerId]);
+
+        return () => {
+            isActive = false;
+        };
+    }, [dispatch, providerId, reportWithdrawnContent]);
+
+    const folderKey = JSON.stringify([providerId, normalizeDirectoryPath(currentPath)]);
 
     useEffect(() => {
-        setIsLoading(true);
         const normalizedPath = normalizeDirectoryPath(currentPath);
+        // Answers can arrive in another order than the requests. Only the answer to the latest request is taken.
+        let isActive = true;
+        setIsLoading(true);
+        setFolderLoadError(false);
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
+        latestRequestByFolderRef.current[normalizedPath] = asOf;
 
         fetchFolderItems(normalizedPath)
             .then((items) => {
-                setCurrentFolder(items);
-                setFolderCache((prev) => ({
-                    ...prev,
-                    [normalizedPath]: items.filter((item) => isDirectory(item)),
-                }));
+                // The folder tree takes the subfolders from every list, also from one that is outdated for the
+                // table. The explorer starts in the root folder and opens the folder it was given right after:
+                // the tree has its top level from the list of the root folder alone. Every provider has an
+                // explorer of its own, so no list of another provider arrives here. What an outdated list says
+                // is only preliminary for the tree.
+                if (isOnScreenRef.current) {
+                    confirmAccessAsOf(asOf);
+                    setFolderCache((known) => withSubfolders(known, normalizedPath, items, asOf, !isActive));
+                }
+
+                if (!isActive) {
+                    return;
+                }
+
+                setLoadedFolder({folderKey, items, asOf});
             })
             .catch((err) => {
+                if (!isActive) {
+                    // The table has no use for the failure of a request it no longer waits for. An answer that
+                    // withdraws the content is another matter.
+                    if (isOnScreenRef.current) {
+                        reportOutdatedWithdrawal(err, asOf, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.');
+                    }
+                    return;
+                }
+
+                setLoadedFolder(undefined);
+                setFolderLoadError(true);
+                reportWithdrawnContent(err);
                 dispatch(showApiErrorSnackbar(err, 'Beim Abrufen des Ordners ist ein Fehler aufgetreten.'));
             })
             .finally(() => {
-                setIsLoading(false);
+                if (isActive) {
+                    setIsLoading(false);
+                }
             });
-    }, [currentPath, fetchFolderItems]);
+
+        return () => {
+            isActive = false;
+        };
+    }, [confirmAccessAsOf, currentPath, fetchFolderItems, folderKey, folderReloadCount, reportOutdatedWithdrawal, reportWithdrawnContent]);
+
+    // The path above the table changes as soon as a folder is opened, its entries arrive later or not at all. The
+    // table only shows entries that were loaded for the folder named there. Entries of the folder shown before
+    // would be taken for those of the opened one, and a folder could be selected for what it does not contain.
+    const isFolderShown = loadedFolder?.folderKey === folderKey;
+    const folderItems = isFolderShown ? loadedFolder.items : NO_ITEMS;
+    // The reason belongs to the opened folder: it is stated while that folder is shown and gone once it is left.
+    const folderSelectDisabledReason = getFolderSelectDisabledReason?.(currentPath);
 
     const filteredItems = useMemo(() => {
         const normalizedFilter = filterMimeTypes?.map((mimeType) => mimeType.toLowerCase()) ?? [];
 
-        return currentFolder.filter((item) => {
+        return folderItems.filter((item) => {
             if (isDirectory(item)) {
                 return true;
             }
@@ -356,27 +659,223 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
 
             return true;
         });
-    }, [currentFolder, filterItem, filterMimeTypes]);
+    }, [filterItem, filterMimeTypes, folderItems]);
 
-    const [searchResults, setSearchResults] = useState<Page<StorageIndexItem>>();
+    const trimmedSearch = search.trim();
+    const hasActiveSearch = trimmedSearch.length > 0;
+    const sortField = sortModel[0]?.sort != null ? sortModel[0].field : undefined;
+    const sortOrder = sortModel[0]?.sort ?? undefined;
+    const pageSize = paginationModel.pageSize;
+    const searchKey = JSON.stringify([providerId, trimmedSearch]);
+
+    const [searchResults, setSearchResults] = useState<SearchHits>();
     useEffect(() => {
-        const trimmedSearch = search.trim();
-
-        if (trimmedSearch.length > 0) {
-            new StorageProvidersApiService()
-                .search(providerId, trimmedSearch)
-                .then(setSearchResults);
-        } else {
+        if (trimmedSearch.length === 0) {
             setSearchResults(undefined);
+            setIsSearching(false);
+            setSearchLoadError(false);
+            return;
         }
-    }, [search]);
 
-    const rows = useMemo(() => {
-        return searchResults?.content ?? filteredItems;
-    }, [searchResults, filteredItems]);
+        // Answers can arrive in another order than the requests. Only the answer to the latest request is shown.
+        let isActive = true;
+        const abortController = new AbortController();
+        setIsSearching(true);
+        setSearchLoadError(false);
+        requestCountRef.current += 1;
+        const asOf = requestCountRef.current;
+
+        // The search answers page by page. Each page is requested in the size and order the table shows.
+        new StorageProvidersApiService()
+            .search(providerId, trimmedSearch, {
+                page: searchPage,
+                size: pageSize,
+                sort: sortField,
+                order: sortOrder,
+            }, {
+                abort: abortController.signal,
+            })
+            .then((page) => {
+                if (!isActive) {
+                    return;
+                }
+
+                confirmAccessAsOf(asOf);
+                setSearchResults({
+                    searchKey,
+                    rows: page.content,
+                    total: page.page.totalElements,
+                    paginationModel: {page: searchPage, pageSize},
+                    sortModel: sortField != null && sortOrder != null ? [{field: sortField, sort: sortOrder}] : [],
+                });
+            })
+            .catch((err) => {
+                if (!isActive) {
+                    return;
+                }
+
+                // Hits of this search stay in the table: only another page, page size or order of them could not
+                // be loaded. Hits of another search do not answer this one. That holds for a passing failure; an
+                // answer that withdraws the content leaves nothing of the explorer, see `reportWithdrawnContent`.
+                setSearchResults((loaded) => (loaded?.searchKey === searchKey ? loaded : undefined));
+                setSearchLoadError(true);
+                reportWithdrawnContent(err);
+                dispatch(showApiErrorSnackbar(err, 'Bei der Suche ist ein Fehler aufgetreten.'));
+            })
+            .finally(() => {
+                if (!isActive) {
+                    return;
+                }
+
+                setIsSearching(false);
+            });
+
+        return () => {
+            isActive = false;
+            // The answer to an outdated request is not shown, so the server does not have to give it.
+            abortController.abort();
+        };
+    }, [
+        confirmAccessAsOf,
+        dispatch,
+        pageSize,
+        providerId,
+        reportWithdrawnContent,
+        searchKey,
+        searchPage,
+        searchRetryCount,
+        sortField,
+        sortOrder,
+        trimmedSearch,
+    ]);
+
+    // Hits are given up for good with the search they answer. A term that is entered again is a new search: it
+    // starts with its first page. The hits of whatever page it had reached before would be shown as its first ones,
+    // and paging on from them would skip the first page.
+    useEffect(() => () => {
+        setSearchResults(undefined);
+    }, [searchKey]);
+
+    // Hits answer one search. They are no longer shown once another term is entered, also while the first page of
+    // the new search is still on its way: paging on in them would lead past the first hits of the new search. Once
+    // the search field is empty the folder is shown at once; the hits are only discarded a moment later.
+    const searchHits = hasActiveSearch && searchResults?.searchKey === searchKey ? searchResults : undefined;
+    // A folder is loaded as a whole, so the table pages and sorts it itself. Search hits arrive page by page;
+    // paging and sorting them is the server's part. The table belongs to the search as long as a term is entered,
+    // also before the first hits arrive and after a search that failed: entries of the folder below a search term
+    // would be taken for hits.
+    const tableMode = hasActiveSearch ? 'server' : 'client';
+    // The hits that stayed in the table although the request after them failed.
+    const keptHits = searchLoadError ? searchHits : undefined;
+
+    // What the table states about its rows. For a folder that is its own page, page size and order. For hits it is
+    // what the search is asked for, so that the table follows a click at once. If that request fails, the hits
+    // loaded before stay, and the table states their page, page size and order again.
+    const requestedHitsPaginationModel = useMemo<GridPaginationModel>(() => {
+        return {page: searchPage, pageSize};
+    }, [pageSize, searchPage]);
+    // Without hits there is no page to state but the first. The table would correct any other page itself and so
+    // ask the search again, although only a new attempt is to do that.
+    const noHitsPaginationModel = useMemo<GridPaginationModel>(() => {
+        return {page: 0, pageSize};
+    }, [pageSize]);
+    const tablePaginationModel = hasActiveSearch
+        ? keptHits?.paginationModel ?? (searchHits != null ? requestedHitsPaginationModel : noHitsPaginationModel)
+        : paginationModel;
+    const tableSortModel = keptHits?.sortModel ?? sortModel;
+
+    // The DataGrid keeps a page, a row count and a sorting mode of its own. When rows arrive together with other
+    // props, it still handles them in its previous state: a folder shown after a search was left unsorted or opened
+    // on its last page, and going back to the order of kept hits sent the search again. A table of its own for the
+    // folder, for the hits and for kept hits starts without such a state.
+    const tableKey = keptHits != null ? 'kept-hits' : tableMode;
+
+    // The widths the user dragged columns to. A table that replaces another one starts with them, so that the
+    // columns keep their widths when the table changes between the folder and the hits.
+    const [columnDimensions, setColumnDimensions] = useState<Record<string, GridColumnDimensions>>(
+        initialTablePreferences.columnDimensions,
+    );
+    // Hands on what the person set at the table, so that it is still there after this table is gone.
+    useEffect(() => {
+        onTablePreferencesChange({pageSize, sortModel, columnDimensions});
+    }, [columnDimensions, onTablePreferencesChange, pageSize, sortModel]);
+    const tableInitialState = useMemo<GridInitialState>(() => {
+        return {columns: {dimensions: columnDimensions}};
+    }, [columnDimensions]);
+
+    const rows = hasActiveSearch ? searchHits?.rows ?? NO_ITEMS : filteredItems;
 
     const folderCount = rows.filter((item) => isDirectory(item)).length;
     const fileCount = rows.length - folderCount;
+
+    // What the table states about its rows and about having none. It only states what is known: hits once a search
+    // was answered, entries once the folder is loaded.
+    const tableSummary = hasActiveSearch
+        ? searchHits != null ? `${searchHits.total} Treffer` : isSearching ? 'Suche läuft…' : ''
+        : isFolderShown
+            ? `${folderCount} Ordner, ${fileCount} Dateien`
+            : isLoading ? 'Ordner wird geladen…' : '';
+
+    const showFirstPage = (): void => {
+        setPaginationModel((model) => (model.page === 0 ? model : {...model, page: 0}));
+        setSearchPage(0);
+    };
+
+    const retrySearch = (): void => {
+        setSearchRetryCount((count) => count + 1);
+    };
+
+    /** Asks the search for the hits the table is to show next: another page, page size or order of them. */
+    const requestHits = (nextPaginationModel: GridPaginationModel, nextSortModel: GridSortModel): void => {
+        setSearchPage(nextPaginationModel.page);
+        setPaginationModel((model) => (
+            model.pageSize === nextPaginationModel.pageSize ? model : {...model, pageSize: nextPaginationModel.pageSize}
+        ));
+        setSortModel(nextSortModel);
+        if (searchLoadError) {
+            // The table states the kept hits, so its next request can be the one that failed. Nothing has changed
+            // for the search then; only a new attempt sends it again.
+            retrySearch();
+        }
+    };
+
+    const handleSearchChange = (nextSearch: string): void => {
+        // Another term has other hits, so the page shown for the previous term means nothing for it.
+        if (nextSearch.trim() !== trimmedSearch) {
+            showFirstPage();
+        }
+        setSearch(nextSearch);
+    };
+
+    const handlePaginationModelChange = (changedPaginationModel: GridPaginationModel): void => {
+        // For another page size the table keeps the number of the page and so jumps to other rows; rows in between
+        // are skipped. The place is kept instead: the page that holds the row shown first so far.
+        const shown = tablePaginationModel;
+        const nextPaginationModel = changedPaginationModel.pageSize === shown.pageSize
+            ? changedPaginationModel
+            : {
+                page: Math.floor(shown.page * shown.pageSize / changedPaginationModel.pageSize),
+                pageSize: changedPaginationModel.pageSize,
+            };
+
+        if (!hasActiveSearch) {
+            setPaginationModel(nextPaginationModel);
+            return;
+        }
+
+        // The table pages the hits it shows, in their order.
+        requestHits(nextPaginationModel, tableSortModel);
+    };
+
+    const handleSortModelChange = (nextSortModel: GridSortModel): void => {
+        if (!hasActiveSearch) {
+            setSortModel(nextSortModel);
+            showFirstPage();
+            return;
+        }
+
+        requestHits({...tablePaginationModel, page: 0}, nextSortModel);
+    };
 
     const breadcrumbParts = useMemo(() => currentPath
         .split('/')
@@ -395,6 +894,30 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         return normalizeDirectoryPath(`/${parts.slice(0, -1).join('/')}`);
     }, [currentPath]);
 
+    // The folder tree knows the folder above the opened one from a list of the server. If that list was asked for
+    // after the opened folder was and does not contain it, the storage no longer has the opened folder: it was
+    // removed or renamed. Nothing else says so, because the server lists such a folder without entries, like an
+    // empty one. A list that was asked for before says nothing: the folder can be newer than that list, for
+    // example when it was opened from a search hit.
+    const listOfFolderAbove = isRootPath ? undefined : folderCache[parentPath];
+    const openedFolderPath = normalizeDirectoryPath(currentPath);
+    const isOpenedFolderGone = isFolderShown
+        && listOfFolderAbove != null
+        && listOfFolderAbove.asOf > loadedFolder.asOf
+        && !listOfFolderAbove.folders.some((folder) => normalizeDirectoryPath(folder.pathFromRoot) === openedFolderPath);
+    // Selected, such a folder would be taken over as if the storage had it. The reason of the host only matters
+    // for a folder that exists.
+    const folderSelectBlockedReason = isOpenedFolderGone
+        ? 'Dieser Ordner fehlt im Speicher und kann nicht ausgewählt werden.'
+        : folderSelectDisabledReason;
+
+    const emptyFolderText = isOpenedFolderGone
+        ? 'Dieser Ordner fehlt im Speicher.'
+        : 'Dieser Ordner ist leer oder es gibt keine Treffer.';
+    const emptyTableText = hasActiveSearch
+        ? searchHits != null ? 'Dieser Ordner ist leer oder es gibt keine Treffer.' : undefined
+        : isFolderShown ? emptyFolderText : undefined;
+
     const columns = useMemo<GridColDef<StorageIndexItem>[]>(() => [
         {
             field: 'filename',
@@ -405,6 +928,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             renderCell: (params: GridRenderCellParams<StorageIndexItem, string>) => {
                 const item = params.row;
                 const itemIsDirectory = isDirectory(item);
+                const containingFolderPath = getContainingFolderPath(item);
 
                 return (
                     <Stack
@@ -422,20 +946,27 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                 : getFileTypeIcon(item.mimeType, {fontSize: 'small'})}
                         </Box>
 
-                        <Typography
-                            variant="body2"
-                            noWrap={true}
-                            title={item.filename}
-                            sx={{
-                                minWidth: 0,
-                                flex: 1,
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                            }}
-                        >
-                            {item.filename}
-                        </Typography>
+                        <Box sx={{minWidth: 0, flex: 1}}>
+                            <Typography
+                                variant="body2"
+                                noWrap={true}
+                                title={item.filename}
+                            >
+                                {item.filename}
+                            </Typography>
+
+                            {/* Hits come from all folders. Files of the same name can only be told apart by theirs. */}
+                            {hasActiveSearch && (
+                                <Typography
+                                    variant="caption"
+                                    noWrap={true}
+                                    title={containingFolderPath}
+                                    sx={{display: 'block', color: 'text.secondary', lineHeight: 1.3}}
+                                >
+                                    {containingFolderPath}
+                                </Typography>
+                            )}
+                        </Box>
 
                         {item.missing && (
                             <Chip
@@ -481,9 +1012,12 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             headerName: 'Aktualisiert',
             minWidth: 190,
             flex: 0.36,
-            valueGetter: (_, row) => formatDateTime(row.updated),
+            // The table sorts by the value, so the value is the point in time. The displayed text starts with the
+            // day and would order the rows by the day of the month.
+            valueGetter: (_, row) => instantToEpochMillis(row.updated),
+            valueFormatter: (_, row) => formatDateTime(row.updated),
         },
-    ], []);
+    ], [hasActiveSearch]);
 
     const metadataEntries = useMemo(() => {
         if (dialogItem?.metadata == null) {
@@ -515,6 +1049,12 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     };
 
     const navigateToFolder = (path: string): void => {
+        if (hasActiveSearch) {
+            // The search covers the whole storage provider. Opening a folder leaves it.
+            setSearch('');
+        }
+        // A folder is shown from its first page on, whatever page of another folder or of the hits was shown before.
+        showFirstPage();
         setCurrentPath(normalizeDirectoryPath(path));
     };
 
@@ -585,8 +1125,9 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
         const normalizedPath = normalizeDirectoryPath(path);
         const isLoadingPath = treeLoadingPaths[normalizedPath] === true;
         const cachedChildren = folderCache[normalizedPath];
-        const hasChildren = (cachedChildren?.length ?? 0) > 0;
-        const wasProbed = probedPaths[normalizedPath] === true;
+        const hasChildren = (cachedChildren?.folders.length ?? 0) > 0;
+        // That a folder has no subfolders is only stated for a list somebody looked at. A preliminary list, see
+        // `TreeFolders`, leaves the folder to be expanded, which asks for its subfolders anew.
 
         return (
             <Box
@@ -600,7 +1141,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
             >
                 {isLoadingPath ? (
                     <CircularProgress size={13}/>
-                ) : ((cachedChildren != null || wasProbed) && !hasChildren) ? (
+                ) : (cachedChildren != null && !cachedChildren.isPreliminary && !hasChildren) ? (
                     <Tooltip
                         title="Keine Unterordner gefunden"
                         arrow={true}
@@ -639,7 +1180,15 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     };
 
     const renderTree = (path: string, depth: number): ReactNode => {
-        const children = folderCache[normalizeDirectoryPath(path)] ?? [];
+        const normalizedPath = normalizeDirectoryPath(path);
+        const shown = folderCache[normalizedPath];
+        // Preliminary subfolders, see `TreeFolders`, are not offered while the tree asks for them again: opened
+        // from here, a folder the storage no longer has would be shown like an empty one and could be selected.
+        if (shown?.isPreliminary === true && treeLoadingPaths[normalizedPath] === true) {
+            return null;
+        }
+
+        const children = shown?.folders ?? [];
         if (children.length === 0) {
             return null;
         }
@@ -665,7 +1214,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             borderRadius: 1,
                             minHeight: treeItemHeightPx,
                         }}
-                        disabled={searchResults != null}
+                        disabled={searchHits != null}
                     >
                         {renderExpandButton(pathFromRoot)}
 
@@ -750,6 +1299,26 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
     }), [minGridHeight, treeItemHeightPx]);
 
     if (provider == null) {
+        if (providerLoadError) {
+            return (
+                <Alert
+                    severity="error"
+                    action={(
+                        <Button
+                            color="inherit"
+                            size="small"
+                            onClick={onStartAnew}
+                        >
+                            Erneut versuchen
+                        </Button>
+                    )}
+                    sx={sx}
+                >
+                    Der Speicheranbieter konnte nicht geladen werden.
+                </Alert>
+            );
+        }
+
         return null;
     }
 
@@ -876,20 +1445,24 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                     </Stack>
 
                     {onFolderSelect != null && (
-                        <Button
-                            variant="contained"
-                            size="small"
-                            startIcon={<FolderOutlinedIcon/>}
-                            onClick={() => {
-                                onFolderSelect(currentPath);
-                            }}
-                            disabled={isLoading}
-                            sx={{
-                                ml: 'auto',
-                            }}
+                        <DisabledTooltip
+                            title={folderSelectBlockedReason}
+                            disabled={folderSelectBlockedReason != null}
+                            // The wrapper takes the place of the button in the row, and the button fills it.
+                            wrapperSx={{ml: 'auto', display: 'flex'}}
                         >
-                            {folderSelectLabel ?? 'Ordner auswählen'}
-                        </Button>
+                            <Button
+                                variant="contained"
+                                size="small"
+                                startIcon={<FolderOutlinedIcon/>}
+                                onClick={() => {
+                                    onFolderSelect(currentPath);
+                                }}
+                                disabled={isLoading || !isFolderShown || folderSelectBlockedReason != null}
+                            >
+                                {folderSelectLabel ?? 'Ordner auswählen'}
+                            </Button>
+                        </DisabledTooltip>
                     )}
                 </Stack>
             )}
@@ -997,40 +1570,15 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                 alignItems: "center",
                                 mb: 1.5
                             }}>
-                            <TextField
-                                size="small"
+                            <SearchInput
+                                label="Dateien oder Ordner suchen"
+                                hideLabel={true}
                                 placeholder="Dateien oder Ordner suchen"
                                 value={search}
-                                onChange={(event) => {
-                                    setSearch(event.target.value);
-                                }}
+                                onChange={handleSearchChange}
+                                debounce={300}
+                                size="small"
                                 sx={{minWidth: 240, flexGrow: 1}}
-                                slotProps={{
-                                    input: {
-                                        startAdornment: (
-                                            <InputAdornment position="start">
-                                                <SearchOutlinedIcon fontSize="small"/>
-                                            </InputAdornment>
-                                        ),
-                                        endAdornment: search.trim().length > 0 ? (
-                                            <InputAdornment position="end">
-                                                <Tooltip
-                                                    title="Suche leeren"
-                                                    arrow={true}
-                                                >
-                                                    <IconButton
-                                                        size="small"
-                                                        onClick={() => {
-                                                            setSearch('');
-                                                        }}
-                                                    >
-                                                        <ClearOutlinedIcon fontSize="small"/>
-                                                    </IconButton>
-                                                </Tooltip>
-                                            </InputAdornment>
-                                        ) : undefined,
-                                    }
-                                }}
                             />
                             <Typography
                                 variant="body2"
@@ -1039,28 +1587,74 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                     whiteSpace: 'nowrap',
                                     pl: 1
                                 }}>
-                                {folderCount} Ordner, {fileCount} Dateien
+                                {tableSummary}
                             </Typography>
                         </Stack>
 
+                        {folderLoadError && (
+                            <Alert
+                                severity="error"
+                                action={(
+                                    <Button
+                                        color="inherit"
+                                        size="small"
+                                        onClick={() => {
+                                            setFolderReloadCount((count) => count + 1);
+                                        }}
+                                    >
+                                        Erneut versuchen
+                                    </Button>
+                                )}
+                                sx={{mb: 1.5}}
+                            >
+                                Der Ordner konnte nicht geladen werden.
+                            </Alert>
+                        )}
+
+                        {searchLoadError && (
+                            <Alert
+                                severity="error"
+                                action={(
+                                    <Button
+                                        color="inherit"
+                                        size="small"
+                                        onClick={retrySearch}
+                                    >
+                                        Erneut versuchen
+                                    </Button>
+                                )}
+                                sx={{mb: 1.5}}
+                            >
+                                Die Suche konnte nicht ausgeführt werden.
+                            </Alert>
+                        )}
+
                         <DataGrid
+                            key={tableKey}
+                            initialState={tableInitialState}
                             rows={rows}
                             columns={columns}
                             getRowId={(row) => row.pathFromRoot}
                             disableRowSelectionOnClick={true}
                             disableColumnMenu={true}
                             density="standard"
-                            loading={isLoading}
+                            loading={isLoading || isSearching}
                             autoHeight={true}
                             columnHeaderHeight={treeItemHeightPx}
-                            pageSizeOptions={[12, 24, 48, 96]}
-                            initialState={{
-                                pagination: {
-                                    paginationModel: {
-                                        page: 0,
-                                        pageSize: 12,
-                                    },
-                                },
+                            pageSizeOptions={PAGE_SIZE_OPTIONS}
+                            paginationMode={tableMode}
+                            rowCount={hasActiveSearch ? searchHits?.total ?? 0 : undefined}
+                            paginationModel={tablePaginationModel}
+                            onPaginationModelChange={handlePaginationModelChange}
+                            sortingMode={tableMode}
+                            sortModel={tableSortModel}
+                            onSortModelChange={handleSortModelChange}
+                            onColumnWidthChange={(params) => {
+                                // A column with a width of its own no longer shares the free width of the table.
+                                setColumnDimensions((dimensions) => ({
+                                    ...dimensions,
+                                    [params.colDef.field]: {width: params.width, flex: 0},
+                                }));
                             }}
                             getRowClassName={(params) => {
                                 if (!isDirectory(params.row) && disableFileDialog) {
@@ -1093,7 +1687,7 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                             }}
                             sx={dataGridSx}
                             slots={{
-                                noRowsOverlay: () => (
+                                noRowsOverlay: () => (emptyTableText == null ? null : (
                                     <Stack
                                         spacing={1}
                                         sx={{
@@ -1108,10 +1702,10 @@ export function StorageExplorer(props: StorageExplorerProps): ReactNode {
                                                 color: "text.secondary"
                                             }}
                                         >
-                                            Dieser Ordner ist leer oder es gibt keine Treffer.
+                                            {emptyTableText}
                                         </Typography>
                                     </Stack>
-                                ),
+                                )),
                             }}
                         />
                     </Box>

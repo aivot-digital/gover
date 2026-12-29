@@ -106,6 +106,47 @@ class StorageProviderControllerTest {
     }
 
     @Test
+    void getFolderKeepsFoldersNamedLikeTheMarkerOfTheAddress() throws Exception {
+        // The address marks the start of the folder path with "/folders/". A folder of the storage can have that name.
+        when(request.getRequestURL())
+                .thenReturn(new StringBuffer("http://localhost/api/storage-providers/42/folders/Archiv/folders/Januar/"));
+        when(storageIndexItemRepository.listAllInFolder(42, "/Archiv/folders/Januar/", false))
+                .thenReturn(List.of());
+
+        controller.getFolder(jwt, 42, request);
+
+        verify(storageIndexItemRepository)
+                .listAllInFolder(42, "/Archiv/folders/Januar/", false);
+    }
+
+    @Test
+    void getFolderDecodesEncodedCharactersOfFolderNames() throws Exception {
+        // The explorer encodes characters with a meaning in an address, for example "#" and "?".
+        when(request.getRequestURL())
+                .thenReturn(new StringBuffer("http://localhost/api/storage-providers/42/folders/Archiv%232026/Was%20ist%20das%3F/"));
+        when(storageIndexItemRepository.listAllInFolder(42, "/Archiv#2026/Was ist das?/", false))
+                .thenReturn(List.of());
+
+        controller.getFolder(jwt, 42, request);
+
+        verify(storageIndexItemRepository)
+                .listAllInFolder(42, "/Archiv#2026/Was ist das?/", false);
+    }
+
+    @Test
+    void getFolderWithoutPathListsTheRootFolder() throws Exception {
+        when(request.getRequestURL())
+                .thenReturn(new StringBuffer("http://localhost/api/storage-providers/42/folders/"));
+        when(storageIndexItemRepository.listAllInFolder(42, "/", false))
+                .thenReturn(List.of());
+
+        controller.getFolder(jwt, 42, request);
+
+        verify(storageIndexItemRepository)
+                .listAllInFolder(42, "/", false);
+    }
+
+    @Test
     void testStorageProviderRequiresTheUpdatePermissionBeforeAnythingIsTested() throws Exception {
         doThrow(ResponseException.forbidden())
                 .when(permissionService)
