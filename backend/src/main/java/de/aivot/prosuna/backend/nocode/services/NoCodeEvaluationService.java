@@ -421,7 +421,7 @@ public class NoCodeEvaluationService {
         var operator = getNoCodeOperator(expression.getOperatorIdentifier());
 
         try {
-            return operator.evaluate(elementData, operandValues);
+            return operator.evaluateWithProcessData(elementData, processDataContext, operandValues);
         } catch (NoCodeException e) {
             throw evaluationFailure(expression, e);
         }

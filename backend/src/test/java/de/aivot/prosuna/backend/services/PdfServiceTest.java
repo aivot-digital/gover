@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.ImageConte
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.GotenbergConfig;
@@ -72,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -393,7 +395,8 @@ class PdfServiceTest {
         var form = new FormLayoutElement().setPublicTitle("Citizen Form").setPdfTemplateKey(templateKey);
         var version = new ProcessVersionEntity().setProcessId(42).setProcessVersion(7);
         var node = new ProcessNodeEntity().setProcessId(42).setProcessVersion(7).setName("Form");
-        var instance = new ProcessInstanceEntity().setInitialProcessVersion(7)
+        var identities = new IdentityDataMap();
+        var instance = new ProcessInstanceEntity().setInitialProcessVersion(7).setIdentities(identities)
                 .setStarted(Instant.parse("2026-01-02T10:00:00Z"))
                 .setCaseNumber("2026-A&0042").setAccessKey("instance-access-key");
         var config = new FormTriggerConfigV1();
@@ -406,6 +409,8 @@ class PdfServiceTest {
 
         pdfService.generateCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
 
+        // Rules of the form can depend on the identities, so the copy must evaluate the same ones as the submission.
+        verify(elementDerivationService).derive(any(), same(identities), any());
         assertTrue(captureSubmittedHtml("index.html").contains("Eigene Vorlage"));
         var footerHtml = captureSubmittedHtml("footer.html");
         assertTrue(footerHtml.contains(">Vorgangskennung: 2026-A&amp;0042</span>"));

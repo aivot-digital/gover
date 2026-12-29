@@ -42,6 +42,19 @@ export function withFormElementSuggestions(
     return [getFormElementOptions(allElements) ?? [], ...suggestions.slice(1)];
 }
 
+export const IDENTITY_PROVIDER_OPERATOR = 'identity-provider-present';
+
+/** The check for a certain identity offers the identity providers, so the reading version shows their names. */
+export function withIdentityProviderSuggestions(
+    operatorIdentifier: string | null | undefined,
+    suggestions: NoCodeParameterOption[][],
+    identityProviderOptions: NoCodeParameterOption[] | undefined,
+): NoCodeParameterOption[][] {
+    return operatorIdentifier === IDENTITY_PROVIDER_OPERATOR && identityProviderOptions != null
+        ? [identityProviderOptions, ...suggestions.slice(1)]
+        : suggestions;
+}
+
 export const NO_CODE_BOOLEAN_OPTIONS = [{
     label: 'Wahr',
     value: 'true',

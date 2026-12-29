@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
@@ -92,7 +93,9 @@ class FormTriggerControllerV1Test {
         var identities = new IdentityDataMap();
         identities.put(identity.identityId(), identity);
         when(fixture.identityService().getIdentityDataMap("session", 500)).thenReturn(identities);
-        when(fixture.identitySlotService().resolveSlots(isNull(), eq("session"), eq(500)))
+        fixture.triggerConfig().identities = List.of(
+                new IdentityConfigElementSlot().setId("applicant").setTitle("Antragstellende Person"));
+        when(fixture.identitySlotService().resolveSlots(same(fixture.triggerConfig().identities), eq("session"), eq(500)))
                 .thenReturn(List.of(new IdentitySlotResponseDTO(
                         "applicant", "Antragstellende Person", null, false, true, type,
                         identity.emailAddress(), true, List.of(), null
@@ -258,6 +261,34 @@ class FormTriggerControllerV1Test {
 
         assertEquals(BigDecimal.ZERO, result.totalCost());
         assertTrue(result.paymentItems().isEmpty());
+    }
+
+    @Test
+    void calculateCostsShouldUseTheIdentitiesThatTheStartedProcessInstanceReceives() throws Exception {
+        var fixture = createFixture(baseFormLayout());
+        var calculation = configurePaymentCalculation(fixture);
+        var identities = new IdentityDataMap();
+        identities.put("applicant", new IdentityData("identity-session", "applicant", IdentityType.IdentityProvider,
+                UUID.randomUUID(), "muk", "unique-id", null, Map.of(), null, Map.of()));
+        when(fixture.identityService().getIdentityDataMap(eq("identity-session"), any())).thenReturn(identities);
+
+        fixture.controller().calculateCosts(
+                null,
+                fixture.processSlug(),
+                fixture.formSlug(),
+                null,
+                "identity-session",
+                new AuthoredElementValues()
+        );
+
+        verify(fixture.elementDerivationService()).derive(
+                any(ElementDerivationRequest.class), same(identities), any(ElementDerivationLogger.class));
+        var execData = ArgumentCaptor.forClass(ProcessExecutionData.class);
+        verify(fixture.paymentRequestCreationService()).createRequest(
+                same(calculation.paymentConfig()), same(calculation.derivedElementData()), execData.capture());
+        var identity = (Map<?, ?>) execData.getValue().getIdentities().get("applicant");
+        assertEquals("muk", identity.get("metadataIdentifier"));
+        assertFalse(identity.containsKey("sessionId"));
     }
 
     @Test
@@ -922,6 +953,7 @@ class FormTriggerControllerV1Test {
         var paymentProviderDefinitionsService = mock(PaymentProviderDefinitionsService.class);
         var identitySlotService = mock(IdentitySlotService.class);
         var identityService = mock(IdentityService.class);
+        when(identityService.getIdentityDataMap(nullable(String.class), eq(node.getId()))).thenReturn(new IdentityDataMap());
         var processInstanceService = mock(ProcessInstanceService.class);
         var fileUploadMultipartInputService = mock(FileUploadMultipartInputService.class);
 

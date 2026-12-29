@@ -155,7 +155,7 @@ public class ProcessDataService {
         instanceData.put("assignedFileNumbers", instance.getAssignedFileNumbers());
         // Keep the snapshot traversable by both the Java variable resolver and JavaScript.
         // Persisted identities remain typed records; only their execution representation is normalized.
-        instanceData.put("identities", jsonMapper.convertValue(
+        instanceData.put(ProcessExecutionData.IDENTITIES_KEY, jsonMapper.convertValue(
                 instance.getIdentities(), new TypeReference<Map<String, Object>>() {}));
         instanceData.put("assignedUserId", instance.getAssignedUserId());
         instanceData.put("initialNodeDataKey", initialNode.getDataKey());

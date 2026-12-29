@@ -24,7 +24,7 @@ import {NoCodePresentationContext} from '../utils/humanize-no-code';
 import {withAssignmentIdConstraints} from '../utils/assignment-selection';
 import {useAssignmentSuggestions} from '../hooks/use-assignment-suggestions';
 import {useNoCodeParameterSuggestions} from '../hooks/use-no-code-parameter-suggestions';
-import {withFormElementSuggestions} from '../utils/no-code-options';
+import {withFormElementSuggestions, withIdentityProviderSuggestions} from '../utils/no-code-options';
 import {
     type KeyboardEvent,
     type ReactElement,
@@ -1669,8 +1669,9 @@ function NoCodeEditorExpressionView(props: SlotProps & {
             }), operands);
     const parameterSuggestions = useNoCodeParameterSuggestions(operands, parameters, ctx.allElements);
     const assignmentSuggestions = useAssignmentSuggestions(node.operatorIdentifier, operands[0]);
-    const suggestions = useMemo(() => assignmentSuggestions ?? withFormElementSuggestions(node.operatorIdentifier, parameterSuggestions, ctx.allElements),
-        [assignmentSuggestions, node.operatorIdentifier, parameterSuggestions, ctx.allElements]);
+    const suggestions = useMemo(() => assignmentSuggestions ?? withIdentityProviderSuggestions(node.operatorIdentifier,
+            withFormElementSuggestions(node.operatorIdentifier, parameterSuggestions, ctx.allElements), ctx.presentation.identityProviderOptions),
+        [assignmentSuggestions, node.operatorIdentifier, parameterSuggestions, ctx.allElements, ctx.presentation.identityProviderOptions]);
     const parameterCountError = operator != null && findMatchingNoCodeSignature(operator, node.operands.length) == null
         ? 'Die Anzahl der Parameter passt nicht zur Funktion. Wählen Sie die Funktion erneut aus, um sie anzupassen.'
         : null;

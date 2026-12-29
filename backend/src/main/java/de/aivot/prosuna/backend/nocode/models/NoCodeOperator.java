@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.nocode.exceptions.NoCodeException;
 import de.aivot.prosuna.backend.nocode.exceptions.NoCodeWrongArgumentCountException;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.utils.ApplicationTimeZone;
 import de.aivot.prosuna.backend.utils.IsoTimestampUtils;
 import de.aivot.prosuna.backend.utils.NumberUtils;
@@ -115,6 +116,19 @@ public abstract class NoCodeOperator {
 
     @Nonnull
     public NoCodeResult evaluate(DerivedRuntimeElementData data, Object... args) throws NoCodeException {
+        requireValidArguments(data, args);
+        return performEvaluation(data, args);
+    }
+
+    /** Only operators that read process data override this method. They must call {@link #requireValidArguments} first. */
+    @Nonnull
+    public NoCodeResult evaluateWithProcessData(@Nonnull DerivedRuntimeElementData data,
+                                                @Nonnull ProcessExecutionData processData,
+                                                @Nonnull Object... args) throws NoCodeException {
+        return evaluate(data, args);
+    }
+
+    protected final void requireValidArguments(DerivedRuntimeElementData data, Object... args) throws NoCodeException {
         if (data == null) {
             throw new NullPointerException("Data is null. Needs to be at least an empty map");
         }
@@ -144,8 +158,6 @@ public abstract class NoCodeOperator {
         if (!someMatch) {
             throw new NoCodeWrongArgumentCountException(minimumExpectedParametersLength, actualParametersLength);
         }
-
-        return performEvaluation(data, args);
     }
 
     /**

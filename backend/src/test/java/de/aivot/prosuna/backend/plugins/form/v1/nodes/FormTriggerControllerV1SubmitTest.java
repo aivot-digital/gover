@@ -12,7 +12,10 @@ import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
@@ -26,12 +29,15 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.identity.cache.repositories.IdentityCacheRepository;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.services.IdentityService;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
@@ -537,6 +543,50 @@ class FormTriggerControllerV1SubmitTest {
     }
 
     @Test
+    void submitShouldEvaluateTheIdentitiesLikeFillingInTheForm() throws Exception {
+        var account = new TextInputElement();
+        account.setId("account");
+        account.setDestinationKey("konto");
+        account.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "Object.values($$.identities).map((i) => i.title + ': ' + i.metadataIdentifier).join() || 'keine Anmeldung'")));
+        var step = new GenericStepElement();
+        step.setId("step");
+        step.setChildren(new LinkedList<BaseFormElement>(List.of(account)));
+        var form = new FormLayoutElement().setPublicTitle("Example form");
+        form.setId("root");
+        form.setChildren(new LinkedList<BaseStepElement>(List.of(step)));
+
+        for (var provider : Arrays.asList("bundid", "muk", null)) {
+            var identities = new IdentityDataMap();
+            if (provider != null) {
+                identities.put("applicant", new IdentityData("identity-session-id", "applicant", IdentityType.IdentityProvider,
+                        UUID.randomUUID(), provider, "unique-id", null, Map.of(), null, Map.of()));
+            }
+            var fixture = createFixture(
+                    form,
+                    createElementDerivationService(),
+                    new ElementDataTransformService(),
+                    identities,
+                    UUID.randomUUID().toString()
+            );
+            fixture.triggerConfig().identities = List.of(
+                    new IdentityConfigElementSlot().setId("applicant").setTitle("Antragstellende"));
+            var expected = provider == null ? "keine Anmeldung" : "Antragstellende: " + provider;
+
+            var derived = fixture.controller().derive(null, fixture.processSlug(), fixture.formSlug(), null,
+                    "identity-session-id", new AuthoredElementValues(), null, null, null, null);
+            assertEquals(expected, derived.getElementData().getEffectiveValues().get("account"));
+
+            fixture.controller().submit(null, fixture.processSlug(), fixture.formSlug(), null,
+                    "identity-session-id", "{}", null, null, new MockHttpServletResponse());
+            var instance = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
+            verify(fixture.processInstanceService()).update(eq(1L), instance.capture());
+            assertEquals(Map.of("konto", expected),
+                    instance.getValue().getInitialPayload().get(FormTriggerNodeV1.DATA_KEY_PAYLOAD));
+        }
+    }
+
+    @Test
     void submitShouldAcceptACaptchaSolutionOnceAndRejectItsReuse() throws Exception {
         var submitStep = new SubmitStepElement();
         submitStep.setId("submit");
@@ -755,6 +805,7 @@ class FormTriggerControllerV1SubmitTest {
                 processSlug,
                 formSlug,
                 node.getId(),
+                triggerConfig,
                 identityService,
                 elementDerivationService,
                 elementDataTransformService,
@@ -815,6 +866,7 @@ class FormTriggerControllerV1SubmitTest {
             String processSlug,
             String formSlug,
             Integer processNodeId,
+            FormTriggerConfigV1 triggerConfig,
             IdentityService identityService,
             ElementDerivationService elementDerivationService,
             ElementDataTransformService elementDataTransformService,

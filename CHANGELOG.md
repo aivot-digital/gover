@@ -26,6 +26,7 @@
 * **System:** Send readable plain text in the text part of mails and to OZG-Cloud instead of Markdown. The mail element outputs its content as Markdown instead of HTML.
 * **System:** Escape untrusted text in form PDFs, staff payment tasks, the payment page, AI answers in execution summaries and the HTML error page.
 * **System:** Fill only the slots of an HTML template that the template uses.
+* **System:** Let forms evaluate which account was used to sign in. The identities are available under `$$.identities` while a form is filled in, as they already are after its submission, and the No-Code functions „Identität vorhanden“ and „Bestimmte Identität vorhanden“ check them.
 * **App:** Let customers enter formatted text in forms and form requests with the Markdown field. Customers get a short toolbar with bold, italic and lists and cannot create links. New Markdown fields are limited to 5,000 characters.
 * **App:** Limit the rich text editor to what mails, PDFs and the app can show. Underline, superscript, subscript and highlight are no longer available, Markdown the editor cannot edit is shown as a protected part, and opening a field no longer changes its value.
 * **App:** Let authors choose whether a variable is inserted into a Markdown field as text or with its formatting. Payment texts and text slots of HTML templates offer the variable picker as well. Identity descriptions no longer offer variables, as they were never filled in.

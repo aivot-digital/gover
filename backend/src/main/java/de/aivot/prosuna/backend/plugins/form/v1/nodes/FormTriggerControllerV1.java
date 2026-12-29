@@ -336,6 +336,26 @@ public class FormTriggerControllerV1 {
         );
     }
 
+    /**
+     * Reads the identities of the form session with their configured titles, so filling in the form, calculating its
+     * costs and submitting it evaluate the same data. The submission stores the title with the process instance;
+     * existing process identities are never enriched on read.
+     */
+    @Nonnull
+    private IdentityDataMap getIdentities(@Nullable String identitySessionId,
+                                          @Nonnull ProcessNodeEntity node,
+                                          @Nonnull FormTriggerConfigV1 config) {
+        var identities = identityService.getIdentityDataMap(identitySessionId, node.getId());
+        if (config.identities != null) {
+            for (var slot : config.identities) {
+                if (slot != null) {
+                    identities.computeIfPresent(slot.getId(), (id, identity) -> identity.withTitle(slot.getTitle()));
+                }
+            }
+        }
+        return identities;
+    }
+
     public record RetrieveResponse(
             @Nonnull
             FormLayoutElement layoutElement,
@@ -471,8 +491,9 @@ public class FormTriggerControllerV1 {
         );
 
         var derivationLogger = new ElementDerivationLogger();
+        var identities = getIdentities(identitySessionId, node, config);
         var derivedElementData = elementDerivationService
-                .derive(request, new IdentityDataMap(), derivationLogger);
+                .derive(request, identities, derivationLogger);
 
         var payloadInstanceData = elementDataTransformService.buildPayload(
                 config.formLayout,
@@ -480,8 +501,10 @@ public class FormTriggerControllerV1 {
                 derivedElementData.getElementStates()
         );
 
-        ProcessExecutionData execData = new ProcessExecutionData();
-        execData.addProcessData(payloadInstanceData);
+        // The payment request of the started process instance can evaluate the identities as well.
+        var execData = new ProcessExecutionData()
+                .withIdentities(identities)
+                .addProcessData(payloadInstanceData);
 
         Optional<PaymentPayload> paymentRequest;
         try {
@@ -544,8 +567,7 @@ public class FormTriggerControllerV1 {
                 options
         );
 
-        var identities = identityService
-                .getIdentityDataMap(identitySessionId, node.getId());
+        var identities = getIdentities(identitySessionId, node, config.configuration());
 
         var derivationLogger = new ElementDerivationLogger();
         var derivedElementData = elementDerivationService
@@ -586,8 +608,7 @@ public class FormTriggerControllerV1 {
             throw ResponseException.badRequest();
         }
 
-        var identities = identityService
-                .getIdentityDataMap(identitySessionId, node.getId());
+        var identities = getIdentities(identitySessionId, node, config.configuration());
 
         var identitySlots = getIdentitySlots(node, identitySessionId, config);
         if (identitySlots.stream().anyMatch(slot -> slot.getIsRequired() && !slot.isReady())) {
@@ -625,11 +646,6 @@ public class FormTriggerControllerV1 {
                 : null;
 
         testCaptchaReplayProtection(config.configuration().formLayout, effectiveValues);
-
-        // Capture the configured title once; existing process identities are never enriched on read.
-        for (var slot : identitySlots) {
-            identities.computeIfPresent(slot.id(), (id, identity) -> identity.withTitle(slot.title()));
-        }
 
         var startedProcess = startProcess(
                 testClaim,
