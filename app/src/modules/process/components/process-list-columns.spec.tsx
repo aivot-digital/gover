@@ -158,6 +158,24 @@ describe('Process list columns', () => {
         expect(screen.queryByText('In Vertretung')).not.toBeInTheDocument();
     });
 
+    it('shows the identity as assignee of a task handed over to a participant', () => {
+        renderCell({
+            ...task,
+            assignedUserId: null,
+            assignedUserName: null,
+            assignedCustomerIdentityLabel: ' Antragstellende ',
+        }, 'assignedUserName');
+
+        expect(screen.getByText('Antragstellende')).toBeInTheDocument();
+        expect(screen.queryByText('Nicht zugewiesen')).not.toBeInTheDocument();
+    });
+
+    it.each([null, '   '])('shows a task without any assignment as unassigned (identity label %s)', assignedCustomerIdentityLabel => {
+        renderCell({...task, assignedUserId: null, assignedUserName: null, assignedCustomerIdentityLabel}, 'assignedUserName');
+
+        expect(screen.getByText('Nicht zugewiesen')).toBeInTheDocument();
+    });
+
     it('does not repeat identical task names and types in the link title', () => {
         renderCell({...task, taskName: ' Sachbearbeitung '}, 'taskName');
 
