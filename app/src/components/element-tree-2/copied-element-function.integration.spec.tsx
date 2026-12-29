@@ -46,6 +46,12 @@ const isEqual = (...elementIds: string[]): NoCodeOperand => ({
     operands: elementIds.map((elementId) => ({type: 'NoCodeReference', elementId})),
 });
 
+const isVisible = (elementId: string): NoCodeOperand => ({
+    type: 'NoCodeExpression',
+    operatorIdentifier: 'is-visible',
+    operands: [{type: 'NoCodeStaticValue', value: elementId}],
+});
+
 function field(id: string, overrides: Partial<TextFieldElement> = {}): TextFieldElement {
     return {...generateElementWithDefaultValues(ElementType.Text), id, label: id, ...overrides};
 }
@@ -127,6 +133,19 @@ it('pastes a No-Code function with its self-references into the new element and 
         noCodeList: [{message: 'Werte sind verschieden', noCode: isEqual('target', 'other')}],
     });
     expect(pasted('source')?.validation?.noCodeList?.[0].noCode).toEqual(isEqual('source', 'other'));
+});
+
+it('checks the visibility of the new element after pasting a function that checked its own element', async () => {
+    const value = (elementId: string) => ({type: 'NoCode', noCode: isVisible(elementId)} as TextFieldElement['value']);
+    const pasted = renderTree([field('source', {value: value('source')}), field('target')], true);
+
+    await copyFunction('source', 'value');
+    openTab('target', 'value');
+    fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „source“ einfügen', hidden: true}));
+    await apply();
+
+    expect(pasted('target')?.value?.noCode).toEqual(isVisible('target'));
+    expect(pasted('source')?.value?.noCode).toEqual(isVisible('source'));
 });
 
 it('replaces a legacy rule with a copied Low-Code function, which only fits the same tab', async () => {
