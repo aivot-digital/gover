@@ -7,7 +7,7 @@ function identity(identityId: string, label: string) {
     return {identityId, label, subLabel: null, identityProviderKeys: []} as unknown as ProcessNodeDefinitionMetadataForwardedIdentity;
 }
 
-function slot(id: string, ...attributeKeys: string[][]) {
+function slot(id: string, ...attributeKeys: (string | null)[][]) {
     return {
         id,
         options: attributeKeys.map((keys) => ({
@@ -24,6 +24,7 @@ describe('createIdentityVariables', () => {
         );
 
         expect(variables.map(({path}) => path)).toEqual([
+            'identities',
             'identities.applicant.metadataIdentifier',
             'identities.applicant.emailAddress',
             'identities.applicant.attributes.given_name',
@@ -31,7 +32,20 @@ describe('createIdentityVariables', () => {
             'identities.witness.metadataIdentifier',
             'identities.witness.emailAddress',
         ]);
-        expect(variables[2].label).toBe('Antragstellende: Attribut given_name');
+        expect(variables[3].label).toBe('Antragstellende: Attribut given_name');
+    });
+
+    it('offers only the object with all identities for keys that a path would split or reject', () => {
+        const variables = createIdentityVariables(
+            {forwardedIdentities: [identity('7applicant', 'Antragstellende'), identity('witness', 'Zeug:in')]},
+            [slot('7applicant', ['given_name']), slot('witness', ['company.unit', 'names[0]', ' given_name', '7th', null])],
+        );
+
+        expect(variables.map(({path}) => path)).toEqual([
+            'identities',
+            'identities.witness.metadataIdentifier',
+            'identities.witness.emailAddress',
+        ]);
     });
 
     it('offers nothing without identities', () => {

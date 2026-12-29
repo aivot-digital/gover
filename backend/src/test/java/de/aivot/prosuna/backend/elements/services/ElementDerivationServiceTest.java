@@ -2463,6 +2463,33 @@ class ElementDerivationServiceTest {
         assertEquals(error, result.getElementStates().get("kind").getError());
     }
 
+    @ParameterizedTest
+    @CsvSource(value = {"true, Vertrieb", "false, null"}, nullValues = "null")
+    void formRulesShouldReadIdentitiesWhoseKeysCannotBeWrittenAsPath(boolean signedIn, String expected) {
+        NoCodeOperand unit = new NoCodeInstanceDataReference("identities");
+        for (var key : List.of("7applicant", "attributes", "company.unit")) {
+            unit = NoCodeExpression.of("object-get", unit, NoCodeStaticValue.of(key));
+        }
+        var field = new TextInputElement();
+        field.setId("unit");
+        field.setValue(new ElementValueFunctions().setNoCode(unit));
+
+        var identities = new IdentityDataMap();
+        if (signedIn) {
+            identities.put("7applicant", new IdentityData("session", "7applicant", IdentityType.IdentityProvider,
+                    UUID.randomUUID(), "muk", "unique-id", null, Map.of("company.unit", "Vertrieb"), null, Map.of()));
+        }
+
+        var result = createService().derive(
+                new ElementDerivationRequest(createRoot(List.of(field)), new AuthoredElementValues()),
+                identities,
+                new ElementDerivationLogger()
+        );
+
+        assertEquals(expected, result.getEffectiveValues().get("unit"));
+        assertNull(result.getElementStates().get("unit").getError());
+    }
+
     @Test
     void identitiesOfARunningProcessInstanceShouldNotBeReplaced() {
         var name = new TextInputElement();
