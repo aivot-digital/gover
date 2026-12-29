@@ -580,6 +580,8 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const [hoveredTreeElementId, setHoveredTreeElementId] = useState<string | null>(null);
     const [openAddSectionSignal, setOpenAddSectionSignal] = useState(0);
 
+    const [preview, setPreview] = useState(() => ({key: 0, controller: new AbortController()}));
+    const [clearingIdentity, setClearingIdentity] = useState(false);
     const [authoredElementValues, setAuthoredElementValues] = useState<AuthoredElementValues>({});
     const [derivedData, setDerivedData] = useState<DerivedRuntimeElementData>(createDerivedRuntimeElementData());
     const elementDerivationContextRef = useRef<ElementDerivationContextHandle>(null);
@@ -1233,8 +1235,10 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
             icon: <IdentityPlatform/>,
             onClick: openIdentityDialog,
             visible: configuredIdentitySlots.length > 0,
-            disabled: testClaim == null,
-            disabledTooltip: 'Um Identitäten für den Formulartest auszuwählen, muss sich der Prozess im Testmodus befinden.',
+            disabled: testClaim == null || clearingIdentity,
+            disabledTooltip: testClaim == null
+                ? 'Um Identitäten für den Formulartest auszuwählen, muss sich der Prozess im Testmodus befinden.'
+                : undefined,
         },
         {
             label: 'Entwicklerwerkzeuge öffnen',
@@ -1345,8 +1349,33 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const formLogoUrl = resolveDraftLogoUrl('light');
     const formLogoUrlDark = resolveDraftLogoUrl('dark');
 
-    const handleSubmitEvent = async (values: AuthoredElementValues, event: string): Promise<void> => {
+    const resetPreview = async () => {
         const signal = visit.current;
+        if (signal == null || signal.aborted || clearingIdentity || preview.controller.signal.aborted) {
+            return;
+        }
+
+        // Remount only the preview so local field and validation state are reset without losing the editor draft.
+        preview.controller.abort();
+        setPreview({key: preview.key + 1, controller: new AbortController()});
+        dispatch(setCurrentStep(0));
+        setAuthoredElementValues({});
+        setDerivedData(createDerivedRuntimeElementData());
+        setStartedProcessAccessInfo(null);
+        setIdentitySlots([]);
+
+        // The initial derivation reads the identity session and must wait for its deletion.
+        setClearingIdentity(true);
+        const cleared = await IdentityProvidersApiService.clearIdentity(node.id).catch(() => false);
+        if (signal.aborted) return;
+        setClearingIdentity(false);
+        if (!cleared) {
+            dispatch(showErrorSnackbar('Die Identitäten für den Formulartest konnten nicht zurückgesetzt werden.'));
+        }
+    };
+
+    const handleSubmitEvent = async (values: AuthoredElementValues, event: string): Promise<void> => {
+        const signal = visit.current && AbortSignal.any([visit.current, preview.controller.signal]);
         if (checkingDraft || event != SUBMIT_EVENT || node.id !== Number(nodeId) || signal == null || signal.aborted) {
             return;
         }
@@ -1587,8 +1616,8 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                     />
 
                                     <Paper
-                                        inert={checkingDraft}
-                                        aria-busy={checkingDraft}
+                                        inert={checkingDraft || clearingIdentity}
+                                        aria-busy={checkingDraft || clearingIdentity}
                                         sx={{
                                             overflowY: 'auto',
                                             flex: 1,
@@ -1616,13 +1645,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                                     version={processVersion}
                                                     logoUrl={formLogoUrl}
                                                     logoUrlDark={formLogoUrlDark}
-                                                    onDeleteFormData={() => {
-                                                        dispatch(setCurrentStep(0));
-                                                        setAuthoredElementValues({});
-                                                        setStartedProcessAccessInfo(null);
-                                                        setIdentitySlots([]);
-                                                        IdentityProvidersApiService.clearIdentity(node.id);
-                                                    }}
+                                                    onDeleteFormData={resetPreview}
                                                 />
 
                                                 {
@@ -1637,13 +1660,21 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                                         }}
                                                     >
                                                         <ElementDerivationContext
+                                                            key={preview.key}
                                                             ref={elementDerivationContextRef}
+                                                            disabled={clearingIdentity}
+                                                            deriveOnMount={!clearingIdentity}
                                                             scrollContainerRef={scrollContainerRef}
                                                             element={formLayout}
                                                             authoredElementValues={authoredElementValues}
-                                                            onAuthoredElementValuesChange={setAuthoredElementValues}
+                                                            onAuthoredElementValuesChange={(values) => {
+                                                                if (!preview.controller.signal.aborted) setAuthoredElementValues(values);
+                                                            }}
                                                             onEvent={handleSubmitEvent}
-                                                            onDerivedDataChange={setDerivedData}
+                                                            onDerivedDataChange={(data) => {
+                                                                // A calculation from a discarded preview can still finish after the remount.
+                                                                if (!preview.controller.signal.aborted) setDerivedData(data);
+                                                            }}
                                                             onDerive={(values, derivationOptions, abort) => new ProcessNodeApiService()
                                                                 .deriveUiDefinition(
                                                                     node.id,
@@ -1771,7 +1802,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                             preferredSize={420}
                         >
                             <Box
-                                inert={checkingDraft}
+                                inert={checkingDraft || clearingIdentity}
                                 sx={{
                                     height: '100%',
                                     overflow: 'hidden',

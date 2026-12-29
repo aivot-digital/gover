@@ -98,12 +98,13 @@ export class IdentityProvidersApiService extends BaseCrudApiService<
         return await res.json();
     }
 
-    public static async clearIdentity(relatedNodeId: number): Promise<void> {
+    public static async clearIdentity(relatedNodeId: number): Promise<boolean> {
         const qp = new URLSearchParams();
         qp.set('relatedProcessNodeId', relatedNodeId.toString());
 
-        await fetch(createApiPath('api/public/identity/session/?' + qp.toString()), {
+        const response = await fetch(createApiPath('api/public/identity/session/?' + qp.toString()), {
             method: 'DELETE',
         });
+        return response.ok;
     }
 }
