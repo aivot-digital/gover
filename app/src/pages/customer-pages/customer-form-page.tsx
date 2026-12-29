@@ -473,15 +473,17 @@ export function CustomerFormPage() {
                                         const nextData = await retrieveForm();
                                         setData(nextData);
                                         // The identity can have expired since it was confirmed.
-                                        if (nextData.identitySlots.some(slot => slot.isRequired && !slot.isReady)) {
-                                            return;
+                                        if (nextData.identitySlots.every(slot => !slot.isRequired || slot.isReady)) {
+                                            setDismissAuthentication(true);
                                         }
+                                        return true;
                                     } catch (error) {
                                         dispatch(showApiErrorSnackbar(error, CustomerFormLoadErrorMessage));
-                                        return;
+                                        return false;
                                     }
                                 }
                                 setDismissAuthentication(true);
+                                return false;
                             }}
                         />
                     }
@@ -591,7 +593,8 @@ interface AuthPlaceholderProps {
     identitySlots: RetrieveResponse['identitySlots'];
     customerInputDraftDate: InstantIso | null;
     onIdentitySlotChange: (slot: IdentitySlot) => void;
-    onDismiss: () => Promise<void>;
+    /** Resolves to whether the identity slots were reloaded from the server. */
+    onDismiss: () => Promise<boolean>;
 }
 
 function AuthPlaceholder(props: AuthPlaceholderProps) {
@@ -711,6 +714,7 @@ function AuthPlaceholder(props: AuthPlaceholderProps) {
         // saved-state confirmation and removal action while later commits are still pending.
         const heldChanges: IdentitySlot[] = [];
         heldIdentitySlotChangesRef.current = heldChanges;
+        let slotsReloaded = false;
         try {
             const selectedSlots = identitySlots.filter(isIdentitySelected);
             let allCommitted = true;
@@ -723,11 +727,14 @@ function AuthPlaceholder(props: AuthPlaceholderProps) {
             }
 
             if (allCommitted) {
-                await onDismiss();
+                slotsReloaded = await onDismiss();
             }
         } finally {
             heldIdentitySlotChangesRef.current = null;
-            heldChanges.forEach(onIdentitySlotChange);
+            // Reloaded slots are newer than the saved ones, for example if an identity has expired in the meantime.
+            if (!slotsReloaded) {
+                heldChanges.forEach(onIdentitySlotChange);
+            }
             setIsContinuing(false);
         }
     };

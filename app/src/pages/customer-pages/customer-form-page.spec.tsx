@@ -463,6 +463,41 @@ describe('CustomerFormPage', () => {
         expect(screen.queryByRole('button', {name: 'Formular absenden'})).not.toBeInTheDocument();
     });
 
+    it.each([
+        {reload: 'reports the identity as unconfirmed', fails: false},
+        {reload: 'fails', fails: true},
+    ])('shows the latest known identity status if the reload after the confirmation $reload', async ({fails}) => {
+        const slot = createIdentitySlot({requiresEmailConfirmation: true});
+        const pendingSlot = {...slot, identityType: 'Email' as const, emailAddress: 'customer@example.test'};
+        const get = vi.mocked(BaseApiService.prototype.get)
+            .mockResolvedValue(createRetrieveResponse(createFormLayout(), [pendingSlot]));
+        const confirmEmail = vi.spyOn(FormTriggerApiService.prototype, 'confirmEmailIdentity')
+            .mockResolvedValue({...pendingSlot, isReady: true});
+        const user = userEvent.setup();
+        render(<CustomerFormPage/>);
+
+        await user.type(await screen.findByRole('textbox', {name: /Code/}), '123456');
+        const continueButton = screen.getByRole('button', {name: 'Mit Formular fortfahren'});
+        await waitFor(() => expect(continueButton).toBeEnabled());
+        if (fails) {
+            get.mockRejectedValue(new Error('reload failed'));
+        } else {
+            get.mockResolvedValue(createRetrieveResponse(createFormLayout(), [slot]));
+        }
+        await user.click(continueButton);
+
+        const confirmation = 'Nachrichten werden an customer@example.test gesendet.';
+        if (fails) {
+            expect(await screen.findByText(confirmation)).toBeVisible();
+        } else {
+            await waitFor(() => expect(screen.getByRole('textbox', {name: /E-Mail-Adresse/})).toHaveValue(''));
+            expect(screen.queryByText(confirmation)).not.toBeInTheDocument();
+            expect(continueButton).toBeDisabled();
+        }
+        expect(confirmEmail).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('button', {name: 'Formular absenden'})).not.toBeInTheDocument();
+    });
+
     it('validates a direct email identity without leaving the identity step', async () => {
         vi.mocked(BaseApiService.prototype.get).mockResolvedValue(createRetrieveResponse(
             createFormLayout(),
