@@ -63,13 +63,15 @@ export class AssetsApiService extends BaseApiService {
     /**
      * @param options.basedOnUpdated The state of the file a change without new content is meant for. The server
      * rejects the change with a conflict when the file has changed since.
+     * @param options.abortBeforeSend Keeps the change from being sent once it fires, for example while the request
+     * still waits for the renewal of the session. A change that was sent by then is carried out and answered.
      */
     public async updateInStorageProvider(
         storagePathFromRoot: string,
         asset: Asset,
         storageProviderId: number,
         file?: File,
-        options?: {basedOnUpdated?: string},
+        options?: {basedOnUpdated?: string; abortBeforeSend?: AbortSignal},
     ): Promise<Asset> {
         const formData = new FormData();
         if (file != null) {
@@ -92,9 +94,12 @@ export class AssetsApiService extends BaseApiService {
             await this.putFormData<any>(
                 this.buildFileApiPath(storageProviderId, storagePathFromRoot),
                 formData,
-                // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins, unless
-                // the caller states the file it is meant for.
-                {query: {basedOnUpdated: file != null ? asset.updated : options?.basedOnUpdated}},
+                {
+                    // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins,
+                    // unless the caller states the file it is meant for.
+                    query: {basedOnUpdated: file != null ? asset.updated : options?.basedOnUpdated},
+                    abortBeforeSend: options?.abortBeforeSend,
+                },
             ),
         );
     }

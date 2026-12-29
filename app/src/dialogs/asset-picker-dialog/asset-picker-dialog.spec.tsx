@@ -63,6 +63,8 @@ describe('AssetPickerDialog', () => {
     const refused = {status: 403, message: 'Keine Berechtigung.', details: null, displayableToUser: true};
     /** The dialog reads a file with the signal of its selection, so that the read can be cancelled and ends in time. */
     const withSignal = {abort: expect.any(AbortSignal)};
+    /** The publication is not sent any more once the selection it belongs to was discarded. */
+    const unlessDiscarded = {abortBeforeSend: expect.any(AbortSignal)};
     /** What the picker is told when its host found out that the storage no longer has the selected file. */
     const reportMissing = vi.fn();
     /** What the picker is told when the server refused its host to read the selected file. */
@@ -227,7 +229,7 @@ describe('AssetPickerDialog', () => {
                 publishedAsset,
                 7,
                 undefined,
-                {basedOnUpdated: privateAsset.updated},
+                {basedOnUpdated: privateAsset.updated, ...unlessDiscarded},
             );
             expect(onSelectAsset).toHaveBeenCalledWith(
                 publishedAsset.key,
@@ -522,7 +524,7 @@ describe('AssetPickerDialog', () => {
                 {...privateByNow, isPrivate: false},
                 7,
                 undefined,
-                {basedOnUpdated: privateByNow.updated},
+                {basedOnUpdated: privateByNow.updated, ...unlessDiscarded},
             );
             expect(onSelectAsset).toHaveBeenCalledExactlyOnceWith('key-of-the-file-there-now', '/branding/logo.png', 7);
         });
@@ -886,6 +888,39 @@ describe('AssetPickerDialog', () => {
             expect(retrieveAssetSpy).toHaveBeenCalledOnce();
             expect(updateAssetSpy).not.toHaveBeenCalled();
             expect(onSelectAsset).not.toHaveBeenCalled();
+        });
+
+        it('does not send a publication that was still waiting to be sent', async () => {
+            const onSelectAsset = vi.fn();
+            retrieveAssetSpy.mockResolvedValue({...asset, isPrivate: true});
+            // The request waits before it is sent, for example for the renewal of the session. Cancelled during
+            // that time, it ends with the reason it was cancelled for, and nothing reaches the server.
+            updateAssetSpy.mockImplementation((_path, _asset, _providerId, _file, options: {abortBeforeSend?: AbortSignal}) => {
+                return new Promise((_resolve, reject) => {
+                    options.abortBeforeSend?.addEventListener('abort', () => reject(options.abortBeforeSend?.reason));
+                });
+            });
+            const {explorer} = await openDialog(onSelectAsset, AssetVisibility.Public);
+            let selection!: Promise<void>;
+            await act(async () => {
+                selection = explorer.onFileSelect(row, report);
+            });
+            expect(updateAssetSpy).toHaveBeenCalledExactlyOnceWith(
+                '/branding/logo.png',
+                expect.objectContaining({isPrivate: false}),
+                7,
+                undefined,
+                expect.objectContaining(unlessDiscarded),
+            );
+
+            await act(async () => {
+                explorer.onContentWithdrawn('access-refused');
+                await selection;
+            });
+
+            // Nothing was published, so there is nothing to report: neither a publication nor a failure.
+            expect(onSelectAsset).not.toHaveBeenCalled();
+            expect(dispatchSpy).not.toHaveBeenCalled();
         });
 
         it('says that a file was published whose publication was already on its way, and takes over nothing', async () => {

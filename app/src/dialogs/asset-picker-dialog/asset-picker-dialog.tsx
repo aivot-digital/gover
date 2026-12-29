@@ -479,8 +479,13 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                         },
                         assetToPublish.storageProviderId,
                         undefined,
-                        // The server checks the state once more, for a change in the last moment.
-                        {basedOnUpdated: confirmedUpdated},
+                        {
+                            // The server checks the state once more, for a change in the last moment.
+                            basedOnUpdated: confirmedUpdated,
+                            // The request can still wait before it is sent, for the renewal of the session. A
+                            // selection that is discarded during that time publishes nothing.
+                            abortBeforeSend: selection.signal,
+                        },
                     );
 
                     if (selection.signal.aborted) {
@@ -496,6 +501,11 @@ export function AssetPickerDialog(props: PropsWithChildren<AssetPickerDialogProp
                     }
                     return;
                 } catch (err) {
+                    if (selection.signal.aborted && err === selection.signal.reason) {
+                        // The selection was discarded before the publication was sent. Nothing has happened to
+                        // the file, so there is nothing to report.
+                        return;
+                    }
                     if (isApiError(err) && err.status === 409) {
                         reportChangedFile();
                         return;

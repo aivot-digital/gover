@@ -82,6 +82,21 @@ describe('AssetsApiService', () => {
         expect(putFormData.mock.calls[0][2]).toEqual({query: {basedOnUpdated: undefined}});
     });
 
+    it('hands on the signal that keeps a change from being sent', async () => {
+        const service = new AssetsApiService();
+        const putFormData = vi.spyOn(service, 'putFormData').mockResolvedValue(viewItem as never);
+        const discarded = new AbortController();
+
+        // The file picker does not send the publication of a selection that was discarded while the request
+        // still waited to be sent. A change that was sent by then is carried out and answered.
+        await service.updateInStorageProvider('/images/existing.pdf', {...asset, isPrivate: false}, 42, undefined, {
+            basedOnUpdated: UPDATED,
+            abortBeforeSend: discarded.signal,
+        });
+
+        expect(putFormData.mock.calls[0][2]).toEqual({query: {basedOnUpdated: UPDATED}, abortBeforeSend: discarded.signal});
+    });
+
     it('states the timestamp a privacy change is meant for when the caller gives one', async () => {
         const service = new AssetsApiService();
         const putFormData = vi.spyOn(service, 'putFormData').mockResolvedValue(viewItem as never);
