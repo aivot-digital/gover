@@ -1155,7 +1155,15 @@ function StorageExplorerOfProvider(props: StorageExplorerOfProviderProps): React
     };
 
     const renderTree = (path: string, depth: number): ReactNode => {
-        const children = folderCache[normalizeDirectoryPath(path)]?.folders ?? [];
+        const normalizedPath = normalizeDirectoryPath(path);
+        const shown = folderCache[normalizedPath];
+        // Preliminary subfolders, see `TreeFolders`, are not offered while the tree asks for them again: opened
+        // from here, a folder the storage no longer has would be shown like an empty one and could be selected.
+        if (shown?.isPreliminary === true && treeLoadingPaths[normalizedPath] === true) {
+            return null;
+        }
+
+        const children = shown?.folders ?? [];
         if (children.length === 0) {
             return null;
         }

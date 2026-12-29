@@ -1532,6 +1532,32 @@ describe('StorageExplorer folder tree', () => {
             expect(archiveRequests).toBe(2);
         });
 
+        it('does not offer the subfolders of the late list while it asks for them again', async () => {
+            const late = Promise.withResolvers<StorageIndexItem[]>();
+            const user = await openAndLeaveArchive(late.promise);
+            await user.click(pathBar().getByRole('button', {name: 'Ablage'}));
+            await screen.findByText('1 Ordner, 0 Dateien');
+            await act(async () => late.resolve([folder('Alt', '/Archiv/')]));
+            await tableHasSettled();
+            // The answer to the next request for the folder takes a moment.
+            const askedAgain = Promise.withResolvers<StorageIndexItem[]>();
+            mocks.getFolder.mockImplementation(async (_providerId: number, path: string) => {
+                return path === '/' ? [folder('Archiv')] : await askedAgain.promise;
+            });
+
+            await user.click(loadSubfolders());
+            await tableHasSettled();
+
+            // "Alt" is what the late list said. Offered while the tree asks again, it could be opened and selected
+            // although the storage may no longer have it.
+            expect(treeEntry('Alt')).not.toBeInTheDocument();
+
+            await act(async () => askedAgain.resolve([folder('Neu', '/Archiv/')]));
+
+            await waitFor(() => expect(treeEntry('Neu')).toBeVisible());
+            expect(treeEntry('Alt')).not.toBeInTheDocument();
+        });
+
         it('shows the subfolders it was shown with when it is expanded, without another request', async () => {
             const user = await openAndLeaveArchive(Promise.resolve([folder('Alt', '/Archiv/')]));
             await showsNames(['Alt']);
