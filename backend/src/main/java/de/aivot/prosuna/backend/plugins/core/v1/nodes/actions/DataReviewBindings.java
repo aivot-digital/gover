@@ -169,9 +169,10 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             // The form has no binding for a new row yet, but it has the one that applied to all new rows.
             var key = inputs.containsKey(keyPrefix + id) ? keyPrefix + id : newRowPrefix + id;
             // Nobody enters or sees the values of technical inputs.
-            if (!Boolean.TRUE.equals(input.getTechnical()) && inputs.containsKey(key) && !inputs.get(key).equals(current.inputs.get(key))) {
+            if (!Boolean.TRUE.equals(input.getTechnical()) && (!inputs.containsKey(key) || !inputs.get(key).equals(current.inputs.get(key)))) {
                 values.remove(id);
-                hasChanged.set(true);
+                // Without a binding, the form has never shown the input, so its value is left over from other data.
+                hasChanged.compareAndSet(false, inputs.containsKey(key));
             }
             if (!(input instanceof ReplicatingContainerLayoutElement list)
                     || !(ReplicatingContainerLayoutElement._formatValue(values.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows)) {

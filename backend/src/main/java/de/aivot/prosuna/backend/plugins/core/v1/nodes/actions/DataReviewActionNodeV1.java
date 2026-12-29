@@ -785,14 +785,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * The corrections by staff that still need the participant's agreement, by the key of the field that decides about
      * them. An objection leaves the corrected value in place, so the correction stays open through later ratings until
      * the participant agrees or changes the value. A list that is locked by now decides about the corrections in its rows,
-     * because it is rated as a whole. A field that was hidden has lost the corrected value.
+     * because it is rated as a whole. If the field is gone, but a dynamic structure shows the corrected value in another
+     * one, that field decides. A field that was hidden has lost the corrected value.
      *
-     * @param fieldIds the keys of the rated fields
-     * @param values   the values of these fields
+     * @param fieldIds    the keys of the rated fields
+     * @param inputFields the keys of these fields by the keys of their inputs, see {@link #inputFields}
+     * @param values      the values of these fields
      */
     @Nonnull
     private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull List<Entry> history,
-                                                          @Nonnull Set<String> fieldIds, @Nonnull Map<String, Object> values) {
+                                                          @Nonnull Set<String> fieldIds, @Nonnull Map<String, String> inputFields,
+                                                          @Nonnull Map<String, Object> values) {
         var open = new HashMap<String, List<Entry>>();
         var corrected = configuration.requiresAgreement() ? correctedByStaff(history) : Map.<String, Entry>of();
         var valueKeys = corrected.isEmpty() ? Set.<String>of() : DataReviewForm.valueKeys(values);
@@ -804,7 +807,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 while (!fieldIds.contains(decidingKey) && decidingKey.contains("/")) {
                     decidingKey = decidingKey.substring(0, decidingKey.lastIndexOf('/'));
                 }
-                open.computeIfAbsent(decidingKey, id -> new ArrayList<>()).add(entry);
+                var decidingKeys = fieldIds.contains(decidingKey) ? Set.<String>of() : entry.changes().stream()
+                        .map(change -> fieldIds.contains(change.elementId()) ? change.elementId() : inputFields.get(change.elementId()))
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toSet());
+                (decidingKeys.isEmpty() ? Set.of(decidingKey) : decidingKeys)
+                        .forEach(id -> open.computeIfAbsent(id, newId -> new ArrayList<>()).add(entry));
             }
         });
         return open;
@@ -815,6 +823,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static Map<String, List<Entry>> openProposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state) {
         return openProposals(configuration, state.history(),
                 state.fields().stream().map(DataReviewState.Field::elementId).collect(Collectors.toSet()),
+                state.inputFields(),
                 Objects.requireNonNullElse(state.values(), Map.of()));
     }
 
@@ -832,21 +841,34 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return openProposals(configuration, history.stream()
                         .filter(entry -> entry.action() != Action.Corrected || handedOver.contains(entry.elementId())).toList(),
                 review.fields().stream().map(ReviewedField::id).collect(Collectors.toSet()),
+                inputFields(review),
                 review.derived().getEffectiveValues());
+    }
+
+    /** The key of the field by the key of each input in a group, which can move to another group. */
+    @Nonnull
+    private static Map<String, String> inputFields(@Nonnull Review review) {
+        var inputFields = new HashMap<String, String>();
+        review.fields().forEach(field -> field.inputKeys().stream()
+                .filter(key -> !key.equals(field.id()))
+                .forEach(key -> inputFields.put(key, field.id())));
+        return inputFields;
     }
 
     /**
      * Staff can only rate a field as correct without an open correction, so that rating settles it as well. A change only
-     * settles the corrections of the values that it replaces, because a group can also change next to them.
+     * settles the corrections of the values that it replaces, because a group can also change next to them. For the same
+     * reason, another correction by staff leaves the ones of other values open. A value can be in another group by now.
      */
     @Nonnull
     private static Map<String, Entry> correctedByStaff(@Nonnull List<Entry> history) {
         var corrected = new LinkedHashMap<String, Entry>();
         for (var entry : history) {
             switch (entry.action()) {
-                case Corrected -> corrected.put(entry.elementId(), entry);
+                case Corrected -> corrected.merge(entry.elementId(), entry, (earlier, later) -> later.withChangesOf(earlier));
                 case Agreed, Correct -> corrected.remove(entry.elementId());
-                case Changed -> corrected.computeIfPresent(entry.elementId(), (key, correction) -> correction.withoutChangesOf(entry));
+                case Changed -> List.copyOf(corrected.keySet()).forEach(key ->
+                        corrected.computeIfPresent(key, (id, correction) -> correction.withoutChangesOf(entry)));
                 default -> {
                 }
             }
@@ -866,11 +888,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var processData = context.getThisTask().getProcessData();
         var inputs = ElementStreamUtils.collectRuntimeInputs(configuration.dataDefinition, states);
-        var data = initialData(inputs, processData, state, state.values());
+        var data = initialData(inputs, processData, state.dataKeys(), state.values());
         if (configuration.internalInformation != null) {
-            var internalData = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state, state.internalValues());
-            // Dynamic structures can use an ID in both sections. Participants see the reviewed data, so they must not contain an internal value.
-            inputs.getChildren().forEach(input -> internalData.remove(input.getId()));
+            var internalData = initialData(ElementStreamUtils.collectRuntimeInputs(configuration.internalInformation, states), processData, state.internalDataKeys(), state.internalValues());
+            // Dynamic structures can use an ID in both sections, also for an input that they leave out. Participants see the
+            // reviewed data, so they must not contain an internal value, and vice versa the value belongs to other data.
+            var reviewedIds = DataReviewForm.displayedInputs(configuration.dataDefinition, states).map(BaseElement::getId).collect(Collectors.toSet());
+            DataReviewForm.displayedInputs(configuration.internalInformation, states).map(BaseElement::getId)
+                    .filter(id -> !reviewedIds.contains(id)).forEach(data::remove);
+            internalData.keySet().removeAll(reviewedIds);
             data.putAll(internalData);
         }
         return data;
@@ -1733,8 +1759,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
         var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
         var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)))
-                .withDataKeys(dataKeys(configuration.internalInformation, internalDerived))
-                .withDataKeys(dataKeys(configuration.dataDefinition, review.derived()))
+                .withInputs(dataKeys(configuration.dataDefinition, review.derived()), dataKeys(configuration.internalInformation, internalDerived), inputFields(review))
                 .withComputedRows(lockStaffInputs(context, update, new ElementDerivationOptions()).computedRows());
         handOverFiles(context, configuration, state, review.derived());
 
@@ -2022,7 +2047,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                   @Nonnull DataReviewState state,
                                                   @Nonnull ComputedElementStates states) {
         return initialData(ElementStreamUtils.collectRuntimeInputs(context.getConfigurationOfExecutingNode().dataDefinition, states),
-                context.getThisTask().getProcessData(), state, state.values());
+                context.getThisTask().getProcessData(), state.dataKeys(), state.values());
     }
 
     private static boolean canAnswer(@Nonnull DataReviewActionNodeV1Config configuration,
@@ -2207,7 +2232,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
                         review.derived().getEffectiveValues(), review.state().internalValues(), fields, history)
-                .withDataKeys(dataKeys)
+                .withInputs(dataKeys, review.state().internalDataKeys(), inputFields(review))
                 .withComputedRows(loaded.computedRows());
         handOverFiles(context, configuration, state, review.derived());
 
@@ -2477,19 +2502,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * The values of the last hand-over or, in the first round, the process data. Rows keep their IDs from one hand-over
      * to the next, so that their ratings and history stay with them when rows are removed or moved.
      *
-     * @param inputs the inputs of the definition, see {@link ElementStreamUtils#collectRuntimeInputs}
+     * @param inputs       the inputs of the definition, see {@link ElementStreamUtils#collectRuntimeInputs}
+     * @param lastDataKeys the data keys that belong to the last values
      */
     @Nonnull
     private AuthoredElementValues initialData(@Nonnull GroupLayoutElement inputs,
                                               @Nonnull Map<String, Object> processData,
-                                              @Nonnull DataReviewState state,
+                                              @Nonnull Map<String, String> lastDataKeys,
                                               @Nullable Map<String, Object> lastValues) {
         var processValues = processValues(inputs, processData);
         if (lastValues == null) {
             return processValues;
         }
         var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, lastValues);
-        removeOtherData(inputs.getChildren(), state.dataKeys(), "", data);
+        removeOtherData(inputs.getChildren(), lastDataKeys, "", data);
         // Fields that were hidden at the last hand-over have no value there. They take the one from the process data,
         // which would otherwise be lost without a trace once they appear again.
         putMissingValues(inputs.getChildren(), processValues, data);

@@ -9,7 +9,6 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +23,10 @@ import java.util.stream.Collectors;
  * @param notice  the notice to participants that came with the open correction request, or {@code null}
  * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
  * @param internalValues the internal information by element ID, which participants never see, see {@code values}
- * @param dataKeys the data keys that the inputs of both had at the last hand-over, by the key of the input in the review.
- *                Dynamic structures can use the same element ID for other data later. Empty without such a structure.
+ * @param dataKeys the data keys that the inputs of {@code values} had at the last hand-over, by the key of the input in the
+ *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
+ * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
+ * @param inputFields the key of the field by the key of each input that belonged to a group at the last hand-over
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
  *                the key of the list in the review. They tell which rows follow when the default computes other ones.
  * @param fields  the visible fields at the last hand-over with their current rating
@@ -38,6 +39,8 @@ record DataReviewState(
         @Nullable Map<String, Object> values,
         @Nullable Map<String, Object> internalValues,
         @Nonnull Map<String, String> dataKeys,
+        @Nonnull Map<String, String> internalDataKeys,
+        @Nonnull Map<String, String> inputFields,
         @Nonnull Map<String, Object> computedRows,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
@@ -51,6 +54,8 @@ record DataReviewState(
     static final String VALUES = "unmapped";
     static final String INTERNAL_VALUES = "internalValues";
     static final String DATA_KEYS = "dataKeys";
+    static final String INTERNAL_DATA_KEYS = "internalDataKeys";
+    static final String INPUT_FIELDS = "inputFields";
     static final String COMPUTED_ROWS = "computedRows";
 
     @Nonnull
@@ -62,12 +67,19 @@ record DataReviewState(
                 data.get(NOTICE) instanceof String notice ? notice : null,
                 data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
                 data.get(INTERNAL_VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(INTERNAL_VALUES)),
-                data.get(DATA_KEYS) instanceof Map<?, ?> dataKeys ? dataKeys.entrySet().stream()
-                        .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of(),
+                texts(data.get(DATA_KEYS)),
+                texts(data.get(INTERNAL_DATA_KEYS)),
+                texts(data.get(INPUT_FIELDS)),
                 data.get(COMPUTED_ROWS) == null ? Map.of() : JsonMapperFactory.Utils.convertToMap(data.get(COMPUTED_ROWS)),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
         );
+    }
+
+    @Nonnull
+    private static Map<String, String> texts(@Nullable Object value) {
+        return value instanceof Map<?, ?> map ? map.entrySet().stream()
+                .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of();
     }
 
     /** The result contains only JSON values, so it reads the same before and after it was stored. */
@@ -82,9 +94,9 @@ record DataReviewState(
         data.put(HISTORY, toJsonValue(history));
         data.put(VALUES, toJsonValue(values));
         data.put(INTERNAL_VALUES, toJsonValue(internalValues));
-        if (!dataKeys.isEmpty()) {
-            data.put(DATA_KEYS, dataKeys);
-        }
+        data.put(DATA_KEYS, dataKeys.isEmpty() ? null : dataKeys);
+        data.put(INTERNAL_DATA_KEYS, internalDataKeys.isEmpty() ? null : internalDataKeys);
+        data.put(INPUT_FIELDS, inputFields.isEmpty() ? null : inputFields);
         data.put(COMPUTED_ROWS, computedRows.isEmpty() ? null : toJsonValue(computedRows));
         return data;
     }
@@ -95,20 +107,19 @@ record DataReviewState(
                          @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, computedRows, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, internalDataKeys, inputFields, computedRows, nextFields, nextHistory);
     }
 
-    /** Adds the data keys of the values that are handed over. The others stay, because only staff hand over internal values. */
+    /** Describes the inputs whose values are handed over. */
     @Nonnull
-    DataReviewState withDataKeys(@Nonnull Map<String, String> handedOver) {
-        var nextDataKeys = new HashMap<>(dataKeys);
-        nextDataKeys.putAll(handedOver);
-        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, computedRows, fields, history);
+    DataReviewState withInputs(@Nonnull Map<String, String> nextDataKeys, @Nonnull Map<String, String> nextInternalDataKeys,
+                               @Nonnull Map<String, String> nextInputFields) {
+        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, nextInternalDataKeys, nextInputFields, computedRows, fields, history);
     }
 
     @Nonnull
     DataReviewState withComputedRows(@Nonnull Map<String, Object> handedOver) {
-        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, handedOver, fields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, handedOver, fields, history);
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */
@@ -141,10 +152,27 @@ record DataReviewState(
         /** The entry without the values that another one changed later, or {@code null} if nothing is left of it. */
         @Nullable
         Entry withoutChangesOf(@Nonnull Entry later) {
+            var remaining = changesBefore(later);
+            return later.changes().isEmpty() && later.elementId().equals(elementId) || remaining.isEmpty() ? null : withChanges(remaining);
+        }
+
+        /** The entry with the values that an earlier one changed and that it left as they were. */
+        @Nonnull
+        Entry withChangesOf(@Nonnull Entry earlier) {
+            var all = new ArrayList<>(changes);
+            all.addAll(earlier.changesBefore(this));
+            return withChanges(all);
+        }
+
+        @Nonnull
+        private List<Change> changesBefore(@Nonnull Entry later) {
             var changedLater = later.changes().stream().map(Change::elementId).toList();
-            var remaining = changes.stream().filter(change -> !changedLater.contains(change.elementId())).toList();
-            return later.changes().isEmpty() || remaining.isEmpty() ? null
-                    : new Entry(round, at, staff, personId, personName, elementId, label, action, note, remaining, automatic);
+            return changes.stream().filter(change -> !changedLater.contains(change.elementId())).toList();
+        }
+
+        @Nonnull
+        private Entry withChanges(@Nonnull List<Change> nextChanges) {
+            return new Entry(round, at, staff, personId, personName, elementId, label, action, note, nextChanges, automatic);
         }
 
         boolean countsAsCorrection() {

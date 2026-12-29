@@ -2750,6 +2750,127 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of("Ida Mustr", "Nord"), List.of(accepted.get("name"), accepted.get("district")));
     }
 
+    private static String note(String label, String destinationKey) {
+        return "{...element.children[0], id: 'note', label: '" + label + "', destinationKey: '" + destinationKey + "'}";
+    }
+
+    /** The ID "note" is internal for "Alt", reviewed for "Neu" and in neither section for "Mitte". */
+    private void useNotes() {
+        configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"), dynamic("public",
+                "[element.children[0], ...(ctx.effectiveValues.name === 'Neu' ? [" + note("Hinweis", "publicNote") + "] : [])]", text("street", "Straße")));
+        configuration.internalInformation = group("internal", dynamic("private",
+                "({Alt: [" + note("Vermerk", "privateNote") + "], Extern: [" + note("Hinweis", "publicNote") + "]})[ctx.effectiveValues.name] ?? []",
+                text("privatePlaceholder", "Platzhalter", null)));
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(
+                Map.of("name", "Alt", "city", "Musterstadt", "street", "Weg 1", "publicNote", "Allgemein", "privateNote", "Vertraulich")));
+    }
+
+    private void changeNameAsParticipant(AuthoredElementValues staffInputs, String name) throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffInputs.putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")));
+        var view = participantView();
+        participantEvent(view, view.data().putLiteral("name", name).putLiteral(choice("name"), "changed"));
+    }
+
+    @Test
+    void internalValuesNeverReachParticipantsAfterARoundWithoutTheirField() throws Exception {
+        useNotes();
+        changeNameAsParticipant(staffView().data(), "Mitte");
+
+        var update = correctName(staffView().data(), "Neu").putLiteral("street", "Weg 2").putLiteral(choice("public"), "corrected").putLiteral(note("public"), "Laut Register")
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        assertEquals("Allgemein", participantView().data().getLiteral("note"));
+        assertFalse(json(Map.of("view", participantView())).toString().contains("Vertraulich"));
+    }
+
+    @Test
+    void internalValuesStayWithTheirDataWhenParticipantsHandOverTheSameId() throws Exception {
+        for (var name : List.of("Alt", "Extern")) {
+            useNotes();
+            changeNameAsParticipant(staffView().data().putLiteral("note", "Vertraulich 2"), "Neu");
+
+            var update = correctName(othersCorrect(staffView().data()), name);
+            assertEquals("Allgemein", update.getLiteral("note"));
+            assertReplaced(EVENT_ACCEPT, update, "private");
+            staffEvent(EVENT_ACCEPT, othersCorrect(update));
+            assertEquals(List.of("Allgemein", name.equals("Alt") ? "Vertraulich 2" : "Vertraulich"),
+                    List.of(task.getProcessData().get("publicNote"), task.getProcessData().get("privateNote")));
+        }
+    }
+
+    @Test
+    void inputsThatTheFormNeverShowedTakeTheValueOfTheirOwnData() throws Exception {
+        // The structure leaves out the input with the old destination before it displays the one with the new destination.
+        var file = dynamic("person", "ctx.effectiveValues.name === 'Neu' ? [{...element.children[0], destinationKey: 'newFile'}] : []", text("file", "Aktenzeichen", "oldFile"));
+        for (var isInternal : List.of(false, true)) {
+            configuration.dataDefinition = group("data", text("name", "Name"), text("city", "Ort"));
+            configuration.internalInformation = isInternal ? group("internal", file) : null;
+            if (!isInternal) {
+                configuration.dataDefinition.addChild(file);
+            }
+            useFiles();
+            staffEvent(EVENT_ACCEPT, othersCorrect(correctName(staffView().data(), "Neu")));
+            assertFiles("A-1", "B-2");
+        }
+
+        // The other section can display the ID that one section leaves out.
+        configuration.dataDefinition.addChild(file);
+        configuration.internalInformation = group("internal", dynamic("internalPerson",
+                "ctx.effectiveValues.name === 'Neu' ? [] : [{...element.children[0], id: 'file', destinationKey: 'internalFile'}]", text("internalPlaceholder", "Platzhalter", null)));
+        useFiles();
+        assertNull(staffView().data().getLiteral("file"));
+        task.getProcessData().put("internalFile", "C-3");
+        assertEquals("C-3", staffView().data().getLiteral("file"));
+    }
+
+    @Test
+    void anObjectionStaysOpenWhenStaffCorrectAnotherFieldOfTheGroup() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("person", "element.children", text("name", "Name"), text("street", "Straße")));
+        task.getProcessData().put("street", "Weg 1");
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral("name", "Ida Muster").putLiteral(choice("person"), "corrected").putLiteral(note("person"), "Tippfehler")));
+        participantEvent(participantView(), participantView().data().putLiteral(choice("person"), "kept").putLiteral(note("person"), "Ich heiße Mustr"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral("street", "Weg 2").putLiteral(choice("person"), "corrected").putLiteral(note("person"), "Laut Register")));
+        participantEvent(participantView(), participantView().data().putLiteral("street", "Weg 3").putLiteral(choice("person"), "changed"));
+
+        assertErrors(staffErrors(EVENT_ACCEPT, othersCorrect(staffView().data())), choice("person"));
+    }
+
+    @Test
+    void anObjectionFollowsTheCorrectedValueToAnotherGroup() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.dataDefinition = group("data", text("city", "Ort"),
+                visibleFor(dynamic("person", "ctx.effectiveValues.city === 'Neustadt' ? [] : element.children", text("name", "Name")), "city", "Musterstadt"),
+                dynamic("contact", "ctx.effectiveValues.city === 'Neustadt' ? [{...element.children[0], id: 'name', label: 'Name', destinationKey: 'name'}] : []", text("placeholder", "Platzhalter", null)));
+        for (var answer : List.of("agreed", "changed")) {
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                    .setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt")));
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                    .putLiteral("name", "Ida Muster").putLiteral(choice("person"), "corrected").putLiteral(note("person"), "Tippfehler")
+                    .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+            var view = participantView();
+            participantEvent(view, changeCity(view).putLiteral(choice("person"), "kept").putLiteral(note("person"), "Ich heiße Mustr"));
+
+            var accept = othersCorrect(staffView().data());
+            assertEquals("Ida Muster", accept.getLiteral("name"));
+            assertErrors(staffErrors(EVENT_ACCEPT, accept), choice("contact"));
+
+            // The participant can settle it where the value is now.
+            staffEvent(EVENT_REQUEST_CORRECTION, accept.putLiteral(choice("contact"), "correction_needed").putLiteral(note("contact"), "Laut Ausweis"));
+            view = participantView();
+            var input = view.data().putLiteral(choice("contact"), answer);
+            if (answer.equals("changed")) {
+                input.putLiteral("name", "Ida Mustr");
+            }
+            participantEvent(view, input);
+            assertEquals(answer.equals("changed") ? "Ida Mustr" : "Ida Muster",
+                    staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data())).getProcessData().get("name"));
+        }
+    }
+
     @Test
     void anotherListInAGroupKeepsTheHiddenDataOfItsOwnRows() throws Exception {
         useChildren();
@@ -2929,8 +3050,8 @@ class DataReviewActionNodeV1Test {
         assertEquals("Nord", deriveStaffInputs(staffView(), update.clone()).getEffectiveValues().get("district"));
         assertEquals(Map.of("city", "Neustadt", "street", "Weg 2", "district", "Nord"),
                 staffEventResult(EVENT_ACCEPT, update.clone()).getProcessData());
-        // Clearing the field is a change like any other.
-        assertNull(staffEventResult(EVENT_ACCEPT, update.clone().putLiteral("district", null)).getProcessData().get("district"));
+        // Clearing the field is a change like any other, once the form shows it.
+        assertNull(staffEventResult(EVENT_ACCEPT, deriveAgain(update.clone()).putLiteral("district", null)).getProcessData().get("district"));
 
         requestCityCorrection();
         var view = participantView();
@@ -3636,8 +3757,9 @@ class DataReviewActionNodeV1Test {
         when(attachmentSetService.findAllByProcessInstanceIdAndTaskId(17L, 5L))
                 .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(3).setDataKey("proof")));
 
-        var update = staffView().data()
-                .putLiteral("kind", "B").putLiteral(choice("kind"), "corrected").putLiteral(note("kind"), "Falsche Art")
+        // The form only shows the other upload field after the edit.
+        var update = deriveAgain(staffView().data()
+                .putLiteral("kind", "B").putLiteral(choice("kind"), "corrected").putLiteral(note("kind"), "Falsche Art"))
                 .putLiteral("proof", List.of(file(UUID.randomUUID(), "scan.pdf")))
                 .putLiteral(choice("details"), "corrected").putLiteral(note("details"), "Fehlte")
                 .putLiteral("placeholder", List.of(file(kept, "anlage.pdf")));
