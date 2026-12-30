@@ -115,6 +115,31 @@ Backend errors are mailed to the addresses in `PROSUNA_REPORT_MAIL`. Set the opt
 Any other value stops the start. The mails contain exception types, stack frames and the
 route template, but no log or exception messages. Look those up in the API log.
 
+### Allowed upload formats
+
+Set these variables on the `prosuna_api` container to change which files can be uploaded in
+forms, tasks, interventions, when starting a process manually and through webhooks:
+
+- `PROSUNA_FILE_EXTENSIONS`: comma-separated file extensions
+- `PROSUNA_CONTENT_TYPES`: comma-separated content types
+
+A custom list replaces the default list completely, so it does not receive formats that a later
+version adds to the defaults. The defaults are in
+[`application.yml`](../../backend/src/main/resources/application.yml). A format needs its
+extension and at least one of its content types.
+
+For the default formats, the extension, the reported content type and the file content must also
+match. If a browser reports `application/octet-stream`, the content decides. The content of CSV,
+TXT and Markdown files and of password-protected DOCX, XLSX and PPTX files does not prove the
+format, so these uploads are rejected unless `application/octet-stream` is on your list.
+
+Formats that you add yourself are only checked against the two lists. Browsers often report
+`application/octet-stream` for them, so they may need this entry.
+
+Files in "Dateien und Medien" and FIT-Connect submissions are not limited by these lists. In
+"Dateien und Medien", the content must still match the extension of a default format. FIT-Connect
+attachments that do not match are imported and named in the process history.
+
 ### Client addresses behind further proxies
 
 Prosuna limits how many confirmation codes for e-mail identities can be requested from one

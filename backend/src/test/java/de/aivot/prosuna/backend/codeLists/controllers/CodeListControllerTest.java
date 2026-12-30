@@ -11,9 +11,11 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
+import de.aivot.prosuna.backend.utils.OfficeFileFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -26,6 +28,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class CodeListControllerTest {
@@ -66,6 +69,17 @@ class CodeListControllerTest {
 
         assertSame(failure, error.getCause());
         assertEquals("Die CSV-Datei konnte nicht gelesen werden. Prüfen Sie das Dateiformat.", error.getTitle());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void importRejectsASpreadsheetWithCsvExtension() throws Exception {
+        var file = new MockMultipartFile("file", "liste.csv", "text/csv", OfficeFileFixture.of("xlsx"));
+
+        var error = assertThrows(ResponseException.class, () -> controller.importCSV(jwt, "list", file));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertTrue(error.getTitle().contains("keine CSV-Datei"));
         verifyNoInteractions(service);
     }
 

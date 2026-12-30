@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import dev.fitko.fitconnect.core.validation.api.Severity;
 import dev.fitko.fitconnect.rest.model.event.Event;
+import de.aivot.prosuna.backend.utils.OfficeFileFixture;
 import dev.fitko.fitconnect.rest.model.event.problems.data.DataJsonSyntaxViolation;
 import dev.fitko.fitconnect.rest.model.metadata.ContentStructure;
 import dev.fitko.fitconnect.rest.model.metadata.data.Data;
@@ -34,6 +35,7 @@ import org.springframework.http.HttpStatus;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -53,7 +55,7 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
     void importsPayloadAndAttachmentsBeforeAcceptingSubmission() throws Exception {
         var fixture = createFixture("{\"applicant\":\"Ada\"}");
         var attachmentId = UUID.fromString("bd75e803-2c76-4c2e-9841-29b2e70e945f");
-        var attachmentBytes = "proof".getBytes(StandardCharsets.UTF_8);
+        var attachmentBytes = "%PDF-proof".getBytes(StandardCharsets.UTF_8);
         var attachment = Attachment.builder()
                 .fromBytes(attachmentBytes)
                 .mimeType("application/pdf")
@@ -139,6 +141,47 @@ class FitConnectTriggerSubmissionImportServiceV1Test {
         verify(fixture.organisation(), never()).accept(any(ReceivedSubmission.class));
         assertEquals(List.of(ProcessInstanceStatus.Failed), fixture.savedStatuses());
         assertNotNull(fixture.savedInboundReferences().getFirst());
+    }
+
+    @Test
+    void wronglyNamedAttachmentsAreImportedAndNoted() throws Exception {
+        var fixture = createFixture("{}");
+        var pdf = "%PDF-proof".getBytes(StandardCharsets.UTF_8);
+        var text = "proof".getBytes(StandardCharsets.UTF_8);
+        fixture.receivedAttachments().add(attachment("proof.pdf", pdf));
+        fixture.receivedAttachments().add(attachment("fake.pdf ", text));
+        fixture.receivedAttachments().add(attachment("leer.pdf", new byte[0]));
+        fixture.receivedAttachments().add(attachment("fachdaten.xml", text));
+        fixture.receivedAttachments().add(attachment("liste.csv", text));
+        fixture.receivedAttachments().add(attachment("scan.csv", pdf));
+        // The stored name is cut to 255 characters and ends in ".doc".
+        fixture.receivedAttachments().add(attachment("a".repeat(251) + ".docx", OfficeFileFixture.of("docx")));
+        // The encryption hides which Office format it is, but not that it is no legacy format.
+        fixture.receivedAttachments().add(attachment("geschuetzt.docx", OfficeFileFixture.ole("EncryptedPackage")));
+        fixture.receivedAttachments().add(attachment("geschuetzt.doc", OfficeFileFixture.ole("EncryptedPackage")));
+
+        fixture.service().importSubmission(null, fixture.node(), fixture.config(), reference(), STARTED_AT);
+
+        verify(fixture.organisation()).accept(fixture.receivedSubmission());
+        verify(fixture.organisation(), never()).reject(any(ReceivedSubmission.class), anyList());
+        @SuppressWarnings("unchecked")
+        var attachments = (List<Map<String, Object>>) fixture.savedPayloads().getFirst().get(FitConnectTriggerNodeV1.INITIAL_DATA_KEY_ATTACHMENTS);
+        assertEquals(Arrays.asList(true, false, null, null, null, false, true, null, false),
+                attachments.stream().map(attachment -> attachment.get("contentMatchesExtension")).toList());
+    }
+
+    @Test
+    void failingContentCheckDoesNotStopTheImport() {
+        assertNull(FitConnectTriggerSubmissionImportServiceV1.contentMatchesExtension(10L, "antrag.docx", () -> {
+            throw new IOException("No space left on device");
+        }));
+        assertNull(FitConnectTriggerSubmissionImportServiceV1.contentMatchesExtension(10L, "antrag.docx", () -> {
+            throw new IllegalStateException("Unexpected content");
+        }));
+    }
+
+    private static Attachment attachment(String fileName, byte[] content) {
+        return Attachment.builder().fromBytes(content).mimeType("application/octet-stream").fileName(fileName).build();
     }
 
     @Test
