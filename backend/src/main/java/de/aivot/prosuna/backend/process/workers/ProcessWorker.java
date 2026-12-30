@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
@@ -55,13 +56,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 
 @Service
 public class ProcessWorker {
     private static final Logger LOG = LoggerFactory.getLogger(ProcessWorker.class);
+    private static final String STORED_TITLE = "Ergebnis gespeichert";
 
     /** Pauses between attempts to store the outcome of an element that ran outside a transaction. */
     List<Duration> storeRetryDelays = List.of(Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(30));
@@ -512,8 +513,7 @@ public class ProcessWorker {
         // database connection is handed out to an interrupted thread.
         Thread.interrupted();
 
-        var outcome = new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged(),
-                new AtomicReference<>());
+        var outcome = new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged());
         for (int attempt = 0; ; attempt++) {
             try {
                 execution.inInstance(instanceId, () -> {
@@ -553,7 +553,7 @@ public class ProcessWorker {
                                                  @Nonnull ProcessNodeExecutionLogger logger) throws ResponseException {
         var instance = processInstanceRepository.findById(pending.instance().getId()).orElseThrow(ResponseException::notFound);
         var task = processInstanceTaskRepository.findById(pending.task().getId()).orElseThrow(ResponseException::notFound);
-        if (outcome.isStored(task)) return;
+        if (isStored(task, logger)) return;
         if (outcome.failure() != null) {
             // An earlier attempt to store this failure rolled back together with its log entry.
             outcome.failure().setAlreadyLogged(outcome.failureLogged());
@@ -571,10 +571,12 @@ public class ProcessWorker {
             if (outcome.failure() != null) throw outcome.failure();
             var context = Objects.requireNonNull(outcome.context());
             var result = outcome.result();
-            // Process data read before the call may be outdated by now, so storing it could undo newer changes.
-            if (result != null && (!(result instanceof ProcessNodeExecutionResultTaskCompleted) || result.getProcessData() != null)) {
+            // Process data read before the call may be outdated by now, so storing it could undo newer changes. A message
+            // would be sent before the commit, so it would be sent again whenever storing the result is repeated.
+            if (result != null && (!(result instanceof ProcessNodeExecutionResultTaskCompleted || result instanceof ProcessNodeExecutionResultTaskAssigned)
+                    || result.getProcessData() != null || result.getCommunicationRequest() != null)) {
                 throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion. Er darf Aufgaben nur abschließen und keine Vorgangsdaten zurückgeben.",
+                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion. Er darf Aufgaben nur abschließen oder zuweisen und weder Vorgangsdaten noch Nachrichten zurückgeben.",
                         StringUtils.quote(pending.definition().getKey())
                 ).setHistoryMessage(ProcessNodeExecutionResultHandler.unusableResultMessage(pending.node(), pending.definition()));
             }
@@ -592,7 +594,23 @@ public class ProcessWorker {
             logger.logException(exception);
             failExecutionLocked(instance.setStatus(instanceStatus), task, logger);
         }
-        outcome.appliedStatus().set(task.getStatus());
+        logger.logf(
+                ProcessNodeExecutionLogLevel.Debug,
+                true,
+                false,
+                STORED_TITLE,
+                "Das Ergebnis der Ausführung des Prozesselements %s wurde gespeichert.",
+                StringUtils.quote(pending.node().resolveName(pending.definition()))
+        );
+    }
+
+    /**
+     * Whether an earlier attempt was committed although it reported an error, because its connection broke before the
+     * acknowledgement. The status does not show this: an assigned task may have been completed, restarted or ended since
+     * then, and a task can also end while its outcome is not stored. The event is committed together with the outcome.
+     */
+    private static boolean isStored(@Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessNodeExecutionLogger logger) {
+        return task.getStatus() != ProcessTaskStatus.Executing && logger.hasLogged(STORED_TITLE);
     }
 
     /** Fails the task after every attempt to store its outcome, unless one of them was committed after all. */
@@ -602,7 +620,7 @@ public class ProcessWorker {
             execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
-                if (outcome.isStored(task) || logger.hasLogged(outcome.discardTitle())) return null;
+                if (isStored(task, logger) || logger.hasLogged(outcome.discardTitle())) return null;
                 if (task.getStatus() == ProcessTaskStatus.Executing) {
                     failExecutionLocked(instance, task, logger);
                 } else {
@@ -961,19 +979,8 @@ public class ProcessWorker {
             @Nullable ProcessNodeExecutionInitContext<NodeConfig> context,
             @Nullable ProcessNodeExecutionResult result,
             @Nullable ProcessNodeExecutionException failure,
-            boolean failureLogged,
-            @Nonnull AtomicReference<ProcessTaskStatus> appliedStatus
+            boolean failureLogged
     ) {
-        /**
-         * Whether an earlier attempt was committed although it reported an error, because its connection broke before
-         * the acknowledgement. Staff may already have restarted a task that failed this way.
-         */
-        private boolean isStored(@Nonnull ProcessInstanceTaskEntity task) {
-            var applied = appliedStatus.get();
-            return applied != null && (task.getStatus() == applied
-                    || applied == ProcessTaskStatus.Failed && task.getStatus() == ProcessTaskStatus.Restarted);
-        }
-
         @Nonnull
         private String discardTitle() {
             return failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet";

@@ -69,7 +69,7 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
 
                 Die Funktionsbibliothek unterstützt GET- und POST-Anfragen mit frei definierbaren Headern. POST-Anfragen können zusätzlich einen Textinhalt übertragen; Status und Antwortinhalt stehen anschließend für die weitere Verarbeitung zur Verfügung. Ist das Ziel nicht erreichbar oder seine Adresse gesperrt, ist der Status 500 und der Antwortinhalt beschreibt den Fehler.
 
-                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-, HTTP- und FIT-Connect-Elementen, sind nur GET-Anfragen möglich. Senden Sie POST-Anfragen dafür in einem vorherigen Prozesselement.
+                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-Elementen, „HTTP-Schnittstelle aufrufen“, „Dokument erstellen (PDF)“ und „E-Mail versenden“, sind nur GET-Anfragen möglich. Senden Sie POST-Anfragen dafür in einem vorherigen Prozesselement.
                 """;
     }
 

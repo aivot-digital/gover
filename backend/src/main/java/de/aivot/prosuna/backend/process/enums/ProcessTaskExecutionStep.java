@@ -8,7 +8,10 @@ public enum ProcessTaskExecutionStep {
     PreparingAttachments,
     WaitingForAiProvider,
     WaitingForResponse,
-    ProcessingResponse;
+    ProcessingResponse,
+    CreatingDocument,
+    SendingEmail,
+    StoringAttachments;
 
     /** Holds the current step in the runtime data of an executing task. */
     public static final String RUNTIME_KEY = "executionStep";

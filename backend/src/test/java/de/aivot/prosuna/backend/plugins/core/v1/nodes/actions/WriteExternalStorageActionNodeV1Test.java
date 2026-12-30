@@ -44,6 +44,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
@@ -58,12 +59,14 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -71,9 +74,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -83,8 +93,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -530,6 +542,179 @@ class WriteExternalStorageActionNodeV1Test {
         assertEquals("Für den optionalen Anlagensatz „documents“ waren keine Anlagen zum Speichern vorhanden. Der Eintrag wurde übersprungen.", event.getMessage());
     }
 
+    /** If the task fails or is interrupted, staff can see which files may exist. The next attempt overwrites them. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void init_RecordsEachTargetBeforeStoringTheFileAndUsesTheSameTargetsAgain() throws Exception {
+        arrangeAttachmentSet("documents", 321,
+                attachment("a.pdf", 1, 11, "/source/a.pdf"), attachment("b.pdf", 2, 11, "/source/b.pdf"));
+        arrangeAttachmentSet("proofs", 322, attachment("c.pdf", 1, 12, "/source/c.pdf"));
+        var configuration = configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"),
+                attachmentSetConfig("proofs", SECOND_TARGET_STORAGE_PROVIDER_ID, "/proofs/", true, "Nachweis"));
+        var events = new CopyOnWriteArrayList<String>();
+        var fails = new AtomicBoolean(true);
+        when(storageService.createFolder(any(), anyString())).thenAnswer(call -> {
+            events.add("folder " + call.getArgument(1));
+            return null;
+        });
+        when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class))).thenAnswer(call -> {
+            String path = call.getArgument(1);
+            events.add("store " + path);
+            if (fails.get() && path.endsWith("b.pdf")) throw ResponseException.internalServerError("connection lost");
+            return new StorageDocument(path, StringUtils.getLastPathSegment(path), 1L, StorageItemMetadata.empty());
+        });
+        var context = new ProcessNodeExecutionInitContext<>(logger(mock(ProcessInstanceHistoryEventRepository.class)), processNode(),
+                processInstance(), task(), null, new ProcessExecutionData(), configuration, new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    assertEquals(Set.of("results"), nodeData.keySet());
+                    ((List<Map<String, Object>>) nodeData.get("results")).forEach(row -> events.add(
+                            row.get("storageProviderId") + " " + row.get("attachmentSetDataKey") + " " + row.get("storagePathsFromRoot")));
+                    call.run();
+                },
+                (step, current, total) -> events.add(step + " " + current + "/" + total));
+        // Each file is stored on a thread of its own, so its step can be reported before, while or after it is stored.
+        var steps = List.of("StoringAttachments 1/3", "StoringAttachments 2/3", "StoringAttachments 3/3");
+        var firstRow = List.of(
+                "77 documents [/documents/a.pdf]", "folder /documents/", "store /documents/a.pdf",
+                "77 documents [/documents/a.pdf, /documents/b.pdf]", "store /documents/b.pdf");
+        var secondRow = List.of(
+                "77 documents [/documents/a.pdf, /documents/b.pdf]", "88 proofs [/proofs/Nachweis-1.pdf]",
+                "folder /proofs/", "store /proofs/Nachweis-1.pdf");
+
+        assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+        assertEquals(steps.subList(0, 2), events.stream().filter(steps::contains).toList());
+        events.removeAll(steps);
+        assertEquals(firstRow, events);
+
+        events.clear();
+        fails.set(false);
+        node.init(context);
+        assertTrue(node.runsOutsideTransaction());
+        assertEquals(steps, events.stream().filter(steps::contains).toList());
+        events.removeAll(steps);
+        assertEquals(Stream.concat(firstRow.stream(), secondRow.stream()).toList(), events);
+    }
+
+    /** A hanging virus scanner or storage provider would otherwise block an execution slot forever. */
+    @Test
+    void init_AsksToCheckTheTargetIfAFileTakesTooLong() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var context = spy(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"))));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(1), eq(1), eq(Duration.ofHours(1)), any());
+        assertMayRemainAtTarget("Das Speichern der Anlage „a.pdf“ beim Speicheranbieter 77 wurde nach 60 Minuten abgebrochen. "
+                + "Die Datei kann trotzdem gespeichert worden sein.", exception);
+    }
+
+    /** At shutdown, the listener interrupts the element. */
+    @Test
+    void init_AsksToCheckTheTargetIfItIsInterrupted() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var context = spy(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"))));
+        doThrow(new InterruptedException()).when(context).runExternalCall(any(), any(), any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        assertTrue(Thread.interrupted());
+        assertMayRemainAtTarget("Das Speichern der Anlage „a.pdf“ beim Speicheranbieter 77 wurde unterbrochen. "
+                + "Die Datei kann trotzdem gespeichert worden sein.", exception);
+    }
+
+    private static void assertMayRemainAtTarget(String message, ProcessNodeExecutionExceptionUnknown exception) {
+        assertEquals(message + " Bereits angelegte Ordner und gespeicherte Dateien bleiben am Ziel.", exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+    }
+
+    @Test
+    void init_StoresNothingIfALaterAttachmentSetIsMissing() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+
+        assertThrows(ProcessNodeExecutionExceptionMissingValue.class, () -> node.init(context(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"),
+                attachmentSetConfig("missing", TARGET_STORAGE_PROVIDER_ID, "/missing/")))));
+
+        assertEquals(List.of(), storedDocuments);
+    }
+
+    /** Without the marker, the history does not ask staff to check the target. */
+    @Test
+    void init_StoresNothingIfTheTargetOfALaterEntryIsInvalid() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        when(storageProviderRepository.findById(SECOND_TARGET_STORAGE_PROVIDER_ID))
+                .thenReturn(Optional.of(storageProvider(SECOND_TARGET_STORAGE_PROVIDER_ID, "Schreibgeschützt", true)));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"),
+                attachmentSetConfig("documents", SECOND_TARGET_STORAGE_PROVIDER_ID, "/copies/")))));
+
+        assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+        assertEquals(List.of(), storedDocuments);
+        verify(storageService, never()).createFolder(any(), anyString());
+    }
+
+    /** The storage service rejects these paths, too, but only after the earlier files were stored. */
+    @ParameterizedTest
+    @CsvSource({
+            "/zwei/../x/, c.pdf, Eintrag 2: Der Pfad „/zwei/../x/c.pdf“ enthält unzulässige Pfadsegmente.",
+            "/Rabatt 50%/, c.pdf, Eintrag 2: Der Pfad „/Rabatt 50%/c.pdf“ enthält ungültige Prozentkodierung.",
+            // Participants choose the names of the files that they upload.
+            "/zwei/, Rabatt 50%.pdf, Eintrag 2: Der Pfad „/zwei/Rabatt 50%.pdf“ enthält ungültige Prozentkodierung."
+    })
+    void init_StoresNothingIfALaterTargetPathIsInvalid(String folder, String fileName, String message) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        arrangeAttachmentSet("proofs", 322, attachment(fileName, 1, 12, "/source/c.pdf"));
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"),
+                attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, folder)))));
+
+        assertEquals(message, exception.getMessage());
+        assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+        assertEquals(List.of(), storedDocuments);
+        verify(storageService, never()).createFolder(any(), anyString());
+    }
+
+    /** The storage service decodes the path, so it must receive it as configured. */
+    @Test
+    void init_PassesAnEncodedPercentSignOnUnchanged() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("Rabatt 50%25.pdf", 1, 11, "/source/a.pdf"));
+
+        node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"))));
+
+        assertEquals(List.of("/documents/Rabatt 50%25.pdf"), storedDocuments.stream().map(StoredDocument::path).toList());
+    }
+
+    /** The database can become unavailable between two files. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void init_UnexpectedFailureBetweenFilesNamesWhatRemainsAtTheTarget(int failingFile) throws Exception {
+        arrangeAttachmentSet("documents", 321,
+                attachment("a.pdf", 1, 11, "/source/a.pdf"), attachment("b.pdf", 2, 11, "/source/b.pdf"));
+        var cause = new IllegalStateException("internal database detail");
+        var started = new AtomicInteger();
+        var context = new ProcessNodeExecutionInitContext<>(logger(mock(ProcessInstanceHistoryEventRepository.class)), processNode(),
+                processInstance(), task(), null, new ProcessExecutionData(),
+                configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/")), new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    if (started.incrementAndGet() == failingFile) throw cause;
+                    call.run();
+                },
+                (step, current, total) -> {});
+
+        if (failingFile == 1) {
+            assertSame(cause, assertThrows(IllegalStateException.class, () -> node.init(context)));
+        } else {
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+            assertMayRemainAtTarget("Beim Speichern der Anlage „b.pdf“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
+            assertSame(cause, exception.getCause());
+        }
+        assertEquals(failingFile - 1, storedDocuments.size());
+    }
+
     @Test
     void init_FolderCreationFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
         arrangeAttachmentSet("documents", 321, attachment("report.pdf", 1, 11, "/source/report.pdf"));
@@ -539,14 +724,14 @@ class WriteExternalStorageActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
                 () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/")))));
 
-        assertEquals("Beim Anlegen des Zielordners „/archive/“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception.getMessage());
+        assertMayRemainAtTarget("Beim Anlegen des Zielordners „/archive/“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
         assertSame(cause, exception.getCause());
         verify(storageService, never()).storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
     }
 
     @Test
     void init_StorageFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
-        arrangeAttachmentSet("documents", 321, attachment("report-100%.pdf", 1, 11, "/source/report.pdf"));
+        arrangeAttachmentSet("documents", 321, attachment("report-100%25.pdf", 1, 11, "/source/report.pdf"));
         var cause = ResponseException.internalServerError("internal storage location 100%");
         when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
                 .thenThrow(cause);
@@ -554,7 +739,22 @@ class WriteExternalStorageActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
                 () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/")))));
 
-        assertEquals("Beim Speichern der Anlage „report-100%.pdf“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception.getMessage());
+        assertMayRemainAtTarget("Beim Speichern der Anlage „report-100%25.pdf“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
+        assertSame(cause, exception.getCause());
+    }
+
+    /** The file is at the target if only its index entry cannot be saved. */
+    @Test
+    void init_UnexpectedStorageFailureNamesWhatRemainsAtTheTarget() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var cause = new IllegalStateException("internal database detail");
+        when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
+                .thenThrow(cause);
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/")))));
+
+        assertMayRemainAtTarget("Beim Speichern der Anlage „a.pdf“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
         assertSame(cause, exception.getCause());
     }
 

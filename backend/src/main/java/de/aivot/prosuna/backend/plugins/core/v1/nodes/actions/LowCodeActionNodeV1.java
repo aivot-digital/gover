@@ -39,6 +39,11 @@ import java.util.Map;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 
+/**
+ * Runs in the transaction of the process instance although scripts can wait for HTTP responses: a script replaces all
+ * process data and may change attachment sets and data objects or send POST requests. None of this is allowed with
+ * {@link ProcessNodeDefinition#runsOutsideTransaction}, so scripts of published processes would fail.
+ */
 @Component
 public class LowCodeActionNodeV1 implements ProcessNodeDefinition<LowCodeActionNodeV1.LowCodeActionNodeConfig> {
     public static final String NODE_KEY = "js";
@@ -165,6 +170,8 @@ public class LowCodeActionNodeV1 implements ProcessNodeDefinition<LowCodeActionN
                 Das Skript wird unmittelbar ausgeführt. Ein alleinstehendes `return` auf der obersten Skriptebene ist deshalb nicht zulässig. Wenn Sie das Ergebnisobjekt unmittelbar wie im Beispiel im Skript notieren, umschließen Sie es mit runden Klammern. Nach diesem Ausdruck darf keine weitere Anweisung folgen, die das Skriptergebnis verändert; ein nachfolgendes `console.log` ergibt beispielsweise `undefined`.
 
                 Für die JavaScript-Ausführung stehen die Prosuna-Funktionen der Laufzeitumgebung bereit. Browser-Funktionen und externe JavaScript-Pakete sind nicht allgemein verfügbar. Prüfen Sie Ihr Skript mit passenden Beispieldaten in einem Testvorgang.
+
+                Bis das Skript beendet ist, müssen andere Änderungen am Vorgang warten. Führen Sie Anfragen an andere Systeme, deren Antwort länger dauern kann, deshalb vor dem Skript mit dem Prozesselement „HTTP-Schnittstelle aufrufen“ aus.
                 """;
     }
 

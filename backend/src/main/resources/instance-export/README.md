@@ -76,6 +76,10 @@ In `changes.json` steht der frühere Wert unter `before` und der neue unter
 `after`. Wenn Sie bei `before` „Rathaus“ und bei `after` „Stadtpark“ lesen,
 wurde die Veranstaltung vom Rathaus in den Stadtpark verlegt.
 
+Ist eine Aufgabe fehlgeschlagen oder abgebrochen, kann `node-data.json` zeigen,
+was gesendet, erstellt oder gespeichert werden sollte, zum Beispiel die Adressen
+und den Betreff einer E-Mail. Ob das geschehen ist, geht daraus nicht hervor.
+
 ## Wie ist das Paket aufgebaut?
 
 Das Beispiel zeigt ein Paket mit zwei Aufgaben. Die Nummern und Dateinamen

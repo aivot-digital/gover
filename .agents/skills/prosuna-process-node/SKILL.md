@@ -70,7 +70,8 @@ init ─┬─ TaskCompleted(viaPort) ──────────────
 Result rules:
 - Throw a typed execution exception on technical failure. A saved intermediate snapshot belongs to that attempt. Returning a completed result with empty process data can clear all fields and advance the process.
 - Every result can carry `setProcessData`, `setNodeData`, `setRuntimeData`, `setNewDeadlineKey` and `setCommunicationRequest`.
-- **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task. Only a node that returns `true` from `runsOutsideTransaction()` must leave it `null`; the platform rejects its result otherwise.
+- **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task.
+- **Exceptions for a node that returns `true` from `runsOutsideTransaction()`:** The platform rejects a result with `processData`, because the data can be outdated by then. It also rejects a result with a communication request, because storing the result can be repeated and would send the message again.
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
 - **Always name the port.** `new ProcessNodeExecutionResultTaskCompleted()` without `setViaPort(...)` completes via the port `default`.
 - On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match.

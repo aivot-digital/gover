@@ -70,6 +70,9 @@ describe('task status display', () => {
         [{step: ProcessTaskExecutionStep.WaitingForAiProvider, current: null, total: null}, 'Prosuna wartet auf die Antwort des KI-Dienstes'],
         [{step: ProcessTaskExecutionStep.WaitingForResponse, current: null, total: null}, 'Prosuna wartet auf die Antwort des Zielsystems'],
         [{step: ProcessTaskExecutionStep.ProcessingResponse}, 'Antwort wird verarbeitet'],
+        [{step: ProcessTaskExecutionStep.CreatingDocument, current: null, total: null}, 'Dokument wird erstellt'],
+        [{step: ProcessTaskExecutionStep.SendingEmail, current: null, total: null}, 'E-Mail wird versendet'],
+        [{step: ProcessTaskExecutionStep.StoringAttachments, current: 1, total: 2}, 'Anlagen werden gespeichert (Anlage 1 von 2)'],
     ])('shows the reported step %j only while the element is executing', (executionStep, label) => {
         const display = getProcessTaskStatusDisplay({status: ProcessTaskStatus.Executing, runtimeData: {executionStep}});
         expect(display.label).toBe(label);

@@ -33,13 +33,16 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
@@ -53,17 +56,21 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -73,6 +80,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
@@ -96,6 +105,10 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                     "storagePathsFromRoot: Array<string>; fileNames: Array<string>; count: number; }>";
 
     private static final String METADATA_ATTRIBUTES_PREFIX = "meta__attributes";
+    private static final String REMAINS_AT_TARGET = "Bereits angelegte Ordner und gespeicherte Dateien bleiben am Ziel.";
+    // Only ends calls that hang: neither writing to the virus scanner nor reading a WebDAV file has a limit of its own.
+    // At 1 Mbit/s, storing a file of 100 MB, the default upload limit, takes about a quarter of an hour.
+    private static final Duration FILE_LIMIT = Duration.ofHours(1);
 
     private final TemplateRenderService templateRenderService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
@@ -181,6 +194,11 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
         return ProcessNodeType.Action;
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public ProcessNodeExecutionType[] getExecutionTypes() {
@@ -223,6 +241,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
 
                 Die Dateien werden mit ihrem vorhandenen oder angepassten Namen beim Speicheranbieter gespeichert. Die Nummerierung beginnt für jeden Ablageeintrag bei 1. Im Zielordnerpfad und im eigenen Basisnamen wird „#“ durch die jeweilige Dateinummer ersetzt.
 
+                Der Vorgangsverlauf zeigt während der Ablage den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden. Beenden Sie ihn, schließt Prosuna nur die Ablage der aktuellen Datei ab und speichert keine weiteren Anlagen.
+
                 Wenn alle Einträge verarbeitet oder zulässigerweise übersprungen wurden, setzt Prosuna den Vorgang über „Ablage abgeschlossen“ fort. Dafür entsteht keine Mitarbeitendenaufgabe.
 
                 ### Welches Ergebnis steht danach bereit?
@@ -243,7 +263,11 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
 
                 Bei angepassten Dateinamen wird immer eine laufende Nummer ergänzt, auch wenn Sie selbst „#“ verwenden. Aus dem Basisnamen „Nachweis-#“ kann deshalb „Nachweis-1-1.pdf“ entstehen. Die ursprüngliche Dateiendung bleibt erhalten.
 
-                Die Option zum Überspringen gilt nur für fehlende oder leere Anlagensätze. Bei anderen Fehlern bricht die Aufgabe ab. Zuvor gespeicherte Dateien und angelegte Ordner können dann am Ziel bereits vorhanden sein; die Ablage wird nicht vollständig zurückgenommen.
+                Die Option zum Überspringen gilt nur für fehlende oder leere Anlagensätze. Bei anderen Fehlern bricht die Aufgabe ab.
+
+                Zuvor gespeicherte Dateien und angelegte Ordner können dann am Ziel bereits vorhanden sein. Das gilt auch, wenn Sie den Vorgang währenddessen beenden oder der Vorgangsverlauf „Ergebnis unbekannt“ zeigt. Dauert die Ablage einer Datei länger als eine Stunde, bricht Prosuna sie ab; die Datei kann trotzdem gespeichert worden sein. Prosuna löscht am Ziel nichts. Die Elementdaten dieser Aufgabe enthalten die Zielpfade aller Dateien, deren Ablage begonnen hat. Führen Sie die Aufgabe erneut aus, speichert Prosuna alle Anlagen noch einmal. Bei unveränderten Angaben und Anlagen verwendet Prosuna dieselben Zielpfade und überschreibt die vorhandenen Dateien.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten in einem vorherigen Prozesselement aus.
                 """;
     }
 
@@ -476,12 +500,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
             throw new ProcessNodeExecutionExceptionMissingValue("Legen Sie mindestens einen Ablageeintrag an.");
         }
 
-        var storagePaths = new ArrayList<String>();
-        var fileNames = new ArrayList<String>();
-        var results = new ArrayList<Map<String, Object>>();
-        var createdFolders = new HashSet<String>();
-        var summaryDocuments = new ArrayList<Map<String, Object>>();
-
+        // Every target is checked before the first file is stored, so an invalid entry leaves nothing at the target.
+        var rows = new ArrayList<TargetRow>();
         for (var rowIndex = 0; rowIndex < attachmentSetConfigs.size(); rowIndex++) {
             var attachmentSetConfig = attachmentSetConfigs.get(rowIndex);
             var attachmentSetDataKey = resolveSingleAttachmentSetDataKey(attachmentSetConfig.attachmentSetDataKeys);
@@ -508,8 +528,7 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
             }
 
             var storageItemMetadata = resolveStorageItemMetadata(context, storageProvider, rowIndex);
-            var setStoragePaths = new ArrayList<String>();
-            var setFileNames = new ArrayList<String>();
+            var files = new ArrayList<TargetFile>();
             var usedCustomFileNames = new LinkedHashSet<String>();
 
             for (var i = 0; i < attachments.size(); i++) {
@@ -521,47 +540,76 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 }
                 var storedFileName = resolveStoredFileName(attachmentSetConfig, attachment.getFileName(), attachmentIndex, usedCustomFileNames, rowIndex + 1);
                 var targetPath = appendPathSegment(targetFolderPath, storedFileName);
-                ensureParentFolders(storageProviderId, targetPath, createdFolders);
-
-                try (var attachmentContent = storageService.getDocumentContent(
-                        attachment.getStorageProviderId(),
-                        attachment.getStoragePathFromRoot()
-                )) {
-                    var storedDocument = storageService.storeDocument(
-                            storageProviderId,
-                            targetPath,
-                            attachmentContent,
-                            storageItemMetadata
-                    );
-                    storagePaths.add(storedDocument.getPathFromRoot());
-                    fileNames.add(storedDocument.getName());
-                    setStoragePaths.add(storedDocument.getPathFromRoot());
-                    setFileNames.add(storedDocument.getName());
-                    summaryDocuments.add(Map.of(
-                            "providerName", storageProvider.getName(),
-                            "path", storedDocument.getPathFromRoot(),
-                            "fileName", storedDocument.getName(),
-                            "attachmentKey", attachment.getKey(),
-                            "dataKey", attachmentSetDataKey
-                    ));
-                } catch (IOException | ResponseException e) {
-                    throw new ProcessNodeExecutionExceptionUnknown(
-                            e,
-                            "Beim Speichern der Anlage %s beim Speicheranbieter %d ist ein Fehler aufgetreten.",
-                            StringUtils.quote(attachment.getFileName()),
-                            storageProviderId
-                    );
+                try {
+                    // Only checks the path. The storage service decodes it, and decoding twice breaks names with „%25“.
+                    StoragePathUtils.normalizeDocumentPath(targetPath);
+                } catch (StorageException e) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, "Eintrag %d: %s", rowIndex + 1, e.getMessage());
                 }
+                files.add(new TargetFile(attachment, targetPath, storedFileName));
             }
 
-            results.add(Map.of(
-                    "storageProviderId", storageProviderId,
-                    "attachmentSetDataKey", attachmentSetDataKey,
-                    "targetFolderPath", normalizedTargetFolderPath,
-                    "storagePathsFromRoot", setStoragePaths,
-                    "fileNames", setFileNames,
-                    "count", setStoragePaths.size()
-            ));
+            rows.add(new TargetRow(storageProviderId, storageProvider.getName(), attachmentSetDataKey, normalizedTargetFolderPath, storageItemMetadata, files));
+        }
+
+        var storagePaths = new ArrayList<String>();
+        var fileNames = new ArrayList<String>();
+        var results = new ArrayList<Map<String, Object>>();
+        var createdFolders = new HashSet<String>();
+        var summaryDocuments = new ArrayList<Map<String, Object>>();
+        var attachmentCount = rows.stream().mapToInt(row -> row.files().size()).sum();
+
+        for (var row : rows) {
+            var setStoragePaths = new ArrayList<String>();
+            var setFileNames = new ArrayList<String>();
+
+            for (var file : row.files()) {
+                // If the task fails or is interrupted, staff can see which files may already exist at the target.
+                var startedResults = new ArrayList<>(results);
+                startedResults.add(row.result(append(setStoragePaths, file.path()), append(setFileNames, file.name())));
+
+                StorageDocument storedDocument;
+                try {
+                    storedDocument = context.runExternalCall(
+                            Map.of(OUTPUT_NAME_RESULTS, startedResults),
+                            ProcessTaskExecutionStep.StoringAttachments,
+                            storagePaths.size() + 1,
+                            attachmentCount,
+                            FILE_LIMIT,
+                            () -> storeFile(row, file, createdFolders)
+                    );
+                } catch (InterruptedException | TimeoutException e) {
+                    if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                    throw new ProcessNodeExecutionExceptionUnknown(
+                            e,
+                            "Das Speichern der Anlage %s beim Speicheranbieter %d wurde %s. Die Datei kann trotzdem gespeichert worden sein. %s",
+                            StringUtils.quote(file.attachment().getFileName()),
+                            row.storageProviderId(),
+                            e instanceof TimeoutException ? "nach %d Minuten abgebrochen".formatted(FILE_LIMIT.toMinutes()) : "unterbrochen",
+                            REMAINS_AT_TARGET
+                    ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+                } catch (ProcessNodeExecutionExceptionTaskConflict | RuntimeException e) {
+                    // This file was not started, so without an earlier one nothing is at the target, not even a folder.
+                    if (storagePaths.isEmpty()) throw e;
+                    if (e instanceof RuntimeException) throw storingFailed(row, file, e);
+                    var message = "Die Aufgabe wurde beendet, bevor alle Anlagen gespeichert waren. " + REMAINS_AT_TARGET;
+                    throw new ProcessNodeExecutionExceptionTaskConflict(message, message);
+                }
+
+                storagePaths.add(storedDocument.getPathFromRoot());
+                fileNames.add(storedDocument.getName());
+                setStoragePaths.add(storedDocument.getPathFromRoot());
+                setFileNames.add(storedDocument.getName());
+                summaryDocuments.add(Map.of(
+                        "providerName", row.storageProviderName(),
+                        "path", storedDocument.getPathFromRoot(),
+                        "fileName", storedDocument.getName(),
+                        "attachmentKey", file.attachment().getKey(),
+                        "dataKey", row.attachmentSetDataKey()
+                ));
+            }
+
+            results.add(row.result(setStoragePaths, setFileNames));
         }
 
         var metadata = new HashMap<String, Object>();
@@ -575,6 +623,65 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 .setNodeData(metadata)
                 .setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null,
                         Map.of(ExecutionSummaryMarkdown.DOCUMENTS, summaryDocuments)));
+    }
+
+    /** Creates the folders, reads the attachment, checks it for viruses and stores it. */
+    @Nonnull
+    private StorageDocument storeFile(@Nonnull TargetRow row,
+                                      @Nonnull TargetFile file,
+                                      @Nonnull HashSet<String> createdFolders) throws ProcessNodeExecutionException {
+        ensureParentFolders(row.storageProviderId(), file.path(), createdFolders);
+
+        try (var attachmentContent = storageService.getDocumentContent(
+                file.attachment().getStorageProviderId(),
+                file.attachment().getStoragePathFromRoot()
+        )) {
+            return storageService.storeDocument(
+                    row.storageProviderId(),
+                    file.path(),
+                    attachmentContent,
+                    row.metadata()
+            );
+        } catch (IOException | ResponseException | RuntimeException e) {
+            throw storingFailed(row, file, e);
+        }
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException storingFailed(@Nonnull TargetRow row, @Nonnull TargetFile file, @Nonnull Exception cause) {
+        return new ProcessNodeExecutionExceptionUnknown(
+                cause,
+                "Beim Speichern der Anlage %s beim Speicheranbieter %d ist ein Fehler aufgetreten. %s",
+                StringUtils.quote(file.attachment().getFileName()),
+                row.storageProviderId(),
+                REMAINS_AT_TARGET
+        ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+    }
+
+    private record TargetFile(@Nonnull ProcessInstanceAttachmentEntity attachment, @Nonnull String path, @Nonnull String name) {}
+
+    private record TargetRow(@Nonnull Integer storageProviderId,
+                             @Nonnull String storageProviderName,
+                             @Nonnull String attachmentSetDataKey,
+                             @Nonnull String targetFolderPath,
+                             @Nonnull StorageItemMetadata metadata,
+                             @Nonnull List<TargetFile> files) {
+        @Nonnull
+        private Map<String, Object> result(@Nonnull List<String> storagePaths, @Nonnull List<String> fileNames) {
+            return Map.of(
+                    "storageProviderId", storageProviderId,
+                    "attachmentSetDataKey", attachmentSetDataKey,
+                    "targetFolderPath", targetFolderPath,
+                    "storagePathsFromRoot", storagePaths,
+                    "fileNames", fileNames,
+                    "count", storagePaths.size()
+            );
+        }
+    }
+
+    @Nonnull
+    private static List<String> append(@Nonnull List<String> values, @Nonnull String value) {
+        return Stream.concat(values.stream(), Stream.of(value)).toList();
     }
 
     @Nonnull
@@ -1093,13 +1200,14 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
 
             try {
                 storageService.createFolder(storageProviderId, folderPath);
-            } catch (ResponseException e) {
+            } catch (ResponseException | RuntimeException e) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
-                        "Beim Anlegen des Zielordners %s beim Speicheranbieter %d ist ein Fehler aufgetreten.",
+                        "Beim Anlegen des Zielordners %s beim Speicheranbieter %d ist ein Fehler aufgetreten. %s",
                         StringUtils.quote(folderPath),
-                        storageProviderId
-                );
+                        storageProviderId,
+                        REMAINS_AT_TARGET
+                ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
             }
         }
     }

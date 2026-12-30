@@ -165,9 +165,21 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                                       @Nonnull Duration limit,
                                                       @Nonnull ExternalRequestGuard.Request<T, E> call)
             throws E, ProcessNodeExecutionException, InterruptedException, TimeoutException {
+        return runExternalCall(nodeData, step, null, null, limit, call);
+    }
+
+    /** Runs a call for one of several items, e.g. for the third of seven attachments. */
+    @Nullable
+    public <T, E extends Exception> T runExternalCall(@Nonnull Map<String, Object> nodeData,
+                                                      @Nonnull ProcessTaskExecutionStep step,
+                                                      @Nullable Integer current,
+                                                      @Nullable Integer total,
+                                                      @Nonnull Duration limit,
+                                                      @Nonnull ExternalRequestGuard.Request<T, E> call)
+            throws E, ProcessNodeExecutionException, InterruptedException, TimeoutException {
         var answer = new FutureTask<T>(call::send);
         startExternalCall(nodeData, () -> Thread.ofVirtual().name("external-call").start(answer));
-        reportStep(step);
+        stepReporter.report(step, current, total);
         try {
             return answer.get(limit.toMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException exception) {

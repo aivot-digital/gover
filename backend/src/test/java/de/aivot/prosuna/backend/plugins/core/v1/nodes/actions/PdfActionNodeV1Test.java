@@ -3,9 +3,11 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
@@ -26,6 +28,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
@@ -58,11 +61,15 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,8 +81,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -94,6 +104,7 @@ class PdfActionNodeV1Test {
     private ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private AssetService assetService;
     private StorageService storageService;
+    private final HttpServiceProperties httpServiceProperties = new HttpServiceProperties();
     private PdfActionNodeV1 node;
 
     @BeforeEach
@@ -313,6 +324,45 @@ class PdfActionNodeV1Test {
         verify(pdfService, never()).generatePdfFromHtml(anyString(), anyString(), anyString());
     }
 
+    /** The attachment does not exist yet if the conversion fails or is interrupted. */
+    @Test
+    void init_RecordsTheFileBeforeTheConversionAndReportsTheStep() throws Exception {
+        var events = new CopyOnWriteArrayList<Object>();
+        when(pdfService.generatePdfFromHtml(anyString(), anyString(), anyString())).thenAnswer(call -> {
+            events.add("convert");
+            return new byte[1];
+        });
+
+        node.init(new ProcessNodeExecutionInitContext<>(logger(), processNode(), processInstance(), task(), null,
+                new ProcessExecutionData(), codeConfiguration("<html><body>Dokument</body></html>"), new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    events.add(nodeData);
+                    call.run();
+                },
+                (step, current, total) -> events.add(step)));
+
+        assertTrue(node.runsOutsideTransaction());
+        assertEquals(Map.of("fileName", "report.pdf", "mimeType", "application/pdf"), events.getFirst());
+        // The call runs on a thread of its own, so it can start before or after the report.
+        assertEquals(Set.of(ProcessTaskExecutionStep.CreatingDocument, "convert"), Set.copyOf(events.subList(1, events.size())));
+    }
+
+    /** The client also limits its requests, unless the read timeout is 0. The limit must not end them earlier. */
+    @ParameterizedTest
+    @CsvSource({"2, 60, PT1M12S", "2, 0, P1DT12S"})
+    void init_FailsWithoutAnAttachmentIfTheLimitExpires(long connectionTimeout, long readTimeout, Duration limit) throws Exception {
+        httpServiceProperties.setConnectionTimeoutSeconds(connectionTimeout);
+        httpServiceProperties.setReadTimeoutSeconds(readTimeout);
+        var context = spy(context("<html><body>Dokument</body></html>"));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(limit), any());
+        assertEquals("Die PDF-Erstellung wurde unterbrochen.", exception.getMessage());
+        verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
+    }
+
     @Test
     void init_RendererFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
         var cause = new IOException("Gotenberg internal host rejected 100% of content");
@@ -393,7 +443,7 @@ class PdfActionNodeV1Test {
     }
 
     @Test
-    void passesThroughProcessDataAndRecordsOnlyTheSourceOfAnInlineTemplate() throws Exception {
+    void leavesProcessDataToThePlatformAndRecordsOnlyTheSourceOfAnInlineTemplate() throws Exception {
         var html = "<p>Grüße {{ $.person }} {{ $$.caseNumber }} {{ _.pruefung.result }}</p>";
         var configuration = codeConfiguration(html);
         configuration.contentHtmlSource = null;
@@ -405,7 +455,7 @@ class PdfActionNodeV1Test {
         var result = node.init(context(configuration, data));
 
         verify(pdfService).generatePdfFromHtml("<p>Grüße Lina DAV-42 Bestätigt</p>", "", "");
-        assertEquals(Map.of("person", "Lina"), result.getProcessData());
+        assertNull(result.getProcessData());
         assertEquals(ExecutionSummaryMarkdown.withMetadata(null, Map.of(
                 "templateSource", PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE,
                 "templateSourceSha256", DigestUtils.sha256Hex(html)
@@ -560,7 +610,8 @@ class PdfActionNodeV1Test {
                 templateRenderService,
                 processInstanceAttachmentService,
                 processInstanceAttachmentSetService,
-                htmlTemplateInputElementResolver
+                htmlTemplateInputElementResolver,
+                httpServiceProperties
         );
     }
 

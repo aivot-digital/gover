@@ -49,6 +49,7 @@ The node sends a message. Authors choose between automatic sending and a staff r
 
 - Build the automatic and manual paths so that both end in the same result-building method. Otherwise the outputs drift apart.
 - The node does not send anything itself. Sending outside the communication request bypasses delivery tracking and the history.
+- A node with a communication request stays in the transaction, so do not override `runsOutsideTransaction()`. The exceptions are listed under „Result rules“ in [SKILL.md](../SKILL.md). `EMailActionNodeV1` runs outside the transaction because it passes its e-mail to the mail server itself.
 
 ## Tests
 

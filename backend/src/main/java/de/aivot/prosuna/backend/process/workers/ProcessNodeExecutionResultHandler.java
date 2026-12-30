@@ -46,6 +46,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -935,6 +937,23 @@ public class ProcessNodeExecutionResultHandler {
             return;
         }
 
+        var previousUser = previousAssignedUser;
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+            return;
+        }
+        // The assignment can still roll back and may then be stored again, but a mail cannot be taken back. No mail is sent
+        // if only the acknowledgement of the commit is lost, because the assignment then counts as stored.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+            }
+        });
+    }
+
+    private void sendAssignmentMails(@Nonnull HandlerContext<?, ?> context, @Nonnull UserEntity assignedUser,
+                                     @Nullable UserEntity previousAssignedUser, boolean isReassignment) {
         // The mail service skips the triggering user but still notifies their deputies, so always call it.
         try {
             processTaskMailService.sendAssigned(
@@ -944,10 +963,10 @@ public class ProcessNodeExecutionResultHandler {
                     context.processInstanceTask,
                     context.currentNode,
                     context.provider,
-                    previousAssignedUserId != null
+                    isReassignment
             );
         } catch (Exception e) {
-            context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
             ).setHistoryMessage(
@@ -967,7 +986,7 @@ public class ProcessNodeExecutionResultHandler {
                         context.provider
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -976,6 +995,14 @@ public class ProcessNodeExecutionResultHandler {
                 ));
             }
         }
+    }
+
+    /**
+     * After the commit, the transaction of the assignment no longer stores anything but still holds its connection.
+     * Waiting for a second one could exhaust the pool while the mail server is down, so another thread stores the entry.
+     */
+    private void logMailFailure(@Nonnull HandlerContext<?, ?> context, @Nonnull ProcessNodeExecutionException failure) {
+        Thread.ofVirtual().name("mail-failure").start(() -> context.logger.logException(failure));
     }
 
     private static boolean isSameUser(@Nullable UserEntity user1, @Nullable UserEntity user2) {

@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
@@ -134,6 +135,16 @@ class PdfServiceTest {
         resolvePdfDepartmentMethod = PdfService.class
                 .getDeclaredMethod("resolvePdfDepartment", FormLayoutElement.class, Integer.class);
         resolvePdfDepartmentMethod.setAccessible(true);
+    }
+
+    /** The document can contain case data, so an element must not send it after its task has ended. */
+    @Test
+    void generatePdfFromHtmlSendsNothingAfterTheTaskHasEnded() throws Exception {
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> pdfService.generatePdfFromHtml("<body>Bescheid</body>", null, null));
+        }
+        verify(httpService, never()).postMultipart(any(), any());
     }
 
     @Test

@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.services;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
@@ -503,7 +504,7 @@ public class PdfService {
         try {
             HttpResponse<byte[]> response;
             try {
-                response = httpService.postMultipart(convertUri, multipart);
+                response = ExternalRequestGuard.send(() -> httpService.postMultipart(convertUri, multipart));
             } catch (HttpConnectionException e) {
                 throw new IOException("Failed to generate PDF with Gotenberg.", e);
             }

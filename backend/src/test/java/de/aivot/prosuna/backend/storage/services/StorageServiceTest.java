@@ -34,11 +34,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -48,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -77,6 +80,9 @@ class StorageServiceTest {
 
     @Mock
     private AVService avService;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @Mock
     private StorageProviderDefinition<Object> storageProviderDefinition;
@@ -126,6 +132,40 @@ class StorageServiceTest {
         verify(storageProviderDefinition, never()).retrieveDocumentContent(any(), any());
 
         assertSame(content, storageService.getDocumentContent(1, "/report.txt"));
+    }
+
+    /** An element that runs without a transaction stores its files after its task may have ended. */
+    @Test
+    void storesNothingAtTheProviderAfterTheTaskHasEnded() throws Exception {
+        var provider = createWritableProvider();
+        var remainingRequests = new ArrayList<>(List.of("scan"));
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> storageService.createFolder(1, "/folder/"));
+            assertThrows(ExternalRequestGuard.RefusedException.class, this::storeReport);
+        }
+        verify(avService, never()).testFile(any(InputStream.class), anyString());
+
+        // The task ends during the scan, so the file must not be uploaded anymore.
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (remainingRequests.isEmpty()) return false;
+            remainingRequests.removeFirst();
+            request.run();
+            return true;
+        })) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, this::storeReport);
+        }
+        verify(avService).testFile(any(InputStream.class), eq("/folder/report.txt"));
+        verify(storageProviderDefinition, never()).createFolder(any(), any());
+        verify(storageProviderDefinition, never()).storeDocument(any(), any(), any(), any());
+        verifyNoInteractions(storageIndexItemRepository, assetRepository);
+    }
+
+    private void storeReport() throws ResponseException {
+        storageService.storeDocument(1, "/folder/report.txt", new byte[4], StorageItemMetadata.empty());
     }
 
     @Test
@@ -281,6 +321,7 @@ class StorageServiceTest {
                 assetRepository,
                 knownExtensionsService,
                 avService,
+                transactionManager,
                 DataSize.ofMegabytes(500)
         );
 
@@ -343,6 +384,7 @@ class StorageServiceTest {
                 assetRepository,
                 knownExtensionsService,
                 avService,
+                transactionManager,
                 DataSize.ofMegabytes(500)
         );
     }

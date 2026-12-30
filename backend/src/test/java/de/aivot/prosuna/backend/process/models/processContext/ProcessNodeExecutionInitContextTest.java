@@ -56,6 +56,14 @@ class ProcessNodeExecutionInitContextTest {
     }
 
     @Test
+    void reportsWhichOfSeveralItemsTheCallIsFor() throws Exception {
+        context((nodeData, call) -> call.run()).runExternalCall(
+                NODE_DATA, ProcessTaskExecutionStep.StoringAttachments, 3, 7, LONG, () -> null);
+
+        assertEquals(List.of("StoringAttachments 3/7"), events);
+    }
+
+    @Test
     void sendsNothingIfTheStarterRefuses() {
         var ended = new ProcessNodeExecutionExceptionTaskConflict("ended", "ended");
         var context = context((nodeData, call) -> { throw ended; });
@@ -124,6 +132,6 @@ class ProcessNodeExecutionInitContextTest {
     private ProcessNodeExecutionInitContext<Object> context(ProcessNodeExecutionInitContext.ExternalCallStarter starter) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), new ProcessNodeEntity(),
                 new ProcessInstanceEntity(), new ProcessInstanceTaskEntity(), null, new ProcessExecutionData(), new Object(),
-                new EffectiveElementValues(), starter, (step, current, total) -> events.add(step.name()));
+                new EffectiveElementValues(), starter, (step, current, total) -> events.add(step.name() + (total == null ? "" : " " + current + "/" + total)));
     }
 }

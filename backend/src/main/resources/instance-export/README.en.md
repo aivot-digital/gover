@@ -74,6 +74,10 @@ In `changes.json`, look for the old value under `before` and the new one under
 `after`. If `before` says “Rathaus” and `after` says “Stadtpark”, the event
 moved from the town hall to the city park.
 
+If a task has failed or was aborted, `node-data.json` can show what was meant to
+be sent, created or stored, such as the addresses and subject of an e-mail. It
+does not show whether this happened.
+
 ## How is the package organized?
 
 This example shows a package with two tasks. Numbers and file names in your
