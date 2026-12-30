@@ -14,6 +14,8 @@ export interface IdentitySelectionApi {
         origin: string,
     ) => string;
     setEmailIdentity: (identityId: string, emailAddress: string) => Promise<IdentitySlot>;
+    /** Confirms the address of a pending email identity with the code sent to it. */
+    confirmEmailIdentity: (identityId: string, code: string) => Promise<IdentitySlot>;
     clearIdentity: (identityId: string) => Promise<void>;
     selectCommunication: (
         identityId: string,

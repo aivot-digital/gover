@@ -12,6 +12,9 @@ export interface IdentityConfigElementSlot {
     title: string | null;
     description: string | null;
     allowsMail: boolean | null;
+    requiresMailConfirmation?: boolean | null;
+    /** Exact addresses or `*@domain`. A list always requires the confirmation. */
+    allowedMailAddresses?: string[] | null;
     isOptional: boolean | null;
     options: IdentityConfigElementOption[] | null;
 }

@@ -11,6 +11,7 @@ public enum MailTemplate implements Identifiable<String> {
     DepartmentMembershipRoleChanged("department-membership-role-changed", DepartmentNotificationMembershipChangedUserConfigDefinition.KEY),
 
     GenericEmailMessage("generic-email-message", null),
+    IdentityEmailCode("identity-email-code", null),
 
     SmtpTest("smtp-test", null),
     StaffAccountCredentials("staff-account-credentials", null),
