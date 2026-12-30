@@ -43,7 +43,6 @@ import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -791,29 +790,6 @@ final class DataReviewForm {
             return list.stream().map(EffectiveReplicatingContainerLayoutElementValue.class::cast).toList();
         }
         return JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
-    }
-
-    /** The keys that the inputs with a value have in the review, also in rows. */
-    @Nonnull
-    static Set<String> valueKeys(@Nonnull Map<String, Object> values) {
-        var keys = new HashSet<String>();
-        collectValueKeys(values, "", keys);
-        return keys;
-    }
-
-    private static void collectValueKeys(@Nonnull Map<?, ?> values, @Nonnull String keyPrefix, @Nonnull Set<String> keys) {
-        values.forEach((id, value) -> {
-            keys.add(keyPrefix + id);
-            if (value instanceof List<?> rows) {
-                for (var index = 0; index < rows.size(); index++) {
-                    if (rows.get(index) instanceof EffectiveReplicatingContainerLayoutElementValue row && row.getValues() != null) {
-                        collectValueKeys(row.getValues(), rowKey(keyPrefix + id, row.getId(), index), keys);
-                    } else if (rows.get(index) instanceof Map<?, ?> row && row.get("values") instanceof Map<?, ?> rowValues) {
-                        collectValueKeys(rowValues, rowKey(keyPrefix + id, (String) row.get("id"), index), keys);
-                    }
-                }
-            }
-        });
     }
 
     /** The data keys of the inputs with a value by their key in the review. An input without a data key has an empty one. */
