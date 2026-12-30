@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
  * @param dataKeys the data keys that the inputs of {@code values} had at the last hand-over, by the key of the input in the
  *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
- * @param inputFields the key of the field by the key of each input that belonged to a group at the last hand-over
+ * @param inputFields the key of the field by the key of each input at the last hand-over, see {@link DataReviewForm#inputFields}
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
  *                the key of the list in the review. They tell which rows follow when the default computes other ones.
  * @param fields  the visible fields at the last hand-over with their current rating
@@ -77,7 +77,7 @@ record DataReviewState(
     }
 
     @Nonnull
-    private static Map<String, String> texts(@Nullable Object value) {
+    static Map<String, String> texts(@Nullable Object value) {
         return value instanceof Map<?, ?> map ? map.entrySet().stream()
                 .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of();
     }

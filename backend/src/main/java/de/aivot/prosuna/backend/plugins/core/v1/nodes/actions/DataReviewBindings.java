@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
-import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
@@ -18,7 +17,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -30,17 +28,20 @@ import java.util.stream.Stream;
  *
  * @param inputs       the section and the data key by the key of the input in the review. The entries of a list without
  *                     a row ID apply to rows that somebody added since.
+ * @param inputFields  the field that contained each input, see {@link DataReviewForm#inputFields}. A rating covers the
+ *                     inputs that its field contained.
  * @param computedRows the IDs of the rows that lists took from their default, by the key of the list
  */
-record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<String, Set<String>> computedRows) {
+record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<String, String> inputFields, @Nonnull Map<String, Set<String>> computedRows) {
     static final String FIELD_ID = DataReviewForm.id("bindings");
     static final String REVIEWED = "reviewed";
     static final String INTERNAL = "internal";
     private static final String INPUTS = "inputs";
+    private static final String INPUT_FIELDS = "inputFields";
     private static final String COMPUTED_ROWS = "computedRows";
     private static final String REPLACED = "replaced";
 
-    static final DataReviewBindings NONE = new DataReviewBindings(Map.of(), Map.of());
+    static final DataReviewBindings NONE = new DataReviewBindings(Map.of(), Map.of(), Map.of());
 
     /** {@code null} if the form did not receive any bindings yet. */
     @Nullable
@@ -48,16 +49,12 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         if (!(values.getLiteral(FIELD_ID) instanceof Map<?, ?> stored)) {
             return null;
         }
-        var inputs = new TreeMap<String, String>();
-        if (stored.get(INPUTS) instanceof Map<?, ?> map) {
-            map.forEach((key, binding) -> inputs.put(String.valueOf(key), String.valueOf(binding)));
-        }
         var computedRows = new TreeMap<String, Set<String>>();
         if (stored.get(COMPUTED_ROWS) instanceof Map<?, ?> map) {
             map.forEach((key, ids) -> computedRows.put(String.valueOf(key), ids instanceof List<?> list
                     ? list.stream().map(String::valueOf).collect(Collectors.toCollection(TreeSet::new)) : Set.of()));
         }
-        return new DataReviewBindings(inputs, computedRows);
+        return new DataReviewBindings(DataReviewState.texts(stored.get(INPUTS)), DataReviewState.texts(stored.get(INPUT_FIELDS)), computedRows);
     }
 
     /**
@@ -79,6 +76,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         }
         var stored = new LinkedHashMap<String, Object>();
         stored.put(INPUTS, new TreeMap<>(inputs));
+        stored.put(INPUT_FIELDS, new TreeMap<>(inputFields));
         stored.put(COMPUTED_ROWS, computedRows.entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue()), (first, second) -> first, TreeMap::new)));
         if (!replacedFields.isEmpty()) {
@@ -96,7 +94,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             all.addAll(current);
             return all;
         }));
-        return new DataReviewBindings(inputs, rows);
+        return new DataReviewBindings(inputs, inputFields, rows);
     }
 
     /**
@@ -115,8 +113,14 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         // Inputs that wrongly share their ID get all of their bindings, so that they do not replace each other each time.
         var found = new TreeMap<String, Set<String>>();
         sections.forEach((section, definition) -> collect(DataReviewForm.displayedInputs(definition, states), section, "", "", states, found));
-        var current = new DataReviewBindings(new TreeMap<>(inputs), computedRows);
+        var current = new DataReviewBindings(new TreeMap<>(inputs), new TreeMap<>(DataReviewForm.inputFields(sections.get(REVIEWED), states)), computedRows);
         found.forEach((key, bindings) -> current.inputs.put(key, String.join("|", bindings)));
+        // Fields that are hidden for now keep their inputs, so that their ratings can come back with them.
+        inputFields.forEach((key, field) -> {
+            if (!current.inputFields.containsKey(field)) {
+                current.inputFields.putIfAbsent(key, field);
+            }
+        });
         sections.forEach((section, definition) ->
                 replaceInFields(DataReviewForm.fields(definition, states), INTERNAL.equals(section), "", "", states, current, values, replacedFields));
         return current;
@@ -133,7 +137,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             var newRow = newRowPrefix + id + "//";
             var noStates = new ComputedElementStates();
             collect(rowInputs(list, noStates), section, newRow, newRow, noStates, found);
-            forEachRow(keyPrefix, list, states, (row, rowKey) -> collect(rowInputs(list, row.getStates()), section, rowKey, newRow, row.getStates(), found));
+            DataReviewForm.forEachRow(list, keyPrefix + id, states, (row, rowKey) -> collect(rowInputs(list, row.getStates()), section, rowKey, newRow, row.getStates(), found));
         });
     }
 
@@ -141,11 +145,12 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
                                  @Nonnull ComputedElementStates states, @Nonnull DataReviewBindings current,
                                  @Nonnull AuthoredElementValues values, @Nonnull Set<String> replacedFields) {
         for (var field : fields) {
-            if (!replaceInputs(DataReviewForm.displayedInputs(field, states).toList(), DataReviewForm.rowContainer(field) != null, isInternal,
-                    keyPrefix, newRowPrefix, states, current, values, replacedFields)) {
+            var hasOtherData = replaceInputs(DataReviewForm.displayedInputs(field, states).toList(), DataReviewForm.rowContainer(field) != null, isInternal,
+                    keyPrefix, newRowPrefix, states, current, values, replacedFields);
+            var choice = values.getLiteral(DataReviewForm.choiceId(field));
+            if (!hasOtherData && !(DataReviewForm.isRating(choice) && hasOtherInputs(keyPrefix + field.getId(), current))) {
                 continue;
             }
-            var choice = values.getLiteral(DataReviewForm.choiceId(field));
             // Nobody has to look at a locked field without a choice again, because nobody decided about it.
             if (choice != null || isInternal) {
                 replacedFields.add(DataReviewForm.label(field));
@@ -154,6 +159,20 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
                 List.of(DataReviewForm.choiceId(field), DataReviewForm.noteId(field), DataReviewForm.changeNoteId(field)).forEach(values::remove);
             }
         }
+    }
+
+    /** Whether a field contains inputs that it did not contain when somebody rated it. Rows do not count, because computed ones can have other IDs each time. */
+    private boolean hasOtherInputs(@Nonnull String fieldKey, @Nonnull DataReviewBindings current) {
+        var rated = inputsOf(fieldKey);
+        return !rated.isEmpty() && !rated.containsAll(current.inputsOf(fieldKey));
+    }
+
+    @Nonnull
+    private Set<String> inputsOf(@Nonnull String fieldKey) {
+        return inputFields.entrySet().stream()
+                .filter(entry -> entry.getValue().equals(fieldKey))
+                .map(entry -> entry.getKey().replaceAll("/[^/]*/", "//"))
+                .collect(Collectors.toSet());
     }
 
     /**
@@ -179,7 +198,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
                 continue;
             }
             var newRow = newRowPrefix + id + "//";
-            forEachRow(keyPrefix, list, states, (row, rowKey) -> rows.stream()
+            DataReviewForm.forEachRow(list, keyPrefix + id, states, (row, rowKey) -> rows.stream()
                     .filter(entered -> row.getId() != null && row.getId().equals(entered.getId()) && entered.getValues() != null)
                     .findFirst()
                     .ifPresent(entered -> {
@@ -201,14 +220,4 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         return list.getChildren().stream().flatMap(child -> DataReviewForm.displayedInputs(child, rowStates));
     }
 
-    private static void forEachRow(@Nonnull String keyPrefix, @Nonnull ReplicatingContainerLayoutElement list, @Nonnull ComputedElementStates states,
-                                   @Nonnull BiConsumer<ComputedElementSubState, String> action) {
-        var state = states.get(list.getId());
-        if (state != null && state.getSubStates() != null) {
-            for (var index = 0; index < state.getSubStates().size(); index++) {
-                var row = state.getSubStates().get(index);
-                action.accept(row, DataReviewForm.rowKey(keyPrefix + list.getId(), row.getId(), index));
-            }
-        }
-    }
 }

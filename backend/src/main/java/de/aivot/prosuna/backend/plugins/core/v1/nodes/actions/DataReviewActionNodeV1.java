@@ -789,7 +789,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * one, that field decides. A field that was hidden has lost the corrected value.
      *
      * @param fieldIds    the keys of the rated fields
-     * @param inputFields the keys of these fields by the keys of their inputs, see {@link #inputFields}
+     * @param inputFields the keys of these fields by the keys of their inputs, see {@link DataReviewForm#inputFields}
      * @param values      the values of these fields
      */
     @Nonnull
@@ -841,18 +841,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return openProposals(configuration, history.stream()
                         .filter(entry -> entry.action() != Action.Corrected || handedOver.contains(entry.elementId())).toList(),
                 review.fields().stream().map(ReviewedField::id).collect(Collectors.toSet()),
-                inputFields(review),
+                inputFields(configuration, review),
                 review.derived().getEffectiveValues());
-    }
-
-    /** The key of the field by the key of each input in a group, which can move to another group. */
-    @Nonnull
-    private static Map<String, String> inputFields(@Nonnull Review review) {
-        var inputFields = new HashMap<String, String>();
-        review.fields().forEach(field -> field.inputKeys().stream()
-                .filter(key -> !key.equals(field.id()))
-                .forEach(key -> inputFields.put(key, field.id())));
-        return inputFields;
     }
 
     /**
@@ -1787,7 +1777,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
         var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
         var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)))
-                .withInputs(dataKeys(configuration.dataDefinition, review.derived()), dataKeys(configuration.internalInformation, internalDerived), inputFields(review))
+                .withInputs(dataKeys(configuration.dataDefinition, review.derived()), dataKeys(configuration.internalInformation, internalDerived), inputFields(configuration, review))
                 .withComputedRows(lockStaffInputs(context, update, new ElementDerivationOptions()).computedRows());
         handOverFiles(context, configuration, state, review.derived());
 
@@ -2255,17 +2245,18 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         proposal.elementId(), proposal.label(), Action.Agreed, null, List.of(), false))
                 .forEach(history::add);
         var dataKeys = dataKeys(configuration.dataDefinition, review.derived());
+        var inputFields = inputFields(configuration, review);
         var stillOpen = openProposals(configuration, review, Stream.concat(review.state().history().stream(), history.stream()).toList());
         var fields = review.fields().stream()
                 .map(field -> new DataReviewState.Field(field.id(), field.label(),
-                        field.isAnswered() || hasOtherData(field, review.state().dataKeys(), dataKeys) || field.previousRating() == null || field.previousRating() == Action.NotRated || stillOpen.containsKey(field.id())
+                        field.isAnswered() || hasOtherData(field, review.state(), dataKeys, inputFields) || field.previousRating() == null || field.previousRating() == Action.NotRated || stillOpen.containsKey(field.id())
                                 ? Action.NotRated
                                 : Action.Correct,
                         null))
                 .toList();
         var state = review.state().next(review.state().round() + 1, review.state().remark(), null,
                         review.derived().getEffectiveValues(), review.state().internalValues(), fields, history)
-                .withInputs(dataKeys, review.state().internalDataKeys(), inputFields(review))
+                .withInputs(dataKeys, review.state().internalDataKeys(), inputFields)
                 .withComputedRows(loaded.computedRows());
         handOverFiles(context, configuration, state, review.derived());
 
@@ -2308,11 +2299,19 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return Optional.of(result);
     }
 
-    /** A rating does not carry over to other data, not even if they have the same value. */
-    private static boolean hasOtherData(@Nonnull ReviewedField field, @Nonnull Map<String, String> lastDataKeys, @Nonnull Map<String, String> dataKeys) {
-        return field.inputKeys().stream()
-                .filter(key -> dataKeys.containsKey(key) && lastDataKeys.containsKey(key))
-                .anyMatch(key -> !dataKeys.get(key).equals(lastDataKeys.get(key)));
+    /** A rating does not carry over to other data, not even if they have the same value, or to inputs that the field did not contain. */
+    private static boolean hasOtherData(@Nonnull ReviewedField field, @Nonnull DataReviewState state, @Nonnull Map<String, String> dataKeys,
+                                        @Nonnull Map<String, String> inputFields) {
+        return inputFields.entrySet().stream()
+                .filter(entry -> entry.getValue().equals(field.id()))
+                .map(Map.Entry::getKey)
+                .anyMatch(key -> !field.id().equals(state.inputFields().get(key))
+                        || dataKeys.containsKey(key) && !dataKeys.get(key).equals(state.dataKeys().getOrDefault(key, dataKeys.get(key))));
+    }
+
+    @Nonnull
+    private static Map<String, String> inputFields(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review) {
+        return DataReviewForm.inputFields(configuration.dataDefinition, review.derived().getElementStates());
     }
 
     /** The platform has already replaced inputs for locked fields with the values of the last hand-over. */
@@ -2679,7 +2678,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                       @Nonnull List<Action> choices,
                                       @Nonnull Inputs inputs) {
         for (var field : candidates) {
-            if (!DataReviewForm.isVisible(field, derived)) {
+            if (!DataReviewForm.isVisible(field, derived.getElementStates())) {
                 continue;
             }
             var reviewed = reviewed(field, row, state, before, derived, choices, inputs);
@@ -2734,7 +2733,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 field,
                 row,
                 key,
-                DataReviewForm.displayedInputs(field, derived.getElementStates()).map(input -> keyPrefix + input.getId()).toList(),
                 (row == null ? "" : row.label()) + DataReviewForm.label(field),
                 state.rating(key),
                 choice,
@@ -3023,11 +3021,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /**
      * @param row            the row of the field, or {@code null} outside rows
      * @param id             the key of the field in the review: its element ID, in a row prefixed with the row's key
-     * @param inputKeys      the keys of the inputs that belong to the field, without those in rows
      * @param previousRating the rating at the last hand-over, or {@code null} if the field was not visible
      * @param choice         what staff or the participant chose for the field, or {@code null} without a choice
      */
-    private record ReviewedField(@Nonnull BaseFormElement element, @Nullable Row row, @Nonnull String id, @Nonnull List<String> inputKeys, @Nonnull String label,
+    private record ReviewedField(@Nonnull BaseFormElement element, @Nullable Row row, @Nonnull String id, @Nonnull String label,
                                  @Nullable Action previousRating, @Nullable Action choice,
                                  @Nullable String note, @Nonnull List<Change> changes, @Nonnull ComputedElementStates errors,
                                  boolean readOnly, boolean hasRepeatedRowIds) {

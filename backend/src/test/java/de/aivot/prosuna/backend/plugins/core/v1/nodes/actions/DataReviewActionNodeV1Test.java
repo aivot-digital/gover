@@ -2874,6 +2874,64 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aRatingOnlyCoversTheInputsThatItsGroupContained() throws Exception {
+        // The group contains the name, the district or both.
+        configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("person",
+                "({Musterstadt: [element.children[0]], Neustadt: [element.children[1]]})[ctx.effectiveValues.city] ?? element.children", text("name", "Name"), text("district", "Bezirk")));
+        var definition = configuration.dataDefinition;
+        for (var city : List.of("Neustadt", "Altdorf")) {
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>())
+                    .setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt", "district", "Nord")));
+            var update = othersCorrect(staffView().data()).putLiteral("city", city).putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Akte");
+            assertReplaced(EVENT_ACCEPT, update, "person");
+            assertErrors(staffErrors(EVENT_ACCEPT, deriveAgain(update)), choice("person"));
+
+            // The rating does not come back with the earlier input either, and it does not cover the other one.
+            deriveAgain(update.putLiteral("city", "Musterstadt"));
+            assertNull(update.getLiteral(choice("person")));
+            update.putLiteral(choice("person"), "correct").putLiteral("city", city);
+            assertReplaced(EVENT_ACCEPT, update, "person");
+
+            staffEvent(EVENT_ACCEPT, update.putLiteral(choice("person"), "correct"));
+            assertEquals(Map.of("name", "Ida Mustr", "city", city, "district", "Nord"), task.getProcessData());
+        }
+
+        // An input that was hidden and a new one in the rows of a list are not covered either.
+        var districts = new ReplicatingContainerLayoutElement();
+        districts.setId("districts");
+        districts.setLabel("Bezirke");
+        districts.setDestinationKey("districts");
+        districts.setChildren(List.of(text("code", "Kürzel"), text("district", "Bezirk")));
+        for (var group : List.of(
+                dynamic("person", "element.children", text("name", "Name"), visibleFor(text("district", "Bezirk"), "city", "Neustadt")),
+                dynamic("person", "[{...element.children[0], children: element.children[0].children.slice(0, ctx.effectiveValues.city === 'Neustadt' ? 2 : 1)}]", districts))) {
+            configuration.dataDefinition = group("data", text("city", "Ort"), group);
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(Map.of(
+                    "name", "Ida Mustr", "city", "Musterstadt", "district", "Nord", "districts", List.of(Map.of("code", "N", "district", "Nord")))));
+            var update = othersCorrect(staffView().data()).putLiteral("city", "Neustadt").putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Akte");
+            assertReplaced(EVENT_ACCEPT, update, "person");
+            staffEvent(EVENT_ACCEPT, update.putLiteral(choice("person"), "correct"));
+        }
+
+        // Everything that is left in the group has been rated.
+        configuration.dataDefinition = definition;
+        task.setNodeData(new HashMap<>()).setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Altdorf", "district", "Nord")));
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()).putLiteral("city", "Neustadt").putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Akte"));
+        assertEquals("Neustadt", task.getProcessData().get("city"));
+
+        // The same applies after a participant round, also if the new input has no value.
+        for (var district : Arrays.asList("Nord", null)) {
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                    .setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt")));
+            task.getProcessData().put("district", district);
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+            var view = participantView();
+            participantEvent(view, view.data().putLiteral("city", "Altdorf").putLiteral(choice("city"), "changed"));
+            assertNull(staffView().data().getLiteral(choice("person")));
+        }
+    }
+
+    @Test
     void aCorrectionThatLeftItsGroupNeedsNoAgreement() throws Exception {
         configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
         configuration.dataDefinition = group("data", text("city", "Ort"), dynamic("person",
@@ -2949,7 +3007,13 @@ class DataReviewActionNodeV1Test {
                 configuration.dataDefinition.addChild(file);
             }
             useFiles();
-            staffEvent(EVENT_ACCEPT, othersCorrect(correctName(staffView().data(), "Neu")));
+            var update = othersCorrect(correctName(staffView().data(), "Neu"));
+            if (!isInternal) {
+                // The rating was given while the group was still empty.
+                assertReplaced(EVENT_ACCEPT, update, "person");
+                assertEquals("B-2", update.getLiteral("file"));
+            }
+            staffEvent(EVENT_ACCEPT, othersCorrect(update));
             assertFiles("A-1", "B-2");
         }
 

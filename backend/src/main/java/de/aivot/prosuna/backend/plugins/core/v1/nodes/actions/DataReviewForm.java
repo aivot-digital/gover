@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -103,6 +104,11 @@ final class DataReviewForm {
     /** Whether the choice lets its author change the field, while all others judge the value that the form showed. */
     static boolean isEditing(@Nullable Object choice) {
         return Action.Corrected.key().equals(choice) || Action.Changed.key().equals(choice);
+    }
+
+    /** Whether staff judged the values of a field with this choice. */
+    static boolean isRating(@Nullable Object choice) {
+        return Action.Correct.key().equals(choice) || Action.CorrectionNeeded.key().equals(choice);
     }
 
     // region Fields
@@ -320,8 +326,8 @@ final class DataReviewForm {
         return ElementConfigurationErrors.describeElement(field);
     }
 
-    static boolean isVisible(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
-        var state = data.getElementStates().get(field.getId());
+    static boolean isVisible(@Nonnull BaseElement field, @Nonnull ComputedElementStates states) {
+        var state = states.get(field.getId());
         return state != null && Boolean.TRUE.equals(state.getVisible());
     }
 
@@ -437,6 +443,57 @@ final class DataReviewForm {
         return current instanceof LayoutElement<?> layout && !(current instanceof SummaryLayoutElement)
                 ? layout.getChildren().stream().flatMap(child -> displayedInputs(child, states))
                 : Stream.empty();
+    }
+
+    /**
+     * The key of the field that decides about each visible input, by the key of the input in the review. The inputs in rows
+     * have their own fields, unless their list or the group around it is rated as a whole. A field also belongs to itself.
+     */
+    @Nonnull
+    static Map<String, String> inputFields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var inputFields = new HashMap<String, String>();
+        collectInputFields(fields(definition, states), "", states, inputFields);
+        return inputFields;
+    }
+
+    private static void collectInputFields(@Nonnull List<BaseFormElement> fields, @Nonnull String keyPrefix, @Nonnull ComputedElementStates states,
+                                           @Nonnull Map<String, String> inputFields) {
+        for (var field : fields) {
+            var key = keyPrefix + field.getId();
+            if (!isVisible(field, states)) {
+                continue;
+            }
+            inputFields.put(key, key);
+            if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list) {
+                forEachRow(list, key, states, (row, rowKey) -> collectInputFields(rowFields(list, row.getStates()), rowKey, row.getStates(), inputFields));
+            } else {
+                collectInputFields(field, key, keyPrefix, states, inputFields);
+            }
+        }
+    }
+
+    private static void collectInputFields(@Nonnull BaseElement element, @Nonnull String fieldKey, @Nonnull String keyPrefix,
+                                           @Nonnull ComputedElementStates states, @Nonnull Map<String, String> inputFields) {
+        displayedInputs(element, states)
+                // Nobody sees the values of technical inputs.
+                .filter(input -> !Boolean.TRUE.equals(input.getTechnical()) && isVisible(input, states))
+                .forEach(input -> {
+                    var key = keyPrefix + input.getId();
+                    inputFields.put(key, fieldKey);
+                    if (input instanceof ReplicatingContainerLayoutElement list) {
+                        forEachRow(list, key, states, (row, rowKey) ->
+                                list.getChildren().forEach(child -> collectInputFields(child, fieldKey, rowKey, row.getStates(), inputFields)));
+                    }
+                });
+    }
+
+    /** @param action receives each row of the list with the prefix for the keys of its inputs */
+    static void forEachRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull String listKey, @Nonnull ComputedElementStates states,
+                           @Nonnull BiConsumer<ComputedElementSubState, String> action) {
+        var rows = subStates(list, states);
+        for (var index = 0; index < rows.size(); index++) {
+            action.accept(rows.get(index), rowKey(listKey, rows.get(index).getId(), index));
+        }
     }
 
     // endregion
