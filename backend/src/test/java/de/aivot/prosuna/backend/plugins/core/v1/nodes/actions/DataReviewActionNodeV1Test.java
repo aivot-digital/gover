@@ -3539,6 +3539,43 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aComputedListInAGroupFollowsItsSourceWhileSomebodyEditsOtherValuesOfTheGroup() throws Exception {
+        for (var names : List.of(new String[]{"Ada", "Kim", "Tom"}, new String[]{"Eve"})) {
+            for (var isStaff : List.of(true, false)) {
+                useFamily();
+                var request = staffView().data();
+                List.of("people", "family").forEach(id -> request.putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Bitte prüfen"));
+                staffEvent(EVENT_REQUEST_CORRECTION, request);
+                var view = participantView();
+                var input = view.data().putLiteral(choice("people"), "kept").putLiteral(note("people"), "Stimmt so")
+                        .putLiteral("street", "Weg 2").putLiteral(choice("family"), "changed");
+                AuthoredElementValues update;
+                if (isStaff) {
+                    participantEvent(view, input);
+                    update = staffView().data().putLiteral("street", "Weg 3").putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Akte");
+                    correctPeople(update, names);
+                    var shown = firstNames(deriveStaffInputs(staffView(), update));
+                    assertTrue(shown.containsAll(List.of(names)), shown.toString());
+                    // Staff remove outdated rows themselves.
+                    var rows = rows(update);
+                    rows.removeIf(row -> !List.of(names).contains(String.valueOf(row.getValues().getLiteral("firstName"))));
+                    update.putLiteral("children", rows);
+                } else {
+                    input.putLiteral("people", people(names)).putLiteral(choice("people"), "changed");
+                    // Nobody has seen the other rows yet.
+                    assertThrows(ResponseException.class, () -> participantEvent(view, input));
+                    assertEquals(List.of(names), firstNames(deriveLikeTheController(view, input)));
+                    participantEvent(view, input);
+                    update = othersCorrect(staffView().data());
+                }
+                staffEvent(EVENT_ACCEPT, update);
+                assertEquals(List.of(names), acceptedNames());
+                assertEquals(isStaff ? "Weg 3" : "Weg 2", task.getProcessData().get("street"));
+            }
+        }
+    }
+
+    @Test
     void anObjectionToAComputedListStaysOpenWhenItsDefaultAddsRows() throws Exception {
         configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
         for (var isGroup : List.of(false, true)) {
@@ -3588,9 +3625,16 @@ class DataReviewActionNodeV1Test {
 
     @Test
     void aComputedListThatStaffEmptiedStaysEmptyInAllLaterRounds() throws Exception {
-        for (var isGroup : List.of(false, true)) {
+        // Without people, the reference has no value and the function returns an empty list.
+        var function = new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(
+                "(ctx.effectiveValues.people ?? []).map(row => ({firstName: row.firstName}))"));
+        for (var variant : List.of("list", "group", "list with function", "group with function")) {
+            var isGroup = variant.startsWith("group");
             usePeople("Ada");
             task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).getProcessData().remove("children");
+            if (variant.endsWith("function")) {
+                element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setValue(function);
+            }
             if (isGroup) {
                 groupChildren();
             }
@@ -3604,7 +3648,7 @@ class DataReviewActionNodeV1Test {
                 update = staffView().data();
             }
             staffEvent(EVENT_ACCEPT, othersCorrect(update));
-            assertEquals(List.of(), DataReviewForm.rows(task.getProcessData().get("children")));
+            assertEquals(List.of(), DataReviewForm.rows(task.getProcessData().get("children")), variant);
         }
     }
 
