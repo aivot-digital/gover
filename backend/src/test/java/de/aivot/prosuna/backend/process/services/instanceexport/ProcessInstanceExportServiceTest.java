@@ -530,17 +530,21 @@ class ProcessInstanceExportServiceTest {
     void keepsExecutionNoticesOfReplacedAttemptsInTheHistory() throws Exception {
         when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
                 event(1, 2L, "Früherer Fehler"),
-                event(2, 2L, "Ergebnis unbekannt").setDetails(Map.of("executionNotice", true)))));
+                // An element that stops waiting for an answer logs a technical error.
+                event(2, 2L, "Ergebnis unbekannt").setTechnical(true).setHistoryRelevant(false).setMessage("Bitte prüfen")
+                        .setDetails(Map.of("executionNotice", true)))));
         var entries = unzip(service.download(actor, 17, full).bytes());
         var step = json.readTree(entries.get("tasks/002-3/task.json"));
         assertEquals(2, step.get("restartForTaskId").asInt());
         assertEquals(1, step.get("events").size());
         assertEquals("Ergebnis unbekannt", step.at("/events/0/title").asString());
+        assertEquals("Bitte prüfen", step.at("/events/0/message").asString());
         assertEquals(2, step.at("/events/0/taskId").asInt());
         assertFalse(step.at("/events/0").has("executionNotice"));
         var body = ArgumentCaptor.forClass(String.class);
         verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
         assertTrue(body.getValue().contains("Ergebnis unbekannt") && body.getValue().contains("Vorheriger Ausführungsversuch"));
+        assertTrue(body.getValue().contains("Bitte prüfen"));
     }
 
     /** A termination can keep a requested restart from ever creating the task that would show these events. */

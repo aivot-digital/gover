@@ -17,6 +17,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
@@ -577,6 +578,13 @@ public class ProcessWorker {
                         StringUtils.quote(pending.definition().getKey())
                 ).setHistoryMessage(ProcessNodeExecutionResultHandler.unusableResultMessage(pending.node(), pending.definition()));
             }
+            // PostgreSQL never accepts NUL characters, so repeating to store the result would only delay the failure.
+            if (result != null && StringUtils.containsNulCharacter(result.getNodeData())) {
+                throw new ProcessNodeExecutionExceptionInvalidDataType(
+                        "Das Ergebnis des Prozesselements %s enthält ein NUL-Zeichen (\\u0000), das nicht gespeichert werden kann.",
+                        StringUtils.quote(pending.node().resolveName(pending.definition()))
+                );
+            }
             handleResult(pending.node(), pending.definition(), context.getConfigurationOfExecutingNode(), logger, instance,
                     task.getPreviousProcessInstanceTaskId(), task.getPreviousProcessNodeId(), result, task);
             processInstanceRepository.save(instance.setStatus(instanceStatus));
@@ -673,7 +681,7 @@ public class ProcessWorker {
                         null,
                         null,
                         "Ergebnis unbekannt",
-                        Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true),
+                        ProcessHistoryExecutionNotices.DETAILS,
                         "Die Ausführung wurde unterbrochen. Es ist nicht bekannt, ob eine externe Aktion, etwa eine Anfrage oder ein Versand, "
                                 + "bereits stattgefunden hat. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
                 );

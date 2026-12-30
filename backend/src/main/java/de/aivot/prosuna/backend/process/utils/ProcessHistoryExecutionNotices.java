@@ -10,6 +10,11 @@ import java.util.Map;
  */
 public final class ProcessHistoryExecutionNotices {
     public static final String DETAILS_KEY = "executionNotice";
+    /**
+     * For {@code ProcessNodeExecutionException.setHistoryDetails}, if it is unknown whether an external action took
+     * place. The history then still shows the message after a restart.
+     */
+    public static final Map<String, Object> DETAILS = Map.of(DETAILS_KEY, true);
 
     private ProcessHistoryExecutionNotices() {
     }

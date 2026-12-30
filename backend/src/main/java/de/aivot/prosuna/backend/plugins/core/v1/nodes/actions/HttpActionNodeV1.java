@@ -37,6 +37,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.*;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
@@ -66,9 +67,11 @@ import tools.jackson.dataformat.xml.XmlMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -76,6 +79,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLHandshakeException;
 import javax.xml.stream.XMLStreamException;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
@@ -343,7 +347,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. Der Vorgangsverlauf zeigt solange den aktuellen Schritt. Sie können den Vorgang währenddessen sperren oder beenden. Zuerst prüft Prosuna den Statuscode. Danach werden JSON-Antworten eingelesen, XML-Antworten in eine JSON-Struktur umgewandelt und Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
+                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. Der Vorgangsverlauf zeigt währenddessen den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden. Zuerst prüft Prosuna den Statuscode. Danach werden JSON-Antworten eingelesen, XML-Antworten in eine JSON-Struktur umgewandelt und Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
 
                 Wenn der Statuscode zugelassen ist und die Antwort verarbeitet werden konnte, setzt Prosuna den Vorgang über „Antwort verarbeitet“ fort. Andernfalls schlägt die Aufgabe fehl, ebenso bei einem Verbindungsfehler. Für diesen Schritt entsteht keine Mitarbeitendenaufgabe.
 
@@ -369,7 +373,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 Prosuna wiederholt einen fehlgeschlagenen Aufruf nicht automatisch. War das Zielsystem vorübergehend nicht erreichbar, starten Sie die fehlgeschlagene Aufgabe neu. Wenn die Aufgabe nach dem Absenden fehlschlägt oder der Vorgangsverlauf „Ergebnis unbekannt“ zeigt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen. Eine bereits gespeicherte Antwortdatei löscht Prosuna, wenn die Aufgabe fehlschlägt oder ihr Ergebnis nicht übernommen wird.
 
-                Low-Code-Skripte in der Konfiguration dieses Elements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten, zum Beispiel zum Abrufen eines Tokens, in einem vorherigen Prozesselement aus.
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten, zum Beispiel zum Abrufen eines Tokens, in einem vorherigen Prozesselement aus.
 
                 Adressen, die auf den Prosuna-Server selbst, auf Link-Local-Adressen wie Metadatendienste von Cloud-Anbietern oder auf andere besondere Netze verweisen, sind gesperrt, auch als Ziel einer Weiterleitung. Adressen in privaten Netzen bleiben erreichbar. Antworten, die nicht als Datei gespeichert werden, liest Prosuna bis zu einer vom Betrieb festgelegten Größe, standardmäßig 10 MB. Für Dateien gilt die Größenbeschränkung des Speicheranbieters für Anlagen. Die Wartezeiten für Verbindungsaufbau und Antwort gelten für alle HTTP-Aufrufe gemeinsam.
 
@@ -514,6 +518,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         var sendsOtherCredentials = clientCertificate != null
                 || (configuration.additionalSettings != null && !CollectionUtils.isEmpty(configuration.additionalSettings.secretHeaders));
 
+        var readTimeoutSeconds = httpServiceProperties.getReadTimeoutSeconds();
+
         ResponseEntity<byte[]> response;
         PreparedRequest request;
         try {
@@ -524,7 +530,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                     ProcessTaskExecutionStep.WaitingForResponse,
                     CALL_LIMIT_MARGIN
                             .plusSeconds(httpServiceProperties.getConnectionTimeoutSeconds())
-                            .plusSeconds(httpServiceProperties.getReadTimeoutSeconds()),
+                            // The client waits without a limit for 0, so a day only ends requests that hang.
+                            .plus(readTimeoutSeconds == 0 ? Duration.ofDays(1) : Duration.ofSeconds(readTimeoutSeconds)),
                     () -> httpService.request(
                             HttpMethod.valueOf(method),
                             uri,
@@ -538,9 +545,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         } catch (HttpResponseTooLargeException e) {
             throw new ProcessNodeExecutionExceptionIO(
                     e,
-                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s.",
+                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
                     formatMegabytes(maxResponseBytes)
-            );
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (HttpConnectionException e) {
             var filteredHost = findCause(e, FilteredHostException.class);
             if (filteredHost != null) {
@@ -550,19 +557,31 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                         StringUtils.quote(filteredHost.getHost())
                 );
             }
-            // The two-argument overload drops the cause; use the cause-preserving formatted overload.
+            // Without a connection, the target system cannot have received the request.
+            // shortcut: this includes an unreachable redirect target and, above, a blocked one, although the first server
+            // has already answered; let the client report the redirect if such targets matter.
+            if (findCause(e, ConnectException.class) != null
+                    || findCause(e, HttpConnectTimeoutException.class) != null
+                    || findCause(e, SSLHandshakeException.class) != null) {
+                // The two-argument overload drops the cause; use the cause-preserving formatted overload.
+                throw new ProcessNodeExecutionExceptionIO(
+                        e,
+                        "%s",
+                        "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten."
+                );
+            }
             throw new ProcessNodeExecutionExceptionIO(
                     e,
                     "%s",
-                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten."
-            );
+                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (InterruptedException | TimeoutException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new ProcessNodeExecutionExceptionIO(
                     e,
                     "%s",
                     "Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
-            );
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (ProcessNodeExecutionException e) {
             throw e;
         } catch (Exception e) {
@@ -904,7 +923,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             var metadata = createBaseMetadata(statusCode, headers, null, null);
 
             byte[] responseBytes = response.getBody() != null ? response.getBody() : new byte[0];
-            String fileName = resolveResponseFileName(context, response, responseBytes, requestUri);
+            // PostgreSQL cannot store NUL characters, which the target system can send in an encoded file name.
+            String fileName = resolveResponseFileName(context, response, responseBytes, requestUri).replace("\0", "");
             String mimeType = resolveResponseMimeType(response);
 
             ProcessInstanceAttachmentEntity attachment;

@@ -290,6 +290,7 @@ prosuna:
       retention-days: "${PROSUNA_SEARCH_RECENT_RETENTION_DAYS:90}"
   http:
     connectionTimeoutSeconds: "${PROSUNA_HTTP_CONNECTION_TIMEOUT_SECONDS:2}"
+    # 0 means that the client waits without a limit. The HTTP process element then ends a request after one day.
     readTimeoutSeconds: "${PROSUNA_HTTP_READ_TIMEOUT_SECONDS:60}"
     # The HTTP process element reads at most this much of a response that it does not store as a file.
     maxResponseSize: "${PROSUNA_HTTP_MAX_RESPONSE_SIZE:10MB}"

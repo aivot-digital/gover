@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -295,6 +296,20 @@ class AiCompletionActionNodeV1Test {
                 .thenReturn(CompletableFuture.failedFuture(new HttpTimeoutException("timeout")));
         assertNull(assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(f.context(config))).getCause());
         assertThrows(ProcessNodeExecutionExceptionTimeout.class, () -> node.init(f.context(config)));
+    }
+
+    /** The provider can charge an interrupted request, so staff must still see this after a restart. */
+    @Test
+    void keepsTheMessageOfAnInterruptedRequestInTheHistory() throws Exception {
+        when(f.http.<byte[]>sendAsync(any(), any())).thenAnswer(call -> {
+            Thread.currentThread().interrupt();
+            return new CompletableFuture<>();
+        });
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(f.context(config)));
+
+        assertTrue(Thread.interrupted());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
     }
 
     @Test

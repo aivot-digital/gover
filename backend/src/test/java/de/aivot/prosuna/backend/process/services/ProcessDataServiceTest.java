@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -203,7 +204,7 @@ class ProcessDataServiceTest {
         when(nodeRepository.findById(11)).thenReturn(Optional.of(initialNode));
 
         var attachmentRepository = mock(ProcessInstanceAttachmentRepository.class);
-        when(attachmentRepository.findAllByProcessInstanceIdAndRemovedAtIsNull(42L)).thenReturn(List.of(secondAttachment, thirdAttachment, firstAttachment));
+        when(attachmentRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(secondAttachment, thirdAttachment, firstAttachment));
 
         var attachmentSetRepository = mock(ProcessInstanceAttachmentSetRepository.class);
         when(attachmentSetRepository.findAllByProcessInstanceId(42L)).thenReturn(List.of(attachmentSet, taskAttachmentSet));
@@ -253,6 +254,39 @@ class ProcessDataServiceTest {
         assertEquals("uploaded-first.pdf", firstSetAttachments.get(0).get("originalFilename"));
         assertEquals("person-1", firstSetAttachments.get(0).get("group"));
         assertEquals("second.pdf", firstSetAttachments.get(1).get("filename"));
+    }
+
+    /** The storage provider may refuse to delete the file of a failed attempt, so its set can remain for a while. */
+    @Test
+    void foldProcessInstanceData_LeavesOutSetsWhoseLastAttachmentIsBeingDeleted() {
+        var instance = new ProcessInstanceEntity(
+                42L, "CASE-42", "access-key", 7, 1, ProcessInstanceStatus.Running,
+                null, null, List.of(), new IdentityDataMap(), Instant.now(), Instant.now(),
+                null, null, Map.of(), 11, null, null);
+        var node = new ProcessNodeEntity().setId(11).setProcessId(7).setDataKey("start");
+        var nodes = mock(ProcessNodeRepository.class);
+        when(nodes.findById(11)).thenReturn(Optional.of(node));
+        var attachments = mock(ProcessInstanceAttachmentRepository.class);
+        when(attachments.findAllByProcessInstanceId(42L)).thenReturn(List.of(
+                attachment(1, "failed.pdf").setRemovedAt(Instant.EPOCH).setDeletionDueAt(Instant.EPOCH),
+                // An upload field of an open task can still refer to this file again.
+                attachment(3, "removed.pdf").setRemovedAt(Instant.EPOCH),
+                attachment(4, "deleted.pdf").setRemovedAt(Instant.EPOCH).setDeletionDueAt(Instant.EPOCH),
+                attachment(4, "current.pdf")));
+        var sets = mock(ProcessInstanceAttachmentSetRepository.class);
+        when(sets.findAllByProcessInstanceId(42L)).thenReturn(IntStream.rangeClosed(1, 4)
+                .mapToObj(id -> new ProcessInstanceAttachmentSetEntity(id, "Antwort", "answer", 42L, null)).toList());
+
+        var data = new ProcessDataService(mock(ProcessInstanceTaskRepository.class), nodes, attachments, sets, JsonMapperTestUtils.createMapper())
+                .foldProcessInstanceData(instance, null, new ProcessInstanceTaskEntity().setId(99L));
+
+        var answer = (Map<?, ?>) ((Map<?, ?>) data.getProcessMetadata().get("attachmentSets")).get("answer");
+        assertEquals(List.of(2, 3, 4), ((List<?>) answer.get("sets")).stream().map(set -> ((Map<?, ?>) set).get("id")).toList());
+        assertEquals(List.of("current.pdf"), ((List<?>) answer.get("attachments")).stream().map(file -> ((Map<?, ?>) file).get("filename")).toList());
+    }
+
+    private static ProcessInstanceAttachmentEntity attachment(int setId, String fileName) {
+        return new ProcessInstanceAttachmentEntity(UUID.randomUUID(), fileName, fileName, null, 1, setId, 42L, null, 5, "/" + fileName, null, null);
     }
 
     @Test

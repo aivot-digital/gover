@@ -339,7 +339,7 @@ class ProcessWorkerTest {
         });
 
         var processInstanceAttachmentRepository = createProxy(ProcessInstanceAttachmentRepository.class, (methodName, args) -> switch (methodName) {
-            case "findAllByProcessInstanceIdAndRemovedAtIsNull" -> List.of();
+            case "findAllByProcessInstanceId" -> List.of();
             default -> defaultValue(args);
         });
         var processInstanceAttachmentSetRepository = createProxy(ProcessInstanceAttachmentSetRepository.class, (methodName, args) -> switch (methodName) {
@@ -513,7 +513,7 @@ class ProcessWorkerTest {
         });
 
         var processInstanceAttachmentRepository = createProxy(ProcessInstanceAttachmentRepository.class, (methodName, args) -> switch (methodName) {
-            case "findAllByProcessInstanceIdAndRemovedAtIsNull" -> List.of();
+            case "findAllByProcessInstanceId" -> List.of();
             default -> defaultValue(args);
         });
         var processInstanceAttachmentSetRepository = createProxy(ProcessInstanceAttachmentSetRepository.class, (methodName, args) -> switch (methodName) {

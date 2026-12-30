@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -77,10 +78,19 @@ class ProcessNodeExecutionInitContextTest {
 
     @Test
     void interruptsTheClientIfTheLimitExpires() throws Exception {
+        var running = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);
+        // The limit only counts from the end of the starter, so the client is certainly running when it expires.
+        var context = context((nodeData, call) -> {
+            call.run();
+            assertDoesNotThrow(() -> running.await());
+        });
 
-        assertThrows(TimeoutException.class, () -> context((nodeData, call) -> call.run()).runExternalCall(
-                NODE_DATA, ProcessTaskExecutionStep.WaitingForResponse, Duration.ofMillis(50), () -> waitFor(interrupted)));
+        assertThrows(TimeoutException.class, () -> context.runExternalCall(
+                NODE_DATA, ProcessTaskExecutionStep.WaitingForResponse, Duration.ofMillis(50), () -> {
+                    running.countDown();
+                    return waitFor(interrupted);
+                }));
 
         assertTrue(interrupted.await(5, TimeUnit.SECONDS));
         assertFalse(Thread.currentThread().isInterrupted());

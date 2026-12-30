@@ -56,6 +56,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetSer
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.storage.services.StorageService;
@@ -71,6 +72,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.ssl.SslBundle;
@@ -92,6 +94,8 @@ import java.math.BigInteger;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -101,6 +105,7 @@ import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -112,6 +117,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
+import javax.net.ssl.SSLHandshakeException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -119,8 +126,10 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -391,7 +400,48 @@ class HttpActionNodeV1Test {
                 () -> nodeWithRealHttpService("127.0.0.1").init(context(configuration)));
 
         assertInstanceOf(ConnectException.class, exception.getCause().getCause());
+        assertNotSent(exception);
         assertNoMessageContains("private", exception);
+    }
+
+    private static List<IOException> failuresWithoutAConnection() {
+        return List.of(new ConnectException("unknown host"), new HttpConnectTimeoutException("timeout"), new SSLHandshakeException("certificate"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresWithoutAConnection")
+    void init_ShouldNotAskToCheckTheTargetSystemWithoutAConnection(IOException cause) throws Exception {
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean())).thenThrow(new HttpConnectionException(cause));
+
+        assertNotSent(assertThrows(ProcessNodeExecutionExceptionIO.class,
+                () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200")))));
+    }
+
+    @Test
+    void init_ShouldAskToCheckTheTargetSystemIfItDoesNotAnswerInTime() throws Exception {
+        var answer = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            try {
+                answer.await();
+            } catch (InterruptedException ignored) {
+                // The test has ended.
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            var configuration = baseConfig("GET", "http://127.0.0.1:" + server.getAddress().getPort(), "text", "200");
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                    () -> nodeWithRealHttpService("127.0.0.1").init(context(configuration)));
+
+            assertInstanceOf(HttpTimeoutException.class, exception.getCause().getCause());
+            assertCommunicationOutcomeUnknown(exception);
+        } finally {
+            answer.countDown();
+            server.stop(0);
+        }
     }
 
     @Test
@@ -409,7 +459,7 @@ class HttpActionNodeV1Test {
             var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                     () -> nodeWithRealHttpService("127.0.0.1").init(context(configuration)));
 
-            assertEquals("Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten.", exception.getMessage());
+            assertCommunicationOutcomeUnknown(exception);
             assertNoMessageContains("private", exception);
         } finally {
             server.stop(0);
@@ -424,7 +474,7 @@ class HttpActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200"))));
 
-        assertEquals("Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten.", exception.getMessage());
+        assertCommunicationOutcomeUnknown(exception);
         assertSame(cause, exception.getCause());
     }
 
@@ -503,6 +553,22 @@ class HttpActionNodeV1Test {
         assertEquals("Die als Datei empfangene HTTP-Antwort konnte nicht als Anlage zum Vorgang gespeichert werden.", exception.getMessage());
         assertSame(cause, exception.getCause());
         verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
+    }
+
+    @Test
+    void init_ShouldRemoveNulCharactersFromTheFileNameOfTheResponse() throws Exception {
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
+                .thenReturn(ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''ant%00wort.pdf")
+                        .body("pdf".getBytes(StandardCharsets.UTF_8)));
+        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(1));
+        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()));
+
+        var result = node.init(context(baseConfig("GET", "https://prosuna.test/file", "file", "200")));
+
+        assertEquals("antwort.pdf", result.getNodeData().get("fileName"));
     }
 
     @Test
@@ -945,6 +1011,8 @@ class HttpActionNodeV1Test {
             "<?xml version=\"1.0\" encoding=\"unbekannt\"?><antwort/>",
             // Sent as ISO-8859-1 without saying so; storing it with replacement characters would hide the error.
             "<antwort>Müller</antwort>",
+            // XML does not allow NUL characters, which could not be stored either.
+            "<antwort>&#0;</antwort>",
     })
     void init_ShouldReportXmlThatDoesNotMatchItsEncoding(String xml) throws Exception {
         when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
@@ -991,7 +1059,8 @@ class HttpActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "json", "200"))));
 
-        assertEquals("Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen 10 MB.", exception.getMessage());
+        assertEquals("Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen 10 MB. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.", exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         assertSame(cause, exception.getCause());
     }
 
@@ -1245,7 +1314,6 @@ class HttpActionNodeV1Test {
         assertEquals(List.of("url"), List.copyOf(cleaned.keySet()));
     }
 
-    /** The history stores the message of the cause, the application log those of the whole chain. */
     @Test
     void init_ShouldRecordTheRequestBeforeSendingItAndReportItsSteps() throws Exception {
         var recorded = new ArrayList<Map<String, Object>>();
@@ -1301,11 +1369,45 @@ class HttpActionNodeV1Test {
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200"))));
 
         assertTrue(Thread.interrupted());
-        assertEquals("Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
-                exception.getMessage());
+        assertOutcomeUnknown(exception);
         assertInstanceOf(InterruptedException.class, exception.getCause());
     }
 
+    /** The client also limits its requests, unless the read timeout is 0. The limit must not end them earlier. */
+    @ParameterizedTest
+    @CsvSource({"2, 60, PT1M12S", "2, 0, P1DT12S"})
+    void init_ShouldAskToCheckTheTargetSystemIfTheLimitExpires(long connectionTimeout, long readTimeout, Duration limit) throws Exception {
+        var properties = new HttpServiceProperties();
+        properties.setConnectionTimeoutSeconds(connectionTimeout);
+        properties.setReadTimeoutSeconds(readTimeout);
+        ReflectionTestUtils.setField(node, "httpServiceProperties", properties);
+        var context = spy(context(baseConfig("GET", "https://prosuna.test/api", "text", "200")));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(limit), any());
+        assertOutcomeUnknown(exception);
+    }
+
+    private static void assertOutcomeUnknown(ProcessNodeExecutionExceptionIO exception) {
+        assertEquals("Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
+                exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+    }
+
+    private static void assertCommunicationOutcomeUnknown(ProcessNodeExecutionExceptionIO exception) {
+        assertEquals("Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
+                exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+    }
+
+    private static void assertNotSent(ProcessNodeExecutionExceptionIO exception) {
+        assertEquals("Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten.", exception.getMessage());
+        assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+    }
+
+    /** The history stores the message of the cause, the application log those of the whole chain. */
     private static void assertNoMessageContains(String secret, Throwable exception) {
         for (var cause = exception; cause != null; cause = cause.getCause()) {
             assertFalse(String.valueOf(cause.getMessage()).contains(secret), cause.toString());

@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
@@ -170,7 +171,8 @@ public class AiChatService {
             return new Reply(choice, choice.nodeData(config.prompt, snapshot));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new ProcessNodeExecutionExceptionIO("Die KI-Anfrage wurde unterbrochen. Eine Wiederholung kann zusätzliche Kosten verursachen.");
+            throw new ProcessNodeExecutionExceptionIO("Die KI-Anfrage wurde unterbrochen. Eine Wiederholung kann zusätzliche Kosten verursachen.")
+                    .setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (ExecutionException | TimeoutException e) {
             throw connectionFailure(e, "KI-Dienst", "Der KI-Dienst hat nicht innerhalb von %d Sekunden geantwortet. %s"
                     .formatted(properties.getReadTimeoutSeconds(), AiChatError.timeoutAdvice(budget)));

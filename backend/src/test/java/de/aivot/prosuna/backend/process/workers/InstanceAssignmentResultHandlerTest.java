@@ -18,6 +18,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionBrokenImplementation;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceAssigned;
 import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
@@ -209,7 +210,7 @@ class InstanceAssignmentResultHandlerTest {
         var node = node();
         node.setOutputMappings(Map.of("assignedUserId", "case..owner"));
 
-        assertThrows(IllegalStateException.class,
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(), node, instance, task(), null, result("recipient")));
 
         assertEquals("previous", instance.getAssignedUserId());

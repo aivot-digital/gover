@@ -165,12 +165,13 @@ class ExportSource {
             var batch = eventLog.getEventLog(instanceId, null, true, null, false, null, null, null, null, page).events();
             for (var e : batch) {
                 if (currentTask != null && currentTask.equals(e.processInstanceTaskId())) continue;
+                var notice = ProcessHistoryExecutionNotices.isNotice(e.details());
                 var manual = e.triggeringUserId() != null && e.audit() && Boolean.TRUE.equals(e.details().get(ProcessHistoryInterventions.DETAILS_KEY));
                 if (pdfOnly && !manual && !e.historyRelevant() && e.level() != ProcessNodeExecutionLogLevel.Error) continue;
                 result.add(new Event(e.id(), e.processInstanceTaskId(), e.restartForTaskId(), e.timestamp(), e.level(),
                         e.technical(), e.audit(), e.historyRelevant(), manual,
-                        ProcessHistoryExecutionNotices.isNotice(e.details()), filter.text(e.title()),
-                        !e.technical() || manual || e.historyRelevant() ? filter.text(e.message()) : null,
+                        notice, filter.text(e.title()),
+                        !e.technical() || manual || notice || e.historyRelevant() ? filter.text(e.message()) : null,
                         e.triggeringUserId(), e.triggeringUserName(), e.representedUserId(), e.representedUserName(),
                         e.concernedUserId(), e.concernedIdentityId()));
             }

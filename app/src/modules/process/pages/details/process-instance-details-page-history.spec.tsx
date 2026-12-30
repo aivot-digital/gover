@@ -633,6 +633,25 @@ describe('Process instance history preview', () => {
             expect(details.getByRole('button', {name: 'Ereignisprotokoll öffnen'})).toBeEnabled();
         });
 
+        it.each([20, 100])('lists the failure shown as an error only once (%i events)', async total => {
+            const failure = {
+                ...historyEvent(), id: 120, processInstanceTaskId: 1, level: ProcessNodeExecutionLogLevel.Error,
+                title: 'Prozessausführungsfehler', message: 'Prüfen Sie das Zielsystem.', details: {executionNotice: true},
+            };
+            const others = Array.from({length: 19}, (_, index) => ({...historyEvent(), id: 119 - index, processInstanceTaskId: 1, title: `Event ${119 - index}`}));
+            vi.mocked(ProcessInstanceEventApiService.prototype.list).mockResolvedValueOnce(page([failure]));
+            vi.mocked(ProcessInstanceEventApiService.prototype.listHistory).mockImplementation(async (_instance, options) =>
+                options.scope === ProcessHistoryEventScope.Task ? page([failure, ...others], total) : page([]));
+            await renderHistory([node(1, 'Versand')], [], [task(1, 1, ProcessTaskStatus.Failed)]);
+            await userEvent.click(screen.getByRole('button', {name: /^1\. Versand:/}));
+            const details = within(screen.getByRole('region', {name: /^1\. Versand:/}));
+            expect(details.getByRole('alert')).toHaveTextContent(failure.message);
+            expect(details.getAllByText(failure.message)).toHaveLength(1);
+            expect(within(details.getByRole('list', {name: 'Ereignisse und Zwischenergebnisse'})).getAllByRole('listitem')).toHaveLength(19);
+            if (total === 100) expect(details.getByText(/Angezeigt werden die letzten 19 von 99 Ereignissen/)).toBeVisible();
+            else expect(details.queryByText(/Angezeigt werden/)).not.toBeInTheDocument();
+        });
+
         it.each(['missing', 'load-failed'] as const)('explains %s errors without hiding the task', async scenario => {
             if (scenario === 'load-failed') vi.mocked(ProcessInstanceEventApiService.prototype.list).mockRejectedValueOnce(new Error('Offline'));
             await renderHistory([node(1, 'Prüfung')], [], [task(1, 1, ProcessTaskStatus.Failed)]);

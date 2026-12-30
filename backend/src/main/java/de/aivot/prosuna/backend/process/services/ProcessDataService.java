@@ -19,6 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -141,7 +142,7 @@ public class ProcessDataService {
                 .orElseThrow(() -> new RuntimeException("Der Auslöser des Vorgangs wurde nicht gefunden. Vorgangs-ID: " + instance.getId()));
 
         List<ProcessInstanceAttachmentEntity> allAttachments = processInstanceAttachmentRepository
-                .findAllByProcessInstanceIdAndRemovedAtIsNull(instance.getId());
+                .findAllByProcessInstanceId(instance.getId());
         List<ProcessInstanceAttachmentSetEntity> allAttachmentSets = processInstanceAttachmentSetRepository
                 .findAllByProcessInstanceId(instance.getId());
 
@@ -171,14 +172,25 @@ public class ProcessDataService {
     private Map<String, Object> getAttachmentSetData(@Nonnull List<ProcessInstanceAttachmentSetEntity> attachmentSets,
                                                      @Nonnull List<ProcessInstanceAttachmentEntity> attachments) {
         var attachmentsBySetId = new HashMap<Integer, List<ProcessInstanceAttachmentEntity>>();
+        var deletedSetIds = new HashSet<Integer>();
         for (var attachment : attachments) {
-            attachmentsBySetId
-                    .computeIfAbsent(attachment.getAttachmentSetId(), ignored -> new ArrayList<>())
-                    .add(attachment);
+            if (attachment.getRemovedAt() == null) {
+                attachmentsBySetId
+                        .computeIfAbsent(attachment.getAttachmentSetId(), ignored -> new ArrayList<>())
+                        .add(attachment);
+            } else if (attachment.getDeletionDueAt() != null) {
+                deletedSetIds.add(attachment.getAttachmentSetId());
+            }
         }
+        // These sets only remain until the storage provider has deleted their last file. Scripts that read the first
+        // set would otherwise find an empty one of a failed attempt.
+        deletedSetIds.removeAll(attachmentsBySetId.keySet());
 
         var result = new LinkedHashMap<String, Object>();
         for (var attachmentSet : attachmentSets) {
+            if (deletedSetIds.contains(attachmentSet.getId())) {
+                continue;
+            }
             @SuppressWarnings("unchecked")
             var attachmentSetData = (Map<String, Object>) result.computeIfAbsent(
                     attachmentSet.getDataKey(),

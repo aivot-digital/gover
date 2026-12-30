@@ -70,6 +70,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
 import de.aivot.prosuna.backend.process.models.ProcessNodePortResolution;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
@@ -86,6 +87,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessWorkRequestRepository;
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
@@ -120,6 +122,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
@@ -136,8 +139,10 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -150,6 +155,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
@@ -184,6 +190,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -225,6 +232,7 @@ class ProcessExecutionPostgresTest {
     private final Node slow = new Node("slow", true);
     private final Node quick = new Node("quick", false);
     private final ProcessEdgeRepository edges = mock(ProcessEdgeRepository.class);
+    private Map<String, String> outputMappings = Map.of();
     private final ProcessNodeService nodeService = mock(ProcessNodeService.class);
     private final String userId = UUID.randomUUID().toString();
     // Uses its own connections, so the assertions do not take part in the application's pool.
@@ -241,6 +249,7 @@ class ProcessExecutionPostgresTest {
     private ProcessInstanceRestartService restarts;
     private ProcessInstanceEventLogService eventLog;
     private ProcessInstanceAttachmentService storedAttachments;
+    private volatile Runnable onUpload = () -> {};
 
     @BeforeEach
     void setup() throws Exception {
@@ -259,7 +268,7 @@ class ProcessExecutionPostgresTest {
         var nodes = mock(ProcessNodeRepository.class);
         when(nodes.findById(any())).thenAnswer(call -> Optional.of(new ProcessNodeEntity().setId(call.getArgument(0))
                 .setProcessId(processId).setProcessVersion(1).setName("Element").setDataKey("element").setDeadlines(Map.of())
-                .setOutputMappings(Map.of()).setProcessNodeDefinitionKey("test").setProcessNodeDefinitionVersion(1)));
+                .setOutputMappings(outputMappings).setProcessNodeDefinitionKey("test").setProcessNodeDefinitionVersion(1)));
         when(edges.findByFromNodeIdAndViaPort(any(), any())).thenReturn(
                 Optional.of(new ProcessEdgeEntity().setToNodeId(endNodeId).setViaPort("default")));
         var definitions = mock(ProcessNodeDefinitionService.class);
@@ -289,7 +298,8 @@ class ProcessExecutionPostgresTest {
         requestService = new ProcessWorkRequestService(requests, new StoredWorkSignals(rabbit), time);
         commits = new UnacknowledgedCommits(transactions);
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
-        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage(), storageConfiguration(), instances,
+        var storage = storage();
+        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage, storageConfiguration(), instances,
                 new ProcessNodeExecutionLoggerFactory(events, null), attachmentSets, transactions, DataSize.ofMegabytes(1));
         doAnswer(call -> {
             storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
@@ -311,8 +321,10 @@ class ProcessExecutionPostgresTest {
         var payments = mock(ProcessTaskPaymentService.class);
         when(payments.review(anyList())).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(), List.of()));
         lifecycle = new ProcessInstanceLifecycleService(execution, mock(PermissionService.class), instances, tasks, versions,
-                nodes, events, requests, requestService, attachments, mock(ProcessInterventionAttachmentService.class), time,
-                audits, deadlines, payments);
+                nodes, events, requests, requestService, attachments,
+                new ProcessInterventionAttachmentService(mock(FileUploadMultipartInputService.class),
+                        new ProcessInstanceAttachmentSetService(attachmentSets), storedAttachments, storage, transactions),
+                time, audits, deadlines, payments);
         restarts = new ProcessInstanceRestartService(instances, tasks, requests, requestService, execution,
                 new ProcessNodeExecutionLoggerFactory(events, null), audits, attachments);
         eventLog = new ProcessInstanceEventLogService(events, instances, tasks, nodes, definitions, mock(UserRepository.class));
@@ -674,6 +686,37 @@ class ProcessExecutionPostgresTest {
         }
     }
 
+    /** Staff must still see that they have to check the target system when the next attempt has succeeded. */
+    @Test
+    void messageOfAnUnknownOutcomeStaysInTheHistoryAfterARestart() throws Exception {
+        var id = instance(slowNodeId);
+        var caller = Thread.currentThread();
+        var requested = new AtomicInteger();
+        var config = runHttpElement(new HttpServiceProperties(), mock(AuthoredTargetHttpService.class, call -> {
+            if (requested.incrementAndGet() == 1) {
+                // At shutdown, the listener interrupts elements that take too long.
+                await().until(() -> runtimeData(id).getFirst().contains("WaitingForResponse"));
+                caller.interrupt();
+                new CountDownLatch(1).await();
+            }
+            return ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8));
+        }));
+        config.url = "https://example.org/";
+        consumer.consumeExecution(startRequest(id));
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+
+        restarts.restartFailedInstance(id, userId, () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
+        var messages = eventLog.getHistoryEvents(id, ProcessHistoryEventScope.Task, completed, PageRequest.of(0, 20))
+                .map(ProcessInstanceEventLogDTO.Entry::message).getContent();
+        assertTrue(messages.contains("Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."),
+                messages.toString());
+    }
+
     private HttpActionNodeV1Config runHttpElement(HttpServiceProperties properties, AuthoredTargetHttpService http) throws Exception {
         var templates = mock(TemplateRenderService.class);
         when(templates.interpolate(any(), anyString(), any(TemplateOutputFormat.class))).thenAnswer(call -> call.getArgument(1));
@@ -759,6 +802,85 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").size());
     }
 
+    /** The foreign keys of what an element stores refer to the instance, so storing waits for whoever holds its lock. */
+    @ParameterizedTest
+    @ValueSource(strings = {"attachment set", "attachment", "history event"})
+    void changingTheInstanceOnlyDelaysWhatTheElementStores(String waiting) throws Exception {
+        slow.storing = context -> {
+            Runnable change = () -> changeInstanceOnceWaitedFor(context.getThisProcessInstance().getId());
+            if (waiting.equals("attachment set")) change.run();
+            if (waiting.equals("attachment")) onUpload = change;
+            storeAttachment(context);
+            if (waiting.equals("history event")) change.run();
+            context.getLogger().logf(ProcessNodeExecutionLogLevel.Info, true, false, "Anlage gespeichert", "Die Anlage wurde gespeichert.");
+        };
+        var id = startSlowCall();
+
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals("Geändert", sql.queryForObject("select status_override from process_instances where id = ?", String.class, id));
+        assertEquals(1, attachmentRows.count());
+        assertEquals(1, eventsTitled(id, "Anlage erstellt"));
+        assertEquals(1, eventsTitled(id, "Anlage gespeichert"));
+    }
+
+    @Test
+    void elementStoresItsAttachmentWhileStaffLockTheInstanceWithEvidence() throws Exception {
+        var locking = new CompletableFuture<Future<?>>();
+        slow.storing = context -> {
+            var uploading = new CountDownLatch(1);
+            onUpload = () -> {
+                onUpload = () -> {};
+                uploading.countDown();
+                awaitWaitingStatement();
+            };
+            locking.complete(startIntervention(context.getThisProcessInstance().getId(), ProcessInstanceIntervention.InstanceLocked,
+                    ProcessInstanceStatus.Running, new MockMultipartFile("files", "nachweis.pdf", null, new byte[]{1})));
+            awaitLatch(uploading);
+            storeAttachment(context);
+        };
+        var id = startSlowCall();
+
+        finishCalls();
+
+        locking.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+        assertEquals(ProcessInstanceStatus.Locked, instanceStatus(id));
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(List.of("antwort.pdf", "nachweis.pdf"),
+                attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getFileName).sorted().toList());
+        assertEquals(2, eventsTitled(id, "Anlage erstellt"));
+    }
+
+    /** Returns once the instance is locked. The change is committed as soon as another statement waits for the lock. */
+    private void changeInstanceOnceWaitedFor(long id) {
+        var locked = new CountDownLatch(1);
+        staff.submit(() -> execution.inInstance(id, () -> {
+            instances.save(instances.findById(id).orElseThrow().setStatusOverride("Geändert"));
+            locked.countDown();
+            awaitWaitingStatement();
+            return null;
+        }));
+        awaitLatch(locked);
+    }
+
+    private void awaitWaitingStatement() {
+        await().until(() -> sql.queryForObject("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+                Integer.class) > 0);
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private int eventsTitled(long id, String title) {
+        return sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = ?", Integer.class, id, title);
+    }
+
     private void interrupt(long instanceId) {
         sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", instanceId);
         otherBackend().checkExecutions();
@@ -796,6 +918,7 @@ class ProcessExecutionPostgresTest {
         var storage = mock(StorageService.class);
         when(storage.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
         when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
+            onUpload.run();
             String path = call.getArgument(1);
             index.update("insert into storage_index_items (storage_provider_id, storage_provider_type, path_from_root, directory, filename, metadata) "
                     + "values (1, 0, ?, false, 'antwort.pdf', '{}')", path);
@@ -1108,6 +1231,35 @@ class ProcessExecutionPostgresTest {
         assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
     }
 
+    /** Repeating to store such a response would only block an execution for a while and hide the reason from staff. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "text | Ant\0wort | | Das Ergebnis des Prozesselements „Element“ enthält ein NUL-Zeichen (\\u0000), das nicht gespeichert werden kann.",
+            "json | {\"name\": \"\\u0000\"} | | Das Ergebnis des Prozesselements „Element“ enthält ein NUL-Zeichen (\\u0000), das nicht gespeichert werden kann.",
+            "text | Antwort | stored.answer | Die Datenzuordnung „stored.answer“ für den Ausgangswert „processedResponse“ ist ungültig: "
+                    + "Der Datenschlüssel erwartet ein Objekt, aber an dieser Stelle ist bereits ein Wert eines anderen Typs vorhanden.",
+    })
+    void responseThatCanNeverBeStoredFailsTheTaskAtOnce(String responseType, String body, String target, String message) throws Exception {
+        worker.storeRetryDelays = List.of(Duration.ofMinutes(1));
+        if (target != null) outputMappings = Map.of("processedResponse", target);
+        var config = runHttpElement(new HttpServiceProperties(), mock(AuthoredTargetHttpService.class,
+                call -> ResponseEntity.ok(body.getBytes(StandardCharsets.UTF_8))));
+        config.url = "https://example.org/";
+        config.responseConfig.responseBodyType = responseType;
+        var id = instance(slowNodeId);
+
+        assertTimeout(Duration.ofSeconds(30), () -> consumer.consumeExecution(startRequest(id)));
+
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        assertEquals(List.of(message), sql.queryForList(
+                "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
+        // An invalid mapping does not lose the response.
+        assertEquals(target == null ? null : body, sql.queryForObject(
+                "select node_data ->> 'processedResponse' from process_instance_tasks where process_instance_id = ?", String.class, id));
+        assertEquals("GET", sql.queryForObject("select node_data -> 'request' ->> 'method' from process_instance_tasks where process_instance_id = ?", String.class, id));
+    }
+
     @Test
     void rejectsResultsThatDoNotCompleteTheTask() throws Exception {
         slow.result = new ProcessNodeExecutionResultInstanceCompleted();
@@ -1158,16 +1310,19 @@ class ProcessExecutionPostgresTest {
 
     /** The real intervention behind locking, unlocking and terminating an instance. */
     private void intervene(long id, ProcessInstanceIntervention action, ProcessInstanceStatus expected) {
-        var lock = sql.queryForList("select max(id) from process_instance_events where process_instance_id = ? and event_type = 'InstanceLocked'",
-                Long.class, id).getFirst();
         try {
-            staff.submit(() -> lifecycle.intervene(id, new UserEntity().setId(userId),
-                    new ProcessInstanceInterventionRequest(action, expected, lock, List.of(), List.of(), "Prüfung", List.of()), null))
-                    // Staff do not wait for the running call.
-                    .get(5, TimeUnit.SECONDS);
+            // Staff do not wait for the running call.
+            startIntervention(id, action, expected).get(5, TimeUnit.SECONDS);
         } catch (Exception exception) {
             throw new AssertionError(exception);
         }
+    }
+
+    private Future<?> startIntervention(long id, ProcessInstanceIntervention action, ProcessInstanceStatus expected, MultipartFile... evidence) {
+        var lock = sql.queryForList("select max(id) from process_instance_events where process_instance_id = ? and event_type = 'InstanceLocked'",
+                Long.class, id).getFirst();
+        return staff.submit(() -> lifecycle.intervene(id, new UserEntity().setId(userId),
+                new ProcessInstanceInterventionRequest(action, expected, lock, List.of(), List.of(), "Prüfung", List.of()), evidence));
     }
 
     private ProcessWorkRequestWorker otherBackend() {
@@ -1324,6 +1479,7 @@ class ProcessExecutionPostgresTest {
         }
 
         @Nonnull @Override public String getKey() { return key; }
+        @Nonnull @Override public List<ProcessNodeOutput> getOutputs() { return delegate == null ? List.of() : delegate.getOutputs(); }
         @Nonnull @Override public Class<Object> getNodeConfigurationClass() { return Object.class; }
         @Nonnull @Override public ProcessNodeType getType() { return ProcessNodeType.Action; }
         @Nonnull @Override public ProcessNodeExecutionType[] getExecutionTypes() { return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic}; }

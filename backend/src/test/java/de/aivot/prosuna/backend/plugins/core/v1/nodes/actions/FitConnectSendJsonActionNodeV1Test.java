@@ -19,6 +19,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import dev.fitko.fitconnect.core.http.api.RestApiException;
@@ -35,19 +36,23 @@ import dev.fitko.fitconnect.sdk.clients.OnlineServiceCases;
 import dev.fitko.fitconnect.sdk.exceptions.FitConnectSenderException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class FitConnectSendJsonActionNodeV1Test {
@@ -218,30 +223,39 @@ class FitConnectSendJsonActionNodeV1Test {
     }
 
     /** The SDK repeats requests and ignores interrupts, so the submission can still be delivered afterwards. */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void warnsThatTheSubmissionCanStillBeDeliveredIfItStopsWaiting(boolean interrupted) throws Exception {
+    @Test
+    void warnsThatTheSubmissionCanStillBeDeliveredAfterFiveMinutes() throws Exception {
+        var fixture = fixture();
+        var context = spy(context(validConfig("PROD"), new ProcessExecutionData()));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionTimeout.class, () -> fixture.node().init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(Duration.ofMinutes(5)), any());
+        assertDeliveryUnknown("nach 5 Minuten abgebrochen", exception);
+    }
+
+    @Test
+    void warnsThatTheSubmissionCanStillBeDeliveredIfItIsInterrupted() throws Exception {
         var fixture = fixture();
         var caller = Thread.currentThread();
-        var clientInterrupted = new CountDownLatch(1);
         when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenAnswer(invocation -> {
-            if (interrupted) caller.interrupt();
-            try {
-                new CountDownLatch(1).await();
-            } catch (InterruptedException exception) {
-                clientInterrupted.countDown();
-            }
+            caller.interrupt();
+            new CountDownLatch(1).await();
             return fixture.sentSubmission();
         });
-        fixture.node().sendLimit = interrupted ? Duration.ofMinutes(5) : Duration.ofMillis(200);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionTimeout.class,
                 () -> fixture.node().init(context(validConfig("PROD"), new ProcessExecutionData())));
 
-        assertEquals(interrupted, Thread.interrupted());
+        assertTrue(Thread.interrupted());
+        assertDeliveryUnknown("unterbrochen", exception);
+    }
+
+    private static void assertDeliveryUnknown(String reason, ProcessNodeExecutionExceptionTimeout exception) {
         assertEquals("Der FIT-Connect-Versand an den Zustellpunkt „%s“ in der Umgebung „PROD“ wurde %s. Der JSON-Datensatz kann bereits zugestellt sein oder noch zugestellt werden. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen."
-                .formatted(DESTINATION_ID, interrupted ? "unterbrochen" : "nach 0 Minuten abgebrochen"), exception.getMessage());
-        assertTrue(clientInterrupted.await(5, TimeUnit.SECONDS));
+                .formatted(DESTINATION_ID, reason), exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
     }
 
     @Test
@@ -265,10 +279,22 @@ class FitConnectSendJsonActionNodeV1Test {
         assertSame(cause, exception.getCause());
     }
 
-    @Test
-    void mapsGeneralSendingFailureToUnknownExecutionError() throws Exception {
+    private static Stream<Arguments> sendingFailures() {
+        var url = "https://private.example/submissions";
+        return Stream.of(
+                Arguments.of(new FitConnectSenderException("Senden fehlgeschlagen: private client details"), true),
+                Arguments.of(new RestApiException("Network error", new IOException("private client details"), "PUT", url), true),
+                // The SDK repeats the request after a lost answer, so the first attempt may have been accepted.
+                Arguments.of(new RestApiException("private client details", 409, "PUT", url, null), true),
+                Arguments.of(new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details",
+                        new RestApiException("private client details", 401, "POST", url, null)), false)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("sendingFailures")
+    void mapsGeneralSendingFailureToUnknownExecutionError(RuntimeException cause, boolean canBeDelivered) throws Exception {
         var fixture = fixture();
-        var cause = new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details");
         when(fixture.onlineService().send(any(OutgoingSubmission.class)))
                 .thenThrow(cause);
 
@@ -278,9 +304,11 @@ class FitConnectSendJsonActionNodeV1Test {
         );
 
         assertEquals(
-                "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „PROD“ ist ein Fehler aufgetreten.".formatted(DESTINATION_ID),
+                "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „PROD“ ist ein Fehler aufgetreten.".formatted(DESTINATION_ID)
+                        + (canBeDelivered ? " Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen." : ""),
                 exception.getMessage()
         );
+        assertEquals(canBeDelivered, ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         assertSame(cause, exception.getCause());
     }
 
@@ -333,6 +361,7 @@ class FitConnectSendJsonActionNodeV1Test {
                 exception.getMessage()
         );
         assertSame(cause, exception.getCause());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         verify(fixture.onlineService()).send(any(OutgoingSubmission.class));
     }
 

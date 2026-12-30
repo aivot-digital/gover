@@ -10,6 +10,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
@@ -154,7 +155,8 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      * @param step  what staff see while the call runs
      * @param limit how long to wait. It must exceed the limits of the client, because it only covers what they leave out
      * @throws TimeoutException     if the limit has expired. The call is interrupted, but its client can ignore that and
-     *                              still complete it, so the message must ask staff to check this before a repetition
+     *                              still complete it, so the message must ask staff to check this before a repetition.
+     *                              {@link ProcessHistoryExecutionNotices#DETAILS} keeps it visible after a restart
      * @throws InterruptedException if this thread was interrupted, e.g. at shutdown. The same applies to the call
      */
     @Nullable
