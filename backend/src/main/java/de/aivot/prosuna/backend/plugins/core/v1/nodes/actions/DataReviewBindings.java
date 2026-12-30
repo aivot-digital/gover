@@ -7,6 +7,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Action;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
@@ -100,7 +101,8 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
     /**
      * Removes what somebody entered while an input stood for other data: its value and the rating of its field with the
      * comments. The value of the current binding applies then, and the field needs another rating. The choice to edit a
-     * whole group stays, because it only unlocks the group, and the edit that led to the new binding can be inside.
+     * whole group stays as long as one of its inputs does, because it only unlocks the group, and the edit that led to the
+     * new binding can be inside.
      *
      * @param sections       the definition of each section
      * @param states         the states of the dynamic structures
@@ -148,23 +150,33 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             var hasOtherData = replaceInputs(DataReviewForm.displayedInputs(field, states).toList(), DataReviewForm.rowContainer(field) != null, isInternal,
                     keyPrefix, newRowPrefix, states, current, values, replacedFields);
             var choice = values.getLiteral(DataReviewForm.choiceId(field));
-            if (!hasOtherData && !(DataReviewForm.isRating(choice) && hasOtherInputs(keyPrefix + field.getId(), current))) {
+            var hasOtherInputs = hasOtherInputs(keyPrefix + field.getId(), choice, current);
+            if (!hasOtherData && !hasOtherInputs) {
                 continue;
             }
             // Nobody has to look at a locked field without a choice again, because nobody decided about it.
             if (choice != null || isInternal) {
                 replacedFields.add(DataReviewForm.label(field));
             }
-            if (field instanceof BaseInputElement<?> || !DataReviewForm.isEditing(choice)) {
+            if (field instanceof BaseInputElement<?> || hasOtherInputs || !DataReviewForm.isEditing(choice)) {
                 List.of(DataReviewForm.choiceId(field), DataReviewForm.noteId(field), DataReviewForm.changeNoteId(field)).forEach(values::remove);
             }
         }
     }
 
-    /** Whether a field contains inputs that it did not contain when somebody rated it. Rows do not count, because computed ones can have other IDs each time. */
-    private boolean hasOtherInputs(@Nonnull String fieldKey, @Nonnull DataReviewBindings current) {
+    /**
+     * Whether a field contains inputs that it did not contain when staff rated it. A correction in a group can add some, so
+     * there the group must have lost all earlier ones. Rows do not count, because computed ones can have other IDs each time.
+     */
+    private boolean hasOtherInputs(@Nonnull String fieldKey, @Nullable Object choice, @Nonnull DataReviewBindings current) {
+        var isCorrected = Action.Corrected.key().equals(choice);
+        if (!isCorrected && !DataReviewForm.isRating(choice)) {
+            return false;
+        }
         var rated = inputsOf(fieldKey);
-        return !rated.isEmpty() && !rated.containsAll(current.inputsOf(fieldKey));
+        var shown = current.inputsOf(fieldKey);
+        return !rated.isEmpty() && !rated.containsAll(shown)
+                && (!isCorrected || shown.stream().noneMatch(key -> !key.equals(fieldKey) && rated.contains(key)));
     }
 
     @Nonnull

@@ -2925,6 +2925,21 @@ class DataReviewActionNodeV1Test {
             assertEquals(Map.of("name", "Ida Mustr", "city", city, "district", "Nord"), task.getProcessData());
         }
 
+        // Staff can also have corrected the earlier input. A correction in the group that adds another input keeps the group open.
+        for (var city : List.of("Neustadt", "Altdorf")) {
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>())
+                    .setProcessData(new HashMap<>(Map.of("name", "Ida Mustr", "city", "Musterstadt", "district", "Nord")));
+            var update = staffView().data().putLiteral("name", "Ida Muster").putLiteral(choice("person"), "corrected").putLiteral(note("person"), "Laut Ausweis")
+                    .putLiteral("city", city).putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Akte");
+            if (city.equals("Neustadt")) {
+                assertReplaced(EVENT_ACCEPT, update, "person");
+                assertErrors(staffErrors(EVENT_ACCEPT, deriveAgain(update)), choice("person"));
+                update.putLiteral(choice("person"), "correct");
+            }
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(Map.of("name", city.equals("Neustadt") ? "Ida Mustr" : "Ida Muster", "city", city, "district", "Nord"), task.getProcessData());
+        }
+
         // An input that was hidden and a new one in the rows of a list are not covered either.
         var districts = new ReplicatingContainerLayoutElement();
         districts.setId("districts");
