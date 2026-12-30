@@ -1047,12 +1047,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var stored = staffData(context, state, states);
         removeComputedLists(definition, state, stored, states);
         var changedRows = new HashMap<String, String>();
-        collectChangedRows(changedRows, DataReviewForm.fields(definition, states), "", bindings.withComputedRows(rowIds(state.computedRows())).computedRows(),
+        collectChangedRows(changedRows, DataReviewForm.fields(definition, states), "", null, bindings.withComputedRows(rowIds(state.computedRows())).computedRows(),
                 stored, trusted, inputs, states);
         return changedRows;
     }
 
     /**
+     * @param group       the group around the row of these fields, or {@code null}
      * @param earlierRows the IDs of all rows that the default is known to have computed, because it can use the same kind
      *                    of ID as the browser for rows that someone added
      * @param stored      the trusted data without the computed rows
@@ -1060,34 +1061,55 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static void collectChangedRows(@Nonnull Map<String, String> changedRows,
                                            @Nonnull List<BaseFormElement> fields,
                                            @Nonnull String keyPrefix,
+                                           @Nullable GroupChoice group,
                                            @Nonnull Map<String, Set<String>> earlierRows,
                                            @Nonnull AuthoredElementValues stored,
                                            @Nonnull AuthoredElementValues trusted,
                                            @Nonnull AuthoredElementValues inputs,
                                            @Nonnull ComputedElementStates states) {
         for (var field : fields) {
-            if (!(DataReviewForm.rowContainer(field) instanceof ReplicatingContainerLayoutElement list)) {
-                continue;
-            }
-            var id = list.getId();
-            // A list inside a computed row is computed as well, even without a function of its own.
-            if (!stored.containsKey(id) && (list.getValue() != null || trusted.containsKey(id))) {
-                var computedIds = DataReviewForm.rowIds(trusted.getLiteral(id));
-                var enteredIds = DataReviewForm.rowIds(inputs.getLiteral(id));
-                var knownIds = earlierRows.getOrDefault(keyPrefix + id, Set.of());
-                var changed = IntStream.range(0, enteredIds.size())
-                        .filter(index -> isOutdatedRow(enteredIds.get(index), computedIds, knownIds))
-                        .mapToObj(index -> DataReviewForm.rowLabel(list, index))
-                        .collect(Collectors.joining(", "));
-                if (!changed.isEmpty()) {
-                    changedRows.put(keyPrefix + id, "Die Angaben, aus denen diese Datensätze berechnet werden, wurden geändert. "
-                            + (Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(list)))
-                            ? "Entfernen Sie die Datensätze, die auf früheren Angaben beruhen (" + changed + "), oder wählen Sie eine andere Bewertung, um die neu berechneten Datensätze zu übernehmen."
-                            : "Bewertungen, Kommentare und Korrekturen gelten nur noch für Datensätze, die eindeutig zugeordnet werden können. Bewerten Sie alle noch offenen Datensätze."));
+            var decidingGroup = GroupChoice.of(group, field, keyPrefix, inputs);
+            var isCorrected = Action.Corrected.key().equals(decidingGroup == null ? inputs.getLiteral(DataReviewForm.choiceId(field)) : decidingGroup.choice());
+            for (var list : DataReviewForm.lists(List.of(field), states)) {
+                var id = list.getId();
+                // A list inside a computed row is computed as well, even without a function of its own. A group has no
+                // ratings of single rows, so its rows only matter while staff edit them.
+                if (!stored.containsKey(id) && (((ReplicatingContainerLayoutElement) list).getValue() != null || trusted.containsKey(id))
+                        && (decidingGroup == null || isCorrected)) {
+                    var computedIds = DataReviewForm.rowIds(trusted.getLiteral(id));
+                    var enteredIds = DataReviewForm.rowIds(inputs.getLiteral(id));
+                    var knownIds = earlierRows.getOrDefault(keyPrefix + id, Set.of());
+                    var changed = IntStream.range(0, enteredIds.size())
+                            .filter(index -> isOutdatedRow(enteredIds.get(index), computedIds, knownIds))
+                            .mapToObj(index -> DataReviewForm.rowLabel((ReplicatingContainerLayoutElement) list, index))
+                            .collect(Collectors.joining(", "));
+                    if (!changed.isEmpty()) {
+                        changedRows.put(decidingGroup == null ? keyPrefix + id : decidingGroup.key(), "Die Angaben, aus denen diese Datensätze berechnet werden, wurden geändert. "
+                                + (isCorrected
+                                ? "Entfernen Sie die Datensätze, die auf früheren Angaben beruhen (" + changed + "), oder wählen Sie eine andere Bewertung, um die neu berechneten Datensätze zu übernehmen."
+                                : "Bewertungen, Kommentare und Korrekturen gelten nur noch für Datensätze, die eindeutig zugeordnet werden können. Bewerten Sie alle noch offenen Datensätze."));
+                    }
                 }
+                forEachRow(list, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) ->
+                        collectChangedRows(changedRows, rowFields, key, decidingGroup, earlierRows, rowInputs(stored, id, rowId), values, rowInputs(inputs, id, rowId), rowStates));
             }
-            forEachRow(list, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) ->
-                    collectChangedRows(changedRows, rowFields, key, earlierRows, rowInputs(stored, id, rowId), values, rowInputs(inputs, id, rowId), rowStates));
+        }
+    }
+
+    /**
+     * What somebody chose for a group, which is rated as a whole and therefore also decides about the lists inside of it.
+     *
+     * @param key the key of the group in the review
+     */
+    private record GroupChoice(@Nonnull String key, @Nonnull String label, @Nullable Object choice) {
+        /**
+         * @param around the group around the row of the field, or {@code null}
+         * @return {@code null} for a field that no group decides about
+         */
+        @Nullable
+        static GroupChoice of(@Nullable GroupChoice around, @Nonnull BaseFormElement field, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues inputs) {
+            return around != null || !(field instanceof GroupLayoutElement) ? around
+                    : new GroupChoice(keyPrefix + field.getId(), DataReviewForm.label(field), inputs.getLiteral(DataReviewForm.choiceId(field)));
         }
     }
 
@@ -1118,7 +1140,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static boolean hasDefaultLists(@Nonnull List<BaseFormElement> fields, @Nonnull AuthoredElementValues trusted,
                                            @Nonnull ComputedElementStates states) {
         var found = new AtomicBoolean();
-        for (var field : fields) {
+        for (var field : DataReviewForm.lists(fields, states)) {
             if (takesDefaultRows(field, trusted)) {
                 return true;
             }
@@ -1132,7 +1154,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                            @Nonnull AuthoredElementValues trusted,
                                            @Nonnull AuthoredElementValues inputs,
                                            @Nonnull ComputedElementStates states) {
-        for (var field : fields) {
+        for (var field : DataReviewForm.lists(fields, states)) {
             if (takesDefaultRows(field, trusted)) {
                 inputs.remove(field.getId());
             } else {
@@ -1151,7 +1173,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                 @Nonnull DataReviewState state,
                                 @Nonnull ComputedElementStates states,
                                 @Nonnull Map<String, Object> computedRows) {
-        for (var field : fields) {
+        for (var field : DataReviewForm.lists(fields, states)) {
             var id = field.getId();
             if (!takesDefaultRows(field, trusted)) {
                 forEachRow(field, keyPrefix, trusted, states, (rowFields, rowId, key, rowValues, rowStates) ->
@@ -1161,12 +1183,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             // Dynamic structures in the rows can contain further lists.
             var list = (ReplicatingContainerLayoutElement) ElementStreamUtils.collectRuntimeInputs(field, states).getChildren().getFirst();
             var current = values.get(id) instanceof List<?> rows ? authoredInputValueService.toLiteralReplicatingContainerRows(list, rows) : null;
-            if (current != null) {
-                computedRows.put(keyPrefix + id, values.get(id));
-            }
             var earlier = state.computedRows().get(keyPrefix + id);
             // Somebody can also have removed all rows.
             var last = Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(lastRows.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of());
+            // A default without rows can compute some later. A list that somebody emptied before keeps the rows that tell this.
+            computedRows.put(keyPrefix + id, current != null ? values.get(id) : last.isEmpty() && earlier != null ? earlier : List.of());
             var merged = earlier == null ? current : mergeComputedRows(
                     authoredInputValueService.toLiteralReplicatingContainerRows(list, DataReviewForm.rows(earlier)), last, Objects.requireNonNullElse(current, List.of()));
             if (merged != null && (current != null || !merged.isEmpty())) {
@@ -1177,7 +1198,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /**
      * Applies what the default computes now to the rows of the last hand-over: rows that are no longer computed disappear
-     * and new ones are added. Rows that somebody added, removed or moved and values that somebody corrected stay so.
+     * and new ones are added. Rows that somebody added, removed or moved and values that somebody corrected stay so, and
+     * a list that somebody emptied stays empty.
      *
      * @param earlier the computed rows at the last hand-over
      * @param last    the rows at the last hand-over with all corrections
@@ -1186,6 +1208,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static List<ReplicatingContainerLayoutElementValue> mergeComputedRows(@Nonnull List<ReplicatingContainerLayoutElementValue> earlier,
                                                                                   @Nonnull List<ReplicatingContainerLayoutElementValue> last,
                                                                                   @Nonnull List<ReplicatingContainerLayoutElementValue> current) {
+        if (last.isEmpty() && !earlier.isEmpty()) {
+            return List.of();
+        }
         var earlierIds = DataReviewForm.rowIds(earlier);
         var lastIds = DataReviewForm.rowIds(last);
         var currentIds = DataReviewForm.rowIds(current);
@@ -1235,7 +1260,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     private static void removeComputedLists(@Nonnull List<BaseFormElement> fields, @Nonnull String keyPrefix, @Nonnull DataReviewState state,
                                             @Nonnull AuthoredElementValues data, @Nonnull ComputedElementStates states) {
-        for (var field : fields) {
+        for (var field : DataReviewForm.lists(fields, states)) {
             if (DataReviewForm.rowContainer(field) instanceof ReplicatingContainerLayoutElement list && list.getValue() != null
                     && state.computedRows().containsKey(keyPrefix + list.getId())) {
                 data.remove(list.getId());
@@ -1986,7 +2011,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var computedRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
                 addDefaultRows(definition, state, inputs, options, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
-                removeOutdatedRows(DataReviewForm.fields(definition, states), "",
+                removeOutdatedRows(DataReviewForm.fields(definition, states), "", null,
                         bindings.withComputedRows(rowIds(state.computedRows())).withComputedRows(rowIds(computedRows)).computedRows(),
                         trusted, inputs, states, replacedFields);
                 lockRows(configuration, state, inputs, options, trusted, states);
@@ -2013,30 +2038,35 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * Removes the rows that the default of a list no longer computes from the inputs. Participants changed the values
      * from which the rows are computed themselves, so unlike staff they do not have to remove them on their own.
      *
+     * @param group          the group around the row of these fields, or {@code null}
      * @param computedRows   the IDs of all rows that the defaults computed so far, by the key of the list
-     * @param replacedFields receives the lists that the participant is editing
+     * @param replacedFields receives the lists that the participant answered and the groups that they are editing
      */
     private static void removeOutdatedRows(@Nonnull List<BaseFormElement> fields,
                                            @Nonnull String keyPrefix,
+                                           @Nullable GroupChoice group,
                                            @Nonnull Map<String, Set<String>> computedRows,
                                            @Nonnull AuthoredElementValues trusted,
                                            @Nonnull AuthoredElementValues inputs,
                                            @Nonnull ComputedElementStates states,
                                            @Nonnull Set<String> replacedFields) {
         for (var field : fields) {
-            var id = field.getId();
-            if (DataReviewForm.rowContainer(field) != null && computedRows.containsKey(keyPrefix + id)
-                    && ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
-                var currentIds = DataReviewForm.rowIds(trusted.getLiteral(id));
-                if (rows.removeIf(row -> isOutdatedRow(row.getId(), currentIds, computedRows.get(keyPrefix + id)))) {
-                    inputs.putLiteral(id, rows);
-                    if (inputs.containsKey(DataReviewForm.choiceId(field))) {
-                        replacedFields.add(DataReviewForm.label(field));
+            var decidingGroup = GroupChoice.of(group, field, keyPrefix, inputs);
+            for (var list : DataReviewForm.lists(List.of(field), states)) {
+                var id = list.getId();
+                if (computedRows.containsKey(keyPrefix + id)
+                        && ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                    var currentIds = DataReviewForm.rowIds(trusted.getLiteral(id));
+                    if (rows.removeIf(row -> isOutdatedRow(row.getId(), currentIds, computedRows.get(keyPrefix + id)))) {
+                        inputs.putLiteral(id, rows);
+                        if (decidingGroup == null ? inputs.containsKey(DataReviewForm.choiceId(list)) : Action.Changed.key().equals(decidingGroup.choice())) {
+                            replacedFields.add(decidingGroup == null ? DataReviewForm.label(list) : decidingGroup.label());
+                        }
                     }
                 }
+                forEachRow(list, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) ->
+                        changeRow(inputs, id, rowId, rowInputs -> removeOutdatedRows(rowFields, key, decidingGroup, computedRows, values, rowInputs, rowStates, replacedFields)));
             }
-            forEachRow(field, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) ->
-                    changeRow(inputs, id, rowId, rowInputs -> removeOutdatedRows(rowFields, key, computedRows, values, rowInputs, rowStates, replacedFields)));
         }
     }
 

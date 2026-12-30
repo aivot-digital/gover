@@ -205,6 +205,15 @@ final class DataReviewForm {
                 : null;
     }
 
+    /** The lists whose rows a default can compute, also those in groups, which are rated as a whole. */
+    @Nonnull
+    static List<BaseFormElement> lists(@Nonnull List<BaseFormElement> fields, @Nonnull ComputedElementStates states) {
+        return fields.stream()
+                .flatMap(field -> field instanceof GroupLayoutElement ? displayedInputs(field, states) : Stream.of(field))
+                .filter(field -> rowContainer(field) != null)
+                .toList();
+    }
+
     /** The fields in a row of a container, as fresh copies. */
     @Nonnull
     static List<BaseFormElement> rowFields(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {

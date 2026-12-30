@@ -3161,6 +3161,124 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anEmptyComputedListIsComputedAgainAfterAHandover() throws Exception {
+        usePeople();
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("children"), "correct")
+                .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Wer wohnt dort?"));
+        var view = participantView();
+        var input = view.data().putLiteral("people", people("Ada")).putLiteral(choice("people"), "changed");
+        assertEquals(List.of("Ada"), firstNames(deriveLikeTheController(view, input)));
+        participantEvent(view, input);
+
+        var update = staffView().data().putLiteral(choice("people"), "correct");
+        assertNull(update.getLiteral(choice("children")), "Nobody has rated the new row");
+        staffEvent(EVENT_ACCEPT, rateDerivedRows(update, "correct"));
+        assertEquals(List.of("Ada"), acceptedNames());
+    }
+
+    @Test
+    void aComputedListInAGroupIsComputedAgainAfterAHandover() throws Exception {
+        usePeople("Ada", "Kim");
+        groupChildren();
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Wer wohnt dort?")));
+        var view = participantView();
+        var input = view.data().putLiteral("people", people("Ada")).putLiteral(choice("people"), "changed");
+        assertEquals(List.of("Ada"), firstNames(deriveLikeTheController(view, input)));
+        participantEvent(view, input);
+
+        var update = staffView().data().putLiteral(choice("people"), "correct");
+        assertNull(update.getLiteral(choice("family")), "The group has other rows, so it needs another rating");
+        staffEvent(EVENT_ACCEPT, othersCorrect(update));
+        assertEquals(List.of("Ada"), acceptedNames());
+        assertEquals(people("Ada"), task.getProcessData().get("people"));
+    }
+
+    @Test
+    void aComputedListInAGroupKeepsWhatStaffCorrected() throws Exception {
+        for (var rowsOfStaff : List.of(List.<String>of(), List.of("Ada", "Kimberly"))) {
+            usePeople("Ada", "Kim");
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff);
+            task.getProcessData().remove("children");
+            groupChildren();
+            var update = staffView().data();
+            showDerivedRows(update);
+            if (rowsOfStaff.isEmpty()) {
+                update.putLiteral("children", null);
+            } else {
+                putInRow(update, 1, "firstName", "Kimberly");
+            }
+            staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(update.putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register")
+                    .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Wer wohnt dort?")));
+            var view = participantView();
+            assertEquals(rowsOfStaff, firstNames(deriveLikeTheController(view, view.data())));
+            participantEvent(view, view.data().putLiteral("people", people("Kim", "Tom")).putLiteral(choice("people"), "changed").putLiteral(choice("family"), "kept"));
+
+            staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+            var accepted = DataReviewForm.rows(task.getProcessData().get("children"));
+            assertEquals(rowsOfStaff.isEmpty() ? 0 : 2, accepted.size(), "A list that staff emptied stays empty");
+            if (!rowsOfStaff.isEmpty()) {
+                assertEquals(List.of("Kimberly", "Tom"), acceptedNames());
+            }
+        }
+    }
+
+    @Test
+    void aGroupThatSomebodyEditsMustNotKeepRowsThatAreNoLongerComputed() throws Exception {
+        usePeople("Ada", "Kim");
+        groupChildren();
+        var update = staffView().data();
+        showDerivedRows(update);
+        putInRow(update, 0, "firstName", "Adele");
+        correctPeople(update.putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register"), "Ada");
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REQUEST_CORRECTION)) {
+            var error = ((DerivedRuntimeElementData) staffErrors(event, update).getDetails()).getElementStates().get(choice("family")).getError();
+            assertTrue(error.contains("(Datensatz 2)"), error);
+        }
+        rows(update).removeLast();
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(List.of("Adele"), acceptedNames());
+
+        // The rows of participants disappear on their own, because they changed the people themselves.
+        usePeople("Ada", "Kim");
+        groupChildren();
+        task.setNodeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).getProcessData().remove("children");
+        var request = staffView().data();
+        List.of("people", "family").forEach(id -> request.putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Wer wohnt dort?"));
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        var view = participantView();
+        var input = view.data().putLiteral(choice("family"), "changed").putLiteral("people", people("Ada")).putLiteral(choice("people"), "changed");
+        putInRow(input, 0, "firstName", "Adele");
+        var message = assertThrows(ResponseException.class, () -> participantEvent(view, input)).getMessage();
+        assertTrue(message.contains("„family“"), message);
+        participantEvent(view, input);
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+        assertEquals(List.of("Adele"), acceptedNames());
+    }
+
+    @Test
+    void aComputedListThatStaffEmptiedStaysEmptyInAllLaterRounds() throws Exception {
+        for (var isGroup : List.of(false, true)) {
+            usePeople("Ada");
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).getProcessData().remove("children");
+            if (isGroup) {
+                groupChildren();
+            }
+            var decidingId = isGroup ? "family" : "children";
+            var update = staffView().data().putLiteral("children", null).putLiteral(choice(decidingId), "corrected").putLiteral(note(decidingId), "Keine Kinder");
+            for (var names : List.of(new String[0], new String[]{"Tom"}, new String[]{"Tom", "Eve"})) {
+                staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(update.putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Wer wohnt dort?")));
+                var view = participantView();
+                var input = view.data().putLiteral("people", people(names)).putLiteral(choice("people"), "changed");
+                participantEvent(view, input.putLiteral(choice(decidingId), "kept"));
+                update = staffView().data();
+            }
+            staffEvent(EVENT_ACCEPT, othersCorrect(update));
+            assertEquals(List.of(), DataReviewForm.rows(task.getProcessData().get("children")));
+        }
+    }
+
+    @Test
     void scriptsSeeTheIdsThatADefaultReturns() throws Exception {
         usePeople("Ada");
         var id = "019b4a00-0000-7000-8000-000000000001";
@@ -4054,6 +4172,12 @@ class DataReviewActionNodeV1Test {
         useDefaultRow(new NoCodeReference("people"));
         configuration.dataDefinition = group("data", table("people", "firstName"), configuration.dataDefinition.getChildren().getLast());
         task.getProcessData().put("people", people(names));
+    }
+
+    /** Wraps the computed list in a group that is rated as a whole. */
+    private void groupChildren() {
+        var fields = configuration.dataDefinition.getChildren();
+        configuration.dataDefinition = group("data", fields.getFirst(), dynamic("family", "element.children", fields.getLast()));
     }
 
     private static List<Map<String, Object>> people(String... names) {
