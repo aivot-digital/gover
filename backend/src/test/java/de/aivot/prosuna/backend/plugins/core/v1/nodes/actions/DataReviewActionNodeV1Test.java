@@ -2104,6 +2104,33 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** Functions in a review read changed rows by position, so they can combine the data of two rows. */
+    @Test
+    void aComputedInternalListDoesNotStoreDataOfMovedRows() throws Exception {
+        useChildren();
+        var kim = Map.of("firstName", "Kim", "age", 7);
+        var robin = Map.of("firstName", "Robin", "age", 9);
+        var details = new ReplicatingContainerLayoutElement();
+        details.setId("details");
+        details.setLabel("Alter");
+        details.setDestinationKey("children");
+        details.setDisabled(true);
+        details.setChildren(List.of(text("detailName", "Vorname", "firstName"), text("age", "Alter")));
+        details.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(
+                "$.children.map(child => ({detailName: child.firstName, age: String(child.age)}))")));
+        configuration.internalInformation = group("internal", details);
+        for (var positions : List.of(List.of(0, 1), List.of(1), List.of(1, 0), List.of(0))) {
+            task.setNodeData(new HashMap<>()).getProcessData().put("children", List.of(kim, robin));
+            var update = othersCorrect(staffView().data().putLiteral(choice("children"), positions.equals(List.of(0, 1)) ? "correct" : "corrected").putLiteral(note("children"), "Laut Akte"));
+            var shown = rows(update);
+            update.putLiteral("children", positions.stream().map(shown::get).toList());
+            rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(positions.stream().map(position -> List.of("Kim 7", "Robin 9").get(position)).toList(),
+                    ((List<?>) task.getProcessData().get("children")).stream().map(row -> ((Map<?, ?>) row).get("firstName") + " " + ((Map<?, ?>) row).get("age")).toList(), positions.toString());
+        }
+    }
+
     private static List<ReplicatingContainerLayoutElementValue> addressRows(AuthoredElementValues data) {
         var rows = ReplicatingContainerLayoutElement._formatValue(data.getLiteral("addresses"));
         data.putLiteral("addresses", rows);

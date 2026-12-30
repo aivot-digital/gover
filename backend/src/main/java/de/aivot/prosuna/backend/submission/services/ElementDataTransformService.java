@@ -187,7 +187,7 @@ public class ElementDataTransformService {
         // A copy, because lists that share an array get the same rows.
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var elementStates = derivedRuntimeData.getElementStates();
-        var alignment = new RowAlignment(rootElements, new HashMap<>(), findUuids(currentProcessData), null);
+        var alignment = new RowAlignment(rootElements, new HashMap<>(), findUuids(currentProcessData), null, !currentInputs.isEmpty());
         for (var rootElement : rootElements) {
             alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs, currentProcessData)), alignment);
         }
@@ -220,7 +220,7 @@ public class ElementDataTransformService {
         var conflicts = new ArrayList<RowConflict>();
         var elementStates = derivedRuntimeData.getElementStates();
         alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, List.of(), currentProcessData)),
-                new RowAlignment(List.of(rootElement), new HashMap<>(), findUuids(currentProcessData), conflicts));
+                new RowAlignment(List.of(rootElement), new HashMap<>(), findUuids(currentProcessData), conflicts, false));
         return conflicts;
     }
 
@@ -241,15 +241,18 @@ public class ElementDataTransformService {
     }
 
     /**
-     * @param rootElements the form trees
-     * @param rowOrders    the rows of all arrays that are in order already, by their path in the process data
-     * @param storedUuids  see {@link #findUuids}
-     * @param conflicts    receives the conflicts, or is {@code null} if nobody asks for them
+     * @param rootElements    the form trees
+     * @param rowOrders       the rows of all arrays that are in order already, by their path in the process data
+     * @param storedUuids     see {@link #findUuids}
+     * @param conflicts       receives the conflicts, or is {@code null} if nobody asks for them
+     * @param readsByPosition whether functions have read changed rows by their position, as in a review. If rows were moved,
+     *                        they can have combined the data of different rows.
      */
     private record RowAlignment(@Nonnull List<? extends BaseElement> rootElements,
                                 @Nonnull Map<List<String>, RowOrder> rowOrders,
                                 @Nonnull Set<String> storedUuids,
-                                @Nullable List<RowConflict> conflicts) {
+                                @Nullable List<RowConflict> conflicts,
+                                boolean readsByPosition) {
     }
 
     /**
@@ -853,6 +856,10 @@ public class ElementDataTransformService {
         var originalSize = originals.ids().size();
         var hasOriginalPositions = order.indices().size() >= originalSize && IntStream.range(0, order.indices().size())
                 .allMatch(index -> order.indices().get(index) == (index < originalSize ? index : -1));
+        var newPositions = IntStream.range(0, order.indices().size()).boxed().toList();
+        if (alignment.readsByPosition() && !hasOriginalPositions && computationReadsRows(list)) {
+            return arrangeRows(List.of(), List.of(), newPositions);
+        }
         var positions = findComputedRowIndices(compareRows(list, rows, findRowStates(list, rows), readRows, alignment), readsRows
                 ? rows.size() == readRows.ids().size() && !rearrangesRows(list)
                 : hasOriginalPositions && rows.size() <= readRows.ids().size());
@@ -863,7 +870,7 @@ public class ElementDataTransformService {
         if (!seesChanges) {
             positions.replaceAll(index -> index < 0 ? -1 : order.indices().indexOf(index));
         }
-        return arrangeRows(rows, positions, IntStream.range(0, order.indices().size()).boxed().toList());
+        return arrangeRows(rows, positions, newPositions);
     }
 
     /** What the list shows after the other list has written its values to the array that both address. */
