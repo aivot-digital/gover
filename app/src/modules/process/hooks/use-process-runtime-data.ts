@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {clearLoadingMessage, setLoadingMessage} from '../../../slices/shell-slice';
+import {isRetryableReadError} from '../../../models/api-error';
 import {showApiErrorSnackbar} from '../../../slices/snackbar-slice';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
 import {type ProcessInstanceEntity} from '../entities/process-instance-entity';
@@ -31,6 +32,8 @@ export function useProcessRuntimeData(instanceId: number | null) {
 
     const [runtimeData, setRuntimeData] = useState<ProcessRuntimeData | null>(null);
     const [isRefreshingRuntimeData, setIsRefreshingRuntimeData] = useState(false);
+    // Every recheck would fail once the instance is deleted, e.g. with its test session, or can no longer be read.
+    const [canRecheck, setCanRecheck] = useState(true);
     // Loads overlap, e.g. after a change of the instance, and can answer out of order. Only the latest load is shown,
     // and the loading state lasts until all have finished.
     const loadsRef = useRef({
@@ -81,6 +84,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
                 if (!isLatest()) {
                     return;
                 }
+                setCanRecheck(true);
                 setRuntimeData({
                     instance,
                     tasks: tasks.content,
@@ -92,6 +96,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
             })
             .catch((error) => {
                 if (isLatest()) {
+                    setCanRecheck(isRetryableReadError(error));
                     dispatch(showApiErrorSnackbar(error, 'Der Vorgang konnte nicht geladen werden.'));
                 }
             })
@@ -121,7 +126,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
 
     // Losing the backend that runs the task can also lose the event about its end.
     useStaffRecheck({
-        enabled: runtimeData?.tasks.some((task) => task.status === ProcessTaskStatus.Executing) ?? false,
+        enabled: canRecheck && (runtimeData?.tasks.some((task) => task.status === ProcessTaskStatus.Executing) ?? false),
         onRecheck: loadRuntimeData,
     });
 

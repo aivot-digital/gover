@@ -157,6 +157,35 @@ describe('useProcessRuntimeData', () => {
         }
     });
 
+    /** Ending a test session deletes its instances, also while a task is executing. */
+    it('rechecks after a temporary error but not once the instance is gone', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(true);
+        vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions([17]));
+        vi.mocked(ProcessInstanceTaskApiService.prototype.listAll).mockResolvedValue({
+            ...emptyPage(),
+            content: [{...new ProcessInstanceTaskApiService().initialize(), status: ProcessTaskStatus.Executing}],
+        });
+        const retrieve = vi.mocked(ProcessInstanceApiService.prototype.retrieve);
+        const error = (status: number) => ({status, message: 'Fehler', details: null, displayableToUser: true});
+        try {
+            const {store} = renderRuntimeData(17, permissions([17]));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            retrieve.mockRejectedValueOnce(error(503)).mockRejectedValue(error(404));
+            await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+            expect(retrieve).toHaveBeenCalledTimes(2);
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(retrieve).toHaveBeenCalledTimes(3);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+            expect(retrieve).toHaveBeenCalledTimes(3);
+            expect(store.getState().shell.snackbars).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('waits for fresh permissions before exposing an instance created after they were loaded', async () => {
         let resolvePermissions!: (value: PermissionSet) => void;
         const refresh = vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockReturnValue(
