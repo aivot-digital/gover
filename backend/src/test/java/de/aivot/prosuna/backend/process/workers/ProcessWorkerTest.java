@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
@@ -230,7 +231,7 @@ class ProcessWorkerTest {
                                               ProcessTaskExecutionService execution) {
         return new ProcessWorker(instanceRepository, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
                 taskRepository, mock(ProcessNodeExecutionResultHandler.class), mock(ProcessDataService.class),
-                loggerFactory, mock(ProcessNodeService.class), execution);
+                loggerFactory, mock(ProcessNodeService.class), execution, mock(ProcessInstanceAttachmentService.class));
     }
 
     @ParameterizedTest
@@ -253,7 +254,8 @@ class ProcessWorkerTest {
                 mock(ProcessDataService.class),
                 mock(ProcessNodeExecutionLoggerFactory.class),
                 mock(ProcessNodeService.class),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         when(taskRepository.findById(100L)).thenReturn(Optional.of(new ProcessInstanceTaskEntity().setId(100L).setProcessNodeId(11)));
@@ -370,7 +372,8 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(42L, null, null, null, 11, null));
@@ -543,7 +546,8 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         worker.resumeLocked(42L, 100L);
@@ -622,7 +626,8 @@ class ProcessWorkerTest {
         when(executionLogger.withTaskId(100L)).thenReturn(executionLogger);
         var loggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
         when(loggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
-        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory, nodeService, passthrough());
+        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory, nodeService, passthrough(),
+                mock(ProcessInstanceAttachmentService.class));
 
         if (resume) {
             worker.resumeLocked(42L, 100L);

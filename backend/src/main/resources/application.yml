@@ -249,8 +249,9 @@ prosuna:
     batch-size: "${PROSUNA_PROCESS_WORK_BATCH_SIZE:100}"
     # Consumers lock the process instance, so work on the same instance never runs concurrently.
     concurrency: "${PROSUNA_PROCESS_WORK_CONCURRENCY:4}"
-  # Automatic elements that wait for external services, e.g. AI requests, run on their own consumers without a database
-  # transaction. At shutdown they get this time to finish before their tasks fail; the container platform must allow more.
+  # Automatic elements that wait for external services, e.g. AI, HTTP and FIT-Connect elements, run on their own
+  # consumers without a database transaction. At shutdown they get this time to finish before their tasks fail; the
+  # container platform must allow more.
   process-execution:
     concurrency: "${PROSUNA_PROCESS_EXECUTION_CONCURRENCY:4}"
     shutdown-timeout: "${PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT:PT25S}"

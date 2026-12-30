@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.DynamicTextElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssetSelectInputElement;
@@ -34,12 +35,14 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -100,6 +103,7 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
@@ -107,6 +111,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -1241,6 +1246,66 @@ class HttpActionNodeV1Test {
     }
 
     /** The history stores the message of the cause, the application log those of the whole chain. */
+    @Test
+    void init_ShouldRecordTheRequestBeforeSendingItAndReportItsSteps() throws Exception {
+        var recorded = new ArrayList<Map<String, Object>>();
+        var steps = new ArrayList<ProcessTaskExecutionStep>();
+        when(httpService.request(eq(HttpMethod.POST), any(), any(), any(), anyLong(), any(), anyBoolean())).thenAnswer(invocation -> {
+            assertEquals(1, recorded.size());
+            return ResponseEntity.ok("ok".getBytes(StandardCharsets.UTF_8));
+        });
+        stubAttachmentSet("nachweise", 7, "nachweis.pdf", "Inhalt");
+        var withAttachment = fileOnlyConfig();
+        withAttachment.authMethod = "bearer";
+        withAttachment.bearerAuthConfig = new HttpActionNodeV1Config.BearerAuthConfig();
+        withAttachment.bearerAuthConfig.bearerToken = "geheim";
+
+        var result = node.init(context(withAttachment, (nodeData, call) -> {
+            recorded.add(nodeData);
+            call.run();
+        }, (step, current, total) -> steps.add(step)));
+
+        assertTrue(node.runsOutsideTransaction());
+        assertEquals(List.of(Map.of("request", recordedRequest(result))), recorded);
+        assertFalse(recorded.toString().contains("geheim"));
+        assertEquals(List.of(ProcessTaskExecutionStep.PreparingAttachments, ProcessTaskExecutionStep.WaitingForResponse,
+                ProcessTaskExecutionStep.ProcessingResponse), steps);
+
+        steps.clear();
+        node.init(context(jsonConfig("person"), (nodeData, call) -> call.run(), (step, current, total) -> steps.add(step)));
+        assertEquals(List.of(ProcessTaskExecutionStep.WaitingForResponse, ProcessTaskExecutionStep.ProcessingResponse), steps);
+    }
+
+    @Test
+    void init_ShouldSendNothingIfTheTaskHasEnded() {
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("ended", "ended");
+
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(context(
+                baseConfig("GET", "https://prosuna.test/api", "text", "200"),
+                (nodeData, call) -> { throw ended; }, (step, current, total) -> {}))));
+
+        verifyNoInteractions(httpService);
+    }
+
+    /** At shutdown, the listener interrupts the element. The target system may have processed the request already. */
+    @Test
+    void init_ShouldAskToCheckTheTargetSystemIfItIsInterrupted() throws Exception {
+        var caller = Thread.currentThread();
+        when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean())).thenAnswer(invocation -> {
+            caller.interrupt();
+            new CountDownLatch(1).await();
+            return null;
+        });
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
+                () -> node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200"))));
+
+        assertTrue(Thread.interrupted());
+        assertEquals("Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
+                exception.getMessage());
+        assertInstanceOf(InterruptedException.class, exception.getCause());
+    }
+
     private static void assertNoMessageContains(String secret, Throwable exception) {
         for (var cause = exception; cause != null; cause = cause.getCause()) {
             assertFalse(String.valueOf(cause.getMessage()).contains(secret), cause.toString());
@@ -1445,6 +1510,12 @@ class HttpActionNodeV1Test {
     }
 
     private static ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context(HttpActionNodeV1Config configuration) {
+        return context(configuration, (nodeData, call) -> call.run(), (step, current, total) -> {});
+    }
+
+    private static ProcessNodeExecutionInitContext<HttpActionNodeV1Config> context(HttpActionNodeV1Config configuration,
+                                                                                   ProcessNodeExecutionInitContext.ExternalCallStarter externalCallStarter,
+                                                                                   ProcessNodeExecutionInitContext.StepReporter stepReporter) {
         var processData = new ProcessExecutionData();
         processData.put("$", Map.of(
                 "person", Map.of("vorname", "Anna")
@@ -1461,7 +1532,10 @@ class HttpActionNodeV1Test {
                 task(),
                 null,
                 processData,
-                configuration
+                configuration,
+                new EffectiveElementValues(),
+                externalCallStarter,
+                stepReporter
         );
     }
 

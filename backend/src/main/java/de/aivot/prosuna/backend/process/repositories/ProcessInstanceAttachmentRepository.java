@@ -40,6 +40,8 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(Long processInstanceTaskId,
                                                                                             Collection<Integer> attachmentSetIds);
 
+    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNull(Long processInstanceTaskId);
+
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(Long processInstanceTaskId);
 
     List<ProcessInstanceAttachmentEntity> findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant deletionDueBefore);

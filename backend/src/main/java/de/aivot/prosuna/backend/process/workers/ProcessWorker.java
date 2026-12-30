@@ -27,6 +27,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
@@ -73,6 +74,7 @@ public class ProcessWorker {
     private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
     private final ProcessNodeService processNodeService;
     private final ProcessTaskExecutionService execution;
+    private final ProcessInstanceAttachmentService attachments;
 
     @Autowired
     public ProcessWorker(ProcessInstanceRepository processInstanceRepository,
@@ -82,7 +84,8 @@ public class ProcessWorker {
                          ProcessNodeExecutionResultHandler processNodeExecutionResultHandler,
                          ProcessDataService processDataService,
                          ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
-                         ProcessNodeService processNodeService, ProcessTaskExecutionService execution) {
+                         ProcessNodeService processNodeService, ProcessTaskExecutionService execution,
+                         ProcessInstanceAttachmentService attachments) {
         this.processInstanceRepository = processInstanceRepository;
         this.processDefinitionNodeRepository = processDefinitionNodeRepository;
         this.processNodeProviderService = processNodeProviderService;
@@ -92,6 +95,7 @@ public class ProcessWorker {
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.processNodeService = processNodeService;
         this.execution = execution;
+        this.attachments = attachments;
     }
 
     /**
@@ -485,8 +489,17 @@ public class ProcessWorker {
         ProcessNodeExecutionException failure = null;
         try (var ignoredChanges = ScriptChangeGuard.readOnly();
              var ignoredRequests = ExternalRequestGuard.startWith(request -> startWhileExecuting(instanceId, taskId, request))) {
-            context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
-            result = pending.definition().init(context);
+            try {
+                context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
+                result = pending.definition().init(context);
+            } catch (Exception exception) {
+                // Scripts and elements can turn these two into other errors, which would hide the reason from staff.
+                ExternalRequestGuard.requireNoneRefused();
+                if (ScriptChangeRejectedException.isCauseOf(exception)) {
+                    throw new ProcessNodeExecutionExceptionInvalidConfiguration(exception, ScriptChangeRejectedException.MESSAGE);
+                }
+                throw exception;
+            }
         } catch (ProcessNodeExecutionException exception) {
             failure = exception;
         } catch (ExternalRequestGuard.RefusedException exception) {
@@ -584,6 +597,8 @@ public class ProcessWorker {
                 if (outcome.isStored(task) || logger.hasLogged(outcome.discardTitle())) return null;
                 if (task.getStatus() == ProcessTaskStatus.Executing) {
                     failExecutionLocked(instance, task, logger);
+                } else {
+                    attachments.deleteAttachmentsOfAttempt(task);
                 }
                 logger.logException(exception);
                 return null;
@@ -603,6 +618,7 @@ public class ProcessWorker {
             instance.setStatus(ProcessInstanceStatus.Failed);
         }
         processInstanceRepository.save(instance);
+        attachments.deleteAttachmentsOfAttempt(task);
     }
 
     private void discardOutcome(@Nonnull PendingExecution<?> pending, @Nonnull ExecutionOutcome<?> outcome,
@@ -633,6 +649,7 @@ public class ProcessWorker {
                 "%s",
                 message
         );
+        attachments.deleteAttachmentsOfAttempt(task);
     }
 
     /** Ends a task whose backend no longer reports the execution. Its external effects are unknown, so staff decide. */

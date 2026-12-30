@@ -7,6 +7,7 @@ package de.aivot.prosuna.backend.process.enums;
 public enum ProcessTaskExecutionStep {
     PreparingAttachments,
     WaitingForAiProvider,
+    WaitingForResponse,
     ProcessingResponse;
 
     /** Holds the current step in the runtime data of an executing task. */

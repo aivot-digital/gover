@@ -28,7 +28,8 @@ public final class ExternalRequestGuard {
 
     /**
      * Sends a request and waits for its response. Every service that an element can use while it is configured or
-     * prepares its request must send its own requests through this method.
+     * prepares its request must send its own requests through this method. The element itself sends its request with
+     * {@code ProcessNodeExecutionInitContext.runExternalCall}, which also records it and limits the wait.
      *
      * @throws RefusedException if the task has ended, so the request was not sent
      */
@@ -57,13 +58,18 @@ public final class ExternalRequestGuard {
                 }
             }
         } catch (ExecutionException exception) {
-            if (exception.getCause() instanceof Error error) throw error;
-            @SuppressWarnings("unchecked") // The request throws nothing else.
-            var failure = (E) exception.getCause();
-            throw failure;
+            throw ExternalRequestGuard.<E>failureOf(exception);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
+    }
+
+    /** Returns the exception that the request itself threw, because callers handle the exceptions of their client. */
+    @Nonnull
+    @SuppressWarnings("unchecked") // The request throws nothing else.
+    public static <E extends Exception> E failureOf(@Nonnull ExecutionException exception) {
+        if (exception.getCause() instanceof Error error) throw error;
+        return (E) exception.getCause();
     }
 
     /** Reports a refused request again, because scripts can hide the exception or turn it into another error. */

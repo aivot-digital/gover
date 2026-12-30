@@ -1,11 +1,15 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import de.aivot.prosuna.backend.PostgresTestDatabase;
+import de.aivot.prosuna.backend.asset.services.AssetContentResolverService;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
+import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
+import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
@@ -22,8 +26,10 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
 import de.aivot.prosuna.backend.models.config.GotenbergConfig;
@@ -38,6 +44,9 @@ import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.HttpJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.XRepositoryCodelistJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.HttpActionNodeV1Config;
+import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
@@ -55,6 +64,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -91,8 +101,12 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskDeadlineService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.storage.models.StorageDocument;
+import de.aivot.prosuna.backend.storage.models.StorageFolder;
+import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -135,9 +149,12 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -161,6 +178,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -171,6 +189,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -189,6 +208,7 @@ class ProcessExecutionPostgresTest {
     @Autowired private ProcessInstanceTaskRepository tasks;
     @Autowired private ProcessWorkRequestRepository requests;
     @Autowired private ProcessInstanceHistoryEventRepository events;
+    @Autowired private ProcessInstanceAttachmentRepository attachmentRows;
     @Autowired private ProcessInstanceAttachmentSetRepository attachmentSets;
     @Autowired private DataObjectSchemaRepository schemas;
     @Autowired private DataObjectItemRepository items;
@@ -220,6 +240,7 @@ class ProcessExecutionPostgresTest {
     private ProcessInstanceLifecycleService lifecycle;
     private ProcessInstanceRestartService restarts;
     private ProcessInstanceEventLogService eventLog;
+    private ProcessInstanceAttachmentService storedAttachments;
 
     @BeforeEach
     void setup() throws Exception {
@@ -268,10 +289,16 @@ class ProcessExecutionPostgresTest {
         requestService = new ProcessWorkRequestService(requests, new StoredWorkSignals(rabbit), time);
         commits = new UnacknowledgedCommits(transactions);
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
+        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage(), storageConfiguration(), instances,
+                new ProcessNodeExecutionLoggerFactory(events, null), attachmentSets, transactions, DataSize.ofMegabytes(1));
+        doAnswer(call -> {
+            storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
+            return null;
+        }).when(attachments).deleteAttachmentsOfAttempt(any());
         var handler = new ProcessNodeExecutionResultHandler(null, requestService, null, instances, null, tasks, edges, null, null,
                 nodes, definitions, null, null, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null);
         worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, data,
-                new ProcessNodeExecutionLoggerFactory(events, null), nodeService, execution);
+                new ProcessNodeExecutionLoggerFactory(events, null), nodeService, execution, attachments);
         worker.storeRetryDelays = List.of(Duration.ofMillis(10), Duration.ofMillis(10));
         consumer = new ProcessWorkRequestWorker(requests, requestService, instances, tasks, execution, worker, time,
                 mock(ConnectionFactory.class), 100, Duration.ofMinutes(5), new SimpleMeterRegistry());
@@ -558,6 +585,225 @@ class ProcessExecutionPostgresTest {
                         + "Grund: Die Aufgabe wurde beendet, bevor die externe Anfrage gesendet wurde.",
                 sql.queryForObject("select message from process_instance_events where process_instance_id = ? and title = 'Ausführung ohne Ergebnis beendet'", String.class, id));
         assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", Integer.class, id));
+    }
+
+    /** The client of this element blocks until the answer arrives. */
+    @Test
+    void slowHttpElementsHoldNeitherConnectionsNorLocksNorOtherWork() throws Exception {
+        var requested = new Semaphore(0);
+        var answer = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(staff);
+        server.createContext("/", exchange -> {
+            requested.release();
+            try {
+                answer.await();
+            } catch (InterruptedException exception) {
+                return;
+            }
+            exchange.sendResponseHeaders(200, 2);
+            exchange.getResponseBody().write("ok".getBytes(StandardCharsets.UTF_8));
+            exchange.close();
+        });
+        server.start();
+        try {
+            var properties = new HttpServiceProperties();
+            properties.setAllowedAddresses(List.of("127.0.0.0/8"));
+            properties.setConnectionTimeoutSeconds(5);
+            properties.setReadTimeoutSeconds(20);
+            var config = runHttpElement(properties, new AuthoredTargetHttpService(properties));
+            config.url = "http://127.0.0.1:%d/".formatted(server.getAddress().getPort());
+
+            var waiting = List.of(instance(slowNodeId), instance(slowNodeId), instance(slowNodeId), instance(slowNodeId));
+            waiting.forEach(this::deliver);
+            assertTrue(requested.tryAcquire(4, 10, TimeUnit.SECONDS));
+            for (var id : waiting) {
+                await().until(() -> runtimeData(id).getFirst().contains("WaitingForResponse"));
+                assertEquals("GET", sql.queryForObject("select node_data -> 'request' ->> 'method' from process_instance_tasks where process_instance_id = ?", String.class, id));
+            }
+            await().until(() -> pool.getHikariPoolMXBean().getActiveConnections() == 0);
+            waiting.forEach(id -> assertTrue(canLock(id)));
+            var other = instance(quickNodeId);
+            deliver(other).get(10, TimeUnit.SECONDS);
+            assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(other));
+            var terminated = waiting.getFirst();
+            intervene(terminated, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(terminated));
+
+            answer.countDown();
+            finishCalls();
+            assertEquals(List.of("Vorgang manuell beendet", "Ergebnis nicht übernommen"), historyTitles(terminated));
+            for (var id : waiting.subList(1, 4)) {
+                assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+                assertEquals("ok", sql.queryForObject("select node_data ->> 'processedResponse' from process_instance_tasks where process_instance_id = ?", String.class, id));
+            }
+        } finally {
+            answer.countDown();
+            server.stop(0);
+        }
+    }
+
+    /** The element runs these scripts itself and reports their exceptions as another error. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void historyNamesWhyAScriptOfTheElementItselfWasStopped(boolean terminated) throws Exception {
+        var id = instance(slowNodeId);
+        var sent = new CopyOnWriteArrayList<String>();
+        var http = mock(AuthoredTargetHttpService.class, call -> {
+            sent.add(call.getArgument(0).toString());
+            if (terminated) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new HttpResponseImpl<>(200, "{}");
+        });
+        var config = runHttpElement(new HttpServiceProperties(), http);
+        config.httpMethod = "POST";
+        config.url = "https://example.org/";
+        config.requestData = new HttpActionNodeV1Config.RequestData();
+        config.requestData.requestContentType = HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_FREIER_INHALT;
+        config.requestData.requestBodyLowCode = "_http_v1.get('https://example.org/1', {}).body + "
+                + (terminated ? "_http_v1.get('https://example.org/2', {}).body" : "_http_v1.post('https://example.org/2', '', {}).body");
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(List.of("https://example.org/1"), sent);
+        if (terminated) {
+            assertEndedBeforeTheNextRequest(id);
+        } else {
+            assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+            assertEquals(ScriptChangeRejectedException.MESSAGE, sql.queryForObject(
+                    "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
+        }
+    }
+
+    private HttpActionNodeV1Config runHttpElement(HttpServiceProperties properties, AuthoredTargetHttpService http) throws Exception {
+        var templates = mock(TemplateRenderService.class);
+        when(templates.interpolate(any(), anyString(), any(TemplateOutputFormat.class))).thenAnswer(call -> call.getArgument(1));
+        slow.delegate = new HttpActionNodeV1(http, properties, templates,
+                new JavascriptEngineFactoryService(List.of(new HttpJavascriptV1(http))), storedAttachments,
+                new ProcessInstanceAttachmentSetService(attachmentSets), mock(StorageService.class), mock(SecretService.class),
+                mock(AssetContentResolverService.class));
+        var config = new HttpActionNodeV1Config();
+        config.httpMethod = "GET";
+        config.responseConfig = new HttpActionNodeV1Config.ResponseConfig();
+        config.responseConfig.responseBodyType = "text";
+        config.responseConfig.responseStatusCode = List.of("200");
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenReturn(
+                new ProcessNodeService.ProcessConfigurationDetails<>(config, DerivedRuntimeElementData.empty()));
+        when(nodeService.resolvePorts(any(), any(), any())).thenReturn(new ProcessNodePortResolution(
+                List.of(new ProcessNodePort("default", "Weiter", ""), new ProcessNodePort("success", "Weiter", "")), List.of(), List.of()));
+        return config;
+    }
+
+    /** Elements outside the transaction store attachments at once, so a restart or a later element could still use them. */
+    @ParameterizedTest
+    @ValueSource(strings = {"failed", "failed while locked", "not storable", "terminated", "terminated and not storable", "interrupted"})
+    void attachmentsAreDeletedIfTheResultIsNotUsed(String end) throws Exception {
+        slow.storing = this::storeAttachment;
+        slow.beforeOutcome = () -> assertEquals(1, attachmentRows.count());
+        if (end.startsWith("failed")) slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
+        var id = startSlowCall();
+        switch (end) {
+            case "failed while locked" -> intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
+            case "not storable" -> when(edges.findByFromNodeIdAndViaPort(any(), any())).thenThrow(new IllegalStateException("unexpected"));
+            case "terminated" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            case "terminated and not storable" -> {
+                intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                var unexpected = new IllegalStateException("unexpected");
+                doThrow(unexpected, unexpected, unexpected).doAnswer(call -> {
+                    storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
+                    return null;
+                }).when(attachments).deleteAttachmentsOfAttempt(any());
+            }
+            case "interrupted" -> interrupt(id);
+            default -> { }
+        }
+
+        finishCalls();
+
+        assertEquals(List.of(end.startsWith("terminated") ? ProcessTaskStatus.Aborted : ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(1, historyTitles(id).stream().filter("Anlage zur Löschung vorgemerkt"::equals).count());
+        assertEquals(0, attachmentRows.count());
+        assertEquals(0, attachmentSets.count());
+        assertEquals(0, sql.queryForObject("select count(*) from storage_index_items", Integer.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 3})
+    void attachmentsStayIfTheResultIsUsed(int lostAcknowledgements) throws Exception {
+        slow.storing = this::storeAttachment;
+        slow.beforeOutcome = () -> commits.loseAcknowledgements(Thread.currentThread(), lostAcknowledgements);
+        var id = startSlowCall();
+        intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
+
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        assertEquals(0, commits.remaining.get());
+        assertEquals(1, storedAttachments.findAllByAttachmentSetId(attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").getFirst().getId()).size());
+    }
+
+    /** The interrupted attempt still runs here and stores its attachment while the next attempt runs. */
+    @Test
+    void lateAttachmentOfAnInterruptedAttemptDoesNotReachTheNextOne() throws Exception {
+        slow.storing = this::storeAttachment;
+        var id = startSlowCall();
+        interrupt(id);
+        restarts.restartFailedInstance(id, userId, () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
+        assertEquals(List.of(completed), attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
+        assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").size());
+    }
+
+    private void interrupt(long instanceId) {
+        sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", instanceId);
+        otherBackend().checkExecutions();
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(instanceId));
+    }
+
+    private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {
+        var instanceId = context.getThisProcessInstance().getId();
+        var taskId = context.getThisTask().getId();
+        try {
+            var set = new ProcessInstanceAttachmentSetService(attachmentSets).create(new ProcessInstanceAttachmentSetEntity()
+                    .setDataKey("antwort").setName("Antwort").setProcessInstanceId(instanceId).setProcessInstanceTaskId(taskId));
+            storedAttachments.create(ProcessInstanceAttachmentEntity.of("antwort.pdf", 1, instanceId, taskId, new byte[]{1})
+                    .setAttachmentSetId(set.getId()));
+        } catch (ResponseException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private static SystemConfigRepository storageConfiguration() {
+        var configuration = mock(SystemConfigRepository.class);
+        when(configuration.findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY))
+                .thenReturn(Optional.of(new SystemConfigEntity().setValue("1")));
+        return configuration;
+    }
+
+    /** Only keeps the index, which the attachments refer to. It takes part in the transaction of the caller. */
+    private StorageService storage() throws ResponseException {
+        sql.update("insert into storage_providers (id, storage_provider_definition_key, storage_provider_definition_version, name, description, type) "
+                + "values (1, 'test', 1, 'Test', '', 0) on conflict do nothing");
+        sql.update("delete from process_instance_attachments");
+        sql.update("delete from process_instance_attachment_sets");
+        sql.update("delete from storage_index_items");
+        var index = new JdbcTemplate(pool);
+        var storage = mock(StorageService.class);
+        when(storage.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
+        when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
+            String path = call.getArgument(1);
+            index.update("insert into storage_index_items (storage_provider_id, storage_provider_type, path_from_root, directory, filename, metadata) "
+                    + "values (1, 0, ?, false, 'antwort.pdf', '{}')", path);
+            return new StorageDocument(path, "antwort.pdf", 1L, StorageItemMetadata.empty());
+        });
+        doAnswer(call -> index.update("delete from storage_index_items where path_from_root = ?", call.<String>getArgument(1)))
+                .when(storage).deleteDocument(any(), anyString());
+        return storage;
     }
 
     /** The lock keeps staff from ending the instance between the last check and the call, but not while it is answered. */
@@ -1024,6 +1270,7 @@ class ProcessExecutionPostgresTest {
         private volatile Runnable beforeRecording = () -> {};
         private volatile Runnable onCall = () -> {};
         private volatile Runnable beforeProcessing = () -> {};
+        private volatile Consumer<ProcessNodeExecutionInitContext<Object>> storing = context -> {};
         private volatile Runnable beforeOutcome = () -> {};
         private volatile long lastInstanceId;
         private volatile boolean returnCopyOfInput;
@@ -1067,6 +1314,7 @@ class ProcessExecutionPostgresTest {
                 }
                 beforeProcessing.run();
                 context.reportStep(ProcessTaskExecutionStep.PreparingAttachments, 3, 7);
+                storing.accept(context);
                 beforeOutcome.run();
             }
             if (failure != null) throw failure;
