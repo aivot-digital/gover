@@ -113,6 +113,11 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
     const [hasSteppedOnce, setHasSteppedOnce] = useState(false);
 
     useEffect(() => {
+        // Conditional sections can still be missing until the first derivation settles.
+        if (isBusy && previousVisibleStepIdsRef.current == null) {
+            return;
+        }
+
         // Keep the persisted step index aligned with mutable editor structures.
         // If the active step still exists, stay on it; otherwise fall back to the same index or the last available step.
         if (activeStepIndex != null && activeStepIndex !== currentStep) {
@@ -125,6 +130,7 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
         activeStepIndex,
         currentStep,
         dispatch,
+        isBusy,
         visibleStepIds,
     ]);
 

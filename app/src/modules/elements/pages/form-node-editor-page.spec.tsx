@@ -1,4 +1,5 @@
 import {createTheme as createMuiTheme, ThemeProvider} from '@mui/material';
+import {configureStore} from '@reduxjs/toolkit';
 import React from 'react';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -26,8 +27,10 @@ import {ElementType} from '../../../data/element-type/element-type';
 import {ProcessStatus} from '../../process/enums/process-status';
 import {createDerivedRuntimeElementData, type DerivedRuntimeElementData, literalAuthoredValue} from '../../../models/element-data';
 import {SnackbarAction} from '../../../slices/shell-slice';
+import {resetStepper, setCurrentStep, stepperReducer} from '../../../slices/stepper-slice';
 
 const StaffAccount = React.createContext<string | undefined>('staff-user');
+const stepper = configureStore({reducer: stepperReducer});
 
 const mocks = vi.hoisted(() => ({
     api: {},
@@ -69,10 +72,10 @@ vi.mock('../../../hooks/use-app-selector', () => ({
     useAppSelector: (selector: (state: unknown) => unknown) => {
         const userId = React.useContext(StaffAccount);
         return selector({
-            stepper: {currentStep: 0},
+            stepper: React.useSyncExternalStore(stepper.subscribe, stepper.getState),
             adminSettings: {
                 devToolsTab: mocks.devToolsTab,
-                disableAutoScrollForSteps: false,
+                disableAutoScrollForSteps: true,
                 disableElementContextMenu: false,
                 hideComponentTree: !mocks.withRouter,
             },
@@ -258,6 +261,7 @@ describe('FormNodeEditorPage', () => {
         mocks.confirm.mockReset().mockResolvedValue(true);
         mocks.devToolsTab = undefined;
         mocks.dispatch.mockReset();
+        stepper.dispatch(resetStepper());
         mocks.downloadBlobFile.mockReset();
         window.history.replaceState({}, '', '/');
         initializeEditorDraftLoginReturn();
@@ -1262,6 +1266,51 @@ describe('FormNodeEditorPage', () => {
         });
     });
 
+    it('opens the first section when its visibility is confirmed by the initial derivation', async () => {
+        const initial = Promise.withResolvers<DerivedRuntimeElementData>();
+        await renderConditionalPreview(initial.promise);
+        expect(screen.getByRole('textbox', {name: /Nachname/})).toBeDisabled();
+
+        await act(async () => initial.resolve(firstSectionVisibility(true)));
+
+        expect(stepper.getState().currentStep).toBe(0);
+        expect(screen.getByRole('textbox', {name: /Vorname/})).toBeEnabled();
+    });
+
+    it('returns to the first visible section after clearing identities and deriving the empty preview', async () => {
+        const {derive, clearIdentity} = await renderConditionalPreview(Promise.resolve(firstSectionVisibility(true)));
+        act(() => { stepper.dispatch(setCurrentStep(1)); });
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Nachname/})).toBeEnabled());
+
+        const cleared = Promise.withResolvers<Response>();
+        const initial = Promise.withResolvers<DerivedRuntimeElementData>();
+        clearIdentity.mockReturnValueOnce(cleared.promise);
+        derive.mockClear().mockReturnValueOnce(initial.promise);
+        await discardPreviewInputs();
+        expect(derive).not.toHaveBeenCalled();
+        await act(async () => cleared.resolve(new Response(null, {status: 204})));
+        expect(derive).toHaveBeenCalledOnce();
+        expect(screen.getByRole('textbox', {name: /Nachname/})).toBeDisabled();
+        await act(async () => initial.resolve(firstSectionVisibility(true)));
+
+        expect(stepper.getState().currentStep).toBe(0);
+        expect(screen.getByRole('textbox', {name: /Vorname/})).toBeEnabled();
+    });
+
+    it('keeps the active section when an edit reveals an earlier section after initialization', async () => {
+        const {derive} = await renderConditionalPreview(Promise.resolve(firstSectionVisibility(false)));
+        const field = screen.getByRole('textbox', {name: /Nachname/});
+        expect(field).toBeEnabled();
+        expect(screen.queryByRole('heading', {name: 'Vorname'})).not.toBeInTheDocument();
+
+        derive.mockResolvedValueOnce(firstSectionVisibility(true));
+        fireEvent.change(field, {target: {value: 'Meier'}});
+
+        expect(await screen.findByRole('heading', {name: 'Vorname'})).toBeVisible();
+        expect(stepper.getState().currentStep).toBe(1);
+        expect(field).toHaveValue('Meier');
+    });
+
     it('discards the visible preview inputs immediately and derives the unsaved form again after clearing identities', async () => {
         const {field, derive, clearIdentity} = await renderFormPreview();
         editFormTitle('Entwurf');
@@ -1517,6 +1566,32 @@ describe('FormNodeEditorPage', () => {
         expectActionTypeDispatched('shell/clearLoadingMessage');
     });
 });
+
+function firstSectionVisibility(visible: boolean) {
+    return createDerivedRuntimeElementData({elementStates: {first: {visible}}});
+}
+
+async function renderConditionalPreview(initial: Promise<DerivedRuntimeElementData>) {
+    mocks.withRealPreview = true;
+    mocks.dispatch.mockImplementation(stepper.dispatch);
+    const form = createFormLayout([
+        {
+            id: 'first', type: ElementType.Step, title: 'Vorname',
+            visibility: {type: 'NoCode', referencedIds: ['lastName']},
+            children: [{id: 'firstName', type: ElementType.Text, label: 'Vorname'}],
+        },
+        {
+            id: 'second', type: ElementType.Step, title: 'Nachname',
+            children: [{id: 'lastName', type: ElementType.Text, label: 'Nachname'}],
+        },
+    ]);
+    vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(form));
+    const derive = vi.mocked(ProcessNodeApiService.prototype.deriveUiDefinition).mockReturnValueOnce(initial);
+    const clearIdentity = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', clearIdentity);
+    await renderDraftEditor();
+    return {derive, clearIdentity};
+}
 
 async function renderFormPreview({withDependency = false, singleStep = false} = {}) {
     mocks.withRealPreview = true;
