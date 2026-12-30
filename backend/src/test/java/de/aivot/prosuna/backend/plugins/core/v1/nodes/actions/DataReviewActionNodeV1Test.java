@@ -3539,6 +3539,54 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void anObjectionToAComputedListStaysOpenWhenItsDefaultAddsRows() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        for (var isGroup : List.of(false, true)) {
+            for (var answer : List.of("kept", "agreed", "changed", "changed elsewhere")) {
+                if (!isGroup && answer.equals("changed elsewhere")) {
+                    continue;
+                }
+                useFamily();
+                if (!isGroup) {
+                    usePeople("Ada", "Kim");
+                }
+                var id = isGroup ? "family" : "children";
+                var update = staffView().data();
+                showDerivedRows(update);
+                rows(update).removeLast();
+                if (!isGroup) {
+                    rateRows(update, "correct");
+                }
+                staffEvent(EVENT_REQUEST_CORRECTION, update.putLiteral(choice(id), "corrected").putLiteral(note(id), "Kim wohnt dort nicht")
+                        .putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Wer fehlt?"));
+
+                var view = participantView();
+                var input = view.data().putLiteral("people", people("Ada", "Kim", "Tom")).putLiteral(choice("people"), "changed");
+                deriveLikeTheController(view, input.putLiteral(choice(id), answer.split(" ")[0]).putLiteral(note(id), "Kim wohnt hier"));
+                if (answer.equals("changed")) {
+                    input.putLiteral("children", null);
+                } else if (answer.equals("changed elsewhere")) {
+                    input.putLiteral("street", "Weg 2");
+                }
+                participantEvent(view, input);
+
+                var action = DataReviewState.from(task.getNodeData()).history().stream().filter(entry -> !entry.staff() && entry.elementId().equals(id)).findFirst().orElseThrow().action();
+                assertEquals(Map.of("kept", DataReviewState.Action.Objected, "agreed", DataReviewState.Action.Agreed).getOrDefault(answer, DataReviewState.Action.Changed), action);
+                var accept = othersCorrect(staffView().data());
+                if (!isGroup && !answer.equals("changed")) {
+                    rateDerivedRows(accept, "correct");
+                }
+                if (answer.equals("agreed") || answer.equals("changed")) {
+                    staffEvent(EVENT_ACCEPT, accept);
+                } else {
+                    var errors = ((DerivedRuntimeElementData) staffErrors(EVENT_ACCEPT, accept).getDetails()).getElementStates();
+                    assertTrue(errors.get(choice(id)).getError().contains("nicht zugestimmt"), errors.get(choice(id)).getError());
+                }
+            }
+        }
+    }
+
+    @Test
     void aComputedListThatStaffEmptiedStaysEmptyInAllLaterRounds() throws Exception {
         for (var isGroup : List.of(false, true)) {
             usePeople("Ada");
@@ -4460,6 +4508,15 @@ class DataReviewActionNodeV1Test {
     private void groupChildren() {
         var fields = configuration.dataDefinition.getChildren();
         configuration.dataDefinition = group("data", fields.getFirst(), dynamic("family", "element.children", fields.getLast()));
+    }
+
+    /** A new review of Ada and Kim, in which a group contains the computed list and a street. */
+    private void useFamily() {
+        usePeople("Ada", "Kim");
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).getProcessData().remove("children");
+        task.getProcessData().put("street", "Weg 1");
+        var fields = configuration.dataDefinition.getChildren();
+        configuration.dataDefinition = group("data", fields.getFirst(), dynamic("family", "element.children", text("street", "Straße"), fields.getLast()));
     }
 
     private static List<Map<String, Object>> people(String... names) {

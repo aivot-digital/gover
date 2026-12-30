@@ -2132,10 +2132,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var participant = participantName(context.getThisProcessInstance(), configuration);
         var now = Instant.now().toString();
-        // Other values of a group can change without the participant, which says nothing about the correction they answered.
+        // Values can change without the participant, which says nothing about the correction they answered.
         Predicate<ReviewedField> answersProposal = field -> (field.choice() == Action.Agreed || field.choice() == Action.Kept)
-                && needsAgreement(review.state(), field.id())
-                && field.changes().stream().map(Change::elementId).noneMatch(review.state().proposals()::containsKey);
+                && needsAgreement(review.state(), field.id());
         var entries = review.fields().stream()
                 .filter(field -> field.isAnswered() || field.choice() == Action.Agreed)
                 .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
@@ -2148,7 +2147,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // others stay open where their value is now.
         var inputFields = inputFields(configuration, review);
         var openProposals = review.state().proposalsIn(inputFields);
-        review.fields().forEach(field -> field.changes().forEach(change -> openProposals.remove(change.elementId())));
+        review.fields().stream().filter(field -> field.choice() != Action.Kept).flatMap(field -> field.changes().stream())
+                .filter(change -> isOwnChange(change, options.getTrustedAuthoredValues()))
+                .forEach(change -> openProposals.remove(change.elementId()));
         var history = new ArrayList<>(entries);
         var agreedFieldIds = new HashSet<String>();
         review.fields().stream().filter(field -> field.choice() == Action.Agreed).forEach(field -> review.state().proposals().forEach((key, proposal) -> {
@@ -2212,6 +2213,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             );
         }
         return Optional.of(result);
+    }
+
+    /**
+     * Whether the participant changed the value. A default can also change the rows of a list, which leaves the ones that
+     * staff corrected in place.
+     *
+     * @param trusted the values without anything that the participant entered for them
+     */
+    private static boolean isOwnChange(@Nonnull Change change, @Nonnull AuthoredElementValues trusted) {
+        UnaryOperator<Object> contents = value -> ComparableElementValue.of(value) instanceof List<?> rows ? new HashSet<>(rows) : ComparableElementValue.of(value);
+        return !Objects.equals(contents.apply(change.newValue()), contents.apply(trusted.getLiteral(change.elementId())));
     }
 
     /** A rating does not carry over to other data, not even if they have the same value, or to inputs that the field did not contain. */
