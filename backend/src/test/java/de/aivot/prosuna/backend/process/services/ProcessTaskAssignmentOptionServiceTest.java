@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
+import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_REASSIGN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -33,6 +34,7 @@ class ProcessTaskAssignmentOptionServiceTest {
     private static final Long TASK_ID = 7L;
     private static final Long INSTANCE_ID = 99L;
     private static final Integer NODE_ID = 5;
+    private static final List<String> NODE_PERMISSIONS = List.of(PROCESS_INSTANCE_EDIT_TASK, PROCESS_INSTANCE_REASSIGN);
 
     private ProcessAssignmentService assignmentService;
     private AssignmentContextAssigneeResolverService resolver;
@@ -51,6 +53,7 @@ class ProcessTaskAssignmentOptionServiceTest {
         processNodeService = mock(ProcessNodeService.class);
         definition = mock(ProcessNodeDefinition.class);
         configuration = new Object();
+        when(definition.getTaskAssigneePermissions()).thenReturn(NODE_PERMISSIONS);
 
         var taskRepository = mock(ProcessInstanceTaskRepository.class);
         var definitionService = mock(ProcessNodeDefinitionService.class);
@@ -76,7 +79,7 @@ class ProcessTaskAssignmentOptionServiceTest {
     void taskOptions_ListsMembersOfTheCurrentPersonenkreisFirst() throws ResponseException {
         var context = new AssignmentContextInputElementValue();
         when(definition.getTaskAssignmentContext(configuration)).thenReturn(Optional.of(context));
-        when(resolver.filterToAssignmentContext(42, 3, context, List.of(PROCESS_INSTANCE_EDIT_TASK),
+        when(resolver.filterToAssignmentContext(42, 3, context, NODE_PERMISSIONS,
                 Set.of("anna", "bernd", "clara"))).thenReturn(Set.of("clara", "anna"));
 
         assertEquals(List.of(
@@ -95,7 +98,7 @@ class ProcessTaskAssignmentOptionServiceTest {
                 "selection", List.of(Map.of("type", "team", "id", "12")))));
         var context = new AssignmentContextInputElementValue()
                 .setDomainAndUserSelection(List.of(new DomainAndUserSelectInputElementValue("team", "12")));
-        when(resolver.filterToAssignmentContext(42, 3, context, List.of(PROCESS_INSTANCE_EDIT_TASK),
+        when(resolver.filterToAssignmentContext(42, 3, context, NODE_PERMISSIONS,
                 Set.of("anna", "bernd", "clara"))).thenReturn(Set.of("clara"));
 
         assertEquals(List.of(

@@ -173,8 +173,9 @@ export function processListColumns<T extends Entry>(tasks: boolean, onChanged: (
             headerName: 'Zugewiesen an',
             width: tasks ? 230 : 165,
             sortable: false,
-            renderCell: ({row}) =>
-                row.assignedUserId ? (
+            renderCell: ({row}) => {
+                const identityLabel = 'assignedCustomerIdentityLabel' in row ? row.assignedCustomerIdentityLabel?.trim() : null;
+                return row.assignedUserId ? (
                     <Box sx={{display: 'flex', alignItems: 'center', gap: 1, minWidth: 0}}>
                         <ListText value={row.assignedUserName ?? 'Name nicht verfügbar'} />
                         {'assignedUserDeputies' in row && row.assignedUserDeputies.length > 0 && (
@@ -192,9 +193,12 @@ export function processListColumns<T extends Entry>(tasks: boolean, onChanged: (
                             </Tooltip>
                         )}
                     </Box>
+                ) : identityLabel ? (
+                    <ListText value={identityLabel} />
                 ) : (
                     <ProcessEmptyValue>Nicht zugewiesen</ProcessEmptyValue>
-                ),
+                );
+            },
         },
         {
             field: 'status',

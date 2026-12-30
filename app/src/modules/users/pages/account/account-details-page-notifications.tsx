@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {useApi} from '../../../../hooks/use-api';
 import {selectUser} from '../../../../slices/user-slice';
 import {Box, Divider, FormControlLabel, Grid, Skeleton, Switch, Typography} from '@mui/material';
@@ -7,6 +7,14 @@ import {useAppSelector} from '../../../../hooks/use-app-selector';
 import {UserConfigDefinition, UserConfigsApiService} from '../../../../services/user-configs-api-service';
 import {showErrorSnackbar, showSuccessSnackbar} from '../../../../slices/snackbar-slice';
 
+/**
+ * Reads the channels of a stored setting. An empty selection is stored as null, which must not become a channel itself.
+ */
+function toChannels(value: unknown): string[] {
+    const values = Array.isArray(value) ? value : [value];
+    return values.filter((channel): channel is string => typeof channel === 'string' && channel.length > 0);
+}
+
 export function AccountDetailsPageNotifications() {
     const dispatch = useAppDispatch();
     const user = useAppSelector(selectUser);
@@ -14,6 +22,8 @@ export function AccountDetailsPageNotifications() {
     const [isBusy, setIsBusy] = useState(false);
     const [definitions, setDefinitions] = useState<UserConfigDefinition[]>([]);
     const [userConfigs, setUserConfigs] = useState<Record<string, string[]>>({});
+    const [savingKeys, setSavingKeys] = useState<string[]>([]);
+    const switchToRefocus = useRef<{key: string; element: HTMLInputElement} | null>(null);
 
     useEffect(() => {
         const userConfigsApiService = new UserConfigsApiService(api);
@@ -29,7 +39,7 @@ export function AccountDetailsPageNotifications() {
 
                 const configMap: Record<string, string[]> = {};
                 userConfigsRes.content.forEach(cfg => {
-                    configMap[cfg.key] = Array.isArray(cfg.value) ? cfg.value : [cfg.value];
+                    configMap[cfg.key] = toChannels(cfg.value);
                 });
                 setUserConfigs(configMap);
             })
@@ -40,13 +50,41 @@ export function AccountDetailsPageNotifications() {
             .finally(() => setIsBusy(false));
     }, [user]);
 
-    const handleChange = (key: string, channel: string, label: string, channelLabel: string) => {
+    useEffect(() => {
+        const changed = switchToRefocus.current;
+        if (changed == null || savingKeys.includes(changed.key)) {
+            return;
+        }
+        switchToRefocus.current = null;
+        // Locking took the keyboard focus from the changed switch. It gets the focus back, unless the focus has moved
+        // to another element in the meantime.
+        if (document.activeElement === document.body || document.activeElement === changed.element) {
+            changed.element.focus();
+        }
+    }, [savingKeys]);
+
+    const handleChange = (changedSwitch: HTMLInputElement, key: string, channel: string, label: string, channelLabel: string) => {
+        // One save per setting at a time: a failed save restores the state from before its change, which is only the
+        // stored state as long as no newer change of the same setting was saved in the meantime.
+        if (savingKeys.includes(key)) {
+            return;
+        }
+
         const currentValues = userConfigs[key] || [];
-        const newValues = currentValues.includes(channel)
+        const offeredChannels = definitions
+            .find(def => def.key === key)
+            ?.options
+            .map(option => option.value) ?? [];
+        // Only offered channels are saved, so values that are no channels, such as a stored "null", are dropped.
+        const newValues = (currentValues.includes(channel)
             ? currentValues.filter(v => v !== channel)
-            : [...currentValues, channel];
+            : [...currentValues, channel]).filter(v => offeredChannels.includes(v));
 
         setUserConfigs(prev => ({ ...prev, [key]: newValues }));
+        setSavingKeys(prev => [...prev, key]);
+        if (document.activeElement === changedSwitch) {
+            switchToRefocus.current = {key, element: changedSwitch};
+        }
 
         const userConfigsApiService = new UserConfigsApiService(api);
         userConfigsApiService.save(user?.id ?? 'self', key, newValues)
@@ -55,8 +93,11 @@ export function AccountDetailsPageNotifications() {
                 dispatch(showSuccessSnackbar(`Benachrichtigung "${label}" (${channelLabel}) ${action}.`));
             })
             .catch(() => {
+                // The switch shows the stored state again, because the change was not saved.
+                setUserConfigs(prev => ({ ...prev, [key]: currentValues }));
                 dispatch(showErrorSnackbar(`Fehler beim Speichern der Benachrichtigungseinstellung: "${label}".`));
-            });
+            })
+            .finally(() => setSavingKeys(prev => prev.filter(savingKey => savingKey !== key)));
     };
 
     const groupedDefinitions = definitions.reduce<Record<string, UserConfigDefinition[]>>((acc, def) => {
@@ -130,7 +171,8 @@ export function AccountDetailsPageNotifications() {
                                                     control={
                                                         <Switch
                                                             checked={userConfigs[key]?.includes(value) || false}
-                                                            onChange={() => handleChange(key, value, label, optionLabel)}
+                                                            disabled={savingKeys.includes(key)}
+                                                            onChange={event => handleChange(event.target, key, value, label, optionLabel)}
                                                         />
                                                     }
                                                     label={optionLabel}

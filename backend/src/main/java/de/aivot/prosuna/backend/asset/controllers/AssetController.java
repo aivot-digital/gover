@@ -141,7 +141,8 @@ public class AssetController {
     @Operation(
             summary = "Search assets in storage provider",
             description = "Search files and folders in the specified asset storage provider by filename or path. " +
-                    "Returns a paginated result list and supports optional filtering by content type."
+                    "Returns a paginated result list and supports optional filtering by content type. " +
+                    "The content type filter narrows down files; matching folders are returned in any case."
     )
     public Page<VStorageIndexItemWithAssetEntity> search(
             @Nullable @AuthenticationPrincipal Jwt jwt,

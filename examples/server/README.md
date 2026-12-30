@@ -140,6 +140,26 @@ Files in "Dateien und Medien" and FIT-Connect submissions are not limited by the
 "Dateien und Medien", the content must still match the extension of a default format. FIT-Connect
 attachments that do not match are imported and named in the process history.
 
+### Client addresses behind further proxies
+
+Prosuna limits how many confirmation codes for e-mail identities can be requested from one
+client address. It reads this address from the end of `X-Forwarded-For` and skips proxies
+with private addresses, so entries that a client sends itself are ignored. This stack needs
+no further configuration.
+
+If requests also pass a proxy with a public address, for example an external load balancer,
+set the optional `PROSUNA_TRUSTED_PROXIES` to its addresses as comma-separated CIDR ranges,
+such as `192.0.2.10/32`. Otherwise everyone behind that proxy shares one limit. For a proxy
+in front of Caddy, also set `trusted_proxies` in the Caddyfile, because Caddy otherwise
+replaces the header with the address of that proxy.
+
+The first trusted proxy that receives a request must discard all forwarding headers sent by the
+client, such as `X-Forwarded-For`, and start the chain with the address of the connection.
+Otherwise a client with a private address, which looks like a trusted proxy, can claim any other
+address. The captcha limit and the audit log also rely on this, because they use the first entry
+of the header. Caddy does this by default as long as it is the first proxy. In custom ingress
+setups, configure the outermost proxy accordingly.
+
 ### HTTP calls from processes
 
 Process authors choose the targets of the HTTP process element and of the Low-Code `http`

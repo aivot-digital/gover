@@ -5,6 +5,7 @@ import {IdentityProviderType} from './enums/identity-provider-type';
 import {IdentityDataMap} from './models/identity-data';
 import {createApiPath} from '../../utils/url-path-utils';
 import {BaseCrudApiService} from '../../services/base-crud-api-service';
+import {createApiError} from '../../models/api-error';
 
 export interface IdentityProvidersFilter {
     keys: string[];
@@ -91,6 +92,9 @@ export class IdentityProvidersApiService extends BaseCrudApiService<
         }
 
         const res = await fetch(createApiPath('api/public/identity/get/?' + qp.toString()));
+        if (!res.ok) {
+            throw await createApiError(res, 'GET');
+        }
         return await res.json();
     }
 

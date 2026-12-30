@@ -95,6 +95,9 @@ export class CustomerTaskViewApiService extends BaseApiService {
                     emailAddress,
                 )
             ),
+            confirmEmailIdentity: (identityId, code) => (
+                this.confirmNewIdentityEmail(instanceAccessKey, taskAccessKey, identityId, code)
+            ),
             clearIdentity: (identityId) => (
                 this.clearNewIdentity(instanceAccessKey, taskAccessKey, identityId)
             ),
@@ -209,6 +212,19 @@ export class CustomerTaskViewApiService extends BaseApiService {
         return this.put(
             `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/identities/${encodeURIComponent(identityId)}/email/`,
             {emailAddress},
+            {skipAuthCheck: true, doNotHandleStatusCodes: true},
+        );
+    }
+
+    public confirmNewIdentityEmail(
+        instanceAccessKey: string,
+        taskAccessKey: string,
+        identityId: string,
+        code: string,
+    ): Promise<IdentitySlot> {
+        return this.post(
+            `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/identities/${encodeURIComponent(identityId)}/email/verify/`,
+            {code},
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     }

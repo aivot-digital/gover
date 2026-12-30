@@ -1,7 +1,7 @@
 import {GenericDetailsSkeleton} from '../../../../components/generic-details-page/generic-details-skeleton';
 import {ProcessAssignmentButton} from '../../components/process-assignment-button';
 import {createStaffPath} from '../../../../utils/url-path-utils';
-import {ProcessAssignee} from '../../components/process-assignee';
+import {getExternalAssigneeLabel, ProcessAssignee} from '../../components/process-assignee';
 import React, {type ReactNode, useId, useMemo} from 'react';
 import {Box, Button, Tooltip, Typography} from '@mui/material';
 import {Link as RouterLink} from 'react-router-dom';
@@ -46,29 +46,11 @@ import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-a
 import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessInstanceDeadlineValue} from '../../components/process-instance-deadline-value';
 import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
-import {type IdentityDataMap} from '../../../identity/models/identity-data';
 import {useHasProcessPermission} from '../../../permissions/hooks/use-permissions';
 import {Permission} from '../../../../data/permissions/permission';
 import {DisabledTooltip} from '../../../../components/disabled-tooltip/disabled-tooltip';
 import {ProcessTaskDeadlineValue} from '../../components/process-task-deadline-value';
 import {formatMissingPermissionTooltip} from '../../../permissions/utils/permission-utils';
-
-function getExternalAssigneeLabel(identityId: string, identities?: IdentityDataMap): ReactNode {
-    const identity = Object.values(identities ?? {}).find((value) => value.identityId === identityId);
-    if (identity == null) return <ProcessEmptyValue>Zugewiesen · Angaben nicht verfügbar</ProcessEmptyValue>;
-
-    const attributes = identity.attributes;
-    const name =
-        attributes.name?.trim() ||
-        [attributes.given_name, attributes.family_name]
-            .map((part) => part?.trim())
-            .filter(Boolean)
-            .join(' ');
-    return (
-        name ||
-        identity.emailAddress?.trim() || <ProcessEmptyValue>Zugewiesen · Name nicht hinterlegt</ProcessEmptyValue>
-    );
-}
 
 export function ProcessTaskViewPageIndex(): ReactNode {
     const sectionId = useId();
@@ -188,7 +170,14 @@ export function ProcessTaskViewPageIndex(): ReactNode {
             {
                 label: 'Aufgabe zugewiesen an',
                 icon: <AssignmentIndOutlinedIcon />,
-                children: <ProcessAssignee userId={item.task.assignedUserId} deputies={item.assignedUserDeputies} />,
+                children: (
+                    <ProcessAssignee
+                        userId={item.task.assignedUserId}
+                        deputies={item.assignedUserDeputies}
+                        identityId={item.task.assignedCustomerIdentityId}
+                        identities={item.instance?.identities}
+                    />
+                ),
             },
             {
                 label: 'Fälligkeit (spätestens)',

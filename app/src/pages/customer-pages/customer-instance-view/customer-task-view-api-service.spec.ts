@@ -97,6 +97,20 @@ describe('CustomerTaskViewApiService', () => {
         expect(origin.searchParams.get('foo')).toBe('bar');
     });
 
+    it('confirms a new task email identity through the task-scoped endpoint', async () => {
+        const post = vi.spyOn(BaseApiService.prototype, 'post').mockResolvedValue({id: 'representative'});
+
+        await new CustomerTaskViewApiService()
+            .createIdentitySelectionApi('instance/key', 'task key')
+            .confirmEmailIdentity('representative/id', '123456');
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/public/processes/instance%2Fkey/tasks/task%20key/identities/representative%2Fid/email/verify/',
+            {code: '123456'},
+            {skipAuthCheck: true, doNotHandleStatusCodes: true},
+        );
+    });
+
     it('stores and clears a new task email identity through the task-scoped endpoints', async () => {
         const put = vi.spyOn(BaseApiService.prototype, 'put').mockResolvedValue({id: 'representative'});
         const deleteRequest = vi.spyOn(BaseApiService.prototype, 'delete').mockResolvedValue();

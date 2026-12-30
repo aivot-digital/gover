@@ -1,11 +1,13 @@
 import type {StorageProviderDefinition} from './entities/storage-provider-definition';
 import {BaseCrudApiService} from '../../services/base-crud-api-service';
+import {type RequestOptions, withTimeLimit} from '../../services/base-api-service';
 import {
     type StorageProviderEntity,
 } from './entities/storage-provider-entity';
 import {StorageProviderStatus} from './enums/storage-provider-status';
 import {StorageProviderType} from './enums/storage-provider-type';
 import {type StorageIndexItem} from './entities/storage-index-item-entity';
+import {type StorageSearchRequest, toStorageSearchSort} from './entities/storage-search-request';
 import {Page} from '../../models/dtos/page';
 import {type AuthoredElementValues, type DerivedRuntimeElementData} from '../../models/element-data';
 import {type ElementDerivationOptions} from '../elements/elements-api-service';
@@ -16,6 +18,17 @@ export interface StorageProviderFilter {
     readOnlyStorage: boolean;
     systemProvider: boolean;
     storageProviderDefinitionKey: string;
+}
+
+/**
+ * A path of a storage for use in an address. Every name is encoded on its own: the slashes between them stay, and
+ * characters with a meaning in an address, for example "#" and "?", arrive as part of the name.
+ */
+function encodeStoragePath(path: string): string {
+    return path
+        .split('/')
+        .map((name) => encodeURIComponent(name))
+        .join('/');
 }
 
 export class StorageProvidersApiService extends BaseCrudApiService<StorageProviderEntity, StorageProviderEntity, StorageProviderEntity, StorageProviderEntity, number, StorageProviderFilter> {
@@ -66,7 +79,7 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
     }
 
     public async getFolder(id: number, path: string): Promise<StorageIndexItem[]> {
-        const items = await this.get<any[]>(`${this.buildPath(id)}folders${path}`, {});
+        const items = await this.get<any[]>(`${this.buildPath(id)}folders${encodeStoragePath(path)}`, {});
 
         return items.map((item) => {
             const isDirectory = item.directory ?? item.isDirectory ?? String(item.pathFromRoot ?? '').endsWith('/');
@@ -92,11 +105,20 @@ export class StorageProvidersApiService extends BaseCrudApiService<StorageProvid
         return await this.post<any, { success: boolean; error?: string }>(`${this.buildPath(id)}test/?writable=${writable}`, {});
     }
 
-    public async search(storageProviderId: number, search: string): Promise<Page<StorageIndexItem>> {
+    public async search(
+        storageProviderId: number,
+        search: string,
+        request: StorageSearchRequest,
+        options?: Pick<RequestOptions, 'abort'>,
+    ): Promise<Page<StorageIndexItem>> {
         return await this.get<Page<StorageIndexItem>>(`${this.buildPath(storageProviderId)}search/`, {
+            // The table waits for the answer of a search it can cancel, so that request keeps its time limit.
+            abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
             query: {
                 search: search,
-                limit: 64,
+                page: request.page,
+                size: request.size,
+                sort: toStorageSearchSort(request),
             },
         });
     }
