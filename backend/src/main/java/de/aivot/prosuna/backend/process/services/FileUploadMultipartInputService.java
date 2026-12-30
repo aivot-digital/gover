@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 public class FileUploadMultipartInputService {
@@ -436,7 +437,7 @@ public class FileUploadMultipartInputService {
                 continue;
             }
             for (var index = 0; index < items.size(); index++) {
-                if (items.get(index) instanceof FileUploadInputElementItem file && requiresUpload(file)) {
+                if (items.get(index) instanceof FileUploadInputElementItem file && file.requiresUpload()) {
                     throw ResponseException.badRequest("Die Datei „%s“ wurde noch nicht gespeichert. Prüfen Sie Ihre Angaben und laden Sie die Datei erneut hoch.",
                             resolveDisplayName(file));
                 }
@@ -468,13 +469,13 @@ public class FileUploadMultipartInputService {
             }
         }
 
-        if (items.stream().noneMatch(FileUploadMultipartInputService::requiresUpload)) {
+        if (items.stream().noneMatch(FileUploadInputElementItem::requiresUpload)) {
             return;
         }
 
         var keptItems = new ArrayList<Map<String, Object>>(items.size());
         for (var item : items) {
-            if (requiresUpload(item)) {
+            if (item.requiresUpload()) {
                 skippedFileItems.add(item);
             } else {
                 keptItems.add(createFileUploadItemMap(item));
@@ -553,7 +554,7 @@ public class FileUploadMultipartInputService {
         var configuredSubmittedFileName = StringUtils.toNullableTrimmedString(element.getSubmittedFileName());
         var usedFileNames = new HashSet<String>();
         for (var item : items) {
-            if (!requiresUpload(item)) {
+            if (!item.requiresUpload()) {
                 usedFileNames.add(item.getName());
             }
         }
@@ -563,7 +564,7 @@ public class FileUploadMultipartInputService {
             var itemPosition = nextAttachmentPositionsByDataKey.getOrDefault(attachmentSetDataKey, 1);
             nextAttachmentPositionsByDataKey.put(attachmentSetDataKey, itemPosition + 1);
 
-            if (!requiresUpload(item)) {
+            if (!item.requiresUpload()) {
                 var attachmentKey = parseAttachmentKey(item.getUri());
                 if (attachmentKey != null) {
                     referencedAttachmentKeys.add(attachmentKey);
@@ -597,24 +598,8 @@ public class FileUploadMultipartInputService {
                 );
             }
 
-            var fileNumber = itemIndex + 1;
-            var finalFileName = resolveConfiguredSubmittedFileName(
-                    element,
-                    configuredSubmittedFileName,
-                    originalFileName,
-                    resolveFileNameIndices(element, fileNumber)
-            );
-            // Stored uploads keep their names, so after a removal the number of the position can already be taken.
-            // Nobody could tell two files with the same name apart.
-            while (Boolean.TRUE.equals(element.getIsMultifile()) && usedFileNames.contains(finalFileName)) {
-                fileNumber++;
-                finalFileName = resolveConfiguredSubmittedFileName(
-                        element,
-                        configuredSubmittedFileName,
-                        originalFileName,
-                        resolveFileNameIndices(element, fileNumber)
-                );
-            }
+            var finalFileName = element.resolveStoredFileName(originalFileName, itemIndex + 1, usedFileNames);
+            validateResolvedConfiguredFileName(element, finalFileName);
             usedFileNames.add(finalFileName);
 
             byte[] fileBytes;
@@ -1088,24 +1073,6 @@ public class FileUploadMultipartInputService {
         }
     }
 
-    @Nonnull
-    private String resolveConfiguredSubmittedFileName(@Nonnull FileUploadInputElement element,
-                                                      @Nonnull String configuredSubmittedFileName,
-                                                      @Nonnull String originalFileName,
-                                                      @Nonnull List<Integer> fileNameIndices) throws ResponseException {
-        var configuredBaseFileName = applyFileNameIndices(
-                removeExtensionFromConfiguredSubmittedFileName(configuredSubmittedFileName),
-                fileNameIndices
-        );
-        var resolvedFileName = StringUtils
-                .extractExtensionFromFileName(originalFileName)
-                .map(extension -> configuredBaseFileName + "." + extension)
-                .orElse(configuredBaseFileName);
-
-        validateResolvedConfiguredFileName(element, resolvedFileName);
-        return resolvedFileName;
-    }
-
     @Nullable
     private String appendAttachmentGroup(@Nullable String attachmentGroup,
                                          @Nullable String itemId) {
@@ -1114,39 +1081,6 @@ public class FileUploadMultipartInputService {
         }
 
         return attachmentGroup == null ? itemId : attachmentGroup + "/" + itemId;
-    }
-
-    @Nonnull
-    private List<Integer> resolveFileNameIndices(@Nonnull FileUploadInputElement element,
-                                                 int fileNumber) {
-        if (!Boolean.TRUE.equals(element.getIsMultifile())) {
-            return List.of();
-        }
-
-        return List.of(fileNumber);
-    }
-
-    @Nonnull
-    private String applyFileNameIndices(@Nonnull String configuredBaseFileName,
-                                        @Nonnull List<Integer> fileNameIndices) {
-        if (fileNameIndices.isEmpty()) {
-            return configuredBaseFileName;
-        }
-
-        var index = String.join("-", fileNameIndices.stream().map(String::valueOf).toList());
-        return configuredBaseFileName.contains("#")
-                ? configuredBaseFileName.replace("#", index)
-                : configuredBaseFileName + "-" + index;
-    }
-
-    @Nonnull
-    private String removeExtensionFromConfiguredSubmittedFileName(@Nonnull String configuredSubmittedFileName) {
-        var lastDotIndex = configuredSubmittedFileName.lastIndexOf('.');
-        if (lastDotIndex <= 0) {
-            return configuredSubmittedFileName;
-        }
-
-        return configuredSubmittedFileName.substring(0, lastDotIndex);
     }
 
     private void validateResolvedConfiguredFileName(@Nonnull FileUploadInputElement element,
@@ -1218,11 +1152,6 @@ public class FileUploadMultipartInputService {
         return filesByUri;
     }
 
-    private static boolean requiresUpload(@Nonnull FileUploadInputElementItem item) {
-        var itemUri = item.getUri();
-        return itemUri != null && itemUri.startsWith("blob:");
-    }
-
     @Nonnull
     private String resolveOriginalFileName(@Nonnull FileUploadInputElementItem item,
                                            @Nonnull MultipartFile multipartFile) {
@@ -1241,8 +1170,11 @@ public class FileUploadMultipartInputService {
 
     @Nonnull
     private static String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
-        var itemName = item.getName();
-        return itemName == null || itemName.isBlank() ? "Unbenannte Datei" : itemName;
+        // People know the file by the name under which they selected it, see FileUploadInputElement.formatValue.
+        return Stream.of(item.getOriginalFileName(), item.getName())
+                .filter(name -> name != null && !name.isBlank())
+                .findFirst()
+                .orElse("Unbenannte Datei");
     }
 
     @Nonnull

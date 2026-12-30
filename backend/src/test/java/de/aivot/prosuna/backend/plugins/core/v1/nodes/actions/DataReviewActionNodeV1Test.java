@@ -1906,6 +1906,36 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void theParticipantSeesTheDataThatTheNameOfTheStoredFileSelects() throws Exception {
+        var proof = upload("proof");
+        proof.setSubmittedFileName("Nachweis.pdf");
+        configuration.dataDefinition = group("data", proof, dynamic("person",
+                "[{...element.children[0], id: 'file', label: 'Aktenzeichen', destinationKey: ctx.effectiveValues.proof?.[0]?.name === 'Nachweis.pdf' ? 'newFile' : 'oldFile'}]",
+                text("placeholder", "Platzhalter", null)));
+        useFiles();
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("proof"), "correction_needed").putLiteral(note("proof"), "Bitte hochladen")
+                .putLiteral(choice("person"), "correction_needed").putLiteral(note("person"), "Bitte prüfen"));
+        when(attachmentService.create(any())).thenAnswer(call -> ((ProcessInstanceAttachmentEntity) call.getArgument(0)).setKey(UUID.randomUUID()));
+        var sets = mock(ProcessInstanceAttachmentSetService.class);
+        when(sets.create(any())).thenReturn(new ProcessInstanceAttachmentSetEntity().setId(1));
+        var uploads = new FileUploadMultipartInputService(attachmentService, sets, null);
+
+        var view = participantView();
+        var input = view.data().putLiteral("proof", List.of(Map.of("name", "scan.pdf", "originalFileName", "scan.pdf", "uri", "blob:scan", "size", 1)))
+                .putLiteral(choice("proof"), "changed");
+        // The form derives the inputs after each edit, so the participant answers for the data that they submit.
+        assertEquals("B-2", deriveLikeTheController(view, input).getEffectiveValues().get("file"));
+        input.putLiteral(choice("person"), "kept").putLiteral(note("person"), "Stimmt so");
+        assertNull(participantErrors(view, input));
+
+        var stored = uploads.normalizeInputs(view.layout(), input, deriveLikeTheController(view, input).getElementStates(),
+                new MultipartFile[]{new MockMultipartFile("files", "scan.pdf", "application/pdf", new byte[]{1})}, List.of("blob:scan"),
+                17L, 5L, null, trustedData()).inputs();
+        participantEvent(view, stored);
+        assertEquals("B-2", staffView().data().getLiteral("file"));
+    }
+
+    @Test
     void removedRowsLeaveListsThatOnlyTheirFieldsAddress() throws Exception {
         useChildren();
         var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
