@@ -510,6 +510,19 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
 
     @Nonnull
     @Override
+    public AuthoredElementValues prefillConfigurationOnImport(@Nonnull AuthoredElementValues configuration) {
+        var rawLayout = configuration.getLiteral(FormTriggerConfigV1.FORM_LAYOUT);
+        if (rawLayout != null) {
+            var layout = jsonMapper.convertValue(rawLayout, FormLayoutElement.class);
+            if (layout.acceptSectionOrderCorrection()) {
+                configuration.putLiteral(FormTriggerConfigV1.FORM_LAYOUT, layout);
+            }
+        }
+        return configuration;
+    }
+
+    @Nonnull
+    @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
         // Clean the form layout because it has references to system specific resources like department ids.
         var rawLayout = configuration.getLiteral(FormTriggerConfigV1.FORM_LAYOUT);

@@ -784,6 +784,47 @@ class FormTriggerNodeV1Test {
     }
 
     @Test
+    void importOrdersLegacySectionsAndPreservesTheContentsAndOtherSettings() {
+        var layout = Map.of("type", 0, "children", List.of(
+                Map.of("type", 18, "id", "submit", "textPostSubmit", "Danke"),
+                Map.of("type", 1, "id", "first"),
+                Map.of("type", 19, "id", "summary"),
+                Map.of("type", 17, "id", "intro"),
+                Map.of("type", 1, "id", "second")
+        ));
+        var configuration = new AuthoredElementValues().putLiteral(FormTriggerConfigV1.FORM_LAYOUT, layout)
+                .putLiteral(FormTriggerConfigV1.FORM_SLUG, "beispiel");
+
+        var imported = node.prefillConfigurationOnImport(configuration);
+        var form = assertInstanceOf(FormLayoutElement.class, imported.getLiteral(FormTriggerConfigV1.FORM_LAYOUT));
+        assertFalse(form.validateConfiguration().containsKey("children"));
+        assertEquals(List.of("intro", "first", "second", "summary", "submit"),
+                form.getChildren().stream().map(section -> section.getId()).toList());
+        assertEquals("Danke", form.getTextPostSubmit());
+        assertEquals("beispiel", imported.getLiteral(FormTriggerConfigV1.FORM_SLUG));
+    }
+
+    @Test
+    void cleanConfigurationForExportRemovesNewAndLegacyLogoReferences() {
+        var logo = UUID.randomUUID().toString();
+        var form = validFormLayout().setAdditionalLogoSrc(logo).setTextPostSubmit("Danke");
+        var legacy = Map.of("type", 0, "children", List.of(
+                Map.of("type", 17, "initiativeLogoLink", logo),
+                Map.of("type", 18, "textPostSubmit", "Danke")
+        ));
+
+        for (var layout : List.of(form, legacy)) {
+            var configuration = new AuthoredElementValues().putLiteral(FormTriggerConfigV1.FORM_LAYOUT, layout);
+            var exported = node.cleanConfigurationForExport(configuration);
+            var cleaned = assertInstanceOf(FormLayoutElement.class, exported.getLiteral(FormTriggerConfigV1.FORM_LAYOUT));
+            assertNull(cleaned.getAdditionalLogoSrc());
+            assertEquals("Danke", cleaned.getTextPostSubmit());
+            assertFalse(JsonMapperTestUtils.createMapper().writeValueAsString(exported).contains(logo));
+        }
+        assertEquals(logo, form.getAdditionalLogoSrc());
+    }
+
+    @Test
     void cleanConfigurationForExport_ShouldRemoveSystemLocalIdentityAndPaymentConfiguration() {
         var configuration = new AuthoredElementValues();
         configuration.putLiteral(FormTriggerConfigV1.FORM_LAYOUT, validFormLayout());

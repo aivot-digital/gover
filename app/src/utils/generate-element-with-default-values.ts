@@ -171,6 +171,10 @@ const elementConstructors: {
         headline: 'Ihr neues\nOnline-Formular',
         tabTitle: undefined,
         children: [],
+        textPostSubmit: undefined,
+        additionalLogoSrc: undefined,
+        additionalLogoAlt: undefined,
+        additionalLogoCaption: undefined,
         offlineSubmissionText: undefined,
         offlineSignatureNeeded: undefined,
         publicTitle: undefined,
@@ -350,8 +354,6 @@ const elementConstructors: {
     }),
     [ElementType.IntroductionStep]: (id) => ({
         ...makeFormBase(ElementType.IntroductionStep, id),
-        initiativeName: undefined,
-        initiativeLogoLink: undefined,
         initiativeLink: undefined,
         teaserText: undefined,
         organization: undefined,
@@ -366,7 +368,6 @@ const elementConstructors: {
     [ElementType.SubmitStep]: (id) => ({
         ...makeFormBase(ElementType.SubmitStep, id),
         textPreSubmit: 'Sie können Ihre Angaben nun übermitteln. Bitte prüfen Sie zuvor, ob Ihre Angaben vollständig und richtig sind.',
-        textPostSubmit: undefined,
         textProcessingTime: undefined,
         documentsToReceive: undefined,
             }),

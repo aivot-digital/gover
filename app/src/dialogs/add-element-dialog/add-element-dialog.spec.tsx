@@ -12,6 +12,7 @@ import {ProcessNodeDefinitionMetadataReusableUiDefinitionKind} from '../../modul
 import {StorageScope, StorageService} from '../../services/storage-service';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {AddElementDialog} from './add-element-dialog';
+import {getElementDescriptionForType} from './element-dialog-metadata';
 
 vi.mock('../../hooks/use-app-dispatch', () => ({
     useAppDispatch: () => vi.fn(),
@@ -32,6 +33,38 @@ vi.mock('../../modules/process/pages/details/components/process-node-editor/proc
 }));
 
 describe('AddElementDialog', () => {
+    it('shows the regular section description without placement hints when both final sections exist', async () => {
+        const user = userEvent.setup();
+        const description = getElementDescriptionForType(ElementType.Step);
+        const form = {
+            ...generateElementWithDefaultValues(ElementType.FormLayout),
+            children: [
+                generateElementWithDefaultValues(ElementType.Step),
+                generateElementWithDefaultValues(ElementType.SummaryStep),
+                generateElementWithDefaultValues(ElementType.SubmitStep),
+            ],
+        };
+        render(
+            <AddElementDialog
+                show
+                parentType={ElementType.FormLayout}
+                parentElement={form}
+                allParents={[form]}
+                displayContext={ElementDisplayContext.CustomerFacing}
+                onClose={vi.fn()}
+                onAddElements={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByText(description).textContent).toBe(description);
+        expect(screen.getByRole('button', {name: 'Standardabschnitt: Hinzufügen'})).not.toHaveAccessibleDescription();
+
+        await user.click(screen.getByRole('button', {name: 'Standardabschnitt: Details anzeigen'}));
+        const details = within(screen.getByRole('region', {name: 'Details: Standardabschnitt'}));
+        expect(details.getByText(description).textContent).toBe(description);
+        expect(details.getByRole('button', {name: 'Hinzufügen'})).not.toHaveAccessibleDescription();
+    });
+
     it('hides the map point by default and exposes it after reopening with the browser flag set', async () => {
         const user = userEvent.setup();
         render(

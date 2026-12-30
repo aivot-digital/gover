@@ -13,6 +13,8 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineCo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
@@ -123,6 +125,40 @@ class FormTriggerControllerV1Test {
         verify(fixture.processInstanceService()).create(captor.capture());
         assertEquals(identity.withTitle("Antragstellende Person"), captor.getValue().getIdentities().get("applicant"));
         assertNull(identity.title());
+    }
+
+    @Test
+    void retrievesLegacyFormsWithTheSubmitSectionLast() throws Exception {
+        var step = new GenericStepElement().setTitle("Angaben");
+        var submit = new SubmitStepElement();
+        var fixture = createFixture(baseFormLayout().setChildren(List.of(submit, step)));
+
+        var result = fixture.controller().retrieve(null, fixture.processSlug(), fixture.formSlug(), null, null);
+
+        assertEquals(List.of(step, submit), result.layoutElement().getChildren());
+    }
+
+    @Test
+    void costCalculationAndDerivationUseTheSameCorrectedOrderAsThePublicForm() throws Exception {
+        var step = new GenericStepElement().setTitle("Angaben");
+        var intro = new IntroductionStepElement();
+        var fixture = createFixture(baseFormLayout().setChildren(List.of(step, intro)));
+        var calculation = configurePaymentCalculation(fixture);
+        when(fixture.identityService().getIdentityDataMap(null, 500)).thenReturn(new IdentityDataMap());
+        when(fixture.elementDerivationService().derive(
+                any(ElementDerivationRequest.class), any(IdentityDataMap.class), any(ElementDerivationLogger.class)
+        )).thenAnswer(invocation -> {
+            var request = invocation.getArgument(0, ElementDerivationRequest.class);
+            assertEquals(List.of(intro, step), ((FormLayoutElement) request.element()).getChildren());
+            return calculation.derivedElementData();
+        });
+
+        var values = new AuthoredElementValues();
+        fixture.controller().calculateCosts(null, fixture.processSlug(), fixture.formSlug(), null, null, values);
+        fixture.controller().derive(null, fixture.processSlug(), fixture.formSlug(), null, null, values, null, null, null, null);
+        verify(fixture.elementDerivationService(), times(2)).derive(any(), any(), any());
+        var response = fixture.controller().retrieve(null, fixture.processSlug(), fixture.formSlug(), null, null);
+        assertEquals(List.of(intro, step), response.layoutElement().getChildren());
     }
 
     @Test

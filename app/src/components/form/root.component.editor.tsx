@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {Box, Grid, Skeleton} from '@mui/material';
+import {Box, Grid, Skeleton, Typography} from '@mui/material';
 import {type BaseEditorProps} from '../../editors/base-editor';
 import {type FormLayoutElement} from '../../models/elements/form-layout-element';
 import {useAppDispatch} from '../../hooks/use-app-dispatch';
@@ -15,6 +15,41 @@ import {AssetSelector} from '../../modules/assets/components/asset-selector';
 import {type VDepartmentShadowedEntity} from '../../modules/departments/entities/v-department-shadowed-entity';
 import {VDepartmentShadowedApiService} from '../../modules/departments/services/v-department-shadowed-api-service';
 import {DepartmentSelectField} from '../../modules/departments/components/department-select-field';
+import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
+import {isStringNotNullOrEmpty, isStringNullOrEmpty} from '../../utils/string-utils';
+import {DEFAULT_SUBMISSION_CONFIRMATION_TEXT} from '../submitted/default-submission-confirmation-text';
+
+// In a half-width column, the sticky Markdown switch can otherwise cover the list controls.
+const halfWidthEditorSx = {
+    '& .prosuna-mdx-editor [role="toolbar"]': {
+        flexWrap: 'wrap',
+        height: 'auto',
+    },
+} as const;
+
+function getLogoAssetSelectorValue(value: string | null | undefined) {
+    const trimmedValue = value?.trim();
+
+    if (trimmedValue == null || trimmedValue.length === 0) {
+        return null;
+    }
+
+    if (/^(data:|blob:)/i.test(trimmedValue)) {
+        return {label: 'Logo hinterlegt'};
+    }
+
+    const [path] = trimmedValue.split(/[?#]/, 1);
+    const publicAssetPathMatch = path.match(/\/api\/public\/assets\/([^/]+)\/?$/);
+    if (publicAssetPathMatch?.[1] != null) {
+        return decodeURIComponent(publicAssetPathMatch[1]);
+    }
+
+    if (/^(https?:\/\/|\/)/i.test(trimmedValue)) {
+        return {label: path};
+    }
+
+    return trimmedValue;
+}
 
 export function RootComponentEditor(props: BaseEditorProps<FormLayoutElement>) {
     const dispatch = useAppDispatch();
@@ -198,6 +233,82 @@ export function RootComponentEditor(props: BaseEditorProps<FormLayoutElement>) {
                     }
                 </Grid>
             </Grid>
+            <section>
+                <ElementEditorSectionHeader
+                    title="Ergänzendes Logo"
+                    variant="h5"
+                >
+                    Das Logo erscheint bei der Kurzbeschreibung und beim Text vor der Übermittlung,
+                    wenn Sie den jeweiligen Abschnitt hinzufügen und den Text hinterlegen.
+                    Auf der Bestätigungsseite erscheint es nur bei einem eigenen Text.
+                </ElementEditorSectionHeader>
+                <Grid container columnSpacing={4}>
+                    <Grid size={{xs: 12, lg: 6}}>
+                        <AssetSelector
+                            value={getLogoAssetSelectorValue(form.additionalLogoSrc)}
+                            label="Bilddatei"
+                            selectLabel="Ergänzendes Logo auswählen"
+                            onChange={(value) => onPatch({additionalLogoSrc: value})}
+                            hint="Das Logo wird nur angezeigt, wenn Sie einen Alternativtext angeben."
+                            disabled={!props.editable}
+                            mimetype="image"
+                            visibility={AssetVisibility.Public}
+                            placeholder="Kein Logo ausgewählt"
+                        />
+                    </Grid>
+                </Grid>
+                <Grid container columnSpacing={4}>
+                    <Grid size={{xs: 12, lg: 6}}>
+                        <TextFieldComponent
+                            value={form.additionalLogoAlt ?? ''}
+                            label="Alternativtext für das ergänzende Logo"
+                            onChange={(value) => onPatch({additionalLogoAlt: value})}
+                            hint="Beschreiben Sie den relevanten Bildinhalt kurz und aussagekräftig. Der Alternativtext unterstützt die Nutzung mit Screenreadern."
+                            error={isStringNullOrEmpty(form.additionalLogoAlt) && isStringNotNullOrEmpty(form.additionalLogoSrc) ? 'Bitte geben Sie einen Alternativtext für das ausgewählte Logo an.' : undefined}
+                            disabled={!props.editable}
+                        />
+                    </Grid>
+                    <Grid size={{xs: 12, lg: 6}}>
+                        <TextFieldComponent
+                            value={form.additionalLogoCaption ?? ''}
+                            label="Bildbeschreibung für das ergänzende Logo"
+                            onChange={(value) => onPatch({additionalLogoCaption: value})}
+                            hint="Die Bildbeschreibung erscheint unter dem Logo. Hier können Sie zum Beispiel Urheberangaben ergänzen."
+                            disabled={!props.editable}
+                        />
+                    </Grid>
+                </Grid>
+            </section>
+            <section>
+                <ElementEditorSectionHeader
+                    title="Bestätigungsseite"
+                    variant="h5"
+                />
+                <Grid container columnSpacing={4}>
+                    <Grid size={{xs: 12, lg: 6}}>
+                        <RichTextInputComponent
+                            controlSx={halfWidthEditorSx}
+                            value={form.textPostSubmit ?? ''}
+                            label="Text nach der Übermittlung"
+                            hint="Lassen Sie dieses Feld leer, um den Standardtext auf der Bestätigungsseite zu verwenden. Ein eigener Text ersetzt ihn."
+                            onChange={(val) => {
+                                onPatch({
+                                    textPostSubmit: val ?? null,
+                                });
+                            }}
+                            disabled={!props.editable}
+                        />
+                        <Box component="details" sx={{mt: 1}}>
+                            <Box component="summary" sx={{cursor: 'pointer', typography: 'body2', color: 'primary.main'}}>
+                                Standardtext anzeigen
+                            </Box>
+                            <Typography variant="body2" sx={{mt: 1, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1}}>
+                                {DEFAULT_SUBMISSION_CONFIRMATION_TEXT}
+                            </Typography>
+                        </Box>
+                    </Grid>
+                </Grid>
+            </section>
             <ElementEditorSectionHeader
                 title="PDF-Generierung"
                 variant="h5"
@@ -269,6 +380,7 @@ export function RootComponentEditor(props: BaseEditorProps<FormLayoutElement>) {
                     }}
                 >
                     <RichTextInputComponent
+                        controlSx={halfWidthEditorSx}
                         hint="Wenn Sie dieses Formular als Vordruck bereitstellen, geben Sie hier an, wie und an welche Post- oder E-Mail-Adresse das ausgefüllte Formular übermittelt werden kann."
                         value={props.element.offlineSubmissionText ?? ''}
                         onChange={val => {

@@ -16,7 +16,8 @@ interface AssetSelectorProps extends FormFieldLayoutProps {
     label: string;
     hint?: string;
     selectLabel: string;
-    value: string | null;
+    /** A file key, or a display label for an existing selection without a key. */
+    value: string | {label: string} | null;
     onChange: (value: string | null) => void;
     disabled?: boolean;
     readOnly?: boolean;
@@ -52,6 +53,7 @@ export function AssetSelector(props: AssetSelectorProps) {
     const [asset, setAsset] = useState<VStorageIndexItemWithAssetEntity>();
     const [storageProviderName, setStorageProviderName] = useState<string>();
     const [assetLoadFailed, setAssetLoadFailed] = useState(false);
+    const assetKey = typeof value === 'string' ? value : null;
 
     useEffect(() => {
         let active = true;
@@ -60,14 +62,14 @@ export function AssetSelector(props: AssetSelectorProps) {
         setStorageProviderName(undefined);
         setAssetLoadFailed(false);
 
-        if (value == null) {
+        if (assetKey == null) {
             return () => {
                 active = false;
             };
         }
 
         void new AssetsApiService()
-            .retrieveByKey(value)
+            .retrieveByKey(assetKey)
             .then((res) => {
                 if (!active) {
                     return;
@@ -98,7 +100,7 @@ export function AssetSelector(props: AssetSelectorProps) {
         return () => {
             active = false;
         };
-    }, [dispatch, value]);
+    }, [dispatch, assetKey]);
 
     const selectedAssetPath = useMemo(() => {
         if (asset == null) {
@@ -111,10 +113,10 @@ export function AssetSelector(props: AssetSelectorProps) {
         return `${providerLabel}: ${asset.pathFromRoot}`;
     }, [asset, storageProviderName]);
 
-    const isLoadingAsset = value != null && asset == null && !assetLoadFailed;
-    const primaryText = isLoadingAsset
-        ? `Lade ${label}`
-        : asset?.filename ?? (assetLoadFailed ? 'Datei ausgewählt' : placeholder);
+    const isLoadingAsset = assetKey != null && asset == null && !assetLoadFailed;
+    const primaryText = typeof value !== 'string'
+        ? value?.label ?? placeholder
+        : isLoadingAsset ? `Lade ${label}` : asset?.filename ?? 'Datei ausgewählt';
     const secondaryText = asset != null
         ? selectedAssetPath
         : assetLoadFailed

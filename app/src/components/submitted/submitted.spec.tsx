@@ -118,18 +118,22 @@ describe('Submitted', () => {
     it.each([undefined, null, ' \n ', 42])('shows the default confirmation when the configured text is %j', async (textPostSubmit) => {
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
-        const submitStep = {...generateElementWithDefaultValues(ElementType.SubmitStep), textPostSubmit};
+        const formElement = {
+            children: [], textPostSubmit, additionalLogoSrc: '/logo.svg', additionalLogoAlt: 'Logo', additionalLogoCaption: '© Verein',
+        } as unknown as FormLayoutElement;
         render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired={false}
-            formElement={{children: [submitStep]} as unknown as FormLayoutElement} processSlug="process" formSlug={null} processVersion={1}/>);
+            formElement={formElement} processSlug="process" formSlug={null} processVersion={1}/>);
 
         await act(async () => {});
 
         expect(screen.getByRole('heading', {name: 'Angaben erfolgreich übermittelt'})).toBeVisible();
+        expect(screen.queryByRole('img', {name: 'Logo'})).not.toBeInTheDocument();
+        expect(screen.queryByText('© Verein')).not.toBeInTheDocument();
         expect(screen.getByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).toBeVisible();
         expect(screen.queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
     });
 
-    it('shows the configured confirmation text, logo and contact addresses and keeps the case number copyable', async () => {
+    it('shows form-level confirmation, logo and contact addresses without optional sections and keeps the case number copyable', async () => {
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
             .mockResolvedValue(createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.Completed));
         vi.spyOn(DepartmentApiService.prototype, 'retrievePublic')
@@ -137,24 +141,22 @@ describe('Submitted', () => {
                 id,
                 postalAddress: id === 10 ? 'Verantwortliche Fachstelle, Musterstraße 1' : 'Betreuende Stelle, Musterstraße 2',
             }));
-        const introductionStep = {
-            ...generateElementWithDefaultValues(ElementType.IntroductionStep),
-            initiativeName: 'Beispielinitiative',
-            initiativeLogoLink: '/beispielinitiative.svg',
-        };
-        const submitStep = {
-            ...generateElementWithDefaultValues(ElementType.SubmitStep),
-            textPostSubmit: 'Sie erhalten den Bescheid **per Post**.',
-        };
         render(<Submitted startedProcessAccessKey="access-key" caseNumber="2026-0042" paymentRequired={false}
             formElement={{
-                children: [introductionStep, submitStep],
+                ...generateElementWithDefaultValues(ElementType.FormLayout),
+                textPostSubmit: 'Sie erhalten den Bescheid **per Post**.',
+                additionalLogoAlt: 'Beispielinitiative',
+                additionalLogoSrc: '/beispielinitiative.svg',
+                additionalLogoCaption: '© Beispielinitiative',
                 responsibleDepartmentId: 10,
                 managingDepartmentId: 11,
-            } as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+            }} processSlug="process" formSlug="form" processVersion={1}/>);
 
         expect(screen.getByText('per Post', {selector: 'strong'})).toBeVisible();
-        expect(screen.getByRole('img', {name: 'Beispielinitiative'})).toHaveAttribute('src', '/beispielinitiative.svg');
+        const logo = screen.getByRole('img', {name: 'Beispielinitiative'});
+        expect(logo).toHaveAttribute('src', '/beispielinitiative.svg');
+        expect(screen.getByRole('figure')).toContainElement(logo);
+        expect(screen.getByText('© Beispielinitiative', {selector: 'figcaption'})).toBeVisible();
         expect(screen.queryByText(DEFAULT_SUBMISSION_CONFIRMATION_TEXT)).not.toBeInTheDocument();
         expect(await screen.findByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
         expect(await screen.findByText('Verantwortliche Fachstelle, Musterstraße 1')).toBeVisible();

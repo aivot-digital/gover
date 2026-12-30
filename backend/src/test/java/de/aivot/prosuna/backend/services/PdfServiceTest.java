@@ -10,7 +10,12 @@ import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepos
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ImageContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
@@ -58,6 +63,7 @@ import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -372,6 +378,60 @@ class PdfServiceTest {
         assertTrue(indexHtml.contains("alt=\"Bestandsbild\""));
         assertFalse(indexHtml.contains("https://media.example/image.png"));
         assertFalse(indexHtml.contains("Externes Bild"));
+    }
+
+    @Test
+    void generatePrintableFormListsOnlyPrintedUploadsOnceInDisplayOrder() throws Exception {
+        mockPrintableFormDependencies();
+        var form = createPrintableForm(null).setSlug("formular");
+        var intro = new IntroductionStepElement().setPrivacyText("Datenschutz");
+        intro.setId("intro");
+        var group = new GroupLayoutElement();
+        group.setId("group");
+        group.addChild(upload("Nachweis", false));
+        intro.addChild(upload("Vollmacht", true));
+        intro.addChild(group);
+        var internal = upload("Intern", true);
+        internal.setTechnical(true);
+        intro.addChild(internal);
+
+        var repeated = new ReplicatingContainerLayoutElement().setMinimumRequiredSets(2);
+        repeated.setId("repeated");
+        repeated.setLabel("Personen");
+        repeated.addChild(upload("Ausweis", true));
+        var hidden = new ReplicatingContainerLayoutElement();
+        hidden.setId("hidden");
+        hidden.setTechnical(true);
+        hidden.addChild(upload("Interne Anlage", false));
+        var summary = new SummaryLayoutElement();
+        summary.setId("summary");
+        summary.addChild(upload("Anzeige", false));
+        var step = new GenericStepElement().setTitle("Angaben");
+        step.setId("step");
+        step.addChild(repeated);
+        step.addChild(hidden);
+        step.addChild(summary);
+        form.getRootElement().setChildren(List.of(step, intro));
+
+        pdfService.generatePrintableForm(form, new ThemeEntity(),
+                new VDepartmentShadowedEntity().setName("Example Department"), null, null);
+
+        var html = captureSubmittedHtml("index.html");
+        var heading = html.indexOf("<h2>Anlagen</h2>");
+        assertTrue(heading >= 0);
+        var start = html.indexOf("<ul", heading);
+        assertTrue(start > heading);
+        var list = html.substring(start, html.indexOf("</ul>", start)).replaceAll("<[^>]+>", "").replaceAll("\\s+", " ");
+        assertEquals("Vollmacht (Pflichtanlage) " +
+                "Nachweis (optionale Anlage) Ausweis (Pflichtanlage)", list.strip());
+    }
+
+    private static FileUploadInputElement upload(String label, boolean required) {
+        var field = new FileUploadInputElement().setExtensions(List.of("pdf"));
+        field.setId(label);
+        field.setLabel(label);
+        field.setRequired(required);
+        return field;
     }
 
     @Test

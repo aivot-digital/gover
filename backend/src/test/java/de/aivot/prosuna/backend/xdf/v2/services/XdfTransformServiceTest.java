@@ -6,9 +6,11 @@ import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
@@ -33,6 +35,7 @@ import de.aivot.prosuna.backend.xdf.v2.models.XdfStruktur;
 import de.aivot.prosuna.backend.xrepository.services.XRepositoryCodeListService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -48,6 +51,56 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class XdfTransformServiceTest {
+    @ParameterizedTest
+    @CsvSource({
+            "Beschreibung, Definition, Eingabe, Beschreibung",
+            "'   ', Definition, Eingabe, Definition",
+            ", , Eingabe, Eingabe",
+            ", , ,"
+    })
+    void importsDescriptionOnceBeforeTheFirstFieldWithoutAddingMandatorySections(
+            String description, String definition, String inputLabel, String expected) {
+        var schema = new XdfStammdatenschema().setName("Formular").setBeschreibung(description)
+                .setDefinition(definition).setBezeichnungEingabe(inputLabel)
+                .setStruktur(List.of(textSection("kurzbeschreibung"), textSection("kurzbeschreibung_3")));
+        var service = new XdfTransformService(mock(XRepositoryCodeListService.class), JsonMapperTestUtils.createMapper());
+        var root = service.transformToProsuna(new XdfStammdatenschema0102().setStammdatenschema(schema));
+
+        assertNotNull(root);
+        assertEquals(2, root.getChildren().size());
+        var first = assertInstanceOf(GenericStepElement.class, root.getChildren().getFirst());
+        var second = assertInstanceOf(GenericStepElement.class, root.getChildren().getLast());
+        assertEquals(1, second.getChildren().size());
+        assertEquals("kurzbeschreibung_3", second.getChildren().getFirst().getId());
+        assertEquals(expected == null ? 1 : 2, first.getChildren().size());
+        assertEquals("kurzbeschreibung", assertInstanceOf(TextInputElement.class, first.getChildren().getLast()).getId());
+        if (expected != null) {
+            var text = assertInstanceOf(RichTextContentElement.class, first.getChildren().getFirst());
+            assertEquals(expected, text.getContent());
+            assertEquals("kurzbeschreibung_4", text.getId());
+        }
+    }
+
+    @Test
+    void preservesMultilineDescriptionsEvenWithoutAnExistingSection() {
+        var schema = new XdfStammdatenschema().setName("Formular").setBeschreibung("  Zeile 1\nZeile 2 ");
+        var service = new XdfTransformService(mock(XRepositoryCodeListService.class), JsonMapperTestUtils.createMapper());
+        var root = service.transformToProsuna(new XdfStammdatenschema0102().setStammdatenschema(schema));
+
+        assertNotNull(root);
+        assertEquals(1, root.getChildren().size());
+        var step = assertInstanceOf(GenericStepElement.class, root.getChildren().getFirst());
+        assertEquals("Zeile 1\nZeile 2", assertInstanceOf(RichTextContentElement.class, step.getChildren().getFirst()).getContent());
+    }
+
+    private static XdfStruktur textSection(String id) {
+        var field = new XdfDatenfeld().setIdentifikation(new XdfIdentifikation().setId(id))
+                .setName("Textfeld").setBezeichnungEingabe("Kennung")
+                .setFeldart(new XdfCodeListeWrapper().setCode(XdfFieldType.INPUT))
+                .setDatentyp(new XdfCodeListeWrapper().setCode(XdfFieldType.TEXT));
+        return new XdfStruktur().setAnzahl("0:1").setEnthaelt(new XdfEnthaelt().setDatenfeld(field));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {XdfFieldType.NUMBER, XdfFieldType.INTEGER, XdfFieldType.CURRENCY})
     void importsInclusiveNumericBoundsAsPersistentNoCodeRules(String dataType) throws Exception {

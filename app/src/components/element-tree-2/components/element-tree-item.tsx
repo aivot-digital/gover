@@ -74,6 +74,7 @@ export function ElementTreeItem<T extends AnyElement>(props: ElementTreeItemProp
         activeSearchResultPath,
         highlightedElementId,
         highlightedElementSignal,
+        recentlyAddedPath,
         onHoveredElementIdChange,
         allElements,
         identityMappingInformation,
@@ -167,9 +168,8 @@ export function ElementTreeItem<T extends AnyElement>(props: ElementTreeItemProp
         pathParts.some((id) => initiallyExpandedSectionIds.has(id)) ? expandCommand.version : 0,
     );
 
-    const isHighlighted = useMemo(() => {
-        return currentEditedElementId === valueId;
-    }, [currentEditedElementId, valueId]);
+    const recentlyAdded = recentlyAddedPath === path;
+    const isHighlighted = currentEditedElementId === valueId || recentlyAdded;
 
     const isActiveSearchResult = useMemo(() => {
         if (activeSearchResultPath == null || activeSearchResultPath.length !== pathParts.length) {
@@ -431,11 +431,15 @@ export function ElementTreeItem<T extends AnyElement>(props: ElementTreeItemProp
                     opacity: isDragging ? 0.45 : 1,
                     minHeight: `${ELEMENT_TREE_LAYOUT.itemHeightPx}px`,
                     borderColor: (isActiveSearchResult || isHighlighted) ? 'primary.main' : 'divider',
+                    ...(recentlyAdded && {
+                        boxShadow: theme => `inset 0 0 0 1px ${theme.palette.primary.main}`,
+                    }),
                     backgroundColor: backgroundColor,
                     borderRadius: 1,
                     boxSizing: 'border-box',
                     px: 1,
-                    py: 0.5,
+                    // Leave room for the 2em action separator when validation adds an error icon.
+                    py: 0.25,
                     width: '100%',
                     maxWidth: '100%',
                     overflow: 'hidden',

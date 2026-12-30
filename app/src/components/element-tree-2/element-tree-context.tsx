@@ -27,7 +27,9 @@ export interface ElementTreeContextType {
     root: AnyElement;
     editable: boolean;
     parentModalZIndex?: number;
-    scrollToElement: (elementPath: string) => void;
+    scrollToElement: (elementPath: string, mode?: 'center' | 'if-needed') => void;
+    recentlyAddedPath?: string;
+    highlightAddedElement?: (path: string) => void;
     canDropElement: (dragItem: ElementTreeDragItem, targetParentPath: string[], targetIndex: number) => boolean;
     moveElement: (dragItem: ElementTreeDragItem, targetParentPath: string[], targetIndex: number) => void;
     expandCommand: ElementTreeExpandCommand;

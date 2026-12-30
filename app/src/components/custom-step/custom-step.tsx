@@ -29,7 +29,6 @@ export function CustomStep(props: CustomStepProps & StepProps) {
         stepIndex,
         isFirstStep,
         isLastStep,
-        isSubmitStep,
         active,
         completed = false,
         step,
@@ -49,7 +48,8 @@ export function CustomStep(props: CustomStepProps & StepProps) {
     const {
         highlightedElementId,
     } = useViewDispatcherContext();
-    const isIntroductionStep = step.type === ElementType.IntroductionStep;
+    const nextLabel = isLastStep ? 'Angaben übermitteln'
+        : step.type === ElementType.IntroductionStep ? 'Starten' : 'Weiter';
     const isHighlightedInPreview = highlightedElementId === step.id;
 
     const ref = useRef<HTMLDivElement>(null);
@@ -248,8 +248,6 @@ export function CustomStep(props: CustomStepProps & StepProps) {
                 >
                     {
                         onNext != null &&
-                        !isLastStep &&
-                        !isSubmitStep &&
                         <Button
                             variant="contained"
                             onClick={onNext}
@@ -261,37 +259,7 @@ export function CustomStep(props: CustomStepProps & StepProps) {
                                 color="inherit"
                             /> : (isLastStep ? <SendOutlinedIcon/> : <ArrowForwardOutlinedIcon/>)}
                         >
-                            {
-                                isDeriving && 'Berechne…'
-                            }
-                            {
-                                isIntroductionStep && !isDeriving && 'Starten'
-                            }
-                            {
-                                !isIntroductionStep && !isDeriving && 'Weiter'
-                            }
-                        </Button>
-                    }
-                    {
-                        onNext != null &&
-                        isLastStep &&
-                        <Button
-                            variant="contained"
-                            onClick={onNext}
-                            size="large"
-                            color="primary"
-                            disabled={isBusy || isDeriving}
-                            endIcon={(isBusy || isDeriving) ? <CircularProgress
-                                size="1em"
-                                color="inherit"
-                            /> : (isLastStep ? <SendOutlinedIcon/> : <ArrowForwardOutlinedIcon/>)}
-                        >
-                            {
-                                isDeriving && 'Berechne…'
-                            }
-                            {
-                                isLastStep && !isDeriving && 'Angaben übermitteln'
-                            }
+                            {isDeriving ? 'Berechne…' : nextLabel}
                         </Button>
                     }
                     {

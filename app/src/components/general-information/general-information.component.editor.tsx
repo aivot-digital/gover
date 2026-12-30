@@ -7,10 +7,7 @@ import {type CheckboxTreeOption} from '../checkbox-tree/checkbox-tree-option';
 import {type BaseEditorProps} from '../../editors/base-editor';
 import {TextFieldComponent} from '../text-field/text-field-component';
 import {RichTextInputComponent} from '../rich-text-input-component/rich-text-input-component';
-import {isStringNotNullOrEmpty, isStringNullOrEmpty} from '../../utils/string-utils';
 import {ElementEditorSectionHeader} from '../element-editor-section-header/element-editor-section-header';
-import {AssetSelector} from '../../modules/assets/components/asset-selector';
-import {AssetVisibility} from '../../modules/assets/models/asset-visibility';
 
 const eligibleEntities: CheckboxTreeOption[] = [
     {
@@ -84,28 +81,7 @@ function orderEligiblePersons(value: string[]): string[] {
         .filter((opt) => value.includes(opt));
 }
 
-function getLogoAssetSelectorValue(value: string | null | undefined): string | null {
-    const trimmedValue = value?.trim();
-
-    if (trimmedValue == null || trimmedValue.length === 0) {
-        return null;
-    }
-
-    const publicAssetPathMatch = trimmedValue.match(/\/api\/public\/assets\/([^/?#]+)/);
-    if (publicAssetPathMatch?.[1] != null) {
-        return decodeURIComponent(publicAssetPathMatch[1]);
-    }
-
-    if (/^(https?:\/\/|data:|blob:|\/)/i.test(trimmedValue)) {
-        return null;
-    }
-
-    return trimmedValue;
-}
-
 export function GeneralInformationComponentEditor(props: BaseEditorProps<IntroductionStepElement>) {
-    const logoAssetSelectorValue = getLogoAssetSelectorValue(props.element.initiativeLogoLink);
-
     return (
         <>
             <Grid
@@ -123,7 +99,7 @@ export function GeneralInformationComponentEditor(props: BaseEditorProps<Introdu
                     <RichTextInputComponent
                         value={props.element.teaserText ?? ''}
                         label="Kurzbeschreibung"
-                        hint="Schildern Sie kurz und präzise das Formular und dessen Zweck."
+                        hint="Beschreiben Sie kurz den Zweck des Formulars. Ein ergänzendes Logo können Sie in den Formulareinstellungen auswählen."
                         onChange={(val) => {
                             props.onPatch({
                                 teaserText: val ?? undefined,
@@ -131,48 +107,6 @@ export function GeneralInformationComponentEditor(props: BaseEditorProps<Introdu
                         }}
                         disabled={!props.editable}
                     />
-                </Grid>
-                <Grid
-                    size={{
-                        xs: 12,
-                        lg: 6,
-                    }}
-                >
-                    <Grid
-                        container
-                        rowSpacing={2}
-                    >
-                        <Grid size={12} sx={{pt: 2}}>
-                            <AssetSelector
-                                value={logoAssetSelectorValue}
-                                label="Ergänzendes Logo zur Kurzbeschreibung (z.B. für Projekt, Programm o.Ä.)"
-                                selectLabel="Ergänzendes Logo auswählen"
-                                onChange={(val) => {
-                                    props.onPatch({
-                                        initiativeLogoLink: val ?? undefined,
-                                    });
-                                }}
-                                hint="Öffentliches Bild, das neben der Kurzbeschreibung angezeigt wird. Dieses Logo wird nur angezeigt, wenn Sie auch eine Kurzbeschreibung und einen Alternativtext angegeben haben."
-                                disabled={!props.editable}
-                                mimetype="image"
-                                visibility={AssetVisibility.Public}
-                                placeholder="Kein Logo ausgewählt"
-                            />
-
-                            <TextFieldComponent
-                                value={props.element.initiativeName ?? ''}
-                                label="Alternativtext für das ergänzende Logo"
-                                onChange={(val) => {
-                                    props.onPatch({
-                                        initiativeName: val,
-                                    });
-                                }}
-                                hint="Beschreiben Sie den relevanten Bildinhalt kurz und aussagekräftig. Der Alternativtext unterstützt die Nutzung mit Screenreadern."
-                                error={isStringNullOrEmpty(props.element.initiativeName) && isStringNotNullOrEmpty(props.element.initiativeLogoLink) ? 'Bitte geben Sie einen Alternativtext für das ausgewählte Logo an.' : undefined}
-                                disabled={!props.editable}
-                            />
-                        </Grid>
-                    </Grid>
                 </Grid>
             </Grid>
             <ElementEditorSectionHeader

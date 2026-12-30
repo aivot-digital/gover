@@ -28,6 +28,95 @@ beforeEach(() => {
 });
 
 describe('ElementTree section expansion', () => {
+    it.each([false, true])('highlights an inserted section immediately and centers it if out of view (reduced motion: %s)', async (reducedMotion) => {
+        vi.useFakeTimers();
+        try {
+            const layout = createForm([createSection('Angaben'), generateElementWithDefaultValues(ElementType.SummaryStep)]);
+            render(<EditableTree initialValue={layout}/>, {wrapper: TreeTestWrapper});
+            const {tree, scrollTo} = mockScrollableFormTree();
+            fireEvent.click(screen.getByRole('button', {name: 'Neuen Abschnitt hinzufügen'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Standardabschnitt: Hinzufügen'}));
+            const row = within(tree).getByText('Unbenannter Abschnitt').closest<HTMLElement>('[data-element-path]')!;
+            const summary = within(tree).getByText('Zusammenfassung').closest<HTMLElement>('[data-element-path]')!;
+            vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 300, 40));
+            vi.stubGlobal('matchMedia', () => ({matches: reducedMotion}));
+            expect(getComputedStyle(row).boxShadow).toContain('inset');
+            expect(scrollTo).not.toHaveBeenCalled();
+
+            await act(async () => vi.advanceTimersByTimeAsync(350));
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(scrollTo).toHaveBeenCalledExactlyOnceWith({top: 470, behavior: reducedMotion ? 'instant' : 'smooth'});
+            expect(getComputedStyle(row).boxShadow).toContain('inset');
+            expect(getComputedStyle(summary).boxShadow).not.toContain('inset');
+
+            await act(async () => vi.advanceTimersByTimeAsync(2100));
+            expect(getComputedStyle(row).boxShadow).not.toContain('inset');
+
+            fireEvent.click(screen.getByRole('button', {name: 'Neuen Abschnitt hinzufügen'}));
+            fireEvent.keyDown(screen.getByRole('dialog'), {key: 'Escape'});
+            await act(async () => vi.advanceTimersByTimeAsync(350));
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(scrollTo).toHaveBeenCalledOnce();
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        {fieldTop: 140, shouldScroll: false},
+        {fieldTop: 280, shouldScroll: true},
+    ])('moves the highlight to a new field and scrolls only if it is clipped (top: $fieldTop)', async ({fieldTop, shouldScroll}) => {
+        vi.useFakeTimers();
+        try {
+            render(<EditableTree initialValue={createForm()}/>, {wrapper: TreeTestWrapper});
+            const {tree, scrollTo} = mockScrollableFormTree();
+            expect(getComputedStyle(tree).paddingBottom).toBe('32px');
+            fireEvent.click(screen.getByRole('button', {name: 'Neuen Abschnitt hinzufügen'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Standardabschnitt: Hinzufügen'}));
+            const section = within(tree).getByText('Unbenannter Abschnitt').closest<HTMLElement>('[data-element-path]')!;
+            vi.spyOn(section, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 90, 300, 40));
+            await act(async () => vi.advanceTimersByTimeAsync(350));
+            expect(scrollTo).not.toHaveBeenCalled();
+            expect(getComputedStyle(section).boxShadow).toContain('inset');
+
+            fireEvent.click(screen.getByRole('button', {name: 'Neues Element hinzufügen'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Texteingabe: Hinzufügen'}));
+            const field = within(tree).getByText('Texteingabe').closest<HTMLElement>('[data-element-path]')!;
+            vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, fieldTop, 300, 40));
+            expect(getComputedStyle(field).boxShadow).toContain('inset');
+            expect(getComputedStyle(section).boxShadow).not.toContain('inset');
+            expect(scrollTo).not.toHaveBeenCalled();
+
+            await act(async () => vi.advanceTimersByTimeAsync(350));
+            expect(scrollTo).toHaveBeenCalledTimes(shouldScroll ? 1 : 0);
+            await act(async () => vi.advanceTimersByTimeAsync(1700));
+            expect(getComputedStyle(field).boxShadow).not.toContain('inset');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('scrolls to the inserted field when its parent ID contains quotes and a backslash', async () => {
+        vi.useFakeTimers();
+        try {
+            const layout = createForm([createSection('Abschnitt "A"\\B')]);
+            render(<EditableTree initialValue={layout}/>, {wrapper: TreeTestWrapper});
+            const {tree, scrollTo} = mockScrollableFormTree();
+            fireEvent.click(screen.getByRole('button', {name: 'Ausklappen'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Neues Element hinzufügen'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Texteingabe: Hinzufügen'}));
+            const field = within(tree).getByText('Texteingabe').closest<HTMLElement>('[data-element-path]')!;
+            vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 300, 40));
+
+            await act(async () => vi.advanceTimersByTimeAsync(350));
+
+            expect(scrollTo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({top: 470}));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps existing sections collapsed when loading a form', () => {
         render(<TestTree value={createForm([
             createSection('existing'),
@@ -296,7 +385,100 @@ describe('ElementTree configuration errors', () => {
     });
 });
 
-describe('ElementTree drag and drop', () => {
+describe('ElementTree section order and drag and drop', () => {
+    it('only opens gaps at valid destinations before hovering and closes them on cancellation', async () => {
+        const user = userEvent.setup();
+        const layout = createForm([
+            createIntroduction(),
+            createSection('first', [createField('field', 'Vorname')]),
+            createSection('second'),
+            generateElementWithDefaultValues(ElementType.SummaryStep),
+            generateElementWithDefaultValues(ElementType.SubmitStep),
+        ]);
+        render(<TestTree value={layout}/>, {wrapper: TreeTestWrapper});
+        await user.click(screen.getByRole('button', {name: 'Alle Elemente ausklappen'}));
+
+        const expandedSlots = () => screen.getAllByTestId(/^element-tree-drop-slot-/)
+            .filter(slot => parseFloat(getComputedStyle(slot).height) > 0)
+            .map(slot => slot.dataset.testid);
+        expect(expandedSlots()).toEqual([]);
+
+        const section = startDrag('first');
+        expect(expandedSlots()).toEqual(['element-tree-drop-slot-form.3']);
+        fireEvent.dragEnd(section.source, section.event);
+        expect(expandedSlots()).toEqual([]);
+
+        const field = startDrag('Vorname');
+        expect(expandedSlots()).toEqual([
+            'element-tree-drop-slot-form.introduction.0',
+            'element-tree-drop-slot-form.second.0',
+        ]);
+        fireEvent.dragEnd(field.source, field.event);
+        expect(expandedSlots()).toEqual([]);
+    });
+
+    it('duplicates a standard section before the summary and prevents a second summary', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        const section = createSection('Angaben');
+        const summary = generateElementWithDefaultValues(ElementType.SummaryStep);
+        render(<TestTree value={createForm([section, summary])} onChange={onChange}/>, {wrapper: TreeTestWrapper});
+
+        fireEvent.contextMenu(screen.getByText('Zusammenfassung'));
+        await user.click(screen.getByRole('menuitem', {name: 'Abschnitt duplizieren'}));
+        expect(onChange).not.toHaveBeenCalled();
+
+        fireEvent.contextMenu(screen.getByText('Angaben'));
+        await user.click(screen.getByRole('menuitem', {name: 'Abschnitt duplizieren'}));
+        expect(onChange).toHaveBeenCalledOnce();
+        const children = (onChange.mock.calls[0][0] as FormLayoutElement).children;
+        expect(children).toEqual([section, expect.objectContaining({type: ElementType.Step}), summary]);
+        expect(children?.[1].id).not.toBe(section.id);
+    });
+
+    it('only allows moving standard sections between the introduction and the summary', async () => {
+        const onChange = vi.fn();
+        const layout = createForm([
+            createIntroduction(), createSection('Erster Abschnitt'), createSection('Zweiter Abschnitt'),
+            {...generateElementWithDefaultValues(ElementType.SummaryStep), id: 'summary'},
+            {...generateElementWithDefaultValues(ElementType.SubmitStep), id: 'submit'},
+        ]);
+        render(<TestTree value={layout} onChange={onChange}/>, {wrapper: TreeTestWrapper});
+
+        for (const label of ['Allgemeine Informationen', 'Zusammenfassung', 'Abschließende Informationen und Captcha']) {
+            expect(screen.getByText(label).closest('[draggable="true"]')).toBeNull();
+        }
+        await dragToSlot('Erster Abschnitt', 'form', 0);
+        await dragToSlot('Erster Abschnitt', 'form', 4);
+        await dragToSlot('Erster Abschnitt', 'form', 5);
+        expect(onChange).not.toHaveBeenCalled();
+
+        await dragToSlot('Erster Abschnitt', 'form', 3);
+        expect(onChange).toHaveBeenCalledOnce();
+        expect((onChange.mock.calls[0][0] as FormLayoutElement).children?.map(child => child.id))
+            .toEqual(['introduction', 'Zweiter Abschnitt', 'Erster Abschnitt', 'summary', 'submit']);
+    });
+
+    it.each([
+        ['Allgemeine Informationen', [ElementType.IntroductionStep, ElementType.Step, ElementType.SubmitStep]],
+        ['Zusammenfassung', [ElementType.Step, ElementType.SummaryStep, ElementType.SubmitStep]],
+        ['Standardabschnitt', [ElementType.Step, ElementType.Step, ElementType.SubmitStep]],
+    ] as const)('inserts %s in the correct position even after adding the final section', async (label, order) => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        const layout = createForm([createSection('existing'), generateElementWithDefaultValues(ElementType.SubmitStep)]);
+        render(<TestTree value={layout} onChange={onChange}/>, {wrapper: TreeTestWrapper});
+
+        await user.click(screen.getByRole('button', {name: 'Neuen Abschnitt hinzufügen'}));
+        const dialog = screen.getByRole('dialog', {name: 'Formularabschnitt hinzufügen'});
+        await user.click(within(dialog).getByRole('button', {name: `${label}: Hinzufügen`}));
+
+        expect(onChange).toHaveBeenCalledOnce();
+        const children = (onChange.mock.calls[0][0] as FormLayoutElement).children;
+        expect(children?.map(child => child.type)).toEqual(order);
+        expect(children?.find(child => child.type === ElementType.Step)?.id).toBe('existing');
+    });
+
     it('validates drops against the current display context', async () => {
         const onChange = vi.fn();
         const group = createGroup('group', [createHeadline('headline', 'Überschrift'), createField('field', 'Feld')]);
@@ -345,6 +527,19 @@ function EditableTree({initialValue}: {initialValue: FormLayoutElement}) {
     return <TestTree value={value} onChange={(updated) => setValue(updated as FormLayoutElement)}/>;
 }
 
+function mockScrollableFormTree() {
+    const tree = screen.getByRole('region', {name: 'Formularstruktur'});
+    const scrollTo = vi.fn();
+    Object.defineProperties(tree, {
+        clientHeight: {value: 300},
+        scrollHeight: {value: 900},
+        scrollTop: {value: 100},
+        scrollTo: {value: scrollTo},
+    });
+    vi.spyOn(tree, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 300));
+    return {tree, scrollTo};
+}
+
 function createForm(children: AnyElement[] = []): FormLayoutElement {
     return {...generateElementWithDefaultValues(ElementType.FormLayout) as unknown as FormLayoutElement, id: 'form', children};
 }
@@ -369,16 +564,21 @@ function createHeadline(id: string, content: string): AnyFormElement {
     return {...generateElementWithDefaultValues(ElementType.Headline), id, content};
 }
 
-async function dragToSlot(label: string, parentId: string, targetIndex: number) {
+function startDrag(label: string) {
     // React DnD marks connected drag sources as draggable.
     const source = screen.getByText(label).closest('[draggable="true"]');
     expect(source).not.toBeNull();
-    const target = screen.getByTestId(`element-tree-drop-slot-${parentId}.${targetIndex}`);
     const event = {dataTransfer: {types: [], setData: vi.fn()}, clientX: 0, clientY: 1};
     fireEvent.dragStart(source!, event);
+    return {source: source!, event};
+}
+
+async function dragToSlot(label: string, parentId: string, targetIndex: number) {
+    const {source, event} = startDrag(label);
+    const target = screen.getByTestId(`element-tree-drop-slot-${parentId}.${targetIndex}`);
     fireEvent.dragEnter(target, event);
     fireEvent.dragOver(target, event);
     fireEvent.drop(target, event);
-    fireEvent.dragEnd(source!, event);
+    fireEvent.dragEnd(source, event);
     await act(async () => {});
 }

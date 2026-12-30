@@ -2,6 +2,12 @@
 
 ## [5.0.0](https://github.com/aivot-digital/gover/compare/v4.5.3...v5.0.0) (TBD)
 
+### Upgrading from a 5.0 preview
+
+* Existing forms automatically move the additional logo and confirmation text to the form settings. Replace any scripts that override the logo on the introduction section with a form-wide logo in the editor.
+* In custom PDF templates, update paths under `form.rootElement`. Replace `introductionStep.initiativeLogoLink` with `additionalLogoSrc`, `introductionStep.initiativeName` with `additionalLogoAlt` and `submitStep.textPostSubmit` with `textPostSubmit`.
+* Forms now use the same section order for display, calculations, submissions and PDFs, including previously published forms. General information comes first, followed by standard sections in their original order, the summary and the final section with CAPTCHA. Before upgrading, check forms with a different order for rules that depend on earlier inputs and fields that write to the same destination key. Reordering can change which value takes precedence.
+
 ### Features
 
 * **App:** Upgrade frontend dependencies, including React 19, MUI 9 and MUI X 9.

@@ -8,6 +8,7 @@ import {type AnyFormElement} from '../../../models/elements/form/any-form-elemen
 import {type FormLayoutElement} from '../../../models/elements/form-layout-element';
 import {generateElementWithDefaultValues} from '../../../utils/generate-element-with-default-values';
 import {flattenElements} from '../../../utils/flatten-elements';
+import {normalizeElementDefinition} from '../../../utils/normalize-element-definition';
 import {mergeFormDraft, rebaseOpenElementDraft} from './merge-form-draft';
 
 const text = {...generateElementWithDefaultValues(ElementType.Text), id: 'name', label: 'Vorname'};
@@ -42,6 +43,38 @@ function fieldReading(nodeDataKey: string, path: string) {
 }
 
 describe('mergeFormDraft', () => {
+    it.each([
+        {type: ElementType.SubmitStep, value: 'Neuer Text'},
+        {type: ElementType.SubmitStep, value: null},
+        {type: '18', value: 'Neuer Text'},
+    ])('restores a pending legacy confirmation edit ($value) on the form for type $type', ({type, value}) => {
+        const submit = {...generateElementWithDefaultValues(ElementType.SubmitStep), id: 'submit', type: type as ElementType.SubmitStep};
+        const original = {...submit, textPostSubmit: 'Alter Text'};
+        const legacy = {...base, children: [step, original]};
+        const theirs = normalizeElementDefinition(legacy);
+        const draft = {...panel, base: original, mine: value === null ? submit : {...submit, textPostSubmit: value},
+            parents: getPanelDraftParents([legacy], submit.id)};
+
+        const result = mergeFormDraft({base: legacy, mine: legacy, theirs, editableRoot: theirs, panel: draft}, {});
+
+        expect(result).toEqual({conflicts: [], changed: true, value: {layout: {...theirs, textPostSubmit: value}}});
+    });
+
+    it('restores only changed logo settings while keeping other pending edits in the section', () => {
+        const intro = {...generateElementWithDefaultValues(ElementType.IntroductionStep), id: 'intro'};
+        const original = {...intro, initiativeLogoLink: 'old.svg', initiativeName: 'Alt'};
+        const legacy = {...base, children: [original, step]};
+        const theirs = {...normalizeElementDefinition(legacy), additionalLogoAlt: 'Anderswo geändert'};
+        const edited = {...original, initiativeLogoLink: 'new.svg', teaserText: 'Hallo'};
+        const draft = {...panel, base: original, mine: edited, parents: getPanelDraftParents([legacy], intro.id)};
+
+        const result = mergeFormDraft({base: legacy, mine: legacy, theirs, editableRoot: theirs, panel: draft}, {});
+
+        expect(result.conflicts).toEqual([]);
+        expect(result.value.layout).toEqual({...theirs, additionalLogoSrc: 'new.svg'});
+        expect(result.value.panel?.mine).toEqual({...intro, teaserText: 'Hallo'});
+    });
+
     it.each(['layout', 'panel'])('offers both complete element data references when restoring the %s', (layer) => {
         const layoutWith = (field: typeof text) => ({...base, children: [{...step, children: [field]}]});
         const original = fieldReading('review', 'email');

@@ -3,7 +3,7 @@ package de.aivot.prosuna.backend.elements.models.elements;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
-import de.aivot.prosuna.backend.elements.compatibility.LegacyRadioDeserializerModifier;
+import de.aivot.prosuna.backend.elements.compatibility.LegacyElementDeserializerModifier;
 import de.aivot.prosuna.backend.elements.enums.VisibilityFunctionType;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.*;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.*;
@@ -49,7 +49,7 @@ import java.util.function.Function;
         @JsonSubTypes.Type(value = NumberInputElement.class, name = ElementType.ID_Number),
         @JsonSubTypes.Type(value = ReplicatingContainerLayoutElement.class, name = ElementType.ID_ReplicatingContainer),
         @JsonSubTypes.Type(value = RichTextContentElement.class, name = ElementType.ID_RichText),
-        @JsonSubTypes.Type(value = SelectInputElement.class, name = LegacyRadioDeserializerModifier.LEGACY_RADIO_TYPE_ID),
+        @JsonSubTypes.Type(value = SelectInputElement.class, name = LegacyElementDeserializerModifier.LEGACY_RADIO_TYPE_ID),
         @JsonSubTypes.Type(value = SelectInputElement.class, name = ElementType.ID_Select),
         @JsonSubTypes.Type(value = SpacerContentElement.class, name = ElementType.ID_Spacer),
         @JsonSubTypes.Type(value = TableInputElement.class, name = ElementType.ID_Table),

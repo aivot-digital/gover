@@ -6,6 +6,5 @@ export const ELEMENT_TREE_LAYOUT = {
     expandedDropSlotHeightPx: 16,
     childrenIndentPx: 36,
     iconCenterXPx: 18,
-    iconCenterYPx: 22,
     elbowSizePx: 12,
 } as const;

@@ -81,6 +81,7 @@ import {ProcessNodeProviderApiService, ProcessNodeType} from '../../process/serv
 import {useHasProcessPermission} from '../../permissions/hooks/use-permissions';
 import {Permission} from '../../../data/permissions/permission';
 import {ElementType} from '../../../data/element-type/element-type';
+import {hasOrderedFormSections} from '../../../data/element-type/form-section-order';
 import {getSingleUseSectionAddDisabledReason} from '../../../data/element-type/single-use-section-types';
 import {generateElementWithDefaultValues} from '../../../utils/generate-element-with-default-values';
 import {
@@ -189,7 +190,8 @@ function sameFormLayout(left: FormLayoutElement | null, right: FormLayoutElement
 }
 
 function toEditableFormLayout(layout: FormLayoutElement | null, rootId?: string): FormLayoutElement {
-    if (layout != null) return layout;
+    // Independent section additions can merge in a different order than either input.
+    if (layout != null) return normalizeElementDefinition(layout);
     const empty = generateElementWithDefaultValues(ElementType.FormLayout) as FormLayoutElement;
     return rootId == null ? empty : {...empty, id: rootId};
 }
@@ -275,6 +277,12 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     }, [saveCheckpoint, hasLayoutChanges, panelDraft, setSaveCheckpoint]);
     const hasLayoutToSave = hasLayoutChanges || saveCheckpoint?.phase === 'pending';
     const isEditable = processVersion?.status === ProcessStatus.Drafted;
+    // Let authors save the corrected order without treating an opened legacy draft as a local edit.
+    const needsSectionOrderUpdate = useMemo(() => {
+        if (!isEditable || node == null) return false;
+        const sections = getLiteralElementValue<FormLayoutElement>(node.configuration, FormLayoutFieldKey)?.children;
+        return sections != null && !hasOrderedFormSections(sections);
+    }, [isEditable, node]);
     const draftNodeReady = node?.id === Number(nodeId) && processVersion != null &&
         processVersion.processId === node.processId && processVersion.processVersion === node.processVersion;
     const visitKey = draftNodeReady && isEditable ? nodeId : null;
@@ -597,6 +605,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
         hideComponentTree,
     } = useAppSelector((state: RootState) => state.adminSettings);
 
+    const showElementTree = (!hideComponentTree || panelDraft != null) && !checkingDraft;
     const [pastLoadedForm, setPastLoadedForm] = useState<FormLayoutElement[]>([]);
     const hasPastLoadedForm = useMemo(() => pastLoadedForm.length > 0, [pastLoadedForm]);
 
@@ -1316,12 +1325,14 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
         },
         {
             label: 'Speichern',
-            tooltip: 'Änderungen am Formular speichern',
+            tooltip: needsSectionOrderUpdate && !hasLayoutToSave
+                ? 'Korrigierte Reihenfolge der Abschnitte speichern'
+                : 'Änderungen am Formular speichern',
             icon: <Save/>,
             iconPosition: 'start' as const,
             onClick: handleSave,
             variant: 'contained' as const,
-            disabled: !hasLayoutToSave || !checked || isSaving,
+            disabled: (!hasLayoutToSave && !needsSectionOrderUpdate) || !checked || isSaving,
         },
     ];
 
@@ -1563,7 +1574,12 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                         value={{
                             canAddAtRoot: checked && isAnyElementWithChildren(formLayout),
                             openAddAtRootDialog: () => {
-                                if (canEdit()) setShowRootAddElementDialog(true);
+                                if (!canEdit()) return;
+                                if (showElementTree) {
+                                    setOpenAddSectionSignal(previous => previous + 1);
+                                } else {
+                                    setShowRootAddElementDialog(true);
+                                }
                             },
                         }}
                     >
@@ -1717,7 +1733,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                             </Allotment.Pane>
                             {/* Element Tree */}
                             {
-                                (!hideComponentTree || panelDraft != null) && !checkingDraft &&
+                                showElementTree &&
                                 (
                                     <Allotment.Pane
                                         minSize={480}

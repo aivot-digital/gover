@@ -7,6 +7,9 @@ type UnionKeys<T> = T extends unknown ? keyof T : never;
 
 // Keep the names aligned with the controls in the form element editors.
 const ElementPropertyLabels = {
+    additionalLogoAlt: 'Alternativtext für das ergänzende Logo',
+    additionalLogoCaption: 'Bildbeschreibung für das ergänzende Logo',
+    additionalLogoSrc: 'Ergänzendes Logo',
     addLabel: 'Beschriftung der Schaltfläche „Hinzufügen“',
     alertType: 'Hinweistyp',
     allowDuplicates: 'Doppelte Einträge erlauben',
@@ -66,8 +69,6 @@ const ElementPropertyLabels = {
     icon: 'Symbol (Icon)',
     id: 'Kennung',
     initiativeLink: 'Link zur ergänzenden Information',
-    initiativeLogoLink: 'Ergänzendes Logo zur Kurzbeschreibung',
-    initiativeName: 'Alternativtext für das ergänzende Logo',
     inputModePolicy: 'Erlaubte Eingabearten',
     isMultifile: 'Mehrere Anlagen zulässig',
     isMultiline: 'Mehrzeilige Texteingabe',

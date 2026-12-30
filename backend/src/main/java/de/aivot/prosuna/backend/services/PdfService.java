@@ -12,13 +12,12 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
-import de.aivot.prosuna.backend.elements.utils.ElementFlattenUtils;
-import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -38,6 +37,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
+import de.aivot.prosuna.backend.services.pdf.PdfElement;
 import de.aivot.prosuna.backend.services.pdf.PdfElementsGenerator;
 import de.aivot.prosuna.backend.services.pdf.PdfLogoService;
 import de.aivot.prosuna.backend.services.pdf.PdfTemplateAssetService;
@@ -145,18 +145,15 @@ public class PdfService {
             throw new IllegalArgumentException("Printable form root element cannot be null.");
         }
 
-        var allElements = ElementFlattenUtils.flattenElements(rootElement);
         var derivedRuntimeElementData = deriveBlankPrintableElementData(rootElement);
+        var elements = PdfElementsGenerator.generatePdfElements(rootElement, derivedRuntimeElementData, true, true);
+        var attachments = new LinkedHashMap<String, FileUploadInputElement>();
+        collectAttachments(elements, attachments);
 
         var dto = new HashMap<String, Object>();
-        dto.put("elements", PdfElementsGenerator.generatePdfElements(
-                rootElement,
-                derivedRuntimeElementData,
-                true,
-                true
-        ));
+        dto.put("elements", elements);
         dto.put("form", form);
-        dto.put("attachments", allElements.stream().filter(e -> e.getType() == ElementType.FileUpload).toList());
+        dto.put("attachments", List.copyOf(attachments.values()));
         dto.put("base", createBaseContext(theme, FormPdfScope.Blank));
         dto.put("department", department);
         dto.put("responsibleDepartment", responsibleDepartment);
@@ -164,6 +161,19 @@ public class PdfService {
         dto.put("theme", theme);
 
         return generateGotenbergPdf(form.getPdfTemplateKey(), dto);
+    }
+
+    private static void collectAttachments(@Nonnull List<PdfElement> elements,
+                                           @Nonnull Map<String, FileUploadInputElement> attachments) {
+        for (var entry : elements) {
+            if (entry.element() instanceof FileUploadInputElement upload) {
+                // Placeholder rows repeat the same field in the PDF.
+                attachments.putIfAbsent(upload.getId(), upload);
+            }
+            if (entry.hasChildren()) {
+                collectAttachments(entry.children(), attachments);
+            }
+        }
     }
 
     public byte[] generateCustomerSummary(FormLayoutElement formLayoutElement,
