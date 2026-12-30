@@ -3,9 +3,9 @@ package de.aivot.prosuna.backend.user.services;
 import de.aivot.prosuna.backend.config.repositories.UserConfigRepository;
 import de.aivot.prosuna.backend.department.repositories.DepartmentMembershipRepository;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
-import de.aivot.prosuna.backend.process.services.ProcessListService;
 import de.aivot.prosuna.backend.search.repositories.SearchRecentItemRepository;
 import de.aivot.prosuna.backend.teams.repositories.TeamMembershipRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
@@ -16,6 +16,7 @@ import jakarta.annotation.Nonnull;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -33,6 +34,11 @@ public class UserPurgeService {
             ProcessInstanceStatus.Locked,
             ProcessInstanceStatus.Failed
     );
+
+    // Includes executing tasks, because they return to their assignee if the call of a staff action fails.
+    private static final List<ProcessTaskStatus> OPEN_TASK_STATUSES = Arrays.stream(ProcessTaskStatus.values())
+            .filter(status -> !status.isTerminal())
+            .toList();
 
     private final UserRepository userRepository;
     private final UserApiKeyRepository userApiKeyRepository;
@@ -67,7 +73,7 @@ public class UserPurgeService {
     }
 
     public boolean hasOpenTasks(@Nonnull String userId) {
-        return processInstanceTaskRepository.countByAssignedUserIdAndStatusIn(userId, ProcessListService.OPEN_TASK_STATUSES) > 0;
+        return processInstanceTaskRepository.countByAssignedUserIdAndStatusIn(userId, OPEN_TASK_STATUSES) > 0;
     }
 
     public boolean hasOpenInstances(@Nonnull String userId) {

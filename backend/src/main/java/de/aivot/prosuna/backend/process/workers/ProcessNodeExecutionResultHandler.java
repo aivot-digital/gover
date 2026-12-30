@@ -10,12 +10,15 @@ import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -77,6 +80,7 @@ public class ProcessNodeExecutionResultHandler {
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final UserDeputyService deputyService;
     private final ProsunaConfig prosunaConfig;
+    private final PaymentTransactionRepository payments;
 
     @Autowired
     public ProcessNodeExecutionResultHandler(ProcessAssignmentService assignmentService,
@@ -97,7 +101,8 @@ public class ProcessNodeExecutionResultHandler {
                                              ProcessInstanceAttachmentService processInstanceAttachmentService,
                                              UserDeputyService deputyService,
                                              ProsunaConfig prosunaConfig,
-                                             VDepartmentShadowedService shadowedDepartmentService) {
+                                             VDepartmentShadowedService shadowedDepartmentService,
+                                             PaymentTransactionRepository payments) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
         this.communicationService = communicationService;
@@ -118,6 +123,7 @@ public class ProcessNodeExecutionResultHandler {
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.deputyService = deputyService;
         this.prosunaConfig = prosunaConfig;
+        this.payments = payments;
     }
 
     public <NodeConfig> void handleResult(@Nonnull ProcessNodeExecutionLogger logger,
@@ -240,6 +246,8 @@ public class ProcessNodeExecutionResultHandler {
         switch (executionResult) {
             case ProcessNodeExecutionResultPaymentRequested paymentRequested ->
                     handlePaymentRequested(context.withResult(paymentRequested));
+            case ProcessNodeExecutionResultExternalCall externalCall ->
+                    handleExternalCall(context.withResult(externalCall));
             case ProcessNodeExecutionResultTaskUpdated taskUpdated ->
                     handleTaskUpdated(context.withResult(taskUpdated));
             case ProcessNodeExecutionResultTaskCompleted taskCompleted ->
@@ -455,6 +463,11 @@ public class ProcessNodeExecutionResultHandler {
         if (communicationRequest == null) {
             return;
         }
+        if (context.result.getSentCommunicationLog() != null) {
+            // An earlier attempt to store this result sent the message, but its history entry was rolled back.
+            context.result.getSentCommunicationLog().run();
+            return;
+        }
 
         IdentityData recipientIdentity = null;
         if (communicationRequest.recipientIdentityId() != null) {
@@ -513,7 +526,10 @@ public class ProcessNodeExecutionResultHandler {
                 ExecutionSummaryMarkdown.preserveMetadata(context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData()),
                 communicationReceipt(recipientIdentity)));
 
-        logCommunicationSent(context.logger, context.processInstance, recipientIdentity, communicationRequest.recipientEmailAddress(), message, sendResult);
+        var recipient = recipientIdentity;
+        context.result.setSentCommunicationLog(() -> logCommunicationSent(context.logger, context.processInstance, recipient,
+                communicationRequest.recipientEmailAddress(), message, sendResult));
+        context.result.getSentCommunicationLog().run();
 
         if (communicationRequest.nodeDataOutputKey() == null) {
             return;
@@ -807,11 +823,33 @@ public class ProcessNodeExecutionResultHandler {
                 null,
                 null,
                 "Zahlung angefordert",
-                Map.of(),
-                "Die Zahlung wurde beim Zahlungsanbieter %s bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: %s.",
-                StringUtils.quote(context.result.getPaymentProviderName()),
-                StringUtils.quote(context.result.getTransactionKey())
+                Map.of("transactionKey", context.result.getTransactionKey()),
+                "Die Zahlung mit der Request-ID %s wurde beim Zahlungsanbieter %s bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
+                StringUtils.quote(String.valueOf(context.processInstanceTask.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID))),
+                StringUtils.quote(context.result.getPaymentProviderName())
         );
+
+        // The payment can already have ended while the task could not be resumed yet, or with the answer of the provider.
+        if (payments.findById(context.result.getTransactionKey())
+                .filter(payment -> payment.getStatus() != XBezahldienstStatus.INITIAL)
+                .isPresent()) {
+            workRequestService.enqueueResume(context.processInstance.getId(), context.processInstanceTask.getId());
+        }
+    }
+
+    /** Hands the task over to the call that {@link ProcessWorker#prepareStaffCall} runs after the commit. */
+    private void handleExternalCall(@Nonnull HandlerContext<?, ProcessNodeExecutionResultExternalCall> context)
+            throws ProcessNodeExecutionException {
+        if (context.triggeringUser == null) {
+            throw new ProcessNodeExecutionExceptionBrokenImplementation(
+                    "Der Prozesselementanbieter %s darf einen externen Aufruf nur nach einer Aktion von Mitarbeitenden zurückgeben.",
+                    StringUtils.quote(context.provider.getKey()));
+        }
+        context.processInstanceTask.setStatus(ProcessTaskStatus.Executing);
+        applyDataLayersAndStatusOverride(context, false);
+        // The task may have been started days ago, so without a heartbeat it would count as interrupted at once.
+        processInstanceTaskRepository.saveAndFlush(context.processInstanceTask);
+        processInstanceTaskRepository.renewExecutionHeartbeats(List.of(context.processInstanceTask.getId()), Instant.now());
     }
 
     @Nonnull

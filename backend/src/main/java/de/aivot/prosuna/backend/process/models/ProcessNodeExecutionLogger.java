@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceEventType;
@@ -121,16 +122,16 @@ public class ProcessNodeExecutionLogger {
     }
 
     /** A terminated instance has no worker left to report this payment. Persist the notice with the confirmation. */
-    public void recordPaymentAfterTermination(@Nonnull ProcessInstanceTaskEntity task, @Nonnull String transactionKey) {
+    public void recordPaymentAfterTermination(@Nonnull ProcessInstanceTaskEntity task, @Nonnull PaymentTransactionEntity transaction) {
         repository.save(new ProcessInstanceEventEntity().setProcessInstanceId(processInstanceId)
                 .setProcessInstanceTaskId(processInstanceTaskId).setEventType(ProcessInstanceEventType.PaymentReviewRequired)
                 .setLevel(ProcessNodeExecutionLogLevel.Warn).setAudit(true).setHistoryRelevant(true)
                 .setConcernedUserId(task.getAssignedUserId()).setConcernedIdentityId(task.getAssignedCustomerIdentityId())
                 .setConcernedIdentityTitle(task.getAssignedCustomerIdentityId())
                 .setTitle("Zahlung für beendete Aufgabe eingegangen")
-                .setMessage(("Die Zahlung „%s“ wurde nach der manuellen Beendigung des Vorgangs bestätigt. " +
-                        "Der Vorgang bleibt beendet. Prüfen Sie, ob eine Erstattung erforderlich ist.").formatted(transactionKey))
-                .setDetails(Map.of("transactionKey", transactionKey, "taskStatus", task.getStatus().name()))
+                .setMessage(("Die Zahlung mit der Request-ID „%s“ wurde nach der manuellen Beendigung des Vorgangs bestätigt. " +
+                        "Der Vorgang bleibt beendet. Prüfen Sie, ob eine Erstattung erforderlich ist.").formatted(transaction.getPaymentRequest().getRequestId()))
+                .setDetails(Map.of("transactionKey", transaction.getKey(), "taskStatus", task.getStatus().name()))
                 .setTimestamp(Instant.now()));
     }
 
@@ -150,7 +151,11 @@ public class ProcessNodeExecutionLogger {
 
     /** Whether this task already has an event with this title, e.g. from a commit that was not acknowledged. */
     public boolean hasLogged(@Nonnull String title) {
-        return repository.existsByProcessInstanceTaskIdAndTitle(processInstanceTaskId, title);
+        return countLogged(title) > 0;
+    }
+
+    public long countLogged(@Nonnull String title) {
+        return repository.countByProcessInstanceTaskIdAndTitle(processInstanceTaskId, title);
     }
 
     public void logException(@Nonnull ProcessNodeExecutionException exception) {

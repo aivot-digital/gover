@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -56,6 +58,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
@@ -1089,6 +1092,23 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(sendResult, event.details().get("sendResult"));
     }
 
+    /** Without staff, nobody would run the call after the commit, and the task would stay in execution. */
+    @Test
+    void handleResult_RejectsAnExternalCallThatNobodyTriggered() {
+        var savedTasks = new ArrayList<ProcessInstanceTaskEntity>();
+        var handler = createHandler(savedTasks, Map.of(), new RecordingProcessTaskMailService());
+        var task = processInstanceTask(null);
+
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(
+                new RecordingProcessNodeExecutionLogger(), null, new TestProcessNodeDefinition("Payment"), new AuthoredElementValues(),
+                processNode("Payment"), processInstance(), task, null,
+                new ProcessNodeExecutionResultExternalCall(context -> null)));
+
+        assertTrue(error.getMessage().contains("nur nach einer Aktion von Mitarbeitenden"), error.getMessage());
+        assertEquals(ProcessTaskStatus.Running, task.getStatus());
+        assertTrue(savedTasks.isEmpty());
+    }
+
     @Test
     void handleResult_AppliesPaymentRequestedOnlyAfterCommunicationSucceeds() throws Exception {
         var communicationService = mock(CommunicationService.class);
@@ -1122,7 +1142,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 task,
                 null,
                 new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider")
-                        .setRuntimeData(Map.of("transactionKey", "transaction-1"))
+                        .setRuntimeData(Map.of("transactionKey", "transaction-1", PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, "request-1"))
                         .setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest(
                                 identity.identityId(),
                                 message,
@@ -1169,8 +1189,9 @@ class ProcessNodeExecutionResultHandlerTest {
         assertFalse(waitingEvent.technical());
         assertTrue(waitingEvent.auditable());
         assertTrue(waitingEvent.historyRelevant());
-        assertEquals("Die Zahlung wurde beim Zahlungsanbieter „Provider“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: „transaction-1“.",
+        assertEquals("Die Zahlung mit der Request-ID „request-1“ wurde beim Zahlungsanbieter „Provider“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
                 waitingEvent.message());
+        assertEquals(Map.of("transactionKey", "transaction-1"), waitingEvent.details());
         assertTrue(logger.events.indexOf(communicationEvent) < logger.events.indexOf(waitingEvent));
     }
 
@@ -1183,13 +1204,14 @@ class ProcessNodeExecutionResultHandlerTest {
 
         handler.handleResult(logger, null, new TestProcessNodeDefinition("Formular"), new AuthoredElementValues(),
                 processNode("Formular"), processInstance(), task, null,
-                new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider 50 %"));
+                new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider 50 %")
+                        .setRuntimeData(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, "request-1")));
 
         assertEquals(ProcessTaskStatus.AwaitingPayment, task.getStatus());
         var waitingEvent = logger.events.stream()
                 .filter(event -> event.title().equals("Zahlung angefordert"))
                 .findFirst().orElseThrow();
-        assertEquals("Die Zahlung wurde beim Zahlungsanbieter „Provider 50 %“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: „transaction-1“.",
+        assertEquals("Die Zahlung mit der Request-ID „request-1“ wurde beim Zahlungsanbieter „Provider 50 %“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
                 waitingEvent.message());
         assertTrue(waitingEvent.historyRelevant());
         assertFalse(waitingEvent.technical());
@@ -2034,7 +2056,8 @@ class ProcessNodeExecutionResultHandlerTest {
                 attachmentService,
                 mock(UserDeputyService.class),
                 prosunaConfig,
-                mock(VDepartmentShadowedService.class)
+                mock(VDepartmentShadowedService.class),
+                mock(PaymentTransactionRepository.class)
         );
     }
 

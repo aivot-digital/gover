@@ -152,6 +152,12 @@ public class ProcessInstanceTaskService implements EntityService<ProcessInstance
         return processInstanceTaskRepository.findByProcessInstanceIdAndAccessKey(processInstanceId, accessKey);
     }
 
+    /** The next attempt of a task that was restarted. */
+    @Nonnull
+    public Optional<ProcessInstanceTaskEntity> retrieveNextAttempt(@Nonnull Long taskId) {
+        return processInstanceTaskRepository.findFirstByRestartForTaskIdOrderByIdDesc(taskId);
+    }
+
     public Optional<ProcessInstanceTaskEntity> retrieveLatestForInstanceId(@Nonnull Long processInstanceId) {
         return processInstanceTaskRepository
                 .findFirstByProcessInstanceIdOrderByStartedDescIdDesc(processInstanceId);

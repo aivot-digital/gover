@@ -497,7 +497,8 @@ public class ProcessAssignmentService {
         if (instances.existsByIdAndStatus(task.getProcessInstanceId(), ProcessInstanceStatus.Locked)) {
             throw ResponseException.conflict("Während der Sperre des Vorgangs können Aufgaben nicht neu zugewiesen werden.");
         }
-        // Open tasks also block deleting their assignee's account, so every one of them must be reassignable.
+        // Open tasks also block deleting their assignee's account, so every one of them must be reassignable. Only an
+        // executing task is not: for some minutes, it waits for the call of a staff action that can still fail.
         if (!ProcessListService.OPEN_TASK_STATUSES.contains(task.getStatus())) {
             throw ResponseException.badRequest("Nur aktive Aufgaben können neu zugewiesen werden.");
         }

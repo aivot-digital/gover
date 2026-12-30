@@ -321,6 +321,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return processInstanceAttachmentRepository.existsByProcessInstanceTaskId(taskId);
     }
 
+    public boolean hasAvailableAttachmentsOfTask(@Nonnull Long taskId) {
+        return processInstanceAttachmentRepository.existsByProcessInstanceTaskIdAndRemovedAtIsNull(taskId);
+    }
+
     /**
      * Returns the attachments that a task uploaded into the given attachment sets and that are not flagged as removed.
      */

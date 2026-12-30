@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -26,7 +27,7 @@ public class ProcessTaskPaymentService {
         this.config = config;
     }
 
-    public record PaymentReview(@Nonnull Map<Long, String> paid, @Nonnull List<Long> pendingTaskIds) {
+    public record PaymentReview(@Nonnull Map<Long, PaymentTransactionEntity> paid, @Nonnull List<Long> pendingTaskIds) {
         public PaymentReview {
             paid = Map.copyOf(paid);
             pendingTaskIds = List.copyOf(pendingTaskIds);
@@ -49,14 +50,15 @@ public class ProcessTaskPaymentService {
         }
         attempts.keySet().removeAll(completed);
         if (attempts.isEmpty()) return new PaymentReview(Map.of(), List.of());
-        var paid = new LinkedHashMap<Long, String>();
+        var paid = new LinkedHashMap<Long, PaymentTransactionEntity>();
         var pending = new ArrayList<Long>();
         for (var transaction : payments.findAllById(attempts.keySet())) {
             var taskId = attempts.get(transaction.getKey());
             if (transaction.getStatus() == XBezahldienstStatus.PAYED) {
-                paid.put(taskId, transaction.getKey());
-            } else if (transaction.getStatus() == XBezahldienstStatus.INITIAL) {
-                // A deadline ends the task, but a payment already started at the provider can still succeed.
+                paid.put(taskId, transaction);
+            } else if (transaction.getStatus() == XBezahldienstStatus.INITIAL && transaction.getPaymentInformation() != null) {
+                // A deadline ends the task, but a payment already started at the provider can still succeed. Without
+                // payment information, nobody has received the address of the payment page.
                 pending.add(taskId);
             }
         }

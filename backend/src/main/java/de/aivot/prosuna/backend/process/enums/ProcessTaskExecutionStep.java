@@ -6,6 +6,7 @@ package de.aivot.prosuna.backend.process.enums;
  */
 public enum ProcessTaskExecutionStep {
     PreparingAttachments,
+    WaitingForPaymentProvider,
     WaitingForAiProvider,
     WaitingForResponse,
     ProcessingResponse,

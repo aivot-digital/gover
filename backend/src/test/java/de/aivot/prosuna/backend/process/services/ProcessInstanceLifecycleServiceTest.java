@@ -5,6 +5,8 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport;
@@ -266,7 +268,7 @@ class ProcessInstanceLifecycleServiceTest {
         locked();
         grant(PROCESS_INSTANCE_TERMINATE);
         task.setStatus(status);
-        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, "tx-1"), List.of()));
+        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, payment()), List.of()));
 
         var conflict = assertThrows(ResponseException.class, () -> run(InstanceTerminated));
         assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
@@ -282,11 +284,17 @@ class ProcessInstanceLifecycleServiceTest {
         var warning = recorded.getAllValues().getFirst();
         assertTrue(warning.getHistoryRelevant());
         assertEquals(ProcessInstanceEventType.PaymentReviewRequired, warning.getEventType());
-        assertTrue(warning.getMessage().contains("Erstattung"));
+        assertEquals("Die Zahlung mit der Request-ID „request-1“ wurde bereits bestätigt. Prüfen Sie, ob eine Erstattung erforderlich ist.", warning.getMessage());
         assertEquals("tx-1", warning.getDetails().get("transactionKey"));
         assertEquals(41L, warning.getProcessInstanceTaskId());
         assertEquals(ProcessInstanceStatus.Aborted, instance.getStatus());
         verify(audit).addRequiredAuditEntry(any());
+    }
+
+    private static PaymentTransactionEntity payment() {
+        var request = new XBezahldienstePaymentRequest();
+        request.setRequestId("request-1");
+        return new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(request);
     }
 
     @ParameterizedTest
@@ -319,7 +327,7 @@ class ProcessInstanceLifecycleServiceTest {
     void paymentArrivingBeforeUnlockRequiresAnotherDecisionOnTheExpiredPaymentDeadline() {
         locked();
         task.setStatus(ProcessTaskStatus.AwaitingPayment).setDeadline(now).setDeadlineKey("payment").setDeadlineStrict(true);
-        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, "tx-1"), List.of()));
+        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, payment()), List.of()));
 
         var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked,
                 new DeadlineChange(41L, Strategy.Keep, null, true)));

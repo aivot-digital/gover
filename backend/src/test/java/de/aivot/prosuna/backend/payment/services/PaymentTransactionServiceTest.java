@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.payment.services;
 
 import de.aivot.prosuna.backend.PostgresTestDatabase;
 import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -50,9 +51,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -112,16 +115,15 @@ class PaymentTransactionServiceTest {
     @NullSource
     @ValueSource(strings = CORRECTED_TIMESTAMP)
     void correctsTimestampBeforeSavingNewTransaction(String correctedTimestamp) throws Exception {
-        var payload = new PaymentPayload();
-        var request = paymentRequest();
+        var prepared = preparedTransaction();
+        var request = prepared.getPaymentRequest();
         var response = providerResponse(XBezahldienstStatus.INITIAL);
-        when(definition.createPaymentRequest(eq(provider), eq(derivedConfiguration), eq(payload), anyString()))
-                .thenReturn(request);
+        when(repository.findForUpdateByKey("transaction")).thenReturn(Optional.of(prepared));
         when(definition.initiatePayment(provider, derivedConfiguration, request)).thenReturn(response);
         when(definition.fixTransactionTimestamp(ORIGINAL_TIMESTAMP)).thenReturn(correctedTimestamp);
         assertTimestampWhenSaved(correctedTimestamp, XBezahldienstStatus.INITIAL);
 
-        var transaction = service.create(provider, payload, "https://example.com/return/");
+        var transaction = service.initiate(provider, prepared);
 
         assertEquals(correctedTimestamp, transaction.getPaymentInformation().getTransactionTimestamp());
         assertSame(request, transaction.getPaymentRequest());
@@ -129,6 +131,112 @@ class PaymentTransactionServiceTest {
         verify(definition).fixTransactionTimestamp(ORIGINAL_TIMESTAMP);
         verify(repository).save(transaction);
         verifyNoInteractions(listener);
+    }
+
+    @Test
+    void storesAPreparedPaymentWithoutAskingTheProvider() throws Exception {
+        var payload = new PaymentPayload();
+        var request = paymentRequest();
+        when(definition.createPaymentRequest(eq(provider), eq(derivedConfiguration), eq(payload), anyString())).thenReturn(request);
+        when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
+
+        var prepared = service.prepare(provider, payload, "https://example.com/return/");
+
+        verify(repository).save(prepared);
+        assertNotNull(prepared.getKey());
+        assertEquals(provider.getKey(), prepared.getPaymentProviderKey());
+        assertEquals("https://example.com/return/", prepared.getRedirectUrl());
+        assertSame(request, prepared.getPaymentRequest());
+        assertNull(prepared.getPaymentInformation());
+        assertNull(prepared.getPaymentError());
+        assertEquals(XBezahldienstStatus.INITIAL, prepared.getStatus());
+        verify(definition, never()).initiatePayment(any(), any(), any());
+    }
+
+    @Test
+    void keepsAPaymentThatTheProviderDidNotCreateTogetherWithTheError() throws Exception {
+        var row = mockRow(preparedTransaction());
+        var failure = new PaymentException("Anbieter nicht erreichbar");
+        when(definition.initiatePayment(any(), any(), any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction())));
+
+        assertEquals("Anbieter nicht erreichbar", row.get().getPaymentError());
+        assertNull(row.get().getPaymentInformation());
+        verifyNoInteractions(listener);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theAnswerOfTheProviderDoesNotReplaceNewerState(boolean providerFails) throws Exception {
+        var row = mockRow(preparedTransaction());
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            row.set(storedTransaction(XBezahldienstStatus.PAYED));
+            if (providerFails) throw new PaymentException("Zeitüberschreitung");
+            return providerResponse(XBezahldienstStatus.INITIAL);
+        });
+
+        if (providerFails) {
+            assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+        } else {
+            assertEquals(XBezahldienstStatus.PAYED, service.initiate(provider, preparedTransaction()).getStatus());
+        }
+
+        assertEquals(storedTransaction(XBezahldienstStatus.PAYED).getPaymentInformation(), row.get().getPaymentInformation());
+    }
+
+    @Test
+    void reportsAPaymentThatWasDeletedDuringTheRequest() throws Exception {
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(providerResponse(XBezahldienstStatus.INITIAL));
+        when(repository.findForUpdateByKey("transaction")).thenReturn(Optional.empty());
+
+        assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void doesNotAskTheProviderOnceTheTaskHasEnded() throws Exception {
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.initiate(provider, preparedTransaction()));
+        }
+
+        verify(definition, never()).initiatePayment(any(), any(), any());
+        verifyNoInteractions(repository);
+    }
+
+    /** An error on this payment would end its status queries, and saving it could undo the answer of the provider. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsAResultForAPaymentWithoutPaymentInformationAndChangesNothing(boolean push) throws Exception {
+        var prepared = preparedTransaction();
+        var data = mockCallback(push, XBezahldienstStatus.PAYED);
+
+        assertThrows(PaymentException.class, () -> service.processCallback(prepared, data));
+
+        assertNull(prepared.getPaymentError());
+        verify(definition, never()).onPaymentResultPush(any(), any(), any(), any());
+        verify(definition, never()).onPaymentResultPull(any(), any(), any());
+        verifyNoInteractions(repository, listener);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void anErrorDoesNotUndoAConfirmationStoredMeanwhile(boolean push, boolean providerKnown) throws Exception {
+        var row = mockRow(storedTransaction(XBezahldienstStatus.PAYED));
+        var data = mockCallback(push, XBezahldienstStatus.PAYED);
+        if (providerKnown) {
+            var failure = new PaymentException("Abfrage fehlgeschlagen");
+            when(definition.onPaymentResultPush(any(), any(), any(), any())).thenThrow(failure);
+            when(definition.onPaymentResultPull(any(), any(), any())).thenThrow(failure);
+        } else {
+            when(providers.findById(provider.getKey())).thenReturn(Optional.empty());
+        }
+
+        assertThrows(PaymentException.class, () -> service.processCallback(storedTransaction(XBezahldienstStatus.INITIAL), data));
+
+        assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertTrue(row.get().hasError());
     }
 
     @ParameterizedTest
@@ -387,6 +495,22 @@ class PaymentTransactionServiceTest {
         assertEquals(TransactionSynchronization.STATUS_ROLLED_BACK, completion.get());
     }
 
+    /** Hands out copies like the database, so a test notices when a stale copy replaces the stored row. */
+    private AtomicReference<PaymentTransactionEntity> mockRow(PaymentTransactionEntity transaction) {
+        var row = new AtomicReference<>(transaction);
+        when(repository.findForUpdateByKey("transaction")).thenAnswer(call -> Optional.of(new PaymentTransactionEntity()
+                .setKey(row.get().getKey())
+                .setPaymentProviderKey(row.get().getPaymentProviderKey())
+                .setPaymentRequest(row.get().getPaymentRequest())
+                .setPaymentInformation(row.get().getPaymentInformation())
+                .setPaymentError(row.get().getPaymentError())));
+        when(repository.save(any())).thenAnswer(call -> {
+            row.set(call.getArgument(0));
+            return row.get();
+        });
+        return row;
+    }
+
     private void recordCompletionWhenSaved() {
         when(repository.save(any())).thenAnswer(call -> {
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
@@ -435,6 +559,10 @@ class PaymentTransactionServiceTest {
                 .setPaymentProviderKey(provider.getKey())
                 .setPaymentRequest(paymentRequest())
                 .setPaymentInformation(information);
+    }
+
+    private PaymentTransactionEntity preparedTransaction() {
+        return storedTransaction(XBezahldienstStatus.INITIAL).setPaymentInformation(null);
     }
 
     private static XBezahldienstePaymentRequest paymentRequest() {

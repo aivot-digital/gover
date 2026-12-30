@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
@@ -38,6 +39,7 @@ import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
@@ -61,6 +63,7 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
@@ -71,12 +74,14 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -104,8 +109,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -135,7 +142,7 @@ class PaymentRequestActionNodeV1Test {
         paymentProviderDefinitionsService = mock(PaymentProviderDefinitionsService.class);
         assignmentContextAssigneeResolverService = mock(AssignmentContextAssigneeResolverService.class);
         vDepartmentShadowedService = mock(VDepartmentShadowedService.class);
-        paymentTaskAttemptService = mock(PaymentTaskAttemptService.class);
+        paymentTaskAttemptService = spy(new PaymentTaskAttemptService(mock(ProcessInstanceTaskRepository.class), paymentTransactionService));
         node = new PaymentRequestActionNodeV1(
                 paymentPayloadCreationService,
                 paymentTransactionService,
@@ -279,24 +286,29 @@ class PaymentRequestActionNodeV1Test {
         when(paymentPayloadCreationService.createRequest(
                 eq(paymentConfig), any(DerivedRuntimeElementData.class), same(processData)
         )).thenReturn(Optional.of(paymentPayload));
-        when(paymentTransactionService.create(
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+        when(paymentTransactionService.prepare(
                 paymentProvider, paymentPayload, "https://example.test/process/instance-access/tasks/task-access"
-        )).thenReturn(transaction);
+        )).thenReturn(prepared);
+        when(paymentTransactionService.initiate(same(paymentProvider), same(prepared))).thenReturn(transaction);
         var result = assertInstanceOf(
                 ProcessNodeExecutionResultPaymentRequested.class,
                 node.init(context(configuration, processData, processInstance(identity), task()))
         );
+        assertTrue(node.runsOutsideTransaction());
+        verify(paymentTaskAttemptService).logOpenEarlierPayments(any(), any());
         assertEquals("payment", result.getNewDeadlineKey());
 
         assertNull(result.getClearCurrentlyAssignedUser());
         assertEquals("tx-1", result.getTransactionKey());
         assertEquals("Stadtkasse", result.getPaymentProviderName());
         assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        assertEquals("request-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID));
         assertEquals(paymentPayload, result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD));
         assertEquals(RECIPIENT_IDENTITY_ID, result.getNodeData().get("recipientIdentityId"));
         assertEquals("https://example.test/process/instance-access/tasks/task-access", result.getNodeData().get("paymentUrl"));
         assertEquals("INITIAL", result.getNodeData().get("paymentStatus"));
-        assertEquals(Map.of("name", "Ada"), result.getProcessData());
+        assertNull(result.getProcessData());
 
         var communicationRequest = result.getCommunicationRequest();
         assertNotNull(communicationRequest);
@@ -342,7 +354,7 @@ class PaymentRequestActionNodeV1Test {
                 "Die Organisationseinheit 404 für die E-Mail-Signatur wurde nicht gefunden.",
                 exception.getMessage()
         );
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
     }
 
@@ -380,12 +392,12 @@ class PaymentRequestActionNodeV1Test {
 
         assertEquals("staff-1", result.getAssignedUserId());
         assertEquals(paymentPayload, result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD));
-        assertEquals(Map.of("name", "Ada"), result.getProcessData());
+        assertNull(result.getProcessData());
         assertNull(result.getCommunicationRequest());
         verify(paymentPayloadCreationService).createRequest(
                 eq(paymentConfig), any(DerivedRuntimeElementData.class), same(processData)
         );
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -444,7 +456,7 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("Entwurf für Ada", defaults.getLiteral("subject"));
         assertEquals("Bitte Ada prüfen", defaults.getLiteral("body"));
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -534,22 +546,37 @@ class PaymentRequestActionNodeV1Test {
         );
 
         when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider));
-        when(paymentTransactionService.create(
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+        when(paymentTransactionService.prepare(
                 paymentProvider, paymentPayload, "https://example.test/process/instance-access/tasks/task-access"
-        )).thenReturn(transaction);
+        )).thenReturn(prepared);
+        when(paymentTransactionService.initiate(same(paymentProvider), same(prepared))).thenReturn(transaction);
         var update = authored(
                 "subject", "Bearbeitet {{ $.name }}",
                 "body", "Manuell **{{ $.name }}**"
         );
-        var result = assertInstanceOf(
-                ProcessNodeExecutionResultPaymentRequested.class,
+        var event = assertInstanceOf(
+                ProcessNodeExecutionResultExternalCall.class,
                 node.onEventFromStaffTaskView(
                         staffContext(configuration, processData, processInstance(identity), task),
                         update,
                         "send"
                 ).orElseThrow()
         );
+        // The event stores the inputs and the payment data, but only the call creates a payment.
+        verifyNoInteractions(paymentTransactionService);
+        assertNull(event.getProcessData());
+        assertNull(event.getCommunicationRequest());
+        assertEquals(paymentPayload, event.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD));
+        assertFalse(event.getRuntimeData().containsKey(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        task.setRuntimeData(event.getRuntimeData());
+
+        var result = assertInstanceOf(
+                ProcessNodeExecutionResultPaymentRequested.class,
+                event.getCall().run(context(configuration, processData, processInstance(identity), task))
+        );
         assertEquals("payment", result.getNewDeadlineKey());
+        assertNull(result.getProcessData());
 
         assertEquals(Boolean.TRUE, result.getClearCurrentlyAssignedUser());
         var communicationRequest = result.getCommunicationRequest();
@@ -572,6 +599,40 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("Bearbeitet {{ $.name }}", savedStaffData.getLiteral("subject"));
         assertEquals("Manuell **{{ $.name }}**", savedStaffData.getLiteral("body"));
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
+    }
+
+    /** The task can wait for staff for days, and the link of the earlier attempt can be paid meanwhile. */
+    @Test
+    void staffTask_SendUsesAnEarlierPaymentThatWasPaidWhileTheTaskWaited() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var configuration = nodeConfiguration(paymentConfig(paymentProviderKey), "manual");
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider(paymentProviderKey)));
+        var earlierAttempt = task(
+                Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"),
+                Map.of("paymentStatus", "INITIAL", "paymentTransactionKey", "tx-1"),
+                Map.of()
+        ).setId(TASK_ID - 1).setStatus(ProcessTaskStatus.Restarted);
+        var paidAttempt = new PaymentTaskAttemptService.PaidAttempt(earlierAttempt, paymentTransaction(paymentProviderKey, XBezahldienstStatus.PAYED));
+        var task = task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()), Map.of(), Map.of())
+                .setRestartForTaskId(earlierAttempt.getId());
+        var instance = processInstance(recipientIdentity());
+        var event = assertInstanceOf(ProcessNodeExecutionResultExternalCall.class, node.onEventFromStaffTaskView(
+                staffContext(configuration, new ProcessExecutionData(), instance, task),
+                authored("subject", "Betreff", "body", "Inhalt"),
+                "send"
+        ).orElseThrow());
+        doReturn(Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(task);
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
+                event.getCall().run(context(configuration, new ProcessExecutionData(), instance, task)));
+
+        assertEquals("paid", result.getViaPort());
+        assertNull(result.getCommunicationRequest());
+        assertNull(result.getProcessData());
+        assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        assertEquals("PAYED", result.getNodeData().get("paymentStatus"));
+        verify(paymentTaskAttemptService).logReuse(any(), same(paidAttempt));
+        verifyNoInteractions(paymentTransactionService);
     }
 
     @Test
@@ -635,7 +696,7 @@ class PaymentRequestActionNodeV1Test {
         );
         assertEquals("Für diese Zahlungsaufforderung liegen keine vorbereiteten Zahlungsdaten vor.", exception.getMessage());
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -660,7 +721,7 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("Geben Sie eine Nachricht für die Zahlungsaufforderung an.", validation.getElementStates().get("body").getError());
 
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -703,7 +764,7 @@ class PaymentRequestActionNodeV1Test {
         );
         assertEquals("Die ausgewählte empfangende Identität „applicant“ ist in diesem Vorgang nicht vorhanden.", exception.getMessage());
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -723,7 +784,7 @@ class PaymentRequestActionNodeV1Test {
                 ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> node.init(context(configuration, processData, processInstance(recipientIdentity()), task()))
         );
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -746,7 +807,7 @@ class PaymentRequestActionNodeV1Test {
         verify(assignmentContextAssigneeResolverService, never()).resolveAssignee(
                 any(), any(), any(), any(), any(), any(), any(), any(), any()
         );
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
     }
 
     @Test
@@ -786,7 +847,9 @@ class PaymentRequestActionNodeV1Test {
         when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider));
         when(paymentPayloadCreationService.createRequest(eq(paymentConfig), any(), any()))
                 .thenReturn(Optional.of(paymentPayload));
-        when(paymentTransactionService.create(same(paymentProvider), same(paymentPayload), any())).thenThrow(cause);
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+        when(paymentTransactionService.prepare(same(paymentProvider), same(paymentPayload), any())).thenReturn(prepared);
+        when(paymentTransactionService.initiate(same(paymentProvider), same(prepared))).thenThrow(cause);
 
         var exception = assertThrows(
                 ProcessNodeExecutionExceptionUnknown.class,
@@ -856,7 +919,7 @@ class PaymentRequestActionNodeV1Test {
         ).setId(TASK_ID - 1).setStatus(ProcessTaskStatus.Restarted);
         var rerun = task().setRestartForTaskId(earlierAttempt.getId());
         var paidAttempt = new PaymentTaskAttemptService.PaidAttempt(earlierAttempt, transaction);
-        when(paymentTaskAttemptService.findPaidEarlierAttempt(rerun)).thenReturn(Optional.of(paidAttempt));
+        doReturn(Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(rerun);
         var processData = new ProcessExecutionData().addProcessData(Map.of("name", "Ada"));
 
         var result = assertInstanceOf(
@@ -876,7 +939,7 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("tx-1", result.getNodeData().get("paymentTransactionKey"));
         assertEquals("PAYED", result.getNodeData().get("paymentStatus"));
         assertEquals(paymentInformation, result.getNodeData().get("paymentDetails"));
-        assertEquals(processData.getProcessData(), result.getProcessData());
+        assertNull(result.getProcessData());
         verify(paymentTaskAttemptService).logReuse(any(), same(paidAttempt));
         verifyNoInteractions(paymentTransactionService, paymentPayloadCreationService, paymentProviderRepository);
     }
@@ -1027,6 +1090,65 @@ class PaymentRequestActionNodeV1Test {
                 "https://example.test/api/public/processes/instance-access/tasks/task-access/payment-confirmation/",
                 downloadButton.getHref()
         );
+    }
+
+    /** The new attempt can request its own payment, so the earlier link must not lead to a second one. */
+    @ParameterizedTest
+    @CsvSource({"Restarted,INITIAL,true", "Restarted,PAYED,false", "Failed,INITIAL,false"})
+    void customerTaskView_OffersNoOpenPaymentOfAReplacedAttempt(ProcessTaskStatus status, XBezahldienstStatus payment, boolean replaced) throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var transaction = paymentTransaction(paymentProviderKey, payment);
+        transaction.getPaymentInformation().setTransactionRedirectUrl(java.net.URI.create("https://payment.example/tx-1"));
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(transaction));
+        var paymentProvider = paymentProvider(paymentProviderKey);
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider));
+        var paymentProviderDefinition = mock(PaymentProviderDefinition.class);
+        when(paymentProviderDefinition.getProviderName()).thenReturn("Testprovider");
+        when(paymentProviderDefinitionsService.getProviderDefinition(
+                paymentProvider.getPaymentProviderDefinitionKey(),
+                paymentProvider.getPaymentProviderDefinitionVersion()
+        )).thenReturn(Optional.of(paymentProviderDefinition));
+
+        var layout = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                logger(),
+                processNode(),
+                processInstance(recipientIdentity()),
+                task(Map.of(
+                        PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1",
+                        PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()
+                ), Map.of(), Map.of()).setStatus(status),
+                null,
+                null,
+                nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
+                null
+        )).layout();
+
+        assertEquals(replaced, layout.findChild("replaced-payment", AlertContentElement.class).isPresent());
+        assertEquals(!replaced && payment == XBezahldienstStatus.INITIAL, layout.findChild("pay", LinkButtonContentElement.class).isPresent());
+        assertEquals(payment == XBezahldienstStatus.PAYED, layout.findChild("download", LinkButtonContentElement.class).isPresent());
+    }
+
+    @Test
+    void customerTaskView_OffersNoPaymentBeforeTheProviderHasReportedItsPaymentPage() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(
+                new PaymentTransactionEntity().setKey("tx-1").setPaymentProviderKey(paymentProviderKey)));
+
+        var view = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                logger(),
+                processNode(),
+                processInstance(recipientIdentity()),
+                task(Map.of(
+                        PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1",
+                        PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()
+                ), Map.of(), Map.of()),
+                null,
+                null,
+                nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
+                null
+        ));
+
+        assertEquals(node.getKey() + "-customer-task-view", view.layout().getId());
     }
 
     @Test
@@ -1183,6 +1305,13 @@ class PaymentRequestActionNodeV1Test {
                 .setName("Stadtkasse");
     }
 
+    /** Every payment provider receives this ID with the payment. */
+    private static XBezahldienstePaymentRequest paymentRequest() {
+        var request = new XBezahldienstePaymentRequest();
+        request.setRequestId("request-1");
+        return request;
+    }
+
     private static PaymentTransactionEntity paymentTransaction(
             UUID paymentProviderKey,
             XBezahldienstStatus status
@@ -1197,6 +1326,7 @@ class PaymentRequestActionNodeV1Test {
         return new PaymentTransactionEntity()
                 .setKey("tx-1")
                 .setPaymentProviderKey(paymentProviderKey)
+                .setPaymentRequest(paymentRequest())
                 .setPaymentInformation(paymentInformation);
     }
 

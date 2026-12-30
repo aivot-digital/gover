@@ -74,7 +74,10 @@ public class ProcessInstanceDetailsService {
         // Only labels needed by the instance view are exposed, never the process configuration.
         var allTasks = tasks.findAllByProcessInstanceId(id);
         var openTasks = allTasks.stream()
-                .filter(task -> activeStatuses.contains(task.getStatus()))
+                // An executing task is only active for staff if it waits for the call of a staff action. Its deadline still
+                // needs a decision to unlock the instance. Automatic executions have neither an assignee nor a deadline.
+                .filter(task -> activeStatuses.contains(task.getStatus()) || task.getStatus() == ProcessTaskStatus.Executing
+                        && (task.getAssignedUserId() != null || task.getDeadline() != null))
                 .sorted(Comparator.comparing(task -> task.getId()))
                 .toList();
         var activeDeputies = deputies.findActiveDeputies(openTasks.stream()

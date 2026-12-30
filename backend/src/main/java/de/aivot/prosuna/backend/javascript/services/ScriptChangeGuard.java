@@ -14,11 +14,22 @@ public final class ScriptChangeGuard {
     private ScriptChangeGuard() {
     }
 
-    /** Rejects changes by scripts on this thread until the returned scope is closed. Scopes must not be nested. */
+    /** Rejects changes by scripts on this thread until the returned scope is closed. These scopes must not be nested in each other. */
     @Nonnull
     public static Scope readOnly() {
         READ_ONLY.set(true);
         return READ_ONLY::remove;
+    }
+
+    /**
+     * Lifts the restriction until the returned scope is closed. Only for the scripts of a submitted form: they have
+     * already run with all their changes while it was filled in, and a rejected one would silently lose its value.
+     */
+    @Nonnull
+    public static Scope allowChanges() {
+        var readOnly = READ_ONLY.get();
+        READ_ONLY.remove();
+        return () -> READ_ONLY.set(readOnly);
     }
 
     /** Must be called first by every function for scripts that changes data in Prosuna or in another system. */

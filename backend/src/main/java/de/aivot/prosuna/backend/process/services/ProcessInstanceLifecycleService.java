@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionResult;
@@ -105,7 +106,7 @@ public class ProcessInstanceLifecycleService {
             // Reject stale decisions before writing evidence to external storage. The instance lock
             // prevents a payment confirmation or a new payment request until this action commits.
             var allTasks = tasks.findAllByProcessInstanceId(id);
-            Map<Long, String> paid = action == ProcessInstanceIntervention.InstanceUnlocked
+            Map<Long, PaymentTransactionEntity> paid = action == ProcessInstanceIntervention.InstanceUnlocked
                     ? Map.of() : checkedPayments(allTasks, request);
             var details = new LinkedHashMap<>(ProcessHistoryInterventions.details());
             details.put("previousStatus", previous);
@@ -180,7 +181,7 @@ public class ProcessInstanceLifecycleService {
     }
 
     private void terminate(@Nonnull ProcessInstanceEntity instance, @Nonnull UserEntity actor,
-                           @Nonnull List<ProcessInstanceTaskEntity> allTasks, @Nonnull Map<Long, String> paid,
+                           @Nonnull List<ProcessInstanceTaskEntity> allTasks, @Nonnull Map<Long, PaymentTransactionEntity> paid,
                            @Nonnull Instant now, @Nonnull Map<String, Object> details) throws ResponseException {
         var version = version(instance);
         var value = version.getRetentionTimeValue();
@@ -194,9 +195,9 @@ public class ProcessInstanceLifecycleService {
                     .setEventType(ProcessInstanceEventType.PaymentReviewRequired)
                     .setLevel(ProcessNodeExecutionLogLevel.Warn).setHistoryRelevant(true).setTimestamp(now)
                     .setTriggeringUserId(actor.getId()).setTitle("Bestätigte Zahlung bei manueller Beendigung")
-                    .setMessage("Die Zahlung „%s“ wurde bereits bestätigt. Prüfen Sie, ob eine Erstattung erforderlich ist."
-                            .formatted(entry.getValue()))
-                    .setDetails(Map.of("transactionKey", entry.getValue())));
+                    .setMessage("Die Zahlung mit der Request-ID „%s“ wurde bereits bestätigt. Prüfen Sie, ob eine Erstattung erforderlich ist."
+                            .formatted(entry.getValue().getPaymentRequest().getRequestId()))
+                    .setDetails(Map.of("transactionKey", entry.getValue().getKey())));
         }
         instance.setStatus(ProcessInstanceStatus.Aborted).setStatusOverride(null).setFinished(now).setKeepUntil(keepUntil);
         var ended = new ArrayList<Long>();
@@ -212,7 +213,7 @@ public class ProcessInstanceLifecycleService {
     }
 
     @Nonnull
-    private Map<Long, String> checkedPayments(@Nonnull List<ProcessInstanceTaskEntity> allTasks,
+    private Map<Long, PaymentTransactionEntity> checkedPayments(@Nonnull List<ProcessInstanceTaskEntity> allTasks,
                                                @Nonnull ProcessInstanceInterventionRequest request) throws ResponseException {
         var review = payments.review(allTasks);
         var paid = review.paid();

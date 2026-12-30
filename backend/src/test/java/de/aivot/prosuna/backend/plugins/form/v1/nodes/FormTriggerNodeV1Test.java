@@ -15,7 +15,10 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfi
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.uiPresets.PaymentGroupPreset;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
@@ -30,7 +33,9 @@ import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -63,6 +68,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -102,8 +108,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -135,7 +143,7 @@ class FormTriggerNodeV1Test {
         processInstanceAttachmentService = mock(ProcessInstanceAttachmentService.class);
         processInstanceAttachmentSetService = mock(ProcessInstanceAttachmentSetService.class);
         paymentTransactionService = mock(PaymentTransactionService.class);
-        paymentTaskAttemptService = mock(PaymentTaskAttemptService.class);
+        paymentTaskAttemptService = spy(new PaymentTaskAttemptService(mock(ProcessInstanceTaskRepository.class), paymentTransactionService));
         paymentPayloadCreationService = mock(PaymentPayloadCreationService.class);
         paymentProviderRepository = mock(PaymentProviderRepository.class);
         paymentProviderDefinitionsService = mock(PaymentProviderDefinitionsService.class);
@@ -502,7 +510,9 @@ class FormTriggerNodeV1Test {
         var cause = new PaymentException("%s", "Interner Anbieterfehler: 50% mit vertraulichen Details");
         if (creatingAtProvider) {
             when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenReturn(Optional.of(new PaymentPayload()));
-            when(paymentTransactionService.create(any(), any(), any())).thenThrow(cause);
+            var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+            when(paymentTransactionService.prepare(any(), any(), any())).thenReturn(prepared);
+            when(paymentTransactionService.initiate(any(), same(prepared))).thenThrow(cause);
         } else {
             when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenThrow(cause);
         }
@@ -656,6 +666,22 @@ class FormTriggerNodeV1Test {
         assertTrue(files.getFirst().getUri().startsWith(FileUploadMultipartInputService.PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX));
     }
 
+    /** The derivation hides rejected scripts, so the copy would silently lack the values that they calculate. */
+    @Test
+    void copyRunsTheScriptsOfTheFormWithoutTheRestrictionOfTheElement() throws Exception {
+        prepareSummaryStorage();
+        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            ScriptChangeGuard.requireChangesAllowed();
+            return new byte[]{1};
+        });
+
+        try (var ignored = ScriptChangeGuard.readOnly()) {
+            node.init(context(configuration("antrag-online", validFormLayout()), Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of())));
+
+            assertThrows(ScriptChangeRejectedException.class, ScriptChangeGuard::requireChangesAllowed);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void activatesPaymentDeadlineOnlyForAnActualPaymentRequest(boolean requestsPayment) throws Exception {
@@ -671,15 +697,21 @@ class FormTriggerNodeV1Test {
         when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider(providerKey)));
         when(paymentPayloadCreationService.createRequest(any(), any(), any()))
                 .thenReturn(requestsPayment ? Optional.of(new PaymentPayload()) : Optional.empty());
-        when(paymentTransactionService.create(any(), any(), any()))
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+        when(paymentTransactionService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(paymentTransactionService.initiate(any(), same(prepared)))
                 .thenReturn(paymentTransaction(providerKey, XBezahldienstStatus.INITIAL));
 
         var context = context(configuration, Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of()));
         var result = node.init(context);
 
+        assertTrue(node.runsOutsideTransaction());
+        // An earlier payment can still be paid, also if this attempt needs none.
+        verify(paymentTaskAttemptService).logOpenEarlierPayments(any(), any());
         if (requestsPayment) {
             assertInstanceOf(ProcessNodeExecutionResultPaymentRequested.class, result);
             assertEquals("payment", result.getNewDeadlineKey());
+            assertEquals("request-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID));
         } else {
             assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, result);
             assertEquals(null, result.getNewDeadlineKey());
@@ -710,7 +742,9 @@ class FormTriggerNodeV1Test {
         when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenReturn(Optional.of(paymentPayload));
         var pendingTransaction = paymentTransaction(providerKey, XBezahldienstStatus.INITIAL);
         pendingTransaction.getPaymentInformation().setTransactionRedirectUrl(java.net.URI.create("https://payment.example/tx-1"));
-        when(paymentTransactionService.create(any(), any(), any())).thenReturn(pendingTransaction);
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest()).setPaymentProviderKey(providerKey);
+        when(paymentTransactionService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(paymentTransactionService.initiate(same(paymentProvider), same(prepared))).thenReturn(pendingTransaction);
         var paymentProviderDefinition = paymentProviderDefinition();
         when(paymentProviderDefinitionsService.getProviderDefinition(
                 paymentProvider.getPaymentProviderDefinitionKey(),
@@ -731,12 +765,25 @@ class FormTriggerNodeV1Test {
         assertEquals(formData, requested.getProcessData());
 
         var pendingTask = task().setRuntimeData(requested.getRuntimeData()).setProcessData(requested.getProcessData());
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(prepared));
+        var preparingView = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
+                null, null, configuration, null
+        ));
+        // The provider has not reported the address of its payment page yet.
+        assertEquals(node.getKey() + "-customer-task-view", preparingView.layout().getId());
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(pendingTransaction));
         var pendingView = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
                 mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
                 null, null, configuration, null
         ));
-        assertNotNull(pendingView.layout());
+        assertInstanceOf(PaymentGroupPreset.class, pendingView.layout());
+        pendingTask.setStatus(ProcessTaskStatus.Restarted);
+        assertEquals("replaced-payment-view", node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
+                null, null, configuration, null
+        )).layout().getId());
+        pendingTask.setStatus(ProcessTaskStatus.AwaitingPayment);
 
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(providerKey, XBezahldienstStatus.PAYED)));
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.resume(new ProcessNodeExecutionInitContext<>(
@@ -764,7 +811,7 @@ class FormTriggerNodeV1Test {
         );
         var paidAttempt = new PaymentTaskAttemptService.PaidAttempt(
                 task().setId(41L).setRuntimeData(earlierRuntimeData), transaction);
-        when(paymentTaskAttemptService.findPaidEarlierAttempt(any())).thenReturn(Optional.of(paidAttempt));
+        doReturn(Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(any());
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(transaction));
 
         var context = context(configuration, Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of()));
@@ -777,7 +824,8 @@ class FormTriggerNodeV1Test {
         assertEquals(earlierRuntimeData, result.getRuntimeData());
         assertEquals(transaction.getPaymentInformation(), result.getNodeData().get(FormTriggerNodeV1.DATA_KEY_PAYMENT_DETAILS));
         verify(paymentTaskAttemptService).logReuse(any(), same(paidAttempt));
-        verify(paymentTransactionService, never()).create(any(), any(), any());
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
+        verify(paymentTransactionService, never()).initiate(any(), any());
         verifyNoInteractions(paymentPayloadCreationService, paymentProviderRepository);
         verify(context.getLogger()).logf(ProcessNodeExecutionLogLevel.Info, false, true,
                 "Zahlung bestätigt", "%s", "Die Zahlung wurde bestätigt.");
@@ -1049,6 +1097,13 @@ class FormTriggerNodeV1Test {
         return definition;
     }
 
+    /** Every payment provider receives this ID with the payment. */
+    private static XBezahldienstePaymentRequest paymentRequest() {
+        var request = new XBezahldienstePaymentRequest();
+        request.setRequestId("request-1");
+        return request;
+    }
+
     private static PaymentTransactionEntity paymentTransaction(UUID paymentProviderKey, XBezahldienstStatus status) {
         var paymentInformation = new XBezahldienstePaymentInformation();
         paymentInformation.setStatus(status);
@@ -1056,6 +1111,7 @@ class FormTriggerNodeV1Test {
         return new PaymentTransactionEntity()
                 .setKey("tx-1")
                 .setPaymentProviderKey(paymentProviderKey)
+                .setPaymentRequest(paymentRequest())
                 .setPaymentInformation(paymentInformation);
     }
 

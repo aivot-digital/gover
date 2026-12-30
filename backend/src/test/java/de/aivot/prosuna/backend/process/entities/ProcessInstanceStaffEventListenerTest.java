@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.entities;
 
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -115,7 +117,10 @@ class ProcessInstanceStaffEventListenerTest {
         var events = new JpaRepositoryFactory(em).getRepository(ProcessInstanceHistoryEventRepository.class);
         var logger = new ProcessNodeExecutionLogger(7L, 42L, null, null, events);
         var task = new ProcessInstanceTaskEntity().setProcessInstanceId(7L).setId(42L).setStatus(ProcessTaskStatus.Aborted);
-        Runnable notice = kind.equals("payment") ? () -> logger.recordPaymentAfterTermination(task, "tx")
+        var request = new XBezahldienstePaymentRequest();
+        request.setRequestId("request");
+        var payment = new PaymentTransactionEntity().setKey("tx").setPaymentRequest(request);
+        Runnable notice = kind.equals("payment") ? () -> logger.recordPaymentAfterTermination(task, payment)
                 : () -> logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, null, null, null,
                         "Ergebnis nicht übernommen", Map.of(ProcessHistoryExecutionNotices.DETAILS_KEY, true), "Zu spät");
         transaction.executeWithoutResult(status -> logger.logf(ProcessNodeExecutionLogLevel.Info, false, false,

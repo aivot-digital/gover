@@ -20,12 +20,12 @@ import de.aivot.prosuna.backend.elements.uiPresets.PaymentGroupPreset;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
-import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
@@ -47,6 +47,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.filters.ProcessNodeFilter;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
@@ -256,6 +257,12 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                 Die erfassten Identitäten beschreiben Beteiligte. Diese müssen nicht mit der Person übereinstimmen, die das Formular ausfüllt. Eine direkt angegebene E-Mail-Adresse wird dabei nicht durch eine Bestätigungs-E-Mail überprüft.
 
                 Ist „Aufgabe bei Fristüberschreitung beenden“ aktiviert, wird nach Ablauf der Zahlungsfrist über „Fristüberschreitung: Zahlung“ fortgesetzt. Ohne diese Option bleibt die Aufgabe nach Fristablauf wartend. Die Formularübermittlung liegt zu diesem Zeitpunkt bereits vor.
+
+                Schlägt das Prozesselement fehl, bevor die Zahlung angefordert ist, löscht Prosuna eine bereits gespeicherte Kopie der Angaben. Beteiligte können sie dann erst nach einer erneuten Ausführung herunterladen. Schlägt es später fehl, zum Beispiel weil die Zahlung abgebrochen wurde, bleibt die Kopie verfügbar, bis eine erneute Ausführung sie ersetzt.
+
+                Ist eine frühere Zahlung noch offen oder nicht bekannt, ob sie angelegt wurde, fordert Prosuna bei der erneuten Ausführung eine neue Zahlung an und nennt die Request-ID der früheren im Vorgangsverlauf. Der bisherige Zahlungslink bietet die offene Zahlung dann nicht mehr an. Prüfen Sie die frühere Zahlung anhand dieser ID beim Zahlungsanbieter, damit Beteiligte nicht doppelt zahlen.
+
+                Low-Code-Skripte in der Zahlungskonfiguration dieses Prozesselements können Daten nur lesen. Für Skripte im Formular gilt das nicht.
                 """;
     }
 
@@ -530,6 +537,11 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
     }
 
     @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
+    @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<FormTriggerConfigV1> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
         if (configuration.formLayout == null) {
@@ -559,6 +571,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                 paymentTaskAttemptService.logReuse(context.getLogger(), paidAttempt.get());
                 return complete(context, nodeData, paidAttempt.get().attempt().getRuntimeData());
             }
+            paymentTaskAttemptService.logOpenEarlierPayments(context.getLogger(), context.getThisTask());
 
             var paymentProvider = paymentProviderRepository
                     .findById(paymentConfig.paymentProviderKey())
@@ -598,19 +611,14 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                                 "Es wurde keine Zahlungsanforderung erstellt, weil der Gesamtbetrag 0,00 Euro beträgt."
                         );
             } else {
-                PaymentTransactionEntity transaction;
-                try {
-                    transaction = paymentTransactionService.create(
-                            paymentProvider,
-                            paymentRequest.get(),
-                            prosunaConfig.createUrl("/process/", context.getThisProcessInstance().getAccessKey(), "tasks", context.getThisTask().getAccessKey())
-                    );
-                } catch (PaymentException e) {
-                    throw new ProcessNodeExecutionExceptionUnknown(
-                            e,
-                            "Die Zahlungsanforderung konnte beim Zahlungsanbieter nicht angelegt werden."
-                    );
-                }
+                var transaction = paymentTaskAttemptService.requestPayment(
+                        context,
+                        paymentProvider,
+                        paymentRequest.get(),
+                        prosunaConfig.createUrl("/process/", context.getThisProcessInstance().getAccessKey(), "tasks", context.getThisTask().getAccessKey()),
+                        prepared -> nodeData,
+                        "Die Zahlungsanforderung konnte beim Zahlungsanbieter nicht angelegt werden."
+                );
 
                 return new ProcessNodeExecutionResultPaymentRequested(
                         transaction.getKey(),
@@ -620,10 +628,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                         .setNodeData(nodeData)
                         // The payment view and the payment deadline use the same process data as a completed form.
                         .setProcessData(readFormPayload(processInstanceInitialPayload))
-                        .setRuntimeData(Map.of(
-                                DATA_KEY_PAYMENT_PAYLOAD, paymentRequest.get(),
-                                DATA_KEY_PAYMENT_TRANSACTION_KEY, transaction.getKey()
-                        ));
+                        .setRuntimeData(PaymentTaskAttemptService.runtimeData(paymentRequest.get(), transaction));
             }
         }
 
@@ -725,8 +730,10 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                                                @Nonnull Map<String, Object> initialPayload) throws ProcessNodeExecutionException {
         var submission = readSubmission(initialPayload, configuration.formLayout);
 
+        context.reportStep(ProcessTaskExecutionStep.CreatingDocument);
         byte[] pdfBytes;
-        try {
+        // The copy derives the form again.
+        try (var ignored = ScriptChangeGuard.allowChanges()) {
             pdfBytes = pdfService.generateCustomerSummary(
                     configuration.formLayout,
                     submission,
@@ -829,7 +836,13 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         var transaction = paymentTransactionService
                 .retrieve(String.valueOf(paymentTransactionKey));
 
-        if (transaction.isEmpty()) {
+        var replacedView = transaction.map(payment -> PaymentTaskAttemptService.replacedPaymentView(context, payment)).orElse(null);
+        if (replacedView != null) {
+            return replacedView;
+        }
+
+        // Without payment information, there is no payment page to offer.
+        if (transaction.isEmpty() || transaction.get().getPaymentInformation() == null) {
             return null;
         }
 

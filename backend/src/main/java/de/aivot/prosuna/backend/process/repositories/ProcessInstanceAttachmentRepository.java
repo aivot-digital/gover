@@ -61,4 +61,6 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     boolean existsByAttachmentSetId(Integer attachmentSetId);
 
     boolean existsByProcessInstanceTaskId(@Nonnull Long processInstanceTaskId);
+
+    boolean existsByProcessInstanceTaskIdAndRemovedAtIsNull(@Nonnull Long processInstanceTaskId);
 }

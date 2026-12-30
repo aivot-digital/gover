@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
@@ -18,12 +20,16 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
@@ -36,6 +42,7 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
+import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.utils.Tuple3;
@@ -187,7 +194,9 @@ public class ProcessWorker {
     /** Resumes the waiting task. The caller must hold the instance lock and has checked that the task can run. */
     public void resumeLocked(@Nonnull Long instanceId, @Nonnull Long taskId) {
         var task = processInstanceTaskRepository.findById(taskId).orElse(null);
-        if (task == null) {
+        // A payment can still have requested this during a staff action that then failed. Its task has returned to the
+        // staff member without the payment, so resuming it would fail the task.
+        if (task == null || task.getStatus() == ProcessTaskStatus.AwaitingStaff || task.getStatus() == ProcessTaskStatus.InProgress) {
             return;
         }
         resumeWorkOnCurrentNodeLocked(new ResumeWorkWorkerPayload(instanceId, taskId, task.getProcessNodeId()));
@@ -374,6 +383,8 @@ public class ProcessWorker {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         "Die Aufgabe mit der ID „%d“ gehört nicht zu diesem Vorgang und Prozesselement.", restartForTaskId);
             }
+            // The attempt may have failed after its result was stored, e.g. because its payment was cancelled.
+            if (currentNodeProvider.runsOutsideTransaction()) attachments.deleteAttachmentsOfAttempt(previousAttempt);
         }
 
         var startedAt = Instant.now();
@@ -445,7 +456,7 @@ public class ProcessWorker {
             throw ex;
         }
 
-        handleResult(currentNode, currentNodeProvider, context.getConfigurationOfExecutingNode(), logger, processInstance, previousTaskId, previousNodeId, initResult, taskEntity);
+        handleResult(currentNode, currentNodeProvider, context.getConfigurationOfExecutingNode(), logger, null, processInstance, previousTaskId, previousNodeId, initResult, taskEntity);
         return null;
     }
 
@@ -482,9 +493,44 @@ public class ProcessWorker {
      * never runs the element twice: only storing the outcome is repeated, because the call cannot be undone.
      */
     public <NodeConfig> void runExecution(@Nonnull PendingExecution<NodeConfig> pending) {
+        runExecution(pending, null, processNodeExecutionLoggerFactory.create(pending.instance().getId(), pending.task().getId(), null, null));
+    }
+
+    /**
+     * Prepares the external call of a staff event within the transaction that stores its
+     * {@link ProcessNodeExecutionResultExternalCall}. The returned operation runs it like {@link #runExecution} and must
+     * be called after the commit. If the call fails or the platform rejects its result, the task returns to the staff
+     * member instead of failing. It only fails if the backend stops or if every attempt to store the outcome ends in an
+     * unexpected error, e.g. of the database. The operation throws an exception for the staff member if the result was
+     * not used.
+     *
+     * @param previousStatus the status of the task before the event
+     */
+    @Nonnull
+    public <NodeConfig> ProcessTaskExecutionService.Operation<Void> prepareStaffCall(
+            @Nonnull ProcessNodeDefinition<NodeConfig> definition,
+            @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+            @Nonnull ProcessTaskStatus previousStatus,
+            @Nonnull ProcessNodeExecutionResultExternalCall.Call call
+    ) {
+        var logger = context.getLogger();
+        var pending = new PendingExecution<>(context.getThisProcessInstance(), context.getThisTask(), context.getThisNode(), definition);
+        var staffCall = new StaffCall<>(context, previousStatus, call, logger.countLogged(STORED_TITLE));
+        return () -> {
+            var failure = runExecution(pending, staffCall, logger);
+            if (failure instanceof ProcessNodeExecutionExceptionTaskConflict) throw ResponseException.conflict(failure.getMessage());
+            if (failure != null) throw ResponseException.internalServerError(failure);
+            return null;
+        };
+    }
+
+    /** Returns why the result was not used, or null if it was stored. */
+    @Nullable
+    private <NodeConfig> ProcessNodeExecutionException runExecution(@Nonnull PendingExecution<NodeConfig> pending,
+                                                                    @Nullable StaffCall<NodeConfig> staffCall,
+                                                                    @Nonnull ProcessNodeExecutionLogger logger) {
         var instanceId = pending.instance().getId();
         var taskId = pending.task().getId();
-        var logger = processNodeExecutionLoggerFactory.create(instanceId, taskId, null, null);
 
         ProcessNodeExecutionInitContext<NodeConfig> context = null;
         ProcessNodeExecutionResult result = null;
@@ -492,8 +538,15 @@ public class ProcessWorker {
         try (var ignoredChanges = ScriptChangeGuard.readOnly();
              var ignoredRequests = ExternalRequestGuard.startWith(request -> startWhileExecuting(instanceId, taskId, request))) {
             try {
-                context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
-                result = pending.definition().init(context);
+                if (staffCall == null) {
+                    context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
+                    result = pending.definition().init(context);
+                } else {
+                    context = createExecutingContext(logger, pending.instance(), pending.task(), pending.node(),
+                            staffCall.context().getCurrentProcessExecutionData(),
+                            staffCall.context().getConfigurationOfExecutingNode(), new EffectiveElementValues());
+                    result = staffCall.call().run(context);
+                }
             } catch (Exception exception) {
                 // Scripts and elements can turn these two into other errors, which would hide the reason from staff.
                 ExternalRequestGuard.requireNoneRefused();
@@ -507,34 +560,43 @@ public class ProcessWorker {
         } catch (ExternalRequestGuard.RefusedException exception) {
             failure = endedBeforeRequest();
         } catch (Exception exception) {
-            failure = startFailure(exception, pending.node(), pending.definition());
+            failure = staffCall == null
+                    ? startFailure(exception, pending.node(), pending.definition())
+                    : new ProcessNodeExecutionExceptionUnknown(exception, "Die Aktion für das Prozesselement %s konnte nicht ausgeführt werden.",
+                            StringUtils.quote(pending.node().resolveName(pending.definition())));
         }
         // At shutdown, the listener interrupts calls that take too long. Their failure still has to be stored, but no
         // database connection is handed out to an interrupted thread.
         Thread.interrupted();
 
-        var outcome = new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged());
+        return storeOutcome(pending, new ExecutionOutcome<>(context, result, failure, failure != null && failure.isAlreadyLogged(), staffCall), logger);
+    }
+
+    @Nullable
+    private <NodeConfig> ProcessNodeExecutionException storeOutcome(@Nonnull PendingExecution<NodeConfig> pending,
+                                                                    @Nonnull ExecutionOutcome<NodeConfig> outcome,
+                                                                    @Nonnull ProcessNodeExecutionLogger logger) {
+        var instanceId = pending.instance().getId();
+        var taskId = pending.task().getId();
         for (int attempt = 0; ; attempt++) {
             try {
-                execution.inInstance(instanceId, () -> {
-                    storeOutcomeLocked(pending, outcome, logger);
-                    return null;
-                });
-                return;
+                return execution.inInstance(instanceId, () -> storeOutcomeLocked(pending, outcome, logger));
             } catch (ResponseException exception) {
                 // The instance was deleted meanwhile, e.g. together with its test session.
-                return;
+                return endedBeforeResult();
+            } catch (UnusableStaffResultException exception) {
+                return storeOutcome(pending, new ExecutionOutcome<>(outcome.context(), outcome.result(), exception.failure, false, outcome.staffCall()), logger);
             } catch (RuntimeException exception) {
                 // Not only failures known as temporary are repeated: a lost result can mean paying for the call again.
                 if (attempt < storeRetryDelays.size() && pause(storeRetryDelays.get(attempt))) continue;
                 try {
-                    recordUnstoredOutcome(instanceId, taskId, outcome, logger, exception);
+                    return recordUnstoredOutcome(instanceId, taskId, outcome, logger, exception);
                 } catch (RuntimeException recordingException) {
                     // The task no longer reports its execution, so it ends as interrupted once the database is back.
                     exception.addSuppressed(recordingException);
                     LOG.error("Could not store the outcome of task {}", taskId, exception);
+                    return resultNotStored(exception);
                 }
-                return;
             }
         }
     }
@@ -548,21 +610,25 @@ public class ProcessWorker {
         }
     }
 
-    private <NodeConfig> void storeOutcomeLocked(@Nonnull PendingExecution<NodeConfig> pending,
-                                                 @Nonnull ExecutionOutcome<NodeConfig> outcome,
-                                                 @Nonnull ProcessNodeExecutionLogger logger) throws ResponseException {
+    /** Returns why the result was not used, or null if it was stored. */
+    @Nullable
+    private <NodeConfig> ProcessNodeExecutionException storeOutcomeLocked(@Nonnull PendingExecution<NodeConfig> pending,
+                                                                          @Nonnull ExecutionOutcome<NodeConfig> outcome,
+                                                                          @Nonnull ProcessNodeExecutionLogger logger) throws ResponseException {
         var instance = processInstanceRepository.findById(pending.instance().getId()).orElseThrow(ResponseException::notFound);
         var task = processInstanceTaskRepository.findById(pending.task().getId()).orElseThrow(ResponseException::notFound);
-        if (isStored(task, logger)) return;
+        if (isStored(outcome, logger)) return outcome.failure();
         if (outcome.failure() != null) {
             // An earlier attempt to store this failure rolled back together with its log entry.
             outcome.failure().setAlreadyLogged(outcome.failureLogged());
         }
         if (hasEnded(instance, task)) {
             discardOutcome(pending, outcome, task, logger);
-            return;
+            return endedBeforeResult();
         }
 
+        var staffCall = outcome.staffCall();
+        ProcessNodeExecutionException failure = null;
         // Elements may finish while staff have locked the instance. The next step stays held until it runs again.
         var instanceStatus = instance.getStatus();
         instance.setStatus(ProcessInstanceStatus.Running);
@@ -571,12 +637,15 @@ public class ProcessWorker {
             if (outcome.failure() != null) throw outcome.failure();
             var context = Objects.requireNonNull(outcome.context());
             var result = outcome.result();
-            // Process data read before the call may be outdated by now, so storing it could undo newer changes. A message
-            // would be sent before the commit, so it would be sent again whenever storing the result is repeated.
-            if (result != null && (!(result instanceof ProcessNodeExecutionResultTaskCompleted || result instanceof ProcessNodeExecutionResultTaskAssigned)
-                    || result.getProcessData() != null || result.getCommunicationRequest() != null)) {
+            // Process data read before the call may be outdated by now, so storing it could undo newer changes. Only the
+            // first task has no earlier data. A message is sent once, but staff would only learn of a failed delivery
+            // after the element has finished, so it is limited to payments, which need their address first.
+            if (result != null && (!(result instanceof ProcessNodeExecutionResultTaskCompleted || result instanceof ProcessNodeExecutionResultTaskAssigned
+                    || result instanceof ProcessNodeExecutionResultPaymentRequested)
+                    || result.getProcessData() != null && task.getPreviousProcessNodeId() != null
+                    || result.getCommunicationRequest() != null && !(result instanceof ProcessNodeExecutionResultPaymentRequested))) {
                 throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion. Er darf Aufgaben nur abschließen oder zuweisen und weder Vorgangsdaten noch Nachrichten zurückgeben.",
+                        "Der Prozesselementanbieter %s läuft außerhalb der Transaktion. Er darf Aufgaben nur abschließen, zuweisen oder auf eine Zahlung warten lassen. Vorgangsdaten darf nur die erste Aufgabe zurückgeben, eine Nachricht nur eine Zahlungsanforderung.",
                         StringUtils.quote(pending.definition().getKey())
                 ).setHistoryMessage(ProcessNodeExecutionResultHandler.unusableResultMessage(pending.node(), pending.definition()));
             }
@@ -587,12 +656,26 @@ public class ProcessWorker {
                         StringUtils.quote(pending.node().resolveName(pending.definition()))
                 );
             }
-            handleResult(pending.node(), pending.definition(), context.getConfigurationOfExecutingNode(), logger, instance,
+            handleResult(pending.node(), pending.definition(), context.getConfigurationOfExecutingNode(), logger,
+                    staffCall == null ? null : staffCall.context().getCallingUser(), instance,
                     task.getPreviousProcessInstanceTaskId(), task.getPreviousProcessNodeId(), result, task);
             processInstanceRepository.save(instance.setStatus(instanceStatus));
         } catch (ProcessNodeExecutionException exception) {
+            // Staff continue with the task, so nothing of the result may stay.
+            if (staffCall != null && outcome.failure() == null) throw new UnusableStaffResultException(exception);
+            failure = exception;
             logger.logException(exception);
-            failExecutionLocked(instance.setStatus(instanceStatus), task, logger);
+            // Handling the result logged the message in this transaction, unless the failure comes from an earlier one.
+            logUnusedResult(outcome, task, logger, outcome.failure() == null);
+            instance.setStatus(instanceStatus);
+            if (staffCall == null) {
+                failExecutionLocked(instance, task, logger);
+            } else {
+                // Restores the data stored by the event, which includes the inputs but nothing that the call recorded.
+                processInstanceTaskRepository.save(task.setStatus(staffCall.previousStatus()).setUpdated(Instant.now())
+                        .setRuntimeData(pending.task().getRuntimeData()).setNodeData(pending.task().getNodeData()));
+                processInstanceRepository.save(instance);
+            }
         }
         logger.logf(
                 ProcessNodeExecutionLogLevel.Debug,
@@ -602,36 +685,89 @@ public class ProcessWorker {
                 "Das Ergebnis der Ausführung des Prozesselements %s wurde gespeichert.",
                 StringUtils.quote(pending.node().resolveName(pending.definition()))
         );
+        return failure;
     }
 
     /**
      * Whether an earlier attempt was committed although it reported an error, because its connection broke before the
      * acknowledgement. The status does not show this: an assigned task may have been completed, restarted or ended since
-     * then, and a task can also end while its outcome is not stored. The event is committed together with the outcome.
+     * then or may execute the call of a staff event, and a task can also end while its outcome is not stored. The event
+     * is committed together with the outcome.
      */
-    private static boolean isStored(@Nonnull ProcessInstanceTaskEntity task, @Nonnull ProcessNodeExecutionLogger logger) {
-        return task.getStatus() != ProcessTaskStatus.Executing && logger.hasLogged(STORED_TITLE);
+    private static boolean isStored(@Nonnull ExecutionOutcome<?> outcome, @Nonnull ProcessNodeExecutionLogger logger) {
+        return logger.countLogged(STORED_TITLE) > (outcome.staffCall() == null ? 0 : outcome.staffCall().storedBefore());
+    }
+
+    /** Tells staff what the task did outside Prosuna although its result is not used, because a repetition does it again. */
+    private static void logUnusedResult(@Nonnull ExecutionOutcome<?> outcome, @Nonnull ProcessInstanceTaskEntity task,
+                                        @Nonnull ProcessNodeExecutionLogger logger, boolean messageLogged) {
+        if (outcome.result() != null && outcome.result().getSentCommunicationLog() != null) {
+            if (!messageLogged) outcome.result().getSentCommunicationLog().run();
+            logNotice(logger, "Nachricht trotz Fehler versendet", noticeDetails(task),
+                    "Die Nachricht der Aufgabe wurde bereits versendet, das Ergebnis der Aufgabe aber nicht übernommen. "
+                            + "Bei einer erneuten Ausführung wird die Nachricht noch einmal versendet.");
+        }
+        if (paymentRequestId(task) != null) {
+            logNotice(logger, "Zahlung prüfen", noticeDetails(task),
+                    ("Die Zahlung mit der Request-ID „%s“ kann beim Zahlungsanbieter bereits angelegt sein, obwohl die Aufgabe sie nicht übernommen hat. "
+                            + "Prüfen Sie dies dort, bevor Sie die Zahlung erneut anfordern.").formatted(paymentRequestId(task)));
+        }
+    }
+
+    private static void logNotice(@Nonnull ProcessNodeExecutionLogger logger, @Nonnull String title,
+                                  @Nonnull Map<String, Object> details, @Nonnull String message) {
+        logger.logf(ProcessNodeExecutionLogLevel.Warn, false, true, true, null, null, null, title, details, "%s", message);
+    }
+
+    /** Names the payment that a task requests or has requested, so staff can look for it at the payment provider. */
+    @Nullable
+    private static Object paymentRequestId(@Nonnull ProcessInstanceTaskEntity task) {
+        return task.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID);
+    }
+
+    @Nonnull
+    private static Map<String, Object> noticeDetails(@Nonnull ProcessInstanceTaskEntity task) {
+        var details = new HashMap<String, Object>();
+        details.put(ProcessHistoryExecutionNotices.DETAILS_KEY, true);
+        var paymentKey = task.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY);
+        if (paymentKey != null) details.put("transactionKey", paymentKey);
+        return details;
     }
 
     /** Fails the task after every attempt to store its outcome, unless one of them was committed after all. */
-    private void recordUnstoredOutcome(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull ExecutionOutcome<?> outcome,
+    @Nullable
+    private ProcessNodeExecutionException recordUnstoredOutcome(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull ExecutionOutcome<?> outcome,
                                        @Nonnull ProcessNodeExecutionLogger logger, @Nonnull RuntimeException exception) {
         try {
-            execution.inInstance(instanceId, () -> {
+            return execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
-                if (isStored(task, logger) || logger.hasLogged(outcome.discardTitle())) return null;
+                if (isStored(outcome, logger)) return outcome.failure();
+                if (logger.hasLogged(outcome.discardTitle())) return endedBeforeResult();
                 if (task.getStatus() == ProcessTaskStatus.Executing) {
                     failExecutionLocked(instance, task, logger);
                 } else {
                     attachments.deleteAttachmentsOfAttempt(task);
                 }
                 logger.logException(exception);
-                return null;
+                logUnusedResult(outcome, task, logger, false);
+                return resultNotStored(exception);
             });
         } catch (ResponseException ignored) {
             // The instance no longer exists.
+            return endedBeforeResult();
         }
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException resultNotStored(@Nonnull RuntimeException exception) {
+        return new ProcessNodeExecutionExceptionUnknown(exception, "Das Ergebnis der Aufgabe konnte nicht gespeichert werden.");
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException endedBeforeResult() {
+        var message = "Die Aufgabe wurde beendet, bevor das Ergebnis übernommen werden konnte. Einzelheiten zeigt der Vorgangsverlauf.";
+        return new ProcessNodeExecutionExceptionTaskConflict(message, message);
     }
 
     private void failExecutionLocked(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task,
@@ -675,6 +811,8 @@ public class ProcessWorker {
                 "%s",
                 message
         );
+        // A conflict means that the task had ended before the request was sent.
+        if (!(failure instanceof ProcessNodeExecutionExceptionTaskConflict)) logUnusedResult(outcome, task, logger, false);
         attachments.deleteAttachmentsOfAttempt(task);
     }
 
@@ -699,9 +837,12 @@ public class ProcessWorker {
                         null,
                         null,
                         "Ergebnis unbekannt",
-                        ProcessHistoryExecutionNotices.DETAILS,
+                        noticeDetails(task),
+                        "%s",
                         "Die Ausführung wurde unterbrochen. Es ist nicht bekannt, ob eine externe Aktion, etwa eine Anfrage oder ein Versand, "
                                 + "bereits stattgefunden hat. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
+                                + (paymentRequestId(task) == null ? ""
+                                        : " Das gilt auch für die Zahlung mit der Request-ID „" + paymentRequestId(task) + "“ beim Zahlungsanbieter.")
                 );
                 return null;
             });
@@ -718,6 +859,21 @@ public class ProcessWorker {
                                    @Nonnull Runnable call) throws ProcessNodeExecutionException {
         if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)))
                 || !startWhileExecuting(instanceId, taskId, call)) {
+            throw endedBeforeRequest();
+        }
+    }
+
+    /** Adds entries, because the reported step and data recorded for a call must not replace each other. */
+    @Nonnull
+    private static ProcessInstanceTaskEntity addRuntimeData(@Nonnull ProcessInstanceTaskEntity task, @Nonnull Map<String, Object> entries) {
+        var runtimeData = new LinkedHashMap<>(task.getRuntimeData());
+        runtimeData.putAll(entries);
+        return task.setRuntimeData(runtimeData);
+    }
+
+    private void recordRuntimeData(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> entries)
+            throws ProcessNodeExecutionException {
+        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(addRuntimeData(task, entries)))) {
             throw endedBeforeRequest();
         }
     }
@@ -779,8 +935,7 @@ public class ProcessWorker {
             execution.inInstance(instanceId, () -> {
                 var task = processInstanceTaskRepository.findById(taskId).orElseThrow(ResponseException::notFound);
                 if (task.getStatus() == ProcessTaskStatus.Executing) {
-                    // Elements have no other runtime data before their result, which replaces this entry.
-                    processInstanceTaskRepository.save(task.setRuntimeData(Map.of(ProcessTaskExecutionStep.RUNTIME_KEY, progress)));
+                    processInstanceTaskRepository.save(addRuntimeData(task, Map.of(ProcessTaskExecutionStep.RUNTIME_KEY, progress)));
                 }
                 return null;
             });
@@ -834,7 +989,7 @@ public class ProcessWorker {
             throw ex;
         }
 
-        handleResult(currentNode, currentNodeProvider, context.getConfigurationOfExecutingNode(), logger, processInstance, taskEntity.getPreviousProcessInstanceTaskId(), taskEntity.getPreviousProcessNodeId(), resumeResult, taskEntity);
+        handleResult(currentNode, currentNodeProvider, context.getConfigurationOfExecutingNode(), logger, null, processInstance, taskEntity.getPreviousProcessInstanceTaskId(), taskEntity.getPreviousProcessNodeId(), resumeResult, taskEntity);
     }
 
     @Nonnull
@@ -886,29 +1041,32 @@ public class ProcessWorker {
             throw ex;
         }
 
-        var executing = taskEntity.getStatus() == ProcessTaskStatus.Executing;
-        return new ProcessNodeExecutionInitContext<>(
-                logger,
-                currentNode,
-                processInstance,
-                taskEntity,
-                null,
-                processData,
-                configuration.configuration(),
-                configuration.derivedRuntimeElementData().getEffectiveValues(),
-                executing
-                        ? (nodeData, call) -> startExternalCall(processInstance.getId(), taskEntity.getId(), nodeData, call)
-                        : (nodeData, call) -> call.run(),
-                executing
-                        ? (step, current, total) -> reportStep(processInstance.getId(), taskEntity.getId(), step, current, total)
-                        : (step, current, total) -> {}
-        );
+        var effectiveValues = configuration.derivedRuntimeElementData().getEffectiveValues();
+        return taskEntity.getStatus() == ProcessTaskStatus.Executing
+                ? createExecutingContext(logger, processInstance, taskEntity, currentNode, processData, configuration.configuration(), effectiveValues)
+                : new ProcessNodeExecutionInitContext<>(logger, currentNode, processInstance, taskEntity, null, processData,
+                        configuration.configuration(), effectiveValues);
+    }
+
+    @Nonnull
+    private <NodeConfig> ProcessNodeExecutionInitContext<NodeConfig> createExecutingContext(@Nonnull ProcessNodeExecutionLogger logger,
+                                                                                            @Nonnull ProcessInstanceEntity instance,
+                                                                                            @Nonnull ProcessInstanceTaskEntity task,
+                                                                                            @Nonnull ProcessNodeEntity node,
+                                                                                            @Nonnull ProcessExecutionData processData,
+                                                                                            @Nonnull NodeConfig configuration,
+                                                                                            @Nonnull EffectiveElementValues effectiveValues) {
+        return new ProcessNodeExecutionInitContext<>(logger, node, instance, task, null, processData, configuration, effectiveValues,
+                (nodeData, call) -> startExternalCall(instance.getId(), task.getId(), nodeData, call),
+                (step, current, total) -> reportStep(instance.getId(), task.getId(), step, current, total),
+                runtimeData -> recordRuntimeData(instance.getId(), task.getId(), runtimeData));
     }
 
     private <NodeConfig> void handleResult(@Nonnull ProcessNodeEntity currentNode,
                                            @Nonnull ProcessNodeDefinition<NodeConfig> currentNodeProvider,
                                            @Nonnull NodeConfig configurationOfExecutingNode,
                                            @Nonnull ProcessNodeExecutionLogger logger,
+                                           @Nullable UserEntity triggeringUser,
                                            @Nonnull ProcessInstanceEntity processInstance,
                                            @Nullable Long previousTaskId,
                                            @Nullable Integer previousNodeId,
@@ -947,7 +1105,7 @@ public class ProcessWorker {
             processNodeExecutionResultHandler
                     .handleResult(
                             logger,
-                            null,
+                            triggeringUser,
                             currentNodeProvider,
                             configurationOfExecutingNode,
                             currentNode,
@@ -979,11 +1137,32 @@ public class ProcessWorker {
             @Nullable ProcessNodeExecutionInitContext<NodeConfig> context,
             @Nullable ProcessNodeExecutionResult result,
             @Nullable ProcessNodeExecutionException failure,
-            boolean failureLogged
+            boolean failureLogged,
+            @Nullable StaffCall<NodeConfig> staffCall
     ) {
         @Nonnull
         private String discardTitle() {
             return failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet";
+        }
+    }
+
+    /** @param storedBefore how many outcomes the task had stored before this call, see {@link #isStored} */
+    private record StaffCall<NodeConfig>(
+            @Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+            @Nonnull ProcessTaskStatus previousStatus,
+            @Nonnull ProcessNodeExecutionResultExternalCall.Call call,
+            long storedBefore
+    ) {
+
+    }
+
+    /** Rolls back a result of a staff event that turned out to be unusable while it was stored. */
+    private static final class UnusableStaffResultException extends RuntimeException {
+        private final ProcessNodeExecutionException failure;
+
+        private UnusableStaffResultException(@Nonnull ProcessNodeExecutionException failure) {
+            super(failure);
+            this.failure = failure;
         }
     }
 

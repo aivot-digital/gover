@@ -21,7 +21,7 @@ public interface ProcessInstanceHistoryEventRepository extends JpaRepository<Pro
     boolean existsByProcessInstanceIdAndEventTypeAndIdGreaterThan(
             @Nonnull Long instanceId, @Nonnull ProcessInstanceEventType eventType, @Nonnull Long id);
 
-    boolean existsByProcessInstanceTaskIdAndTitle(@Nullable Long taskId, @Nonnull String title);
+    long countByProcessInstanceTaskIdAndTitle(@Nullable Long taskId, @Nonnull String title);
 
     @Nonnull
     Optional<ProcessInstanceEventEntity> findFirstByProcessInstanceIdAndEventTypeOrderByTimestampDescIdDesc(

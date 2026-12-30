@@ -54,6 +54,7 @@ import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
@@ -270,7 +271,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
                 ### Was passiert bei der Ausführung?
 
-                Prosuna berechnet die Zahlungspositionen und den Gesamtbetrag. Bei vorheriger Prüfung stehen diese Zahlungsdaten bereits fest: Die zuständige Person kann Betreff und Nachricht bearbeiten, die Positionen in dieser Aufgabe aber nur ansehen. Beim Versand legt Prosuna die Zahlung beim Zahlungsanbieter an und sendet die Zahlungsaufforderung über den Zustellweg der Identität.
+                Prosuna berechnet die Zahlungspositionen und den Gesamtbetrag. Bei vorheriger Prüfung stehen diese Zahlungsdaten bereits fest: Die zuständige Person kann Betreff und Nachricht bearbeiten, die Positionen in dieser Aufgabe aber nur ansehen. Beim Versand legt Prosuna die Zahlung beim Zahlungsanbieter an und sendet die Zahlungsaufforderung über den Zustellweg der Identität. Kann die Zahlung nach einer vorherigen Prüfung nicht angelegt oder die Nachricht nicht versendet werden, bleibt die Aufgabe mit der bearbeiteten Nachricht offen.
 
                 Danach wartet die Aufgabe auf die Zahlungsbestätigung. Beteiligte öffnen den Link und können zur Online-Zahlung beim Anbieter wechseln. Sobald die Zahlung bestätigt ist, setzt Prosuna den Vorgang über „Zahlung bestätigt“ fort. Schlägt die Zahlung fehl oder wird sie abgebrochen, schlägt die Aufgabe fehl.
 
@@ -290,7 +291,9 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
                 Die Zahlungsfrist beginnt mit dem Versand der Zahlungsaufforderung, nicht bereits mit der vorherigen Prüfung. Wird die Aufgabe wegen Fristüberschreitung beendet, läuft der Vorgang über den zugehörigen Fristausgang weiter. Eine spätere Zahlung führt diese beendete Aufgabe nicht nachträglich fort.
 
-                Ist bei einem Neustart derselben Aufgabe bereits eine bestätigte Zahlung aus einem früheren Versuch vorhanden, übernimmt Prosuna diese und fordert keine neue Zahlung an. Prüfen Sie bei unklarem Zahlungsstand den bestehenden Zahlungsvorgang, bevor Sie eine neue Zahlungsaufforderung auslösen.
+                Ist bei einem Neustart derselben Aufgabe bereits eine bestätigte Zahlung aus einem früheren Versuch vorhanden, übernimmt Prosuna diese und fordert keine neue Zahlung an. Bei teilautomatisierter Ausführung prüft Prosuna dies vor dem Versand noch einmal. Ist eine frühere Zahlung noch offen oder nicht bekannt, ob sie angelegt wurde, fordert Prosuna eine neue Zahlung an und nennt die Request-ID der früheren im Vorgangsverlauf. Der bisherige Zahlungslink bietet die offene Zahlung dann nicht mehr an. Prüfen Sie die frühere Zahlung anhand dieser ID beim Zahlungsanbieter, damit Beteiligte nicht doppelt zahlen.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten in einem vorherigen Prozesselement aus.
                 """;
     }
 
@@ -410,11 +413,17 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     }
 
     @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
+    @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<PaymentRequestActionNodeConfig> context) throws ProcessNodeExecutionException {
         var paidAttempt = paymentTaskAttemptService.findPaidEarlierAttempt(context.getThisTask());
         if (paidAttempt.isPresent()) {
             return completeWithEarlierPayment(context, paidAttempt.get());
         }
+        paymentTaskAttemptService.logOpenEarlierPayments(context.getLogger(), context.getThisTask());
 
         var configuration = context.getConfigurationOfExecutingNode();
 
@@ -432,7 +441,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
     @Nonnull
     private ProcessNodeExecutionResult completeWithEarlierPayment(
-            @Nonnull ProcessNodeExecutionInitContext<PaymentRequestActionNodeConfig> context,
+            @Nonnull ProcessNodeExecutionInitContext<?> context,
             @Nonnull PaymentTaskAttemptService.PaidAttempt paidAttempt
     ) {
         var transaction = paidAttempt.transaction();
@@ -445,8 +454,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         return ProcessNodeExecutionResultTaskCompleted
                 .of(PORT_PAID)
                 .setRuntimeData(new LinkedHashMap<>(paidAttempt.attempt().getRuntimeData()))
-                .setNodeData(nodeData)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData());
+                .setNodeData(nodeData);
     }
 
     @Nonnull
@@ -466,16 +474,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
                 context.getCurrentProcessExecutionData()
         );
 
-        return createPaymentRequest(
-                context.getCurrentProcessExecutionData(),
-                context.getThisProcessInstance(),
-                context.getThisTask(),
-                resolvedConfiguration,
-                paymentPayload,
-                subject,
-                content,
-                null
-        );
+        return createPaymentRequest(context, resolvedConfiguration, paymentPayload, subject, content);
     }
 
     @Nonnull
@@ -512,8 +511,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         return ProcessNodeExecutionResultTaskAssigned
                 .of(assigneeUserId)
                 .setNewDeadlineKey(MESSAGE_DISPATCH_DEADLINE.key())
-                .setRuntimeData(runtimeData)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData());
+                .setRuntimeData(runtimeData);
     }
 
     @Nonnull
@@ -595,18 +593,20 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
                 context.getThisProcessInstance()
         );
         var paymentPayload = resolveRuntimePaymentPayload(context.getThisTask());
-        var result = createPaymentRequest(
-                context.getCurrentProcessExecutionData(),
-                context.getThisProcessInstance(),
-                context.getThisTask(),
-                resolvedConfiguration,
-                paymentPayload,
-                subject,
-                content,
-                update
-        );
-        result.setClearCurrentlyAssignedUser(true);
-        return Optional.of(result);
+        var runtimeData = new LinkedHashMap<>(context.getThisTask().getRuntimeData());
+        runtimeData.put(STAFF_TASK_VIEW_DATA_RUNTIME_KEY, update.clone());
+        return Optional.of(new ProcessNodeExecutionResultExternalCall(
+                callContext -> {
+                    // An earlier attempt may have been paid while this task waited for staff.
+                    var paidAttempt = paymentTaskAttemptService.findPaidEarlierAttempt(callContext.getThisTask());
+                    return paidAttempt.isPresent()
+                            ? completeWithEarlierPayment(callContext, paidAttempt.get())
+                            : createPaymentRequest(callContext, resolvedConfiguration, paymentPayload, subject, content)
+                                    .setClearCurrentlyAssignedUser(true);
+                }
+        )
+                .setRuntimeData(runtimeData)
+                .setNodeData(context.getThisTask().getNodeData()));
     }
 
     @Nullable
@@ -681,7 +681,13 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         var transaction = paymentTransactionService
                 .retrieve(String.valueOf(paymentTransactionKey));
 
-        if (transaction.isEmpty()) {
+        var replacedView = transaction.map(payment -> PaymentTaskAttemptService.replacedPaymentView(context, payment)).orElse(null);
+        if (replacedView != null) {
+            return replacedView;
+        }
+
+        // Without payment information, there is no payment page to offer.
+        if (transaction.isEmpty() || transaction.get().getPaymentInformation() == null) {
             return null;
         }
 
@@ -882,41 +888,25 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     }
 
     @Nonnull
-    private PaymentTransactionEntity createPaymentTransaction(@Nonnull PaymentProviderEntity paymentProvider,
-                                                              @Nonnull PaymentPayload paymentPayload,
-                                                              @Nonnull String paymentUrl) throws ProcessNodeExecutionExceptionUnknown {
-        try {
-            return paymentTransactionService
-                    .create(paymentProvider, paymentPayload, paymentUrl);
-        } catch (PaymentException e) {
-            throw new ProcessNodeExecutionExceptionUnknown(e, "Die Zahlung konnte beim Zahlungsanbieter nicht angelegt werden.");
-        }
-    }
-
-    @Nonnull
     private ProcessNodeExecutionResult createPaymentRequest(
-            @Nonnull ProcessExecutionData processExecutionData,
-            @Nonnull ProcessInstanceEntity processInstance,
-            @Nonnull ProcessInstanceTaskEntity task,
+            @Nonnull ProcessNodeExecutionInitContext<?> context,
             @Nonnull ResolvedRequestConfiguration resolvedConfiguration,
             @Nonnull PaymentPayload paymentPayload,
             @Nonnull String subject,
-            @Nonnull String content,
-            @Nullable AuthoredElementValues staffTaskViewData
+            @Nonnull String content
     ) throws ProcessNodeExecutionException {
-        var paymentUrl = createPaymentUrl(processInstance, task);
-        var transaction = createPaymentTransaction(
+        var paymentUrl = createPaymentUrl(context.getThisProcessInstance(), context.getThisTask());
+        var transaction = paymentTaskAttemptService.requestPayment(
+                context,
                 resolvedConfiguration.paymentProvider(),
                 paymentPayload,
-                paymentUrl
+                paymentUrl,
+                prepared -> createNodeData(resolvedConfiguration, paymentUrl, paymentPayload, prepared),
+                "Die Zahlung konnte beim Zahlungsanbieter nicht angelegt werden."
         );
 
-        var runtimeData = new LinkedHashMap<>(task.getRuntimeData());
-        runtimeData.put(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload);
-        runtimeData.put(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, transaction.getKey());
-        if (staffTaskViewData != null) {
-            runtimeData.put(STAFF_TASK_VIEW_DATA_RUNTIME_KEY, staffTaskViewData.clone());
-        }
+        var runtimeData = new LinkedHashMap<>(context.getThisTask().getRuntimeData());
+        runtimeData.putAll(PaymentTaskAttemptService.runtimeData(paymentPayload, transaction));
 
         return new ProcessNodeExecutionResultPaymentRequested(
                 transaction.getKey(),
@@ -924,14 +914,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         )
                 .setNewDeadlineKey(PAYMENT_DEADLINE.key())
                 .setRuntimeData(runtimeData)
-                .setNodeData(createNodeData(
-                        resolvedConfiguration.recipientIdentityId(),
-                        paymentUrl,
-                        resolvedConfiguration.paymentProvider(),
-                        paymentPayload,
-                        transaction
-                ))
-                .setProcessData(processExecutionData.getProcessData())
+                .setNodeData(createNodeData(resolvedConfiguration, paymentUrl, paymentPayload, transaction))
                 .setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest(
                         resolvedConfiguration.recipientIdentityId(),
                         new CommunicationMessage.Builder()
@@ -1052,15 +1035,14 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     }
 
     @Nonnull
-    private LinkedHashMap<String, Object> createNodeData(@Nonnull String recipientIdentityId,
+    private LinkedHashMap<String, Object> createNodeData(@Nonnull ResolvedRequestConfiguration resolvedConfiguration,
                                                          @Nonnull String paymentUrl,
-                                                         @Nonnull PaymentProviderEntity paymentProvider,
                                                          @Nonnull PaymentPayload paymentPayload,
                                                          @Nonnull PaymentTransactionEntity transaction) {
         var nodeData = new LinkedHashMap<String, Object>();
-        nodeData.put(OUTPUT_RECIPIENT_IDENTITY_ID, recipientIdentityId);
+        nodeData.put(OUTPUT_RECIPIENT_IDENTITY_ID, resolvedConfiguration.recipientIdentityId());
         nodeData.put(OUTPUT_PAYMENT_URL, paymentUrl);
-        nodeData.put(OUTPUT_PAYMENT_PROVIDER_NAME, paymentProvider.getName());
+        nodeData.put(OUTPUT_PAYMENT_PROVIDER_NAME, resolvedConfiguration.paymentProvider().getName());
         nodeData.put(OUTPUT_PAYMENT_TRANSACTION_KEY, transaction.getKey());
         nodeData.put(OUTPUT_PAYMENT_PURPOSE, paymentPayload.getPurpose());
         nodeData.put(OUTPUT_PAYMENT_DESCRIPTION, paymentPayload.getDescription());

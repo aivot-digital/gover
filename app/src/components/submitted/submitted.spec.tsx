@@ -293,6 +293,22 @@ describe('Submitted', () => {
         expect(within(pdfCard).queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
+
+    it.each([
+        [ProcessInstanceStatus.Failed, 'Eine PDF-Kopie steht derzeit nicht zur Verfügung.'],
+        [ProcessInstanceStatus.Aborted, undefined],
+    ])('does not offer a PDF copy that does not exist when the instance is %s', async (instanceStatus, notice) => {
+        const status = createStatusResponse(instanceStatus, ProcessTaskStatus.Failed);
+        status.tasks![0]!.submissionCopyAvailable = false;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired={false}
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+        await waitFor(() => expect(screen.queryByText('PDF wird vorbereitet.')).not.toBeInTheDocument());
+        expect(screen.queryByRole('button', {name: 'Angaben als PDF herunterladen'})).not.toBeInTheDocument();
+        if (notice != null) expect(screen.getByRole('status')).toHaveTextContent(notice);
+    });
+
     it('offers the receipt but no payment action after termination', async () => {
         const status = createStatusResponse(ProcessInstanceStatus.Aborted, ProcessTaskStatus.Aborted);
         status.tasks![0]!.paymentConfirmationAvailable = true;
@@ -314,6 +330,29 @@ describe('Submitted', () => {
         expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
     });
+
+    it.each([ProcessInstanceStatus.Running, ProcessInstanceStatus.Aborted])(
+        'offers the PDF of the latest attempt and the receipt of the paid attempt after a restart when %s', async instanceStatus => {
+            const status = createStatusResponse(instanceStatus, ProcessTaskStatus.Completed);
+            status.tasks!.push({
+                accessKey: 'paid-task-access-key',
+                status: ProcessTaskStatus.Restarted,
+                statusOverride: '',
+                paymentConfirmationAvailable: true,
+            });
+            vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+            const downloadSummary = vi.spyOn(FormTriggerApiService.prototype, 'downloadSubmittedSummaryPdf').mockResolvedValue(new Blob());
+            const downloadReceipt = vi.spyOn(CustomerTaskViewApiService.prototype, 'downloadPaymentConfirmation').mockResolvedValue(new Blob());
+            render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+                formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+            fireEvent.click(await screen.findByRole('button', {name: /Zahlungsbestätigung/}));
+            fireEvent.click(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'}));
+
+            await waitFor(() => expect(downloadReceipt).toHaveBeenCalledWith('process-key', 'paid-task-access-key'));
+            expect(downloadSummary).toHaveBeenCalledWith('process', 'form', 'process-key', 'task-access-key', 1);
+            await waitFor(() => expect(downloadBlobFileMock).toHaveBeenCalledTimes(2));
+        });
 
     it('holds back the payment link until the lock has been lifted', async () => {
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
@@ -389,6 +428,7 @@ function createStatusResponse(
         tasks: taskStatus == null ? [] : [{
             accessKey: 'task-access-key',
             status: taskStatus,
+            submissionCopyAvailable: true,
             statusOverride: '',
         }],
         accessibilityDepartmentId: null,

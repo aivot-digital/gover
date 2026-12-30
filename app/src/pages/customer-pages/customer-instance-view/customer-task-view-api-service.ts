@@ -29,6 +29,7 @@ export interface ProcessInstanceTaskStatusResponse {
     accessKey: string;
     status: ProcessTaskStatus;
     paymentConfirmationAvailable?: boolean;
+    submissionCopyAvailable?: boolean;
     statusOverride: string;
 }
 
@@ -122,7 +123,8 @@ export class CustomerTaskViewApiService extends BaseApiService {
 
     /**
      * The status only lists the task of the passed access key and, for the browser that submitted the instance, its
-     * first task. The tasks of other participants of the instance are never listed.
+     * first task. If that task was restarted, its latest attempt comes first, followed by earlier attempts with a
+     * payment confirmation. The tasks of other participants of the instance are never listed.
      */
     public async getInstanceStatus(instanceAccessKey: string, taskAccessKey?: string): Promise<ProcessInstanceStatusResponse> {
         return await this.get<ProcessInstanceStatusResponse>(`/api/public/processes/${instanceAccessKey}/`, {
