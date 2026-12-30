@@ -920,6 +920,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 });
                 options.setReplacedElements(replaced);
             }
+            // A removed row that comes back with another choice for its list is the one of the last hand-over, ratings included.
+            putCorrectRatings(DataReviewForm.fields(definition, states), "", currentState, trusted, states);
             return new LockedInputs(states, current, computedRows);
         });
     }
@@ -1487,18 +1489,22 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Without a choice, every field takes the trusted value and every list its trusted rows.
         var before = state.values() != null
                 ? state.values()
-                : deriveForStaff(context, new AuthoredElementValues()).getEffectiveValues();
-        var derived = deriveForStaff(context, update);
+                : deriveForStaff(context, new AuthoredElementValues(), new ElementDerivationOptions()).getEffectiveValues();
+        var options = new ElementDerivationOptions();
+        var derived = deriveForStaff(context, update, options);
         // An open correction is settled where staff see its value.
         var current = currentState(configuration, state, update, derived);
+        var inputs = update.clone();
+        keepKnownRows(DataReviewForm.fields(configuration.dataDefinition, derived.getElementStates()),
+                Objects.requireNonNull(options.getTrustedAuthoredValues()), inputs, derived.getElementStates());
         return review(configuration, current.withProposals(current.proposalsIn(DataReviewForm.inputFields(configuration.dataDefinition, derived.getElementStates()))),
-                before, derived, Action.ratings(), new AuthoredInputs(update));
+                before, derived, Action.ratings(), new AuthoredInputs(inputs));
     }
 
     @Nonnull
     private DerivedRuntimeElementData deriveForStaff(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
-                                                     @Nonnull AuthoredElementValues inputs) {
-        var options = new ElementDerivationOptions();
+                                                     @Nonnull AuthoredElementValues inputs,
+                                                     @Nonnull ElementDerivationOptions options) {
         lockStaffInputs(context, inputs, options);
         return elementDerivationService.derive(new ElementDerivationRequest(
                 context.getConfigurationOfExecutingNode().dataDefinition, inputs, options, context.getCurrentProcessExecutionData()));
