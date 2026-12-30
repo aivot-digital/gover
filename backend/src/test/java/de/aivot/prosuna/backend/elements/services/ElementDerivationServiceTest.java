@@ -1522,12 +1522,82 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldKeepTechnicalFailuresOutOfCustomerFieldsAndKeepValidationMessages() {
+        var amount = new TextInputElement();
+        amount.setId("amount");
+        amount.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("missingCalculation()")));
+        var required = new TextInputElement();
+        required.setId("required");
+        required.setRequired(true);
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setValidation(ElementValidationFunctions.of(NoCodeStaticValue.of(false), "Bitte geben Sie Ihren vollständigen Namen an."));
+        var root = createRoot(List.of(createRows("rows", amount, required, name)));
+        var values = new AuthoredElementValues().putLiteral("rows", List.of(rowValue("one", "name", "Max")));
+
+        var data = derive(root, values, ElementDerivationOptions.forCustomer());
+
+        var states = rowStates(data.getElementStates(), "rows", 0);
+        assertTrue(data.hasAnyError());
+        assertTrue(data.hasDerivationFailure());
+        assertTrue(states.get("amount").isDerivationFailed());
+        assertEquals("Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten.", states.get("amount").getError());
+        assertNull(states.get("amount").getErrorDetails());
+        assertFalse(JsonMapperTestUtils.createMapper().valueToTree(data).toString().contains("missingCalculation"));
+        assertFalse(states.get("required").isDerivationFailed());
+        assertNotNull(states.get("required").getError());
+        assertFalse(states.get("name").isDerivationFailed());
+        assertEquals("Bitte geben Sie Ihren vollständigen Namen an.", states.get("name").getError());
+    }
+
+    @Test
+    void shouldKeepEditorDiagnosticsSeparateFromTheFieldHintAndLogTheOriginalFailure() {
+        var script = JavascriptCode.of("missingCalculation()");
+        var structure = new TextInputElement();
+        structure.setId("structure");
+        structure.setOverride(new ElementOverrideFunctions().setJavascriptCode(script));
+        var visibility = new TextInputElement();
+        visibility.setId("visibility");
+        visibility.setVisibility(new ElementVisibilityFunctions().setJavascriptCode(script));
+        var value = new TextInputElement();
+        value.setId("value");
+        value.setValue(new ElementValueFunctions().setJavascriptCode(script));
+        var rows = createRows("rows");
+        rows.setValidation(new ElementValidationFunctions().setJavascriptCode(script));
+        var root = createRoot(List.of(structure, visibility, value, rows));
+        var values = new AuthoredElementValues().putLiteral("rows", List.of(rowValue("one")));
+        var options = new ElementDerivationOptions().setErrorContext(ElementDerivationOptions.ErrorContext.Editor);
+        var logger = new ElementDerivationLogger();
+
+        var data = createService().derive(new ElementDerivationRequest(root, values, options), new IdentityDataMap(), logger);
+
+        var states = data.getElementStates();
+        assertTrue(states.get("structure").getError().contains("„Dynamische Struktur“"));
+        assertTrue(states.get("visibility").getError().contains("„Sichtbarkeit“"));
+        assertTrue(states.get("value").getError().contains("„Dynamischer Wert“"));
+        assertTrue(states.get("rows").getError().contains("„Validierung“"));
+        var response = JsonMapperTestUtils.createMapper().valueToTree(data);
+        assertFalse(response.has("logItems"));
+        assertFalse(response.toString().contains("stackTrace"));
+        Map.of("structure", "Structure", "visibility", "Visibility", "value", "Value", "rows", "Validation").forEach((id, step) -> {
+            var state = response.at("/elementStates/" + id);
+            assertTrue(state.get("derivationFailed").asBoolean());
+            assertFalse(state.get("error").asString().contains("missingCalculation"));
+            assertEquals(step, state.at("/errorDetails/derivation/step").asString());
+            assertTrue(state.at("/errorDetails/derivation/message").asString().contains("missingCalculation"));
+        });
+        assertEquals(4, logger.getLogItems().size());
+        assertTrue(logger.getLogItems().stream().allMatch(item -> item.getMessage().contains("missingCalculation")));
+    }
+
+    @Test
     void shouldMarkOnlyDerivationErrorsAsDerivationFailures() {
         var firstName = new TextInputElement();
         firstName.setId("firstName");
         var lastName = new TextInputElement();
         lastName.setId("lastName");
         lastName.setRequired(true);
+        lastName.setMinCharacters(10);
         lastName.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("not", new NoCodeReference("firstName"))));
         var root = createRoot(List.of(firstName, lastName));
 
@@ -1544,8 +1614,13 @@ class ElementDerivationServiceTest {
         assertFalse(resolved.getElementStates().get("lastName").isDerivationFailed());
 
         var required = derive(root, new AuthoredElementValues().putLiteral("firstName", "false"), new ElementDerivationOptions());
-        assertNotNull(required.getElementStates().get("lastName").getError());
+        assertEquals("Dieses Feld ist ein Pflichtfeld und darf nicht leer sein.", required.getElementStates().get("lastName").getError());
         assertFalse(required.getElementStates().get("lastName").isDerivationFailed());
+
+        var shortValue = derive(root, new AuthoredElementValues().putLiteral("firstName", "false").putLiteral("lastName", "abc"),
+                new ElementDerivationOptions());
+        assertEquals("Zu wenige Zeichen. Mindestens 10 Zeichen erforderlich.", shortValue.getElementStates().get("lastName").getError());
+        assertFalse(shortValue.getElementStates().get("lastName").isDerivationFailed());
     }
 
     @Test
@@ -1770,11 +1845,12 @@ class ElementDerivationServiceTest {
     @Test
     void shouldNotReadCustomerInputProtectionFromJson() throws Exception {
         var options = JsonMapperTestUtils.createMapper().readValue(
-                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{}}",
+                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{},\"errorContext\":\"Editor\"}",
                 ElementDerivationOptions.class
         );
 
         assertFalse(options.isIgnoreAuthoredValuesOfNonEditableInputs());
+        assertEquals(ElementDerivationOptions.ErrorContext.Internal, options.getErrorContext());
         assertNull(options.getTrustedAuthoredValues());
     }
 

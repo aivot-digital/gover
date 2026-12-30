@@ -55,6 +55,7 @@ public class PresetDerivationController {
     @Operation(
             summary = "Derive Element from Preset",
             description = "Derive an element based on the specified preset and version, applying the provided element data. " +
+                    "Calculation failures include an editor hint and a separate diagnostic in errorDetails.derivation. " +
                     "Requires the system-level permission `" + PresetPermissionProvider.PRESET_READ + "`."
     )
     public ElementDerivationResponse derive(
@@ -82,6 +83,7 @@ public class PresetDerivationController {
                 presetVersionObject.getRootElement(),
                 elementData,
                 new ElementDerivationOptions()
+                        .setErrorContext(ElementDerivationOptions.ErrorContext.Editor)
                         .setSkipValuesForElementIds(List.of())
                         .setSkipVisibilitiesForElementIds(disableVisibilities.orElse(false) ? List.of(ElementDerivationOptions.ALL_ELEMENTS) : List.of())
                         .setSkipErrorsForElementIds(disableValidation.orElse(false) ? List.of(ElementDerivationOptions.ALL_ELEMENTS) : List.of())
@@ -92,7 +94,6 @@ public class PresetDerivationController {
         var derivedElementData = elementDerivationService
                 .derive(request, new IdentityDataMap(), logger);
 
-        return ElementDerivationResponse
-                .from(derivedElementData, logger, true);
+        return ElementDerivationResponse.forEditor(derivedElementData, logger);
     }
 }

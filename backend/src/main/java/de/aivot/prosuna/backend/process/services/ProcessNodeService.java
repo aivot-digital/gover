@@ -463,7 +463,8 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             );
         }
 
-        var request = new ElementDerivationRequest(uiDefinition, authoredElementValues, derivationOptions);
+        var request = new ElementDerivationRequest(uiDefinition, authoredElementValues,
+                derivationOptions.setErrorContext(ElementDerivationOptions.ErrorContext.Editor));
         return elementDerivationService.derive(request, identities, new ElementDerivationLogger());
     }
 

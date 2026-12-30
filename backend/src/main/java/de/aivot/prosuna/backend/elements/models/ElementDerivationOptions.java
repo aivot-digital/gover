@@ -11,6 +11,17 @@ import java.util.Objects;
 public class ElementDerivationOptions {
     public static final String ALL_ELEMENTS = "ALL";
 
+    public enum ErrorContext {
+        Internal,
+        Customer,
+        Editor
+    }
+
+    // The calling endpoint chooses the audience. A request must never opt into diagnostics.
+    @JsonIgnore
+    @Nonnull
+    private ErrorContext errorContext = ErrorContext.Internal;
+
     @Nonnull
     private List<String> skipErrorsForElementIds = new LinkedList<>();
     @Nonnull
@@ -33,6 +44,13 @@ public class ElementDerivationOptions {
     @JsonIgnore
     @Nullable
     private AuthoredElementValues trustedAuthoredValues;
+
+    @Nonnull
+    public static ElementDerivationOptions forCustomer() {
+        return new ElementDerivationOptions()
+                .setErrorContext(ErrorContext.Customer)
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true);
+    }
 
     // region copy
 
@@ -63,6 +81,7 @@ public class ElementDerivationOptions {
             copy.skipValuesForElementIds.addAll(skipValuesForElementIds);
         }
 
+        copy.errorContext = errorContext;
         copy.ignoreAuthoredValuesOfNonEditableInputs = ignoreAuthoredValuesOfNonEditableInputs;
         copy.trustedAuthoredValues = trustedAuthoredValues;
 
@@ -155,6 +174,19 @@ public class ElementDerivationOptions {
 
     public ElementDerivationOptions setSkipValuesForElementIds(@Nullable List<String> skipValuesForElementIds) {
         this.skipValuesForElementIds = Objects.requireNonNullElseGet(skipValuesForElementIds, LinkedList::new);
+        return this;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public ErrorContext getErrorContext() {
+        return errorContext;
+    }
+
+    @JsonIgnore
+    @Nonnull
+    public ElementDerivationOptions setErrorContext(@Nonnull ErrorContext errorContext) {
+        this.errorContext = errorContext;
         return this;
     }
 

@@ -97,7 +97,7 @@ export interface ComputedElementSubState {
     states?: ComputedElementStates | null;
 }
 
-export type ComputedElementError = Pick<ComputedElementState, 'error' | 'errorDetails' | 'subStates'>;
+export type ComputedElementError = Pick<ComputedElementState, 'error' | 'errorDetails' | 'derivationFailed' | 'subStates'>;
 
 export type ComputedElementErrors = Partial<Record<string, ComputedElementError>>;
 
@@ -291,6 +291,8 @@ export function applyComputedErrors(computedErrors: ComputedElementErrors, compu
 
         if (Object.prototype.hasOwnProperty.call(computedError, 'error')) {
             nextState.error = computedError.error ?? null;
+            // Submission errors replace the previous error and its origin together.
+            nextState.derivationFailed = computedError.derivationFailed;
         }
 
         if (Object.prototype.hasOwnProperty.call(computedError, 'errorDetails')) {

@@ -529,6 +529,18 @@ describe('FormNodeEditorPage', () => {
         await act(async () => { await router.navigate('/form/2'); });
         expect(await screen.findByRole('textbox', {name: 'Formulartitel'})).toHaveAttribute('readonly');
         expect(formSaveButton()).toBeDisabled();
+        const data = {
+            effectiveValues: {},
+            elementStates: {field: {
+                error: 'Prüfen Sie die Einstellungen unter „Sichtbarkeit“.',
+                derivationFailed: true,
+                errorDetails: {derivation: {step: 'Visibility', message: 'Invalid expression'}},
+            }},
+        };
+        vi.mocked(ProcessNodeApiService.prototype.deriveUiDefinition).mockResolvedValueOnce(data);
+        const options = createDerivationOptions();
+        expect(await mocks.onDerive?.({}, options)).toEqual(data);
+        expect(ProcessNodeApiService.prototype.deriveUiDefinition).toHaveBeenCalledWith(2, 'formLayout', null, {}, options, undefined);
         expect(load).toHaveBeenCalledTimes(1);
         expect(remove).not.toHaveBeenCalled();
         expect(save).not.toHaveBeenCalled();

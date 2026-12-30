@@ -261,6 +261,14 @@ describe('resolveComputedElementSubState', () => {
 });
 
 describe('applyComputedErrors', () => {
+    it('keeps the origin of submission errors in sync when replacing an error', () => {
+        const failure = applyComputedErrors({field: {error: 'Calculation failed', derivationFailed: true}}, {});
+        expect(failure.field?.derivationFailed).toBe(true);
+
+        const validation = applyComputedErrors({field: {error: 'Required'}}, failure);
+        expect(validation.field?.derivationFailed).toBeFalsy();
+    });
+
     it('should override existing errors without changing unrelated state fields', () => {
         const computedErrors: ComputedElementErrors = {
             field: {

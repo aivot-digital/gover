@@ -10,8 +10,10 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
@@ -29,6 +31,7 @@ import de.aivot.prosuna.backend.identity.controllers.IdentityController;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.services.IdentityService;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -111,6 +114,8 @@ class FormTriggerControllerV1SubmitTest {
         // Both derivations of the customer's input must ignore values for disabled and technical inputs.
         assertTrue(derivationRequestCaptor.getAllValues().stream()
                 .allMatch(request -> request.derivationOptions().isIgnoreAuthoredValuesOfNonEditableInputs()));
+        assertTrue(derivationRequestCaptor.getAllValues().stream()
+                .allMatch(request -> request.derivationOptions().getErrorContext() == ElementDerivationOptions.ErrorContext.Customer));
         verify(fixture.elementDataTransformService()).buildPayload(
                 any(FormLayoutElement.class),
                 same(derivedRuntimeElementData.getEffectiveValues()),
@@ -471,7 +476,7 @@ class FormTriggerControllerV1SubmitTest {
         );
         var response = new MockHttpServletResponse();
 
-        assertThrows(ResponseException.class, () -> fixture.controller().submit(
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(
                 null,
                 fixture.processSlug(),
                 fixture.formSlug(),
@@ -483,11 +488,43 @@ class FormTriggerControllerV1SubmitTest {
                 response
         ));
 
+        assertEquals("Bei der Auswertung der Eingabedaten wurden Fehler gefunden.", failure.getTitle());
         assertEquals(0, response.getCookies().length);
         verify(fixture.identityService(), never()).clearIdentitySession(any(), any());
         verify(fixture.identityService()).getIdentityDataMap("identity-session-id", fixture.processNodeId());
         verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
         verify(fixture.processInstanceService(), never()).update(anyLong(), any(ProcessInstanceEntity.class));
+    }
+
+    @Test
+    void publicFormOmitsTheScriptFailureDuringDerivationAndSubmission() throws Exception {
+        var field = new RichTextInputElement();
+        field.setId("field");
+        field.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("missingOverride()")));
+        var step = new GenericStepElement();
+        step.setId("step");
+        step.setChildren(new LinkedList<>(List.of(field)));
+        var form = new FormLayoutElement().setPublicTitle("Example form");
+        form.setId("root");
+        form.setChildren(new LinkedList<>(List.of(step)));
+        var fixture = createFixture(form, createElementDerivationService(), new ElementDataTransformService(),
+                new IdentityDataMap(), UUID.randomUUID().toString());
+
+        var response = fixture.controller().derive(null, fixture.processSlug(), fixture.formSlug(), null,
+                "identity-session-id", new AuthoredElementValues(), List.of("ALL"), null, null, null);
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().submit(null,
+                fixture.processSlug(), fixture.formSlug(), null, "identity-session-id", "{}", null, null,
+                new MockHttpServletResponse()));
+
+        var state = response.getElementData().getElementStates().get("field");
+        assertTrue(state.isDerivationFailed());
+        assertEquals("Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten.", state.getError());
+        assertTrue(response.getLogItems().isEmpty());
+        assertEquals(HttpStatus.BAD_REQUEST, failure.getStatus());
+        assertTrue(failure.getTitle().contains("verantwortliche Stelle"));
+        assertEquals(response.getElementData(), failure.getDetails());
+        assertFalse(JsonMapperFactory.getInstance().writeValueAsString(failure.getDetails()).contains("missingOverride"));
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
     }
 
     @Test
