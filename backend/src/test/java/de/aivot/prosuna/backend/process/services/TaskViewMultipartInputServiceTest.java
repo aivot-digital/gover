@@ -1331,14 +1331,18 @@ class FileUploadMultipartInputServiceTest {
                     items.add(createFileItem("scan", "blob:other", 3));
                 }
                 var inputs = new AuthoredElementValues().putLiteral("documents", items);
-                var names = fileNames(derive(layout, inputs, new ElementDerivationOptions()));
+                var derived = derive(layout, inputs, new ElementDerivationOptions());
+                var names = fileNames(derived);
                 assertTrue(names.getFirst().startsWith("Nachweis"), names::toString);
 
-                var stored = service.normalizeInputs(layout, inputs, deriveStates(layout, inputs),
-                        Stream.of("scan.PDF", "scan").limit(isMultifile ? 2 : 1)
-                                .map(name -> new MockMultipartFile("files", name, "application/pdf", "pdf".getBytes(StandardCharsets.UTF_8))).toArray(MultipartFile[]::new),
-                        List.of("blob:scan", "blob:other").subList(0, isMultifile ? 2 : 1), 42L, 9L, "staff-user").inputs();
-                assertEquals(names, fileNames(derive(layout, stored, new ElementDerivationOptions())));
+                // A default that copies the files of another field makes the browser send the derived items.
+                for (var sent : List.of(inputs, new AuthoredElementValues().putLiteral("documents", derived.getEffectiveValues().get("documents")))) {
+                    var stored = service.normalizeInputs(layout, sent, deriveStates(layout, sent),
+                            Stream.of("scan.PDF", "scan").limit(isMultifile ? 2 : 1)
+                                    .map(name -> new MockMultipartFile("files", name, "application/pdf", "pdf".getBytes(StandardCharsets.UTF_8))).toArray(MultipartFile[]::new),
+                            List.of("blob:scan", "blob:other").subList(0, isMultifile ? 2 : 1), 42L, 9L, "staff-user").inputs();
+                    assertEquals(names, fileNames(derive(layout, stored, new ElementDerivationOptions())));
+                }
             }
         }
     }

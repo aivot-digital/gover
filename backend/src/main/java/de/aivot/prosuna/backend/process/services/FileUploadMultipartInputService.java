@@ -31,7 +31,6 @@ import java.io.IOException;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @Service
 public class FileUploadMultipartInputService {
@@ -1038,7 +1037,7 @@ public class FileUploadMultipartInputService {
 
     private boolean matchesFile(@Nonnull FileUploadInputElementItem item,
                                 @Nonnull MultipartFile candidate) {
-        var itemName = item.getName();
+        var itemName = resolveSelectedFileName(item);
         var candidateName = candidate.getOriginalFilename();
         if (itemName != null && candidateName != null && !itemName.equals(candidateName)) {
             return false;
@@ -1057,11 +1056,12 @@ public class FileUploadMultipartInputService {
             );
         }
 
-        if (item.getName() != null && !item.getName().equals(originalFileName)) {
+        var selectedFileName = resolveSelectedFileName(item);
+        if (selectedFileName != null && !selectedFileName.equals(originalFileName)) {
             throw ResponseException.badRequest(
                     "Die hochgeladene Datei „%s“ passt nicht zur erwarteten Datei „%s“.",
                     originalFileName,
-                    item.getName()
+                    selectedFileName
             );
         }
 
@@ -1170,11 +1170,15 @@ public class FileUploadMultipartInputService {
 
     @Nonnull
     private static String resolveDisplayName(@Nonnull FileUploadInputElementItem item) {
-        // People know the file by the name under which they selected it, see FileUploadInputElement.formatValue.
-        return Stream.of(item.getOriginalFileName(), item.getName())
-                .filter(name -> name != null && !name.isBlank())
-                .findFirst()
-                .orElse("Unbenannte Datei");
+        var fileName = resolveSelectedFileName(item);
+        return fileName == null || fileName.isBlank() ? "Unbenannte Datei" : fileName;
+    }
+
+    /** The name under which somebody selected the file, because derived items have the name of the stored file. */
+    @Nullable
+    private static String resolveSelectedFileName(@Nonnull FileUploadInputElementItem item) {
+        var originalFileName = item.getOriginalFileName();
+        return originalFileName == null || originalFileName.isBlank() ? item.getName() : originalFileName;
     }
 
     @Nonnull
