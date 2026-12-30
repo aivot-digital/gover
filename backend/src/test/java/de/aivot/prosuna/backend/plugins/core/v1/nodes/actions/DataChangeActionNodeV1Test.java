@@ -1455,6 +1455,57 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void rowsStayIfSeveralListsShareArraysOfDifferentLengths() throws Exception {
+        var processData = Map.<String, Object>of("members", List.of(Map.of("name", "Ada", "age", 33)),
+                "profiles", List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2)));
+        var form = new GroupLayoutElement();
+        form.setId("allLists");
+        form.setChildren(List.of(listOf("streets", "addresses[*].street"), listOf("streetsAndRoles", "addresses[*].street", "profiles[*].role"),
+                listOf("namesAndRoles", "members[*].name", "profiles[*].role")));
+
+        assertEquals(processData, complete(form, processData).getProcessData());
+    }
+
+    @Test
+    void rowsThatSomeoneAddsToBothListsBelongTogetherIfOneArrayIsLonger() throws Exception {
+        var ada = Map.<String, Object>of("name", "Ada", "age", 33);
+        var bob = Map.<String, Object>of("name", "Bob", "age", 41);
+        var street = Map.<String, Object>of("street", "Weg 1", "zip", 1);
+        var form = new GroupLayoutElement();
+        form.setId("allLists");
+        form.setChildren(List.of(listOf("streets", "addresses[*].street"), listOf("people", "members[*].name", "addresses[*].street")));
+        var context = staffContext(configuration(List.of(form), null), Map.of("members", List.of(ada, bob), "addresses", List.of(street)));
+
+        for (var positions : List.of(List.of(0, 1, -1), List.of(0, -1, 1))) {
+            var inputs = node.getStaffTaskView(context).data();
+            inputs.putLiteral("streets", ListRowTestSupport.arrange(inputs, "streets", List.of(0, -1), "streets-street", "Weg 2"));
+            // The street is only entered in the first list.
+            inputs.putLiteral("people", ListRowTestSupport.arrange(inputs, "people", positions, "people-name", "Cem"));
+            var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+            assertEquals(List.of(ada, Map.of("name", "Cem"), bob), processData.get("members"), positions.toString());
+            assertEquals(List.of(street, Map.of("street", "Weg 2")), processData.get("addresses"), positions.toString());
+        }
+
+        // Someone also moved Bob in one of the lists.
+        var inputs = node.getStaffTaskView(context).data();
+        inputs.putLiteral("people", ListRowTestSupport.arrange(inputs, "people", List.of(1, 0), "people-name", ""));
+        assertNotNull(rejectedStates(context, inputs).get("people").getError());
+    }
+
+    /** A list without own data key, with a text field for each of these data keys. */
+    private static ReplicatingContainerLayoutElement listOf(String id, String... destinationKeys) {
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId(id);
+        list.setChildren(Arrays.stream(destinationKeys).<BaseFormElement>map(key -> {
+            var field = new TextInputElement();
+            field.setId(id + "-" + key.substring(key.lastIndexOf('.') + 1));
+            field.setDestinationKey(key);
+            return field;
+        }).toList());
+        return list;
+    }
+
+    @Test
     void computedRowsDoNotRemoveRowsOfAnArrayThatTheComputationDoesNotRead() {
         var list = namesAndRolesList();
         list.setDisabled(true);

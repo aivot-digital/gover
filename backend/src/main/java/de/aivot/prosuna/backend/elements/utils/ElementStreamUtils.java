@@ -166,6 +166,7 @@ public class ElementStreamUtils {
     private static final class RuntimeList extends ReplicatingContainerLayoutElement {
         private final Map<String, List<BaseFormElement>> rows = new HashMap<>();
         private final List<BaseFormElement> writableChildren = new ArrayList<>();
+        private final List<BaseFormElement> definedChildren = new ArrayList<>();
 
         @Nonnull
         static RuntimeList of(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull List<? extends BaseElement> leftOutChildren,
@@ -181,6 +182,7 @@ public class ElementStreamUtils {
             // A list without rows still contains the inputs of its definition.
             var definedChildren = collectRuntimeInputs(list.getChildren(), leftOutChildren, new ComputedElementStates());
             definedChildren.all().forEach(child -> addChild(children, child));
+            runtimeList.definedChildren.addAll(definedChildren.writable());
             if (runtimeList.rows.isEmpty()) {
                 runtimeList.writableChildren.addAll(definedChildren.writable());
             }
@@ -215,6 +217,7 @@ public class ElementStreamUtils {
                     // Without rows, a list only knows the inputs of its definition.
                     Stream.of(knownList, list).filter(part -> !part.rows.isEmpty() || merged.rows.isEmpty())
                             .forEach(part -> part.writableChildren.forEach(added -> addChild(merged.writableChildren, added)));
+                    Stream.of(knownList, list).forEach(part -> part.definedChildren.forEach(added -> addChild(merged.definedChildren, added)));
                     children.set(index, merged);
                 }
                 return;
@@ -237,6 +240,12 @@ public class ElementStreamUtils {
         @Override
         public List<BaseFormElement> writableChildren() {
             return writableChildren;
+        }
+
+        @Nonnull
+        @Override
+        public List<BaseFormElement> definedChildren() {
+            return definedChildren;
         }
     }
 

@@ -101,7 +101,14 @@ interface ElementDerivationContextProps {
 }
 
 export interface ElementDerivationContextHandle {
+    /** The derived data that the form shows. */
+    derivedData: DerivedRuntimeElementData;
     replaceAuthoredElementValues: (newData: AuthoredElementValues) => Promise<DerivedRuntimeElementData>;
+    /**
+     * Takes over the inputs that the server replaced when it rejected an event and shows the fields that they belong to.
+     * If that fails, the form keeps its inputs, so that the server rejects the next event as well.
+     */
+    takeOverReplacedInputs: (replacedInputs: DerivedRuntimeElementData['replacedInputs']) => Promise<void>;
     validate: () => Promise<DerivedRuntimeElementData>;
 }
 
@@ -312,7 +319,7 @@ export const ElementDerivationContext = forwardRef<
             element,
             latestData.authoredElementValues,
             normalizedNewData,
-            patchedDerivedData.elementStates,
+            latestData.baseDerivedData,
         );
 
         if (changedErrorSuppressionTargets.length > 0) {
@@ -455,6 +462,17 @@ export const ElementDerivationContext = forwardRef<
         return await deriveWithMinimumVisibleDuration(normalizedNewData, ['ALL']);
     };
 
+    const takeOverReplacedInputs = async (replacedInputs: DerivedRuntimeElementData['replacedInputs']) => {
+        const previousValues = latestDataRef.current.authoredElementValues;
+        const currentValues = applyReplacedInputs(previousValues, replacedInputs);
+        latestDataRef.current = {...latestDataRef.current, authoredElementValues: currentValues};
+        onAuthoredElementValuesChange(currentValues);
+
+        if (await derive(currentValues) == null) {
+            onAuthoredElementValuesChange(previousValues);
+        }
+    };
+
     const resetErrorsBeforeValidation = () => {
         const clearedData = clearDerivedErrorsRecursively(baseDerivedData);
         setInternalDerivedData(clearedData);
@@ -472,7 +490,9 @@ export const ElementDerivationContext = forwardRef<
     };
 
     useImperativeHandle(ref, () => ({
+        derivedData,
         replaceAuthoredElementValues,
+        takeOverReplacedInputs,
         validate: () => handleValidationDerive(authoredElementValues, []),
     }));
 

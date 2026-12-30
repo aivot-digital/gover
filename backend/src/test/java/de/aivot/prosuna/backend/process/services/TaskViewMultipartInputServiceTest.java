@@ -52,6 +52,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1312,6 +1313,44 @@ class FileUploadMultipartInputServiceTest {
                 .stream()
                 .map(ProcessInstanceAttachmentEntity::getFileName)
                 .toList());
+    }
+
+    @Test
+    void theDerivationKnowsTheNamesOfNewFilesBeforeTheyAreStored() throws Exception {
+        var service = new FileUploadMultipartInputService(new TestProcessInstanceAttachmentService(), new TestProcessInstanceAttachmentSetService(), new TestAVService());
+        for (var isMultifile : List.of(false, true)) {
+            for (var configuredName : List.of("Nachweis", "Nachweis.png", "Nachweis #")) {
+                var upload = createUpload("documents", configuredName);
+                upload.setIsMultifile(isMultifile);
+                upload.setExtensions(null);
+                var layout = createLayout(upload);
+                // The number of the second file is taken, and the third one has no extension.
+                var items = new ArrayList<>(List.of(createFileItem("scan.PDF", "blob:scan", 3)));
+                if (isMultifile) {
+                    items.add(createFileItem(configuredName.contains("#") ? "Nachweis 1.pdf" : "Nachweis-1.pdf", "process-instance-attachment:" + UUID.randomUUID(), 3));
+                    items.add(createFileItem("scan", "blob:other", 3));
+                }
+                var inputs = new AuthoredElementValues().putLiteral("documents", items);
+                var derived = derive(layout, inputs, new ElementDerivationOptions());
+                var names = fileNames(derived);
+                assertTrue(names.getFirst().startsWith("Nachweis"), names::toString);
+
+                // A default that copies the files of another field makes the browser send the derived items.
+                for (var sent : List.of(inputs, new AuthoredElementValues().putLiteral("documents", derived.getEffectiveValues().get("documents")))) {
+                    var stored = service.normalizeInputs(layout, sent, deriveStates(layout, sent),
+                            Stream.of("scan.PDF", "scan").limit(isMultifile ? 2 : 1)
+                                    .map(name -> new MockMultipartFile("files", name, "application/pdf", "pdf".getBytes(StandardCharsets.UTF_8))).toArray(MultipartFile[]::new),
+                            List.of("blob:scan", "blob:other").subList(0, isMultifile ? 2 : 1), 42L, 9L, "staff-user").inputs();
+                    assertEquals(names, fileNames(derive(layout, stored, new ElementDerivationOptions())));
+                }
+            }
+        }
+    }
+
+    private static List<String> fileNames(DerivedRuntimeElementData derived) {
+        return FileUploadInputElement._formatValue(derived.getEffectiveValues().get("documents")).stream()
+                .map(item -> item.getName() + " (" + item.getOriginalFileName() + ")")
+                .toList();
     }
 
     private static Map<String, Object> storedItemOf(ProcessInstanceAttachmentEntity attachment) {

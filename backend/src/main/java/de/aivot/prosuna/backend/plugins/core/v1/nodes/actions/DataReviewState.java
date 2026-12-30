@@ -9,10 +9,12 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The progress of a data review. It is stored in the element data, which clients cannot write, so the history of a
@@ -26,7 +28,10 @@ import java.util.stream.Collectors;
  * @param dataKeys the data keys that the inputs of {@code values} had at the last hand-over, by the key of the input in the
  *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
- * @param inputFields the key of the field by the key of each input that belonged to a group at the last hand-over
+ * @param inputFields the key of the field by the key of each input at the last hand-over, see {@link DataReviewForm#inputFields}
+ * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of the corrected input.
+ *                An objection leaves the corrected value in place, so the correction stays open until the participant agrees
+ *                to it or changes the value. Values that are hidden or replaced lose their correction.
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
  *                the key of the list in the review. They tell which rows follow when the default computes other ones.
  * @param fields  the visible fields at the last hand-over with their current rating
@@ -41,6 +46,7 @@ record DataReviewState(
         @Nonnull Map<String, String> dataKeys,
         @Nonnull Map<String, String> internalDataKeys,
         @Nonnull Map<String, String> inputFields,
+        @Nonnull Map<String, Proposal> proposals,
         @Nonnull Map<String, Object> computedRows,
         @Nonnull List<Field> fields,
         @Nonnull List<Entry> history
@@ -56,6 +62,7 @@ record DataReviewState(
     static final String DATA_KEYS = "dataKeys";
     static final String INTERNAL_DATA_KEYS = "internalDataKeys";
     static final String INPUT_FIELDS = "inputFields";
+    static final String PROPOSALS = "proposals";
     static final String COMPUTED_ROWS = "computedRows";
 
     @Nonnull
@@ -70,6 +77,8 @@ record DataReviewState(
                 texts(data.get(DATA_KEYS)),
                 texts(data.get(INTERNAL_DATA_KEYS)),
                 texts(data.get(INPUT_FIELDS)),
+                data.get(PROPOSALS) == null ? Map.of() : JsonMapperFactory.Utils.convertToMap(data.get(PROPOSALS)).entrySet().stream()
+                        .collect(Collectors.toMap(Map.Entry::getKey, entry -> JsonMapperFactory.getInstance().convertValue(entry.getValue(), Proposal.class))),
                 data.get(COMPUTED_ROWS) == null ? Map.of() : JsonMapperFactory.Utils.convertToMap(data.get(COMPUTED_ROWS)),
                 JsonMapperFactory.Utils.convertToList(data.get(FIELDS), Field.class),
                 JsonMapperFactory.Utils.convertToList(data.get(HISTORY), Entry.class)
@@ -77,7 +86,7 @@ record DataReviewState(
     }
 
     @Nonnull
-    private static Map<String, String> texts(@Nullable Object value) {
+    static Map<String, String> texts(@Nullable Object value) {
         return value instanceof Map<?, ?> map ? map.entrySet().stream()
                 .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of();
     }
@@ -97,6 +106,7 @@ record DataReviewState(
         data.put(DATA_KEYS, dataKeys.isEmpty() ? null : dataKeys);
         data.put(INTERNAL_DATA_KEYS, internalDataKeys.isEmpty() ? null : internalDataKeys);
         data.put(INPUT_FIELDS, inputFields.isEmpty() ? null : inputFields);
+        data.put(PROPOSALS, proposals.isEmpty() ? null : toJsonValue(proposals));
         data.put(COMPUTED_ROWS, computedRows.isEmpty() ? null : toJsonValue(computedRows));
         return data;
     }
@@ -107,19 +117,81 @@ record DataReviewState(
                          @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, internalDataKeys, inputFields, computedRows, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, internalDataKeys, inputFields, proposals, computedRows, nextFields, nextHistory);
     }
 
     /** Describes the inputs whose values are handed over. */
     @Nonnull
     DataReviewState withInputs(@Nonnull Map<String, String> nextDataKeys, @Nonnull Map<String, String> nextInternalDataKeys,
-                               @Nonnull Map<String, String> nextInputFields) {
-        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, nextInternalDataKeys, nextInputFields, computedRows, fields, history);
+                               @Nonnull Map<String, String> nextInputFields, @Nonnull Map<String, Proposal> nextProposals) {
+        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, nextInternalDataKeys, nextInputFields, nextProposals, computedRows, fields, history);
+    }
+
+    @Nonnull
+    DataReviewState withProposals(@Nonnull Map<String, Proposal> nextProposals) {
+        return withInputs(dataKeys, internalDataKeys, inputFields, nextProposals);
     }
 
     @Nonnull
     DataReviewState withComputedRows(@Nonnull Map<String, Object> handedOver) {
-        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, handedOver, fields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, proposals, handedOver, fields, history);
+    }
+
+    /**
+     * The state with what still applies to the inputs that a form shows after an edit. A dynamic structure can give a field
+     * other data or inputs, but a rating, a request and a proposal only concern the values that they were given for. A field
+     * without any of these values counts as one that nobody has seen yet, and a proposal follows its value to another field.
+     *
+     * @param nextInputFields see {@link DataReviewForm#inputFields}
+     */
+    @Nonnull
+    DataReviewState forInputs(@Nonnull DataReviewBindings bindings, @Nonnull Map<String, String> nextInputFields) {
+        var nextProposals = proposalsIn(nextInputFields);
+        nextProposals.keySet().removeIf(key -> !hasSameData(key, bindings));
+        // A list that was presented as a whole still presents the values in its rows.
+        nextProposals.replaceAll((key, proposal) -> proposal.decidedBy().startsWith(proposals.get(key).decidedBy() + "/") ? proposals.get(key) : proposal);
+        // A group itself is no input.
+        var shownInputs = nextInputFields.keySet().stream().filter(bindings.inputs()::containsKey).collect(Collectors.groupingBy(nextInputFields::get));
+        var nextFields = fields.stream().flatMap(field -> {
+            var shown = shownInputs.getOrDefault(field.elementId(), List.of());
+            var rated = shown.stream().filter(key -> field.elementId().equals(inputFields.get(key)) && hasSameData(key, bindings)).count();
+            return shown.isEmpty() || rated == shown.size() || rated > 0 && field.rating() != Action.Correct ? Stream.of(field)
+                    // Nobody has confirmed the other values of the group.
+                    : rated > 0 ? Stream.of(new Field(field.elementId(), field.label(), Action.NotRated, field.note()))
+                    : Stream.empty();
+        }).toList();
+        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
+    }
+
+    /**
+     * The proposals with the fields that contain their values now. Hidden values have lost their correction.
+     *
+     * @param nextInputFields see {@link DataReviewForm#inputFields}
+     */
+    @Nonnull
+    Map<String, Proposal> proposalsIn(@Nonnull Map<String, String> nextInputFields) {
+        var nextProposals = new HashMap<>(proposals);
+        nextProposals.keySet().retainAll(nextInputFields.keySet());
+        nextProposals.replaceAll((key, proposal) -> new Proposal(nextInputFields.get(key), proposal.elementId(), proposal.label()));
+        return nextProposals;
+    }
+
+    /** Whether an input and the lists around it have the data keys of the last hand-over. */
+    private boolean hasSameData(@Nonnull String key, @Nonnull DataReviewBindings bindings) {
+        for (var end = key.length(); end > 0; end = key.lastIndexOf('/', end - 1)) {
+            var input = key.substring(0, end);
+            if (dataKeys.containsKey(input) && bindings.inputs().containsKey(input)
+                    && !bindings.inputs().get(input).equals(DataReviewBindings.REVIEWED + ":" + dataKeys.get(input))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The proposals that a field decides about. */
+    @Nonnull
+    List<Proposal> proposals(@Nonnull String elementId) {
+        return proposals.values().stream().filter(proposal -> proposal.decidedBy().equals(elementId)).toList();
     }
 
     /** {@code null} if the field was not visible at the last hand-over. */
@@ -141,6 +213,16 @@ record DataReviewState(
     }
 
     /**
+     * A value that staff corrected. The field that contains it can change, for example if a list is locked by now.
+     *
+     * @param decidedBy the key of the field that contains the value
+     * @param elementId the key of the field in which staff corrected it
+     * @param label     the label of the field in which staff corrected it
+     */
+    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label) {
+    }
+
+    /**
      * @param staff    whether a staff member or the participant acted
      * @param personId the user ID or the identity ID, see {@code staff}
      * @param note     the comment, which both sides see
@@ -149,32 +231,6 @@ record DataReviewState(
     record Entry(int round, @Nonnull String at, boolean staff, @Nonnull String personId, @Nullable String personName,
                  @Nonnull String elementId, @Nonnull String label, @Nonnull Action action, @Nullable String note,
                  @Nonnull List<Change> changes, @Nullable @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean automatic) {
-        /** The entry without the values that another one changed later, or {@code null} if nothing is left of it. */
-        @Nullable
-        Entry withoutChangesOf(@Nonnull Entry later) {
-            var remaining = changesBefore(later);
-            return later.changes().isEmpty() && later.elementId().equals(elementId) || remaining.isEmpty() ? null : withChanges(remaining);
-        }
-
-        /** The entry with the values that an earlier one changed and that it left as they were. */
-        @Nonnull
-        Entry withChangesOf(@Nonnull Entry earlier) {
-            var all = new ArrayList<>(changes);
-            all.addAll(earlier.changesBefore(this));
-            return withChanges(all);
-        }
-
-        @Nonnull
-        private List<Change> changesBefore(@Nonnull Entry later) {
-            var changedLater = later.changes().stream().map(Change::elementId).toList();
-            return changes.stream().filter(change -> !changedLater.contains(change.elementId())).toList();
-        }
-
-        @Nonnull
-        private Entry withChanges(@Nonnull List<Change> nextChanges) {
-            return new Entry(round, at, staff, personId, personName, elementId, label, action, note, nextChanges, automatic);
-        }
-
         boolean countsAsCorrection() {
             return action == Action.Corrected || action == Action.Changed && !Boolean.TRUE.equals(automatic);
         }

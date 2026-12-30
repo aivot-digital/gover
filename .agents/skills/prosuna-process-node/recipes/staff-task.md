@@ -13,6 +13,7 @@ The node assigns a task to a staff member and waits until that person completes 
 | `getConfigurationLayout` | post-process the assignment and UI-definition fields (step 1) |
 | `getDeadlines` | `List.of(PROCESSING_DEADLINE)` so authors can set a processing deadline |
 | `getTaskAssignmentContext` | `Optional.ofNullable(AssignmentContextInputElement._formatValue(configuration.assignmentContext))`, the responsible group of people (Personenkreis) for reassignment |
+| `getTaskAssigneePermissions` | only if the assignee needs more than reading the instance and editing its tasks, as in `InstanceAssignmentActionNodeV1`; pass the same list to `resolveAssignee`, otherwise the task can go to someone who cannot work on it |
 | `getStaffTaskView` | layout, events and initial values of the task view |
 | `onEventFromStaffTaskView` | complete (or update) the task for an offered event |
 | `unavailableStaffTaskEvent` | German message for an event that is no longer offered |

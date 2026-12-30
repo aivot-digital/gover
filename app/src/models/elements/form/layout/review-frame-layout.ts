@@ -48,6 +48,7 @@ export interface ReviewFrameLayout extends BaseInputElement<ElementType.ReviewFr
     showStatusLabel: boolean | null | undefined;
     instruction: string | null | undefined;
     request?: string | null;
+    participantComment?: string | null;
     history?: ReviewFrameHistoryEntry[] | null;
     details: string | null | undefined;
     detailsTitle: string | null | undefined;

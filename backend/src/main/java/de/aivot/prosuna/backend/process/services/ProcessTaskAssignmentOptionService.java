@@ -19,8 +19,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.PROCESS_INSTANCE_EDIT_TASK;
-
 /**
  * Lists the people a staff task can be reassigned to, with the members of the Personenkreis that the task's process
  * node defines first. Dynamic groups use the references from assignment time. The Personenkreis only groups the options and never restricts them.
@@ -31,8 +29,6 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 @Service
 public class ProcessTaskAssignmentOptionService {
     private static final Logger logger = LoggerFactory.getLogger(ProcessTaskAssignmentOptionService.class);
-    // Same membership rule as the automatic assignment of staff tasks.
-    private static final List<String> ASSIGNMENT_CONTEXT_PERMISSIONS = List.of(PROCESS_INSTANCE_EDIT_TASK);
 
     private final ProcessAssignmentService processAssignmentService;
     private final AssignmentContextAssigneeResolverService assigneeResolverService;
@@ -85,7 +81,8 @@ public class ProcessTaskAssignmentOptionService {
             return contextForTask
                     .map(context -> assigneeResolverService.filterToAssignmentContext(
                             node.getProcessId(), node.getProcessVersion(), context,
-                            ASSIGNMENT_CONTEXT_PERMISSIONS, eligibleUserIds))
+                            // Same permissions as the automatic assignment of the task.
+                            definition.getTaskAssigneePermissions(), eligibleUserIds))
                     .orElse(Set.of());
         } catch (ResponseException | RuntimeException e) {
             // Grouping is a convenience: an unreadable configuration must not prevent the reassignment.

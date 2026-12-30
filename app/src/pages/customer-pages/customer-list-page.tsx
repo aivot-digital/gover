@@ -44,11 +44,11 @@ export function CustomerListPage() {
     const dispatch = useAppDispatch();
 
     const [failedToLoad, setFailedToLoad] = useState(false);
+    const [isDisabled, setIsDisabled] = useState(false);
     const [forms, setForms] = useState<FormCustomerListResponseDTO[]>();
     const [search, setSearch] = useState('');
 
     const provider = useAppSelector(selectSystemConfigValue(SystemConfigKeys.provider.name));
-    const disableProsunaListingPage = useAppSelector(selectSystemConfigValue(SystemConfigKeys.provider.listingPage.disableProsunaListingPage));
     const metaDialog = useAppSelector((state) => state.app.showDialog);
 
     useEffect(() => {
@@ -60,6 +60,12 @@ export function CustomerListPage() {
                 .sort((a, b) => a.title.localeCompare(b.title, 'de')))
             .then(setForms)
             .catch((err) => {
+                // The backend answers with 404 when the public form index is disabled in the system settings.
+                if (isApiError(err) && err.status === 404) {
+                    setIsDisabled(true);
+                    return;
+                }
+
                 if (isApiError(err) && err.displayableToUser) {
                     dispatch(showErrorSnackbar(err.message));
                 } else {
@@ -84,7 +90,7 @@ export function CustomerListPage() {
                 <NotFoundPage />
             </>
         );
-    } else if (disableProsunaListingPage == 'true') {
+    } else if (isDisabled) {
         return (
             <>
                 <MetaElement
