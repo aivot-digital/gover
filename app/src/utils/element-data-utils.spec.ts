@@ -1,6 +1,13 @@
 import {describe, expect, it} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
-import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue, resolveComputedElementSubStateStates} from '../models/element-data';
+import {
+    type AuthoredElementValues,
+    ComputedElementValueSource,
+    createDerivedRuntimeElementData,
+    literalAuthoredValue,
+    resolveComputedElementSubStateStates,
+    toLiteralAuthoredElementValues,
+} from '../models/element-data';
 import {
     applyElementErrorSuppressions,
     cleanAuthoredElementValues,
@@ -441,10 +448,45 @@ describe('replicating container error suppression', () => {
         const previousValues = {rows: literalAuthoredValue([{id: 'row-1', values: {}}])};
         const nextValues = {rows: literalAuthoredValue([{id: 'row-1', values: {'choice-city': literalAuthoredValue('correct')}}])};
 
-        const targets = collectChangedElementErrorSuppressionTargets(definition, previousValues, nextValues, elementStates);
+        const displayedData = createDerivedRuntimeElementData({elementStates});
 
-        const suppressed = applyElementErrorSuppressions(createDerivedRuntimeElementData({elementStates}), targets);
+        const targets = collectChangedElementErrorSuppressionTargets(definition, previousValues, nextValues, displayedData);
+
+        const suppressed = applyElementErrorSuppressions(displayedData, targets);
         expect(resolveComputedElementSubStateStates(suppressed.elementStates.rows!.subStates![0])['choice-city']!.error).toBeNull();
+    });
+
+    it('should compare the first change in rows that the server computed with their displayed values', () => {
+        const frame = (child: unknown) => ({
+            id: `choice-${(child as AnyElement).id}`,
+            type: ElementType.ReviewFrame,
+            children: [child],
+        });
+        const pets = {id: 'pets', type: ElementType.ReplicatingContainer, children: [frame({id: 'petName', type: ElementType.Text})]};
+        const definition = {
+            ...root,
+            children: [{...rows, children: [frame({id: 'city', type: ElementType.Text}), frame(pets)]}],
+        } as AnyElement;
+        const computedRow = (id: string) => ({id, values: {
+            city: 'Musterstadt', 'choice-city': null, 'choice-pets': 'correct', pets: [{id: `pet-of-${id}`, values: {petName: 'Rex'}}],
+        }});
+        const displayedData = createDerivedRuntimeElementData({effectiveValues: {rows: [computedRow('row-1'), computedRow('row-2')]}});
+        // The form enters the displayed rows together with the change.
+        const collectTargets = (change: AuthoredElementValues) => collectChangedElementErrorSuppressionTargets(
+            definition,
+            {},
+            normalizeReplicatingContainerValues(definition, {rows: literalAuthoredValue([
+                {id: 'row-1', values: {...toLiteralAuthoredElementValues(computedRow('row-1').values), ...change}},
+                computedRow('row-2'),
+                {id: 'added', values: {}},
+            ])}),
+            displayedData,
+        ).map((target) => [...target.parentRows.map((row) => row.rowId), target.elementId].join('/'));
+
+        expect(collectTargets({'choice-city': literalAuthoredValue('correct')})).toEqual(['rows', 'row-1/choice-city']);
+        expect(collectTargets({pets: literalAuthoredValue([{id: 'pet-of-row-1', values: {
+            petName: literalAuthoredValue('Rex'), 'choice-petName': literalAuthoredValue('correct'),
+        }}])})).toEqual(['rows', 'row-1/choice-pets', 'row-1/pets', 'row-1/pet-of-row-1/choice-petName']);
     });
 
     it('should treat a deleted row as a container change without suppressing remaining row children', () => {

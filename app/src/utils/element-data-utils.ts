@@ -261,23 +261,24 @@ export interface ElementErrorSuppressionTarget {
 }
 
 /**
- * @param elementStates the states of the displayed elements, because a dynamic structure can contain other children than
- *     the definition, also in each row
- * @param includeNewRows whether the values of rows that the previous values lack count as changed, e.g. because the
+ * @param displayedData the derived data of the form before the change, because a dynamic structure can contain other
+ *     children than the definition, also in each row, and because the previous values lack the rows that only the server
+ *     computed so far
+ * @param includeNewRows whether all values of rows that the previous values lack count as changed, e.g. because the
  *     server restored and changed a removed row
  */
 export function collectChangedElementErrorSuppressionTargets(
     rootElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
-    elementStates: ComputedElementStates = {},
+    displayedData: DerivedRuntimeElementData = createDerivedRuntimeElementData(),
     includeNewRows: boolean = false,
 ): ElementErrorSuppressionTarget[] {
     return collectChangedElementErrorSuppressionTargetsRecursively(
         rootElement,
         previousAuthoredElementValues,
         nextAuthoredElementValues,
-        elementStates,
+        displayedData,
         [],
         includeNewRows,
     );
@@ -287,11 +288,11 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     definedElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
-    elementStates: ComputedElementStates,
+    displayedData: DerivedRuntimeElementData,
     parentRows: ElementErrorSuppressionRow[],
     includeNewRows: boolean,
 ): ElementErrorSuppressionTarget[] {
-    const currentElement: AnyElement = elementStates[definedElement.id]?.override ?? definedElement;
+    const currentElement = resolveOverride(definedElement, displayedData);
     const previousValue = previousAuthoredElementValues[currentElement.id];
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
@@ -308,17 +309,20 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
         const nextLiteralValue = getLiteralAuthoredValue<unknown[]>(nextValue);
         const previousRows = Array.isArray(previousLiteralValue) ? previousLiteralValue : [];
         const nextRows = Array.isArray(nextLiteralValue) ? nextLiteralValue : [];
+        const displayedValue = displayedData.effectiveValues[currentElement.id];
+        const displayedRows = Array.isArray(displayedValue) ? displayedValue : [];
 
         for (let nextRowIndex = 0; nextRowIndex < nextRows.length; nextRowIndex++) {
             const nextRow = nextRows[nextRowIndex];
+            const displayedRow = resolvePreviousReplicatingContainerRow(displayedRows, nextRow, nextRowIndex);
             const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex) ??
-                (includeNewRows ? {} : undefined);
+                (includeNewRows ? {} : displayedRow);
             if (previousRow === undefined) {
                 continue;
             }
 
-            const previousRowValues = resolveReplicatingContainerElementValues(previousRow);
-            const nextRowValues = resolveReplicatingContainerElementValues(nextRow);
+            const previousRowValues = resolveComparableRowValues(currentElement, previousRow);
+            const nextRowValues = resolveComparableRowValues(currentElement, nextRow);
             if (previousRowValues == null || nextRowValues == null) {
                 continue;
             }
@@ -333,15 +337,18 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 },
             ];
 
-            const rowStates = resolveComputedElementSubStateStates(
-                resolveComputedElementSubState(elementStates[currentElement.id]?.subStates, rowId, nextRowIndex),
-            );
+            const displayedRowData = createDerivedRuntimeElementData({
+                effectiveValues: resolveReplicatingContainerElementValues(displayedRow) ?? {},
+                elementStates: resolveComputedElementSubStateStates(
+                    resolveComputedElementSubState(displayedData.elementStates[currentElement.id]?.subStates, rowId, nextRowIndex),
+                ),
+            });
             for (const child of currentElement.children ?? []) {
                 targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                     child,
                     previousRowValues,
                     nextRowValues,
-                    rowStates,
+                    displayedRowData,
                     nextParentRows,
                     includeNewRows,
                 ));
@@ -358,7 +365,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 child,
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
-                elementStates,
+                displayedData,
                 parentRows,
                 includeNewRows,
             ));
@@ -376,6 +383,15 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     return targets;
+}
+
+/** Rows that only the server computed so far contain plain values, also in the lists of a row, unlike entered ones. */
+function resolveComparableRowValues(container: ReplicatingContainerLayout, row: unknown): AuthoredElementValues | null {
+    const values = resolveAuthoredReplicatingContainerElementValues(row);
+    return values == null ? null : (container.children ?? []).reduce(
+        (rowValues, child) => normalizeReplicatingContainerValues(child, rowValues),
+        values,
+    );
 }
 
 function resolvePreviousReplicatingContainerRow(previousRows: any[], nextRow: any, nextRowIndex: number): any | undefined {

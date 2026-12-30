@@ -101,6 +101,8 @@ interface ElementDerivationContextProps {
 }
 
 export interface ElementDerivationContextHandle {
+    /** The derived data that the form shows. */
+    derivedData: DerivedRuntimeElementData;
     replaceAuthoredElementValues: (newData: AuthoredElementValues) => Promise<DerivedRuntimeElementData>;
     validate: () => Promise<DerivedRuntimeElementData>;
 }
@@ -312,7 +314,7 @@ export const ElementDerivationContext = forwardRef<
             element,
             latestData.authoredElementValues,
             normalizedNewData,
-            patchedDerivedData.elementStates,
+            latestData.baseDerivedData,
         );
 
         if (changedErrorSuppressionTargets.length > 0) {
@@ -472,6 +474,7 @@ export const ElementDerivationContext = forwardRef<
     };
 
     useImperativeHandle(ref, () => ({
+        derivedData,
         replaceAuthoredElementValues,
         validate: () => handleValidationDerive(authoredElementValues, []),
     }));
