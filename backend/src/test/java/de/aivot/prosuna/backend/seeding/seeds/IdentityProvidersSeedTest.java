@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.seeding.seeds;
 
 import de.aivot.prosuna.backend.identity.entities.IdentityProviderEntity;
 import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
+import de.aivot.prosuna.backend.identity.models.IdentityAttributeMapping;
 import de.aivot.prosuna.backend.identity.repositories.IdentityProviderRepository;
 import de.aivot.prosuna.backend.models.config.KeycloakConfig;
 import org.junit.jupiter.api.Test;
@@ -59,7 +60,7 @@ class IdentityProvidersSeedTest {
         assertEquals("bayernid-stage", hint(bayernIdStage));
         assertEquals(List.of("email", "profile", "openid", "bayernid"), bayernIdStage.getDefaultScopes());
         assertEquals("bPK2", bayernIdStage.getUniqueIdAttribute());
-        assertEquals(25, bayernIdStage.getAttributes().size());
+        assertEquals(28, bayernIdStage.getAttributes().size());
 
         var mukProduction = providers.getAllValues().getLast();
         assertEquals(IdentityProviderType.MUK, mukProduction.getType());
@@ -72,6 +73,9 @@ class IdentityProvidersSeedTest {
             assertFalse(provider.getIsEnabled());
             assertEquals("S256", provider.getPkceMethod());
             assertEquals("app", provider.getClientId());
+            // The key identifies an attribute in forms and in the identity data, so duplicates would hide values.
+            var attributeKeys = provider.getAttributes().stream().map(IdentityAttributeMapping::getKeyInData).toList();
+            assertEquals(attributeKeys.stream().distinct().toList(), attributeKeys);
             assertEquals("https://auth.example.com/kc/realms/customer/protocol/openid-connect/auth", provider.getAuthorizationEndpoint());
             assertEquals("https://auth.example.com/kc/realms/customer/protocol/openid-connect/token", provider.getTokenEndpoint());
             assertEquals("https://auth.example.com/kc/realms/customer/protocol/openid-connect/userinfo", provider.getUserinfoEndpoint());

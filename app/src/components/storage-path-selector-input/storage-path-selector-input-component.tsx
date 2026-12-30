@@ -103,6 +103,26 @@ function containsTemplateTag(path: string | null | undefined): boolean {
         path?.includes('{#') === true;
 }
 
+/**
+ * Whether the path of a folder would not be used as it is written. The path of a storage target is a template: "#"
+ * stands for the number of a file, a template tag is evaluated, and "%" starts an encoded character. Files meant for
+ * a folder with such a name would be stored in another folder or not at all.
+ */
+function isReadAsTemplate(path: string): boolean {
+    return path.includes('#') || path.includes('%') || containsTemplateTag(path);
+}
+
+/**
+ * Why a folder cannot be taken over by a click, if it cannot. A typed path may use "#" and template tags on
+ * purpose. A folder selected by a click is meant as it is, which a path that is read as a template cannot express.
+ */
+function getFolderSelectDisabledReason(path: string): string | undefined {
+    return isReadAsTemplate(path)
+        ? 'Dieser Ordner kann nicht ausgewählt werden, weil sein Pfad „#“, „%“ oder einen Vorlagenausdruck enthält. '
+        + 'Prosuna würde den Pfad anders lesen, als er geschrieben ist.'
+        : undefined;
+}
+
 function normalizeAllowedTypes(types: StorageProviderType[] | null | undefined): StorageProviderType[] {
     return types ?? StorageProviderTypes;
 }
@@ -267,9 +287,15 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
             return;
         }
 
+        const folderPath = normalizeDirectoryPath(path) ?? ROOT_PATH;
+        if (getFolderSelectDisabledReason(folderPath) != null) {
+            // The explorer does not offer such a folder and states the reason there.
+            return;
+        }
+
         onChange({
             storageProviderId: value.storageProviderId,
-            path: normalizeDirectoryPath(path) ?? ROOT_PATH,
+            path: folderPath,
         });
         setIsDialogOpen(false);
     };
@@ -490,6 +516,7 @@ export function StoragePathSelectorInputComponent(props: StoragePathSelectorInpu
                                 initialPath={explorerPath}
                                 onFolderSelect={handleFolderSelect}
                                 folderSelectLabel="Diesen Ordner auswählen"
+                                getFolderSelectDisabledReason={getFolderSelectDisabledReason}
                                 disableFileDialog
                                 showTopNavigationBar
                                 minGridHeight={480}

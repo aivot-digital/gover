@@ -4,9 +4,11 @@ import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.p
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.controllers.ProcessInstanceTaskController;
+import de.aivot.prosuna.backend.process.dtos.ProcessInstanceReassignRequestDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider;
+import de.aivot.prosuna.backend.process.services.ProcessAssignmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceRestartService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
@@ -49,6 +51,8 @@ class ProcessInstanceTaskControllerTest {
     @Mock
     private de.aivot.prosuna.backend.process.services.ProcessListService listService;
 
+    private final ProcessTaskExecutionService execution = passthrough();
+    private final ProcessAssignmentService assignmentService = mock(ProcessAssignmentService.class);
     private ProcessInstanceTaskController controller;
     private Jwt jwt;
 
@@ -60,9 +64,9 @@ class ProcessInstanceTaskControllerTest {
                 userService,
                 processInstanceTaskService,
                 restartService,
-                permissionService, mock(de.aivot.prosuna.backend.process.services.ProcessAssignmentService.class),
+                permissionService, assignmentService,
                 listService,
-                passthrough(),
+                execution,
                 mock(de.aivot.prosuna.backend.process.services.ProcessTaskAssignmentOptionService.class)
         );
 
@@ -90,6 +94,22 @@ class ProcessInstanceTaskControllerTest {
         when(userService.fromJWT(jwt)).thenReturn(java.util.Optional.empty());
         org.junit.jupiter.api.Assertions.assertThrows(ResponseException.class, () -> controller.countAssignedTasks(jwt));
         verifyNoInteractions(listService);
+    }
+
+    @Test
+    void reassign_ShouldNotRequireTheTaskToBeProcessable() throws Exception {
+        var task = createTask(ProcessTaskStatus.Paused);
+        var user = mock(UserEntity.class);
+        when(user.getId()).thenReturn("user-1");
+        when(userService.fromJWT(jwt)).thenReturn(Optional.of(user));
+        when(processInstanceTaskService.retrieve(task.getId())).thenReturn(Optional.of(task));
+        when(assignmentService.reassignTask(user, task.getId(), "recipient")).thenReturn(task);
+
+        assertSame(task, controller.reassign(jwt, task.getId(), new ProcessInstanceReassignRequestDTO("recipient")));
+
+        // execute() rejects paused tasks and tasks of failed instances, which still block deleting their assignee.
+        verify(execution).executeOnOpenTask(eq(task.getProcessInstanceId()), eq(task.getId()), any(), any());
+        verify(processInstanceTaskService).authorizeStaffMutation("user-1", task.getProcessInstanceId(), task.getId());
     }
 
     @Test

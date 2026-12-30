@@ -2,8 +2,6 @@ package de.aivot.prosuna.backend.user.services;
 
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
-import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.models.KeycloakUser;
 import de.aivot.prosuna.backend.user.permissions.UserPermissionProvider;
@@ -27,8 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -48,7 +44,6 @@ class UserServiceTest {
         var keycloakApiService = mock(KeyCloakApiService.class);
         var importedUserSystemRoleService = mock(ImportedUserSystemRoleService.class);
         var permissionService = mock(PermissionService.class);
-        var processInstanceTaskRepository = mock(ProcessInstanceTaskRepository.class);
         var userRepository = mock(UserRepository.class);
 
         when(keycloakApiService.retrieveUser("user-1"))
@@ -68,8 +63,6 @@ class UserServiceTest {
                 keycloakApiService,
                 importedUserSystemRoleService,
                 permissionService,
-                mock(ProcessInstanceRepository.class),
-                processInstanceTaskRepository,
                 mock(UserPurgeService.class),
                 userRepository
         );
@@ -119,8 +112,7 @@ class UserServiceTest {
     @Test
     void performDeleteRejectsAccountsWithOpenTasks() throws ResponseException {
         var fixture = createDeleteFixture(activeUser("user-2", 2));
-        when(fixture.processInstanceTaskRepository().countByAssignedUserIdAndStatusIn(anyString(), anyCollection()))
-                .thenReturn(1L);
+        when(fixture.userPurgeService().hasOpenTasks("user-2")).thenReturn(true);
 
         assertNothingDeleted(fixture, "Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Aufgaben zugewiesen sind.");
     }
@@ -128,8 +120,7 @@ class UserServiceTest {
     @Test
     void performDeleteRejectsAccountsWithOpenCases() throws ResponseException {
         var fixture = createDeleteFixture(activeUser("user-2", 2));
-        when(fixture.processInstanceRepository().countByAssignedUserIdAndStatusIn(anyString(), anyCollection()))
-                .thenReturn(1L);
+        when(fixture.userPurgeService().hasOpenInstances("user-2")).thenReturn(true);
 
         assertNothingDeleted(fixture, "Das Konto kann nicht gelöscht werden, da noch nicht abgeschlossene Vorgänge zugewiesen sind.");
     }
@@ -236,8 +227,6 @@ class UserServiceTest {
     private DeleteFixture createDeleteFixture(UserEntity user) throws ResponseException {
         var keycloakApiService = mock(KeyCloakApiService.class);
         var importedUserSystemRoleService = mock(ImportedUserSystemRoleService.class);
-        var processInstanceRepository = mock(ProcessInstanceRepository.class);
-        var processInstanceTaskRepository = mock(ProcessInstanceTaskRepository.class);
         var userPurgeService = mock(UserPurgeService.class);
         var userRepository = mock(UserRepository.class);
 
@@ -248,15 +237,11 @@ class UserServiceTest {
                         keycloakApiService,
                         importedUserSystemRoleService,
                         mock(PermissionService.class),
-                        processInstanceRepository,
-                        processInstanceTaskRepository,
                         userPurgeService,
                         userRepository
                 ),
                 user,
                 keycloakApiService,
-                processInstanceRepository,
-                processInstanceTaskRepository,
                 userPurgeService,
                 userRepository,
                 importedUserSystemRoleService
@@ -267,8 +252,6 @@ class UserServiceTest {
             UserService service,
             UserEntity user,
             KeyCloakApiService keycloakApiService,
-            ProcessInstanceRepository processInstanceRepository,
-            ProcessInstanceTaskRepository processInstanceTaskRepository,
             UserPurgeService userPurgeService,
             UserRepository userRepository,
             ImportedUserSystemRoleService importedUserSystemRoleService
@@ -279,7 +262,6 @@ class UserServiceTest {
         var keycloakApiService = mock(KeyCloakApiService.class);
         var importedUserSystemRoleService = mock(ImportedUserSystemRoleService.class);
         var permissionService = mock(PermissionService.class);
-        var processInstanceTaskRepository = mock(ProcessInstanceTaskRepository.class);
         var userRepository = mock(UserRepository.class);
         var jwt = new Jwt(
                 "token-value",
@@ -323,8 +305,6 @@ class UserServiceTest {
                         keycloakApiService,
                         importedUserSystemRoleService,
                         permissionService,
-                        mock(ProcessInstanceRepository.class),
-                        processInstanceTaskRepository,
                         mock(UserPurgeService.class),
                         userRepository
                 ),
