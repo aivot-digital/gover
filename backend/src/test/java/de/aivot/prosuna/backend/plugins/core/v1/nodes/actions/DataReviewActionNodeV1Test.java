@@ -2081,6 +2081,27 @@ class DataReviewActionNodeV1Test {
         rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000002").setValues(new AuthoredElementValues().putLiteral("name", "Tom")));
         staffEvent(EVENT_ACCEPT, update);
         assertEquals(List.of(kim, Map.of("name", "Tom"), robin), task.getProcessData().get("people"));
+
+        // A further row must not empty the new address in its place, also if both lists are reviewed. With an address of its
+        // own, it gets its own place.
+        configuration.internalInformation = null;
+        configuration.dataDefinition = group("data", addresses, rows);
+        for (var streetOfRobin : Arrays.asList(null, "Weg 3")) {
+            task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
+            update = staffView().data().putLiteral(choice("children"), "correct").putLiteral(choice("addresses"), "corrected").putLiteral(note("addresses"), "Fehlte");
+            rows(update).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+            if (streetOfRobin != null) {
+                rows(update).getLast().getValues().putLiteral("street", streetOfRobin).putLiteral(choice("street"), "corrected").putLiteral(note("street"), "Laut Akte");
+            }
+            streets = addressRows(update);
+            streets.getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
+            streets.addFirst(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
+                    .setValues(new AuthoredElementValues().putLiteral("reviewedStreet", "Weg 2").putLiteral(choice("reviewedStreet"), "correct")));
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(streetOfRobin == null ? List.of(Map.of("street", "Weg 2"), Map.of("street", "Weg 1", "ref", 1))
+                    : List.of(Map.of("street", "Weg 2"), Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 3")), task.getProcessData().get("addresses"));
+            assertEquals(streetOfRobin == null ? List.of(robin, kim) : Arrays.asList(null, kim, robin), task.getProcessData().get("people"));
+        }
     }
 
     private static List<ReplicatingContainerLayoutElementValue> addressRows(AuthoredElementValues data) {

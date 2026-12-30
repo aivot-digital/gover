@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 /**
  * Builds the outbound destination payload from authored element values and the element tree.
@@ -208,15 +209,19 @@ public class ElementDataTransformService {
          * Another list can also address longer arrays. The deciding list has not removed their further rows, so they stay.
          * They take the place of its new rows, which would otherwise leave empty entries in the longer arrays, unless the
          * other list has a new row for them as well.
+         *
+         * @param separateIndices the further rows that must not take the place of a new row
          */
         @Nonnull
-        private RowOrder withFurtherRows(@Nonnull List<Integer> otherIndices) {
-            var furtherIndices = new LinkedList<>(otherIndices.stream().filter(index -> index >= originalSize).toList());
+        private RowOrder withFurtherRows(@Nonnull List<Integer> otherIndices, @Nonnull Set<Integer> separateIndices) {
+            var furtherIndices = new ArrayList<>(otherIndices.stream().filter(index -> index >= originalSize).toList());
+            var pairingIndices = new LinkedList<>(furtherIndices.stream().filter(index -> !separateIndices.contains(index)).toList());
             var pairedRows = Collections.frequency(otherIndices, -1);
             var allIndices = new ArrayList<Integer>();
             for (var index : indices) {
-                allIndices.add(index >= 0 || pairedRows-- > 0 || furtherIndices.isEmpty() ? index : furtherIndices.removeFirst());
+                allIndices.add(index >= 0 || pairedRows-- > 0 || pairingIndices.isEmpty() ? index : pairingIndices.removeFirst());
             }
+            furtherIndices.removeAll(allIndices);
             allIndices.addAll(furtherIndices);
             return new RowOrder(allIndices, originalSize);
         }
@@ -280,8 +285,26 @@ public class ElementDataTransformService {
                 .findFirst()
                 .orElse(null);
         if (sharedOrder != null) {
-            var order = sharedOrder.withFurtherRows(currentIndices).indices();
+            // A further row that also has a value for the array of the deciding list is another row than the new one there.
+            var separateIndices = new HashSet<Integer>();
+            for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+                var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
+                if (currentIndices.get(rowIndex) >= sharedOrder.originalSize() && rowValues != null
+                        && findSharedInputs(replicatingContainer, elementState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders)
+                        .anyMatch(id -> rowValues.get(id) != null)) {
+                    separateIndices.add(currentIndices.get(rowIndex));
+                }
+            }
+            var order = sharedOrder.withFurtherRows(currentIndices, separateIndices).indices();
             rows = arrangeRows(rows, currentIndices, order);
+            for (var rowIndex = 0; rowIndex < sharedOrder.indices().size(); rowIndex++) {
+                // The new row keeps its values, which the further row in its place does not have.
+                if (sharedOrder.indices().get(rowIndex) < 0 && order.get(rowIndex) >= 0
+                        && resolveReplicatingContainerItemValues(rows.get(rowIndex)) instanceof Map<String, Object> rowValues) {
+                    findSharedInputs(replicatingContainer, elementState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders)
+                            .forEach(rowValues::remove);
+                }
+            }
             currentIndices = order;
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
@@ -351,12 +374,7 @@ public class ElementDataTransformService {
             if (rowValues == null) {
                 continue;
             }
-            var idsBySegments = new LinkedHashMap<List<String>, List<String>>();
-            var rowStates = resolveReplicatingContainerItemStates(containerState, rows.get(rowIndex), rowIndex);
-            for (var child : replicatingContainer.getChildren()) {
-                collectWildcardListSegments(child, rowStates, replicationIndices,
-                        (segments, id) -> idsBySegments.computeIfAbsent(segments, key -> new ArrayList<>()).add(id));
-            }
+            var idsBySegments = findRowInputs(replicatingContainer, containerState, rows.get(rowIndex), rowIndex, replicationIndices);
             var currentIndex = currentIndices.get(rowIndex);
             var isNewEmptyRow = currentIndex < 0 && idsBySegments.values().stream().flatMap(List::stream).allMatch(id -> rowValues.get(id) == null);
             var currentRowValues = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex).getValues() : null;
@@ -371,6 +389,36 @@ public class ElementDataTransformService {
                 }
             }
         }
+    }
+
+    /** The IDs of the inputs in a row by the path of the array that they address. */
+    @Nonnull
+    private Map<List<String>, List<String>> findRowInputs(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                                          @Nullable ComputedElementState containerState,
+                                                          @Nullable Object row,
+                                                          int rowIndex,
+                                                          @Nonnull List<Integer> replicationIndices) {
+        var idsBySegments = new LinkedHashMap<List<String>, List<String>>();
+        var rowStates = resolveReplicatingContainerItemStates(containerState, row, rowIndex);
+        for (var child : replicatingContainer.getChildren()) {
+            collectWildcardListSegments(child, rowStates, replicationIndices,
+                    (segments, id) -> idsBySegments.computeIfAbsent(segments, key -> new ArrayList<>()).add(id));
+        }
+        return idsBySegments;
+    }
+
+    /** The IDs of the inputs in a row that address an array whose rows another list has decided. */
+    @Nonnull
+    private Stream<String> findSharedInputs(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                            @Nullable ComputedElementState containerState,
+                                            @Nullable Object row,
+                                            int rowIndex,
+                                            @Nonnull List<String> payloadPath,
+                                            @Nonnull List<Integer> replicationIndices,
+                                            @Nonnull Map<List<String>, RowOrder> rowOrders) {
+        return findRowInputs(replicatingContainer, containerState, row, rowIndex, replicationIndices).entrySet().stream()
+                .filter(entry -> rowOrders.containsKey(append(payloadPath, entry.getKey())))
+                .flatMap(entry -> entry.getValue().stream());
     }
 
     /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */
