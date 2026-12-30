@@ -37,7 +37,7 @@ import {
     ProcessTaskInputSaveState,
     ProcessTaskInputSaveStateChip,
 } from './components/process-task-input-save-state-chip';
-import {applyElementErrorSuppressions, applyReplacedInputs, collectChangedElementErrorSuppressionTargets} from '../../../../utils/element-data-utils';
+import {applyElementErrorSuppressions, collectChangedElementErrorSuppressionTargets} from '../../../../utils/element-data-utils';
 import {deepEquals} from '../../../../utils/equality-utils';
 import {ConfirmDialog} from '../../../../dialogs/confirm-dialog/confirm-dialog';
 import {AuthService} from '../../../../services/auth-service';
@@ -94,6 +94,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const [submittingEvent, setSubmittingEvent] = useState(false);
     const submittingRef = useRef(false);
     const derivationContextRef = useRef<ElementDerivationContextHandle>(null);
+    const takingOverReplacedInputsRef = useRef(false);
     const skipChangeBlockerRef = useRef(false);
     const deadlineExceededRef = useRef(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
@@ -445,6 +446,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         storedFileItemsRef.current = new Map();
         isResolvingBlockedNavigationRef.current = false;
         submittingRef.current = false;
+        takingOverReplacedInputsRef.current = false;
         setSubmittingEvent(false);
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
@@ -724,7 +726,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     navigate('/tasks');
                 }, 1);
             })
-            .catch((err) => {
+            .catch(async (err) => {
                 if (session !== taskSessionRef.current || handleBlockedTask(err)) {
                     return;
                 }
@@ -732,10 +734,12 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
                     if (err.details.replacedInputs != null) {
-                        eventPayload = applyReplacedInputs(eventPayload, err.details.replacedInputs);
-                        latestTaskInputDataRef.current = eventPayload;
-                        setTaskInputData(eventPayload);
-                        setTaskInputDataSaveState(ProcessTaskInputSaveState.Waiting);
+                        // Nobody may decide about the replaced inputs before the form shows them.
+                        takingOverReplacedInputsRef.current = true;
+                        await derivationContextRef.current?.takeOverReplacedInputs(err.details.replacedInputs);
+                        if (session !== taskSessionRef.current) return;
+                        takingOverReplacedInputsRef.current = false;
+                        eventPayload = latestTaskInputDataRef.current;
                     }
                     rejectedEventPayloadRef.current = eventPayload;
                     setDerivedErrors(err.details);
@@ -773,7 +777,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             return;
         }
 
-        if (submittingEvent || deadlineExceededRef.current) {
+        if ((submittingEvent && !takingOverReplacedInputsRef.current) || deadlineExceededRef.current) {
             return;
         }
 

@@ -1,8 +1,8 @@
 import React from 'react';
-import {fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {createMemoryRouter, Outlet, RouterProvider} from 'react-router-dom';
-import {describe, expect, it, vi} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../../../data/element-type/element-type';
 import {
     type AuthoredElementValues,
@@ -94,6 +94,99 @@ function rejection(details: Partial<DerivedRuntimeElementData>) {
         details: createDerivedRuntimeElementData(details),
     };
 }
+
+describe.each<Audience>(['staff', 'customer'])('Inputs that the server replaced when it rejected an event (%s)', (audience) => {
+    const institution = {id: 'institution', type: ElementType.Text, label: 'Schule'};
+    const choice = {id: 'choice', type: ElementType.Text, label: 'Bewertung'};
+    const initial = {
+        institution: literalAuthoredValue('A-1'),
+        choice: literalAuthoredValue('correct'),
+        bindings: literalAuthoredValue({institution: 'school'}),
+    };
+    const current = {
+        institution: literalAuthoredValue('B-2'),
+        bindings: literalAuthoredValue({institution: 'employer'}),
+    };
+    const replacedInputs = {
+        ...current,
+        choice: null,
+        // Names the fields for the message of the rejection, so the next derivation replaces it again.
+        bindings: literalAuthoredValue({institution: 'employer', replaced: ['Arbeitgeber']}),
+    };
+
+    /** The dynamic structure shows the field of the data that the inputs are bound to, and the server locks it. */
+    const deriveLikeTheServer: Derive = async (values) => {
+        const bindings = getLiteralElementValue<{institution: string; replaced?: string[]}>(values, 'bindings');
+        const isEmployer = bindings?.institution === 'employer';
+        return createDerivedRuntimeElementData({
+            effectiveValues: {institution: isEmployer ? 'B-2' : 'A-1', choice: getLiteralElementValue(values, 'choice')},
+            elementStates: {
+                root: {},
+                choice: {},
+                institution: {
+                    disabled: true,
+                    override: {...institution, label: isEmployer ? 'Arbeitgeber' : 'Schule'} as AnyElement,
+                },
+            },
+            ...(bindings?.replaced == null ? {} : {replacedInputs: {bindings: current.bindings}}),
+        });
+    };
+
+    beforeEach(() => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it('shows the fields of the replaced inputs before the next decision', async () => {
+        const {deriveTask, send} = openTask(audience, [institution, choice], initial, deriveLikeTheServer);
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Schule/})).toHaveValue('A-1'));
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Bewertung/})).toBeEnabled());
+        const derivation = Promise.withResolvers<void>();
+        deriveTask.mockImplementationOnce(async (values) => {
+            await derivation.promise;
+            return await deriveLikeTheServer(values);
+        });
+        send.mockRejectedValue(rejection({replacedInputs, elementStates: {choice: {error: 'Bewertung fehlt.'}}}));
+
+        const accept = screen.getByRole('button', {name: 'Akzeptieren'});
+        fireEvent.click(accept);
+        await waitFor(() => expect(deriveTask).toHaveBeenLastCalledWith({institution: replacedInputs.institution, bindings: replacedInputs.bindings}));
+        expect(accept.closest('[inert]')).toBeInTheDocument();
+        fireEvent.click(accept);
+        expect(send).toHaveBeenCalledOnce();
+
+        await act(async () => derivation.resolve());
+        await waitFor(() => expect(accept.closest('[inert]')).toBeNull());
+        expect(screen.getByRole('textbox', {name: /Arbeitgeber/})).toHaveValue('B-2');
+        expect(screen.getByRole('textbox', {name: /Arbeitgeber/})).toBeDisabled();
+        expect(screen.queryByRole('textbox', {name: /Schule/})).not.toBeInTheDocument();
+        expect(screen.getByRole('textbox', {name: /Bewertung/})).toHaveValue('');
+        expect(screen.getAllByText('Bewertung fehlt.')).not.toHaveLength(0);
+
+        fireEvent.click(accept);
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(send).toHaveBeenLastCalledWith(current, 'accept');
+    });
+
+    it('keeps the inputs of the shown fields if they cannot be derived again', async () => {
+        const {deriveTask, send} = openTask(audience, [institution, choice], initial, deriveLikeTheServer);
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Bewertung/})).toBeEnabled());
+        deriveTask.mockRejectedValueOnce(new Error('network'));
+        send.mockRejectedValue(rejection({replacedInputs}));
+
+        const accept = screen.getByRole('button', {name: 'Akzeptieren'});
+        fireEvent.click(accept);
+        await waitFor(() => expect(deriveTask).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(accept.closest('[inert]')).toBeNull());
+        expect(screen.getByRole('textbox', {name: /Schule/})).toHaveValue('A-1');
+        expect(screen.getByRole('textbox', {name: /Bewertung/})).toHaveValue('correct');
+
+        // The server has to reject these inputs again, because nobody has seen the ones that replace them.
+        fireEvent.click(accept);
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(send).toHaveBeenLastCalledWith(initial, 'accept');
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Arbeitgeber/})).toHaveValue('B-2'));
+    });
+});
 
 describe('Rating errors of a rejected event in list rows', () => {
     const frame = (id: string, label: string) => ({

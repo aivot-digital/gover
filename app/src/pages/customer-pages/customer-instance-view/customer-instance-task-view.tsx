@@ -15,7 +15,7 @@ import {
     type DerivedRuntimeElementData,
     isDerivedRuntimeElementData,
 } from '../../../models/element-data';
-import {ElementDerivationContext} from '../../../modules/elements/components/element-derivation-context';
+import {ElementDerivationContext, type ElementDerivationContextHandle} from '../../../modules/elements/components/element-derivation-context';
 import {
     type FormIdentitySelectionControlsHandle,
     type FormIdentitySelectionControlsStatus,
@@ -40,7 +40,6 @@ import {
 } from '../../../modules/process/services/process-instance-task-api-service';
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage, type ShellLoadingMessage} from '../../../slices/shell-slice';
 import {showApiErrorSnackbar, showErrorSnackbar} from '../../../slices/snackbar-slice';
-import {applyReplacedInputs} from '../../../utils/element-data-utils';
 import type {CustomerInstanceViewOutletContext} from './customer-instance-view';
 import {
     buildCustomerInstancePath,
@@ -77,6 +76,7 @@ export function CustomerInstanceTaskView() {
     const [derivedErrors, setDerivedErrors] = useState<DerivedRuntimeElementData | null>(null);
     const [submission, setSubmission] = useState<ShellLoadingMessage>();
     const submittingRef = useRef(false);
+    const derivationContextRef = useRef<ElementDerivationContextHandle>(null);
     const latestAuthoredValuesRef = useRef<AuthoredElementValues>({});
     const taskViewLoadGenerationRef = useRef(0);
     const previousTaskStateRef = useRef({instanceAccessKey, taskAccessKey, taskIsActive});
@@ -314,8 +314,9 @@ export function CustomerInstanceTaskView() {
             if (isApiError(error) && isDerivedRuntimeElementData(error.details)) {
                 dispatch(showErrorSnackbar(error.message));
                 if (error.details.replacedInputs != null) {
-                    latestAuthoredValuesRef.current = applyReplacedInputs(values, error.details.replacedInputs);
-                    setEditedAuthoredValues(latestAuthoredValuesRef.current);
+                    // Nobody may decide about the replaced inputs before the form shows them.
+                    await derivationContextRef.current?.takeOverReplacedInputs(error.details.replacedInputs);
+                    if (loadGeneration !== taskViewLoadGenerationRef.current) return;
                 }
                 setDerivedErrors(error.details);
             } else {
@@ -415,6 +416,7 @@ export function CustomerInstanceTaskView() {
                 <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>
                     <FileUploadAttachmentDownloadProvider value={downloadAttachment}>
                         <ElementDerivationContext
+                            ref={derivationContextRef}
                             element={taskView.layout}
                             authoredElementValues={authoredValues}
                             onAuthoredElementValuesChange={handleAuthoredValuesChange}
