@@ -65,6 +65,7 @@ export function ThemeDetailsPageDepartments() {
                             options.order,
                             {
                                 themeId: item.id ?? undefined,
+                                name: options.search,
                             },
                         );
                 }}

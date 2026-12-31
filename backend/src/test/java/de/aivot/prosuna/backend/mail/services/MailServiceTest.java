@@ -70,6 +70,17 @@ class MailServiceTest {
         assertTrue(html.contains("Ihre E-Mail-Adresse"));
     }
 
+    @Test
+    void sendMailRendersIdentityEmailCodeInTextAndHtml() throws Exception {
+        var mail = renderActionMail(MailTemplate.IdentityEmailCode, null);
+
+        for (var content : List.of(mail.text(), mail.html())) {
+            assertTrue(content.contains("042137"));
+            assertTrue(content.contains("eine Stunde lang gültig"));
+        }
+        assertFalse(mail.html().contains(" th:"));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "ProcessTaskAssigned, Aufgabe: Prüfung, Aufgabe öffnen",
@@ -163,6 +174,7 @@ class MailServiceTest {
                 "Ab3&!xyz"
         ));
         context.put("loginUrl", "/staff");
+        context.put("code", "042137");
         context.put("processInstanceTask", new ProcessInstanceTaskEntity().setProcessVersion(1));
         context.put("processInstance", new ProcessInstanceEntity().setCaseNumber("CASE-1"));
         context.put("taskPath", "/staff");

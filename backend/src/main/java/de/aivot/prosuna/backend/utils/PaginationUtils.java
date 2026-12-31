@@ -33,4 +33,25 @@ public class PaginationUtils {
                 filteredSort
         );
     }
+
+    /**
+     * Order entries that are equal in the requested sorting by a property that is unique within the result.
+     * A sorting by a property that several entries share leaves their order open, so that paging through the
+     * result could show one entry twice and skip another.
+     * @param pageable The original pageable
+     * @param uniqueProperty A property that no two entries of the result share
+     * @return The pageable itself if its sorting names the property, otherwise a new pageable that sorts by it last
+     */
+    @Nonnull
+    public static Pageable withUniqueOrder(@Nonnull Pageable pageable, @Nonnull String uniqueProperty) {
+        if (pageable.getSort().getOrderFor(uniqueProperty) != null) {
+            return pageable;
+        }
+
+        return PageRequest.of(
+                pageable.getPageNumber(),
+                pageable.getPageSize(),
+                pageable.getSort().and(Sort.by(Sort.Order.asc(uniqueProperty)))
+        );
+    }
 }

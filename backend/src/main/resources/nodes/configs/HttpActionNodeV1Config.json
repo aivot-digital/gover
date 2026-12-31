@@ -62,7 +62,7 @@
       "metadata": null,
       "weight": 12,
       "label": "Adresse der HTTP-Schnittstelle (URL)",
-      "hint": "Geben Sie die vollständige Adresse der Schnittstelle an. Angaben aus dem Vorgang können über Variablen eingefügt werden. Benötigte URL-Parameter ergänzen Sie in dieser Adresse.",
+      "hint": "Geben Sie die vollständige Adresse der Schnittstelle an. Angaben aus dem Vorgang können über Variablen eingefügt werden. Tragen Sie URL-Parameter unter „URL-Parameter“ ein, damit Prosuna sie korrekt kodiert.",
       "required": true,
       "disabled": false,
       "technical": false,
@@ -77,6 +77,45 @@
       "prefix": null,
       "copyable": false,
       "suggestions": null
+    },
+    {
+      "type": 14,
+      "id": "queryParameters",
+      "name": "queryParameters",
+      "visibility": null,
+      "override": null,
+      "metadata": null,
+      "weight": 12,
+      "label": "URL-Parameter",
+      "hint": "Ergänzen Sie die vom Zielsystem erwarteten Parameter. Prosuna hängt sie an die Adresse an und kodiert Namen und Werte. Werte können Vorlagenausdrücke mit Angaben aus dem Vorgang enthalten.",
+      "required": null,
+      "disabled": null,
+      "technical": null,
+      "destinationKey": null,
+      "value": null,
+      "validation": null,
+      "fields": [
+        {
+          "key": "name",
+          "label": "Parametername",
+          "datatype": "string",
+          "placeholder": "aktenzeichen",
+          "decimalPlaces": null,
+          "optional": false,
+          "disabled": false
+        },
+        {
+          "key": "value",
+          "label": "Wert",
+          "datatype": "string",
+          "placeholder": "AZ-2026-001",
+          "decimalPlaces": null,
+          "optional": false,
+          "disabled": false
+        }
+      ],
+      "maximumRows": null,
+      "minimumRequiredRows": null
     },
     {
       "type": 6,
@@ -118,6 +157,11 @@
         {
           "value": "bearer",
           "label": "Bearer-Token",
+          "group": null
+        },
+        {
+          "value": "bearerSecret",
+          "label": "Bearer-Token (gespeichertes Geheimnis)",
           "group": null
         }
       ],
@@ -270,7 +314,7 @@
           "metadata": null,
           "weight": 12,
           "label": "Bearer-Token",
-          "hint": "Geben Sie das Token ohne das vorangestellte Wort „Bearer“ an. Angaben aus dem Vorgang können über Variablen eingefügt werden.",
+          "hint": "Geben Sie das Token ohne das vorangestellte Wort „Bearer“ an. Angaben aus dem Vorgang können über Variablen eingefügt werden. Einen festen Token hinterlegen Sie besser mit „Bearer-Token (gespeichertes Geheimnis)“, damit er nicht im Klartext in der Prozessversion steht.",
           "required": true,
           "disabled": false,
           "technical": false,
@@ -288,6 +332,126 @@
         }
       ],
       "marketplaceLink": null
+    },
+    {
+      "type": 3,
+      "id": "gp_Ktw4ZrB7qe",
+      "name": "bearerSecretAuthConfig",
+      "visibility": {
+        "type": "NoCode",
+        "requirements": null,
+        "conditionSet": null,
+        "noCode": {
+          "type": "NoCodeExpression",
+          "operatorIdentifier": "equals",
+          "operands": [
+            {
+              "type": "NoCodeReference",
+              "elementId": "authMethod"
+            },
+            {
+              "type": "NoCodeStaticValue",
+              "value": "bearerSecret"
+            }
+          ],
+          "empty": false,
+          "notEmpty": true
+        },
+        "javascriptCode": null,
+        "referencedIds": [
+          "authMethod"
+        ]
+      },
+      "override": null,
+      "metadata": null,
+      "weight": 12,
+      "marketplaceLink": null,
+      "children": [
+        {
+          "type": 6,
+          "id": "hd_Ktw4ZrB7qf",
+          "name": null,
+          "visibility": null,
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "content": "Bearer-Token (gespeichertes Geheimnis)",
+          "small": true,
+          "uppercase": false,
+          "resolvedContent": "Bearer-Token (gespeichertes Geheimnis)"
+        },
+        {
+          "type": 52,
+          "id": "bearerTokenSecretKey",
+          "name": "bearerTokenSecretKey",
+          "visibility": null,
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "label": "Bearer-Token",
+          "hint": "Wählen Sie das in Prosuna gespeicherte Geheimnis aus, das den Token ohne das vorangestellte Wort „Bearer“ enthält.",
+          "required": true,
+          "disabled": false,
+          "technical": false,
+          "destinationKey": null,
+          "value": null,
+          "validation": null,
+          "placeholder": null
+        }
+      ]
+    },
+    {
+      "type": 6,
+      "id": "hd_Pq3vXc8LmT",
+      "name": null,
+      "visibility": null,
+      "override": null,
+      "metadata": null,
+      "weight": 12,
+      "content": "Client-Zertifikat (mTLS)",
+      "small": true,
+      "uppercase": false,
+      "resolvedContent": "Client-Zertifikat (mTLS)"
+    },
+    {
+      "type": 53,
+      "id": "clientCertificateAssetKey",
+      "name": "clientCertificateAssetKey",
+      "visibility": null,
+      "override": null,
+      "metadata": null,
+      "weight": 6,
+      "label": "Client-Zertifikat",
+      "hint": "Nur nötig, wenn das Zielsystem eine Anmeldung mit Client-Zertifikat (mTLS) verlangt. Wählen Sie eine unter „Dateien und Medien“ als private Datei hochgeladene .p12- oder .pfx-Datei oder ein Zertifikat im PEM-Format. Das Zertifikat ergänzt die oben gewählte Authentifizierung.",
+      "required": false,
+      "disabled": false,
+      "technical": false,
+      "destinationKey": null,
+      "value": null,
+      "validation": null,
+      "placeholder": null,
+      "dialogTitle": "Client-Zertifikat auswählen",
+      "allowedMimeTypes": null,
+      "storageProviderId": null,
+      "assetVisibility": "private"
+    },
+    {
+      "type": 52,
+      "id": "clientCertificateSecretKey",
+      "name": "clientCertificateSecretKey",
+      "visibility": null,
+      "override": null,
+      "metadata": null,
+      "weight": 6,
+      "label": "Zertifikatspasswort oder privater Schlüssel",
+      "hint": "Bei einer .p12- oder .pfx-Datei wählen Sie das Geheimnis mit deren Passwort, bei einem PEM-Zertifikat das Geheimnis mit dem privaten Schlüssel im PEM-Format.",
+      "required": false,
+      "disabled": false,
+      "technical": false,
+      "destinationKey": null,
+      "value": null,
+      "validation": null,
+      "placeholder": null
     },
     {
       "type": 3,
@@ -370,6 +534,11 @@
               "group": null
             },
             {
+              "value": "lowCodeText",
+              "label": "Freier Inhalt mit Low-Code",
+              "group": null
+            },
+            {
               "value": "custom",
               "label": "Ohne Anfrageinhalt",
               "group": null
@@ -429,8 +598,12 @@
               "validation": null,
               "options": [
                 {
+                  "value": "allProcessData",
+                  "label": "Alle Vorgangsdaten"
+                },
+                {
                   "value": "processData",
-                  "label": "Vorgangsdaten"
+                  "label": "Ausgewählte Vorgangsdaten"
                 },
                 {
                   "value": "lowCode",
@@ -480,7 +653,7 @@
               "destinationKey": null,
               "value": null,
               "validation": null,
-              "disableWildCards": false
+              "disableWildCards": true
             },
             {
               "type": 27,
@@ -529,6 +702,124 @@
             }
           ],
           "marketplaceLink": null
+        },
+        {
+          "type": 27,
+          "id": "requestBodyLowCode",
+          "name": "requestBodyLowCode",
+          "visibility": {
+            "type": "NoCode",
+            "requirements": null,
+            "conditionSet": null,
+            "noCode": {
+              "type": "NoCodeExpression",
+              "operatorIdentifier": "equals",
+              "operands": [
+                {
+                  "type": "NoCodeReference",
+                  "elementId": "requestContentType"
+                },
+                {
+                  "type": "NoCodeStaticValue",
+                  "value": "lowCodeText"
+                }
+              ],
+              "empty": false,
+              "notEmpty": true
+            },
+            "javascriptCode": null,
+            "referencedIds": [
+              "requestContentType"
+            ]
+          },
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "label": "Anfrageinhalt mit Low-Code erstellen",
+          "hint": "Geben Sie den Anfrageinhalt als Text zurück, zum Beispiel ein XML-Dokument. Werte aus dem Vorgang setzen Sie im Skript ein und maskieren sie dort bei Bedarf.",
+          "required": true,
+          "disabled": false,
+          "technical": false,
+          "destinationKey": null,
+          "value": null,
+          "validation": null,
+          "code": null,
+          "language": "javascript",
+          "editorHeight": 320,
+          "wordWrap": false
+        },
+        {
+          "type": 15,
+          "id": "requestBodyContentType",
+          "name": "requestBodyContentType",
+          "visibility": {
+            "type": "NoCode",
+            "requirements": null,
+            "conditionSet": null,
+            "noCode": {
+              "type": "NoCodeExpression",
+              "operatorIdentifier": "or",
+              "operands": [
+                {
+                  "type": "NoCodeExpression",
+                  "operatorIdentifier": "equals",
+                  "operands": [
+                    {
+                      "type": "NoCodeReference",
+                      "elementId": "requestContentType"
+                    },
+                    {
+                      "type": "NoCodeStaticValue",
+                      "value": "application/json"
+                    }
+                  ],
+                  "empty": false,
+                  "notEmpty": true
+                },
+                {
+                  "type": "NoCodeExpression",
+                  "operatorIdentifier": "equals",
+                  "operands": [
+                    {
+                      "type": "NoCodeReference",
+                      "elementId": "requestContentType"
+                    },
+                    {
+                      "type": "NoCodeStaticValue",
+                      "value": "lowCodeText"
+                    }
+                  ],
+                  "empty": false,
+                  "notEmpty": true
+                }
+              ],
+              "empty": false,
+              "notEmpty": true
+            },
+            "javascriptCode": null,
+            "referencedIds": [
+              "requestContentType"
+            ]
+          },
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "label": "Content-Type",
+          "hint": "Ohne Angabe sendet Prosuna bei JSON „application/json“ und bei freiem Inhalt „text/plain; charset=UTF-8“. Geben Sie bei Bedarf einen anderen Typ an, zum Beispiel „application/xml“ oder „application/fhir+json“. Ohne Zeichensatz kodiert Prosuna den Inhalt in UTF-8.",
+          "required": false,
+          "disabled": false,
+          "technical": false,
+          "destinationKey": null,
+          "value": null,
+          "validation": null,
+          "placeholder": "application/xml",
+          "autocomplete": null,
+          "isMultiline": false,
+          "maxCharacters": null,
+          "minCharacters": null,
+          "prefix": null,
+          "copyable": false,
+          "suggestions": null
         },
         {
           "type": 14,
@@ -587,8 +878,8 @@
           "metadata": null,
           "weight": 12,
           "label": "Formularfelder",
-          "hint": "Geben Sie die vom Zielsystem erwarteten Feldnamen und Werte an. Angaben aus dem Vorgang können über Vorlagenausdrücke eingefügt werden.",
-          "required": true,
+          "hint": "Geben Sie die vom Zielsystem erwarteten Feldnamen und Werte an. Angaben aus dem Vorgang können über Vorlagenausdrücke eingefügt werden. Bei Formulardaten mit Dateien (Multipart) sind Formularfelder optional, wenn Sie Anlagensätze auswählen.",
+          "required": false,
           "disabled": false,
           "technical": false,
           "destinationKey": null,
@@ -649,8 +940,8 @@
           "override": null,
           "metadata": null,
           "weight": 12,
-          "label": "Anlagensätze für den Dateiversand",
-          "hint": "Alle Anlagen der ausgewählten Anlagensätze werden mit ihren vorhandenen Dateinamen übertragen. Der technische Feldname für diese Dateien lautet „files“.",
+          "label": "Anlagensätze mit dem Feldnamen „files“",
+          "hint": "Alle Anlagen der ausgewählten Anlagensätze werden mit ihren vorhandenen Dateinamen unter dem Feldnamen „files“ übertragen. Für einen anderen Feldnamen verwenden Sie „Anlagensätze mit eigenem Feldnamen“.",
           "required": null,
           "disabled": null,
           "technical": null,
@@ -660,6 +951,100 @@
           "placeholder": "Anlagensatz hinzufügen",
           "minItems": null,
           "maxItems": null
+        },
+        {
+          "type": 9,
+          "id": "requestFormAttachmentParts",
+          "name": "requestFormAttachmentParts",
+          "visibility": {
+            "type": "NoCode",
+            "requirements": null,
+            "conditionSet": null,
+            "noCode": {
+              "type": "NoCodeExpression",
+              "operatorIdentifier": "equals",
+              "operands": [
+                {
+                  "type": "NoCodeReference",
+                  "elementId": "requestContentType"
+                },
+                {
+                  "type": "NoCodeStaticValue",
+                  "value": "multipart/form-data"
+                }
+              ],
+              "empty": false,
+              "notEmpty": true
+            },
+            "javascriptCode": null,
+            "referencedIds": [
+              "requestContentType"
+            ]
+          },
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "label": "Anlagensätze mit eigenem Feldnamen",
+          "hint": "Legen Sie je Eintrag den vom Zielsystem erwarteten Feldnamen fest, zum Beispiel „file“, und wählen Sie die Anlagensätze, deren Anlagen darunter übertragen werden.",
+          "required": false,
+          "disabled": false,
+          "technical": false,
+          "destinationKey": null,
+          "value": null,
+          "validation": null,
+          "minimumRequiredSets": null,
+          "maximumSets": null,
+          "headlineTemplate": "Dateifeld #",
+          "addLabel": "Dateifeld hinzufügen",
+          "removeLabel": "Dateifeld entfernen",
+          "sortable": false,
+          "children": [
+            {
+              "type": 15,
+              "id": "attachmentPartFieldName",
+              "name": "attachmentPartFieldName",
+              "visibility": null,
+              "override": null,
+              "metadata": null,
+              "weight": 4,
+              "label": "Feldname",
+              "hint": "Der vom Zielsystem erwartete Feldname für die Dateien.",
+              "required": true,
+              "disabled": false,
+              "technical": false,
+              "destinationKey": null,
+              "value": null,
+              "validation": null,
+              "placeholder": "file",
+              "autocomplete": null,
+              "isMultiline": false,
+              "maxCharacters": null,
+              "minCharacters": null,
+              "prefix": null,
+              "copyable": false,
+              "suggestions": null
+            },
+            {
+              "type": 46,
+              "id": "attachmentPartSetDataKeys",
+              "name": "attachmentPartSetDataKeys",
+              "visibility": null,
+              "override": null,
+              "metadata": null,
+              "weight": 8,
+              "label": "Anlagensätze",
+              "hint": "Alle Anlagen dieser Anlagensätze werden mit ihren vorhandenen Dateinamen unter dem Feldnamen übertragen.",
+              "required": true,
+              "disabled": null,
+              "technical": null,
+              "destinationKey": null,
+              "value": null,
+              "validation": null,
+              "placeholder": "Anlagensatz hinzufügen",
+              "minItems": null,
+              "maxItems": null
+            }
+          ]
         }
       ],
       "marketplaceLink": null
@@ -721,7 +1106,7 @@
           "metadata": null,
           "weight": 12,
           "label": "Antwort verarbeiten als",
-          "hint": "Wählen Sie JSON, Text oder Datei. Ohne Auswahl wird die Antwort als Text verarbeitet.",
+          "hint": "Wählen Sie JSON, XML, Text oder Datei. Eine XML-Antwort wandelt Prosuna in eine JSON-Struktur um. Ohne Auswahl wird die Antwort als Text verarbeitet.",
           "required": false,
           "disabled": false,
           "technical": false,
@@ -734,6 +1119,11 @@
             {
               "value": "json",
               "label": "JSON",
+              "group": null
+            },
+            {
+              "value": "xml",
+              "label": "XML (als JSON-Struktur)",
               "group": null
             },
             {
@@ -833,7 +1223,7 @@
           "metadata": null,
           "weight": 12,
           "label": "Zusätzliche HTTP-Header",
-          "hint": "Ergänzen Sie die vom Zielsystem benötigten Header. Namen und Werte können Vorlagenausdrücke mit Angaben aus dem Vorgang enthalten.",
+          "hint": "Ergänzen Sie die vom Zielsystem benötigten Header. Namen und Werte können Vorlagenausdrücke mit Angaben aus dem Vorgang enthalten. Vertrauliche Werte wie API-Schlüssel tragen Sie unter „HTTP-Header aus Geheimnissen“ ein.",
           "required": null,
           "disabled": null,
           "technical": null,
@@ -862,6 +1252,74 @@
           ],
           "maximumRows": null,
           "minimumRequiredRows": null
+        },
+        {
+          "type": 9,
+          "id": "secretHeaders",
+          "name": "secretHeaders",
+          "visibility": null,
+          "override": null,
+          "metadata": null,
+          "weight": 12,
+          "label": "HTTP-Header aus Geheimnissen",
+          "hint": "Für API-Schlüssel und andere vertrauliche Werte. Prosuna liest den Wert erst bei der Ausführung aus dem gespeicherten Geheimnis, sodass er nicht in der Prozessversion steht.",
+          "required": false,
+          "disabled": false,
+          "technical": false,
+          "destinationKey": null,
+          "value": null,
+          "validation": null,
+          "minimumRequiredSets": null,
+          "maximumSets": null,
+          "headlineTemplate": "Header #",
+          "addLabel": "Header hinzufügen",
+          "removeLabel": "Header entfernen",
+          "sortable": false,
+          "children": [
+            {
+              "type": 15,
+              "id": "secretHeaderName",
+              "name": "secretHeaderName",
+              "visibility": null,
+              "override": null,
+              "metadata": null,
+              "weight": 6,
+              "label": "Headername",
+              "hint": "Der vom Zielsystem erwartete Headername.",
+              "required": true,
+              "disabled": false,
+              "technical": false,
+              "destinationKey": null,
+              "value": null,
+              "validation": null,
+              "placeholder": "X-API-Key",
+              "autocomplete": null,
+              "isMultiline": false,
+              "maxCharacters": null,
+              "minCharacters": null,
+              "prefix": null,
+              "copyable": false,
+              "suggestions": null
+            },
+            {
+              "type": 52,
+              "id": "secretHeaderSecretKey",
+              "name": "secretHeaderSecretKey",
+              "visibility": null,
+              "override": null,
+              "metadata": null,
+              "weight": 6,
+              "label": "Geheimnis",
+              "hint": "Wählen Sie das in Prosuna gespeicherte Geheimnis mit dem Header-Wert aus.",
+              "required": true,
+              "disabled": false,
+              "technical": false,
+              "destinationKey": null,
+              "value": null,
+              "validation": null,
+              "placeholder": null
+            }
+          ]
         }
       ],
       "marketplaceLink": null

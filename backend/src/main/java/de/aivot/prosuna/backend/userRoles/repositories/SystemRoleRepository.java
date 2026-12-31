@@ -7,4 +7,7 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public interface SystemRoleRepository extends JpaRepository<SystemRoleEntity, Integer>, JpaSpecificationExecutor<SystemRoleEntity> {
+    boolean existsByName(String name);
+
+    boolean existsByNameAndIdNot(String name, Integer id);
 }

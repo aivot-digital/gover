@@ -47,7 +47,8 @@ class IdentitySlotServiceTest {
                 mock(IdentityService.class),
                 identityProviderService,
                 identityCommunicationService,
-                communicationService
+                communicationService,
+                mock(IdentityEmailConfirmationService.class)
         );
     }
 

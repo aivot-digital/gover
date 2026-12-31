@@ -9,11 +9,15 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderStatus;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.http.HttpStatus;
@@ -27,10 +31,13 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -275,6 +282,96 @@ class StorageProviderServiceTest {
         assertEquals("Renamed Provider", result.getName());
         assertEquals(100L * 1000 * 1000, result.getMaxFileSizeInBytes());
         verify(storageProviderRepository).save(existingEntity);
+    }
+
+    @Test
+    void testConnection_RejectsAWritableCheckOfAReadOnlyProviderWithoutContactingTheStorage() throws Exception {
+        var provider = createProvider().setId(7).setReadOnlyStorage(true);
+        var definition = definitionWithConfig(provider);
+
+        var exception = assertThrows(ResponseException.class,
+                () -> storageProviderService.testConnection(provider, definition, true));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertTrue(exception.getMessage().contains("schreibgeschützt"), exception.getMessage());
+        // Not even the plain connection test runs, so a rejected request leaves no trace in the storage.
+        verify(definition, never()).testConnection(any(), any());
+    }
+
+    @Test
+    void testConnection_TestsTheConnectionOfAReadOnlyProviderWithoutTheWritableCheck() throws Exception {
+        var provider = createProvider().setId(7).setReadOnlyStorage(true);
+        var definition = definitionWithConfig(provider);
+
+        storageProviderService.testConnection(provider, definition, false);
+
+        verify(definition).testConnection(CONFIG, false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testConnection_PassesTheRequestedCheckOfAWritableProviderOn(boolean checkWritable) throws Exception {
+        var provider = createProvider().setId(7);
+        var definition = definitionWithConfig(provider);
+
+        storageProviderService.testConnection(provider, definition, checkWritable);
+
+        verify(definition).testConnection(CONFIG, checkWritable);
+    }
+
+    @Test
+    void testConnection_ReportsAFailedTestOfTheStorage() throws Exception {
+        var provider = createProvider().setId(7);
+        var definition = definitionWithConfig(provider);
+        var failure = new StorageException("Nicht erreichbar");
+        doThrow(failure).when(definition).testConnection(CONFIG, true);
+
+        var exception = assertThrows(StorageException.class,
+                () -> storageProviderService.testConnection(provider, definition, true));
+
+        assertSame(failure, exception);
+    }
+
+    @Test
+    void testConnection_ReportsAConfigurationThatCannotBeLoadedAsAFailedTest() throws Exception {
+        var provider = createProvider().setId(7);
+        var definition = (StorageProviderDefinition<Object>) mock(StorageProviderDefinition.class);
+        when(storageProviderConfigurationService.mapToConfig(provider, definition))
+                .thenThrow(ResponseException.internalServerError("Konfiguration defekt"));
+
+        assertThrows(StorageException.class, () -> storageProviderService.testConnection(provider, definition, false));
+
+        verify(definition, never()).testConnection(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // readOnlyStorage, writableCheckLeavesStorageUnchanged, expected writable check
+            "false, true, true",
+            // A check that writes a test object must not run unattended.
+            "false, false, false",
+            // A provider that is not meant to be written to only has to be readable.
+            "true, true, false",
+            "true, false, false",
+    })
+    void testConnectionWithoutChanges_OnlyChecksWritabilityWhereItIsExpectedAndLeavesNoTrace(
+            boolean readOnlyStorage, boolean writableCheckLeavesStorageUnchanged, boolean expectedCheck) throws Exception {
+        var provider = createProvider().setId(7).setReadOnlyStorage(readOnlyStorage);
+        var definition = definitionWithConfig(provider);
+        when(definition.writableCheckLeavesStorageUnchanged()).thenReturn(writableCheckLeavesStorageUnchanged);
+
+        storageProviderService.testConnectionWithoutChanges(provider, definition);
+
+        verify(definition).testConnection(CONFIG, expectedCheck);
+    }
+
+    private static final Object CONFIG = new Object();
+
+    @SuppressWarnings("unchecked")
+    private StorageProviderDefinition<Object> definitionWithConfig(StorageProviderEntity provider) throws ResponseException {
+        var definition = (StorageProviderDefinition<Object>) mock(StorageProviderDefinition.class);
+        when(storageProviderConfigurationService.mapToConfig(provider, definition)).thenReturn(CONFIG);
+        return definition;
     }
 
     private static StorageProviderEntity createProvider() {

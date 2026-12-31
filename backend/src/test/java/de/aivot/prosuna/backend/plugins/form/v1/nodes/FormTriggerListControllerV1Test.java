@@ -1,9 +1,12 @@
 package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
+import de.aivot.prosuna.backend.config.services.SystemConfigService;
+import de.aivot.prosuna.backend.core.configs.ListingPageDisabledSystemConfigDefinition;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.plugins.form.services.FormOverviewCountService;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 
 import java.time.Instant;
 import java.util.List;
@@ -31,6 +35,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -46,6 +51,7 @@ class FormTriggerListControllerV1Test {
     private ProcessVersionService processVersionService;
     private FormTriggerNodeV1 formTriggerNode;
     private PublicUrlService publicUrlService;
+    private SystemConfigService systemConfigService;
     private FormTriggerListControllerV1 controller;
 
     @BeforeEach
@@ -56,6 +62,7 @@ class FormTriggerListControllerV1Test {
         processVersionService = mock(ProcessVersionService.class);
         formTriggerNode = mock(FormTriggerNodeV1.class);
         publicUrlService = mock(PublicUrlService.class);
+        systemConfigService = mock(SystemConfigService.class);
         controller = new FormTriggerListControllerV1(
                 userService,
                 processService,
@@ -63,7 +70,8 @@ class FormTriggerListControllerV1Test {
                 processVersionService,
                 formTriggerNode,
                 publicUrlService,
-                mock(FormOverviewCountService.class)
+                mock(FormOverviewCountService.class),
+                systemConfigService
         );
 
         when(formTriggerNode.getKey()).thenReturn("form:form:1");
@@ -294,6 +302,7 @@ class FormTriggerListControllerV1Test {
                 false
         ).setNotes("Interne Modellierungsnotiz");
 
+        when(systemConfigService.getValue(ListingPageDisabledSystemConfigDefinition.KEY)).thenReturn(false);
         when(processNodeService.list(eq(pageable), any(ProcessNodeFilter.class)))
                 .thenReturn(new PageImpl<>(List.of(node), pageable, 1));
         when(processService.retrieve(42)).thenReturn(Optional.of(process));
@@ -313,5 +322,18 @@ class FormTriggerListControllerV1Test {
         assertFalse(json.contains("Interne Modellierungsnotiz"));
         assertFalse(json.contains("\"configuration\""));
         assertFalse(json.contains("\"accessKey\""));
+    }
+
+    @Test
+    void listPublicShouldNotReturnAnyListWhenTheFormIndexIsDisabled() throws Exception {
+        when(systemConfigService.getValue(ListingPageDisabledSystemConfigDefinition.KEY)).thenReturn(true);
+
+        var exception = assertThrows(
+                ResponseException.class,
+                () -> controller.listPublic(PageRequest.of(0, 12), new ProcessNodeFilter())
+        );
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+        verifyNoInteractions(processNodeService);
     }
 }

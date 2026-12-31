@@ -322,6 +322,7 @@ describe('ProcessTaskViewPageIndex metadata', () => {
         };
         renderItem(item);
         expect(row('Externe Beteiligung').getByText('erika@example.org')).toBeInTheDocument();
+        expect(row('Aufgabe zugewiesen an').getByText('erika@example.org')).toBeInTheDocument();
     });
 
     it('does not request another user without permission and preserves unresolved external assignment', () => {

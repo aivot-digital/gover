@@ -14,6 +14,7 @@ import AccountCircle from '@aivot/mui-material-symbols-400-n25-outlined/AccountC
 import {generateId} from '../utils/id-utils';
 import {TextFieldComponent} from '../components/text-field/text-field-component';
 import {CheckboxFieldComponent} from '../components/checkbox-field/checkbox-field-component';
+import {ChipInputFieldComponent} from '../components/chip-input-field/chip-input-field-component';
 import {RichTextInputComponent} from '../components/rich-text-input-component/rich-text-input-component';
 import {IdentityProviderType} from '../modules/identity/enums/identity-provider-type';
 import {DialogList, DialogListPropsDialogContentComponent} from '../components/dialog-list/dialog-list';
@@ -286,6 +287,8 @@ function IdentityConfigSlot(props: {
         optionalSlotsAllowed,
     } = props;
 
+    const hasAllowedMailAddresses = (item.allowedMailAddresses?.length ?? 0) > 0;
+
     // A disabled provider stays visible while selected, so it can still be removed from the identity.
     const visibleProviders = providers.filter((provider) => provider.isEnabled || item.options?.some((option) => option.identityProviderKey === provider.key));
 
@@ -403,6 +406,57 @@ function IdentityConfigSlot(props: {
                             disabled={disabled}
                         />
                     </Grid>
+
+                    {
+                        item.allowsMail === true &&
+                        <>
+                            <Grid size={{xs: 12}}>
+                                <CheckboxFieldComponent
+                                    label="E-Mail-Adresse bestätigen lassen"
+                                    hint={hasAllowedMailAddresses
+                                        ? 'Die Bestätigung ist immer aktiv, wenn erlaubte E-Mail-Adressen festgelegt sind.'
+                                        : 'An die angegebene E-Mail-Adresse wird ein Code gesendet. Die Identität gilt erst nach Eingabe des Codes als angegeben.'}
+                                    variant="switch"
+                                    value={hasAllowedMailAddresses || (item.requiresMailConfirmation ?? false)}
+                                    onChange={(val) => {
+                                        onChange({
+                                            ...item,
+                                            requiresMailConfirmation: val,
+                                        });
+                                    }}
+                                    sx={{my: 0}}
+                                    disabled={disabled || hasAllowedMailAddresses}
+                                />
+                            </Grid>
+
+                            <Grid size={{xs: 12}}>
+                                <ChipInputFieldComponent
+                                    label="Erlaubte E-Mail-Adressen"
+                                    hint="Geben Sie einzelne E-Mail-Adressen oder mit *@beispiel.de alle Adressen einer Domain an. Bei einzelnen E-Mail-Adressen wird vor dem @ zwischen Groß- und Kleinschreibung unterschieden. Andere Adressen erhalten keinen Code. Ohne Eintrag sind alle E-Mail-Adressen erlaubt. Die Liste gilt nicht für Anmeldungen über Identitätsanbieter."
+                                    value={item.allowedMailAddresses}
+                                    pasteSeparators={['\n', ',', ';']}
+                                    onChange={(val) => {
+                                        onChange({
+                                            ...item,
+                                            allowedMailAddresses: val == null || val.length === 0 ? null : val,
+                                        });
+                                    }}
+                                    disabled={disabled}
+                                />
+                            </Grid>
+
+                            {
+                                hasAllowedMailAddresses &&
+                                item.isOptional === true &&
+                                <Grid size={{xs: 12}}>
+                                    <Alert severity="warning">
+                                        Diese Identität ist optional. Das Formular kann daher auch ohne eine erlaubte
+                                        E-Mail-Adresse genutzt werden.
+                                    </Alert>
+                                </Grid>
+                            }
+                        </>
+                    }
                 </Grid>
             </Box>
 

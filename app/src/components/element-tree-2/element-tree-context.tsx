@@ -1,4 +1,5 @@
 import {createContext, useContext} from 'react';
+import {type Theme} from '@mui/material';
 import {ElementType} from '../../data/element-type/element-type';
 import {ElementWithParents} from '../../utils/flatten-elements';
 import {AnyElement} from '../../models/elements/any-element';
@@ -49,6 +50,11 @@ export interface ElementTreeContextType {
     applyPanelDraft?: (draft: ElementPanelDraft, element: AnyElement) => boolean;
     copiedFunction?: CopiedElementFunction | null;
     onCopyFunction?: (copied: CopiedElementFunction) => void;
+    /**
+     * Asks whether No-Code follows changed option values. The answer applies to the next edit of the tree. Resolves to false
+     * if the edit must not be applied, because the question was dismissed.
+     */
+    confirmOptionValueChanges?: (base: AnyElement, updated: AnyElement, theme: Theme) => Promise<boolean>;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     /** Server-side configuration errors of {@link root}; null until validated or while not editable. */
     configurationErrors?: ElementConfigurationErrors | null;

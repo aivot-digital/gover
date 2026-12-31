@@ -90,6 +90,7 @@ function renderControls(identity: IdentitySlot, apiOverrides: Partial<IdentitySe
     const api: IdentitySelectionApi = {
         createIdentityProviderStartLink: vi.fn(() => '/identity/start/'),
         setEmailIdentity: vi.fn(),
+        confirmEmailIdentity: vi.fn(),
         clearIdentity: vi.fn(),
         selectCommunication: vi.fn(),
         deriveCommunication: vi.fn(),
@@ -115,6 +116,7 @@ function identitySlot(overrides: Partial<IdentitySlot>): IdentitySlot {
         isOptional: false,
         isRequired: true,
         allowsEmail: false,
+        requiresEmailConfirmation: false,
         identityType: 'IdentityProvider',
         emailAddress: null,
         isReady: false,
